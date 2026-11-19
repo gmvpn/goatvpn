@@ -1602,7 +1602,13 @@ class GoatVpnService : VpnService() {
                     val runningNotification =
                         runningNotificationBuilder
                             .setContentTitle("GoatVPN")
-                            .setContentText("Finding a working connection...")
+                            .setContentText(
+                                if (activeConfigId == null) {
+                                    "First connection may take longer while a working server is selected..."
+                                } else {
+                                    "Restoring and checking your saved connection..."
+                                }
+                            )
                             .setSmallIcon(
                                 android.R.drawable.ic_lock_lock
                             )
