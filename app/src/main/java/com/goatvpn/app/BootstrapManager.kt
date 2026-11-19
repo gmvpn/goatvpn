@@ -853,7 +853,7 @@ class BootstrapManager(
                     .thenBy {
                         val status = it.second?.status?.uppercase()
                         if (status == "FAIL" || status == "INCONCLUSIVE") {
-                            it.second.testedAt
+                            it.second?.testedAt ?: Long.MAX_VALUE
                         } else {
                             0L
                         }
