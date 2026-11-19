@@ -211,6 +211,33 @@ class ConfigRepository(context: Context) {
                     val maintenanceState = dao.getMaintenanceState()
                         ?: MaintenanceStateEntity()
 
+                    // Register a fresh installation before the first authenticated
+                    // config request. The token is stored encrypted by DeviceManager.
+                    if (DeviceManager.getToken(appContext).isNullOrBlank()) {
+                        when (val registration = ApiClient.registerDevice(appContext)) {
+                            ApiClient.RegistrationResult.Success -> {
+                                Log.i(TAG, "API_DEVICE_REGISTRATION_READY")
+                            }
+
+                            ApiClient.RegistrationResult.AlreadyRegistered -> {
+                                return@withContext Result.failure(
+                                    IllegalStateException(
+                                        "Backend reports this device is already registered, " +
+                                            "but no local access token is available"
+                                    )
+                                )
+                            }
+
+                            is ApiClient.RegistrationResult.Error -> {
+                                return@withContext Result.failure(
+                                    IllegalStateException(
+                                        "Device registration failed: ${registration.message}"
+                                    )
+                                )
+                            }
+                        }
+                    }
+
                     // Always ask the backend, including when the local pool is full.
                     // exclude_ids/cursor are forward-compatible API parameters; the
                     // backend must implement them to guarantee discovery beyond its top page.
