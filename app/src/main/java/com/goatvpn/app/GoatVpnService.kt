@@ -1,0 +1,1588 @@
+package com.goatvpn.app
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.util.Log
+import com.goatvpn.app.data.ConfigDao
+import com.goatvpn.app.data.ConfigEntity
+import com.goatvpn.app.data.ConfigRepository
+import com.goatvpn.app.data.DatabaseProvider
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import libXray.LibXray
+import org.json.JSONArray
+import org.json.JSONObject
+import java.math.BigInteger
+import java.net.InetAddress
+
+class GoatVpnService : VpnService() {
+
+    companion object {
+        const val CHANNEL_ID = "goatvpn_channel"
+        const val NOTIFICATION_ID = 1001
+
+        const val ACTION_VPN_STATUS = "com.goatvpn.app.VPN_STATUS"
+        const val EXTRA_STATUS = "status"
+        const val ACTION_STOP_VPN = "com.goatvpn.app.ACTION_STOP_VPN"
+
+        const val STATUS_STARTING = "STARTING"
+        const val STATUS_CORE_RUNNING = "CORE_RUNNING"
+        const val STATUS_FAILED = "FAILED"
+        const val STATUS_DISCONNECTED = "DISCONNECTED"
+
+        const val ACTION_VPN_STATS = "com.goatvpn.app.VPN_STATS"
+        const val EXTRA_DOWNLOAD_SPEED = "download_speed"
+        const val EXTRA_UPLOAD_SPEED = "upload_speed"
+        const val EXTRA_TOTAL_USAGE = "total_usage"
+        const val EXTRA_DURATION = "duration"
+
+        private const val MINIMUM_SWITCH_SPEED_KBPS = 40.0
+
+        /*
+         * DNS endpoint used by the Android TUN configuration.
+         *
+         * LibXray.SetDNS requires an IP endpoint containing a port.
+         * This resolver is used by Go/Xray itself and its DNS socket
+         * is protected from the VPN tunnel.
+         */
+        private const val XRAY_DNS_ENDPOINT = "1.1.1.1:53"
+
+        @Volatile
+        private var activeInstance: GoatVpnService? = null
+
+        fun protectSocket(fd: Int): Boolean {
+            val instance = activeInstance
+
+            Log.d(
+                "GoatVPN",
+                "PROTECT_CHECK activeInstance=${instance != null}, fd=$fd"
+            )
+
+            val result = instance?.protect(fd) ?: false
+
+            Log.d(
+                "GoatVPN",
+                "PROTECT_CHECK_RESULT=$result"
+            )
+
+            return result
+        }
+    }
+
+    private var tunInterface: ParcelFileDescriptor? = null
+    private var connectionStarted = false
+
+    /*
+     * SetDNS is process-wide in LibXray.
+     *
+     * Keep it configured while this VPN service is alive, including
+     * during Active config switches and Bootstrap recovery.
+     */
+    @Volatile
+    private var xrayDnsResolverConfigured = false
+
+    @Volatile
+    var activeConfigId: String? = null
+        private set
+
+    private var activeConfig: ConfigEntity? = null
+
+    private var configFetchJob: Job? = null
+    private var statsJob: Job? = null
+
+    private var lastRxBytes: Long? = null
+    private var lastTxBytes: Long? = null
+    private var totalUsage = 0L
+    private var connectionStartTime = 0L
+
+    private val healthTrafficMutex = Mutex()
+
+    private var healthDownloadBytes = 0L
+    private var healthUploadBytes = 0L
+    private var healthTrafficLastUpdatedAt = 0L
+
+    data class HealthTrafficSnapshot(
+        val downloadBytes: Long,
+        val uploadBytes: Long,
+        val sampledAt: Long
+    )
+
+    private data class XrayTrafficSnapshot(
+        val downloadBytes: Long,
+        val uploadBytes: Long
+    )
+
+    private val serviceJob = SupervisorJob()
+
+    private val serviceScope = CoroutineScope(
+        serviceJob + Dispatchers.IO
+    )
+
+    private val configDao: ConfigDao by lazy {
+        DatabaseProvider.getDatabase(this).configDao()
+    }
+
+    private var configRepository: ConfigRepository? = null
+
+    private var xrayTestClient: XrayTestClient? = null
+    private var configTestScheduler: ConfigTestScheduler? = null
+
+    private val configSwitchMutex = Mutex()
+    private val xrayStatsMutex = Mutex()
+
+    private val dialerController = object : libXray.DialerController {
+        override fun protectFd(fd: Long): Boolean {
+            return protect(fd.toInt())
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+
+        Log.d(
+            "GoatVpnService",
+            "PROCESS_CHECK pid=${android.os.Process.myPid()}"
+        )
+
+        activeInstance = this
+
+        LibXray.touch()
+        LibXray.registerDialerController(dialerController)
+
+        createNotificationChannel()
+
+        Log.i("GoatVPN", "VPN service created")
+    }
+
+    // ---------------------------------------------------------
+    // Xray DNS resolver
+    // ---------------------------------------------------------
+
+    /**
+     * Installs a VPN-aware Go DNS resolver before starting Xray.
+     *
+     * LibXray.SetDNS changes the process-wide Go resolver.
+     * Its DNS sockets are protected through dialerController so
+     * that resolving the proxy server does not depend on an
+     * already-established VPN tunnel.
+     *
+     * This must remain configured across Xray restarts and
+     * Active config switches.
+     */
+    private fun ensureXrayDnsResolverConfigured() {
+
+        if (xrayDnsResolverConfigured) {
+            return
+        }
+
+        synchronized(this) {
+
+            if (xrayDnsResolverConfigured) {
+                return
+            }
+
+            try {
+
+                Log.i(
+                    "GoatVPN",
+                    "XRAY_DNS_RESOLVER_CONFIGURING " +
+                        "endpoint=$XRAY_DNS_ENDPOINT"
+                )
+
+                LibXray.setDNS(
+                    dialerController,
+                    XRAY_DNS_ENDPOINT
+                )
+
+                xrayDnsResolverConfigured = true
+
+                Log.i(
+                    "GoatVPN",
+                    "XRAY_DNS_RESOLVER_CONFIGURED " +
+                        "endpoint=$XRAY_DNS_ENDPOINT " +
+                        "protected=true"
+                )
+
+            } catch (e: Exception) {
+
+                Log.e(
+                    "GoatVPN",
+                    "XRAY_DNS_RESOLVER_CONFIGURATION_FAILED " +
+                        "endpoint=$XRAY_DNS_ENDPOINT",
+                    e
+                )
+
+                throw IllegalStateException(
+                    "Failed to configure Xray DNS resolver",
+                    e
+                )
+            }
+        }
+    }
+
+    /**
+     * Restores the previous Go resolver.
+     *
+     * This must only be called after the main Xray Core has
+     * been stopped. It is intentionally not called during
+     * Active switches or Bootstrap recovery.
+     */
+    private fun resetXrayDnsResolverSafely() {
+
+        if (!xrayDnsResolverConfigured) {
+            return
+        }
+
+        synchronized(this) {
+
+            if (!xrayDnsResolverConfigured) {
+                return
+            }
+
+            try {
+
+                LibXray.resetDNS()
+
+                xrayDnsResolverConfigured = false
+
+                Log.i(
+                    "GoatVPN",
+                    "XRAY_DNS_RESOLVER_RESET_SUCCESS"
+                )
+
+            } catch (e: Exception) {
+
+                Log.e(
+                    "GoatVPN",
+                    "XRAY_DNS_RESOLVER_RESET_FAILED",
+                    e
+                )
+            }
+        }
+    }
+
+    private fun broadcastStatus(status: String) {
+        val intent = Intent(ACTION_VPN_STATUS)
+            .setPackage(packageName)
+            .putExtra(EXTRA_STATUS, status)
+
+        sendBroadcast(intent)
+    }
+
+    private fun isSupportedConfig(config: String): Boolean {
+        val normalized = config.trim().lowercase()
+
+        return normalized.startsWith("vless://") ||
+            normalized.startsWith("vmess://") ||
+            normalized.startsWith("trojan://") ||
+            normalized.startsWith("ss://")
+    }
+
+    private suspend fun logDatabaseConfigReport() {
+        val configs = configDao.getAllConfigs()
+
+        Log.i(
+            "ConfigDatabaseReport",
+            "========== DATABASE CONFIG REPORT START =========="
+        )
+
+        Log.i(
+            "ConfigDatabaseReport",
+            "TOTAL_CONFIGS=${configs.size}, ACTIVE_ID=$activeConfigId"
+        )
+
+        for ((index, config) in configs.withIndex()) {
+            Log.i(
+                "ConfigDatabaseReport",
+                "CONFIG[${index + 1}] " +
+                    "id=${config.id}, " +
+                    "protocol=${config.protocol}, " +
+                    "active=${config.id == activeConfigId}, " +
+                    "overall=${config.lastOverallTestStatus}, " +
+                    "general=${config.lastGeneralTestStatus}, " +
+                    "lastTestedAt=${config.lastTestedAt}, " +
+                    "lastGeneralTestAt=${config.lastGeneralTestAt}, " +
+                    "ping=${config.probeLatencyMs}, " +
+                    "download=${config.downloadSpeedKbps}, " +
+                    "lastTestPassed=${config.lastTestPassed}, " +
+                    "failures=${config.consecutiveFailures}, " +
+                    "inconclusive=${config.consecutiveGeneralInconclusive}"
+            )
+        }
+
+        Log.i(
+            "ConfigDatabaseReport",
+            "========== DATABASE CONFIG REPORT END =========="
+        )
+    }
+
+    // ---------------------------------------------------------
+    // Xray API
+    // ---------------------------------------------------------
+
+    private fun invokeLibXray(
+        method: String,
+        payload: JSONObject = JSONObject()
+    ): JSONObject {
+
+        val request = JSONObject()
+            .put("apiVersion", 3)
+            .put("method", method)
+            .put("payload", payload)
+
+        val responseText = LibXray.invoke(request.toString())
+        val response = JSONObject(responseText)
+
+        if (!response.optBoolean("success")) {
+            throw IllegalStateException(
+                response.optString(
+                    "error",
+                    "Xray operation failed"
+                )
+            )
+        }
+
+        return response
+    }
+
+    private fun getXrayTrafficSnapshot(): XrayTrafficSnapshot {
+        val response = invokeLibXray(
+            method = "getXrayStats"
+        )
+
+        val data = response.optJSONObject("data")
+            ?: throw IllegalStateException(
+                "Missing Xray stats response data"
+            )
+
+        val counters = data.optJSONArray("counters")
+            ?: throw IllegalStateException(
+                "Missing Xray stats counters"
+            )
+
+        var downloadBytes = 0L
+        var uploadBytes = 0L
+
+        for (index in 0 until counters.length()) {
+            val counter = counters.optJSONObject(index) ?: continue
+            val name = counter.optString("name")
+            val value = counter.optLong("value", 0L).coerceAtLeast(0L)
+
+            if (!name.startsWith("outbound>>>")) {
+                continue
+            }
+
+            when {
+                name.endsWith(">>>traffic>>>downlink") -> {
+                    downloadBytes += value
+                }
+
+                name.endsWith(">>>traffic>>>uplink") -> {
+                    uploadBytes += value
+                }
+            }
+        }
+
+        return XrayTrafficSnapshot(
+            downloadBytes = downloadBytes,
+            uploadBytes = uploadBytes
+        )
+    }
+
+    suspend fun consumeTrafficForHealth(): HealthTrafficSnapshot =
+        healthTrafficMutex.withLock {
+
+            val snapshot = HealthTrafficSnapshot(
+                downloadBytes = healthDownloadBytes,
+                uploadBytes = healthUploadBytes,
+                sampledAt = healthTrafficLastUpdatedAt
+            )
+
+            healthDownloadBytes = 0L
+            healthUploadBytes = 0L
+
+            snapshot
+        }
+
+    private suspend fun resetHealthTrafficCounters() {
+        healthTrafficMutex.withLock {
+            healthDownloadBytes = 0L
+            healthUploadBytes = 0L
+            healthTrafficLastUpdatedAt = SystemClock.elapsedRealtime()
+        }
+    }
+
+    private suspend fun addHealthTraffic(
+        downloadBytes: Long,
+        uploadBytes: Long
+    ) {
+        healthTrafficMutex.withLock {
+            healthDownloadBytes += downloadBytes.coerceAtLeast(0L)
+            healthUploadBytes += uploadBytes.coerceAtLeast(0L)
+            healthTrafficLastUpdatedAt = SystemClock.elapsedRealtime()
+        }
+    }
+
+    private fun startXray(xrayJson: String) {
+
+        /*
+         * Must be configured before the first runXray call.
+         * The resolver remains installed across subsequent Core restarts.
+         */
+        ensureXrayDnsResolverConfigured()
+
+        val payload = JSONObject()
+            .put("xrayJson", xrayJson)
+
+        invokeLibXray(
+            method = "runXray",
+            payload = payload
+        )
+    }
+
+    private fun isXrayRunning(): Boolean {
+        val response = invokeLibXray(
+            method = "getXrayState"
+        )
+
+        val data = response.optJSONObject("data")
+            ?: throw IllegalStateException(
+                "Missing Xray state response"
+            )
+
+        return data.optBoolean("running", false)
+    }
+
+    private fun stopXrayStrict() {
+        invokeLibXray(method = "stopXray")
+    }
+
+    private fun stopXraySafely() {
+        try {
+            stopXrayStrict()
+        } catch (e: Exception) {
+            Log.e(
+                "GoatVPN",
+                "Failed to stop Xray",
+                e
+            )
+        }
+    }
+
+    // ---------------------------------------------------------
+    // VPN routes
+    // ---------------------------------------------------------
+
+    private fun addIpv4RoutesBypassingLan(builder: Builder) {
+        val addressSpaceEnd = 1L shl 32
+
+        val excludedRanges = listOf(
+            0x0A000000L..0x0AFFFFFFL,
+            0xAC100000L..0xAC1FFFFFL,
+            0xC0A80000L..0xC0A8FFFFL,
+            0xA9FE0000L..0xA9FEFFFFL
+        ).sortedBy { it.first }
+
+        var current = 0L
+        var routeCount = 0
+
+        for (excluded in excludedRanges) {
+            val excludedStart = excluded.first
+            val excludedEnd = excluded.last + 1L
+
+            if (current < excludedStart) {
+                routeCount += addIpv4Range(
+                    builder,
+                    current,
+                    excludedStart
+                )
+            }
+
+            current = excludedEnd
+        }
+
+        if (current < addressSpaceEnd) {
+            routeCount += addIpv4Range(
+                builder,
+                current,
+                addressSpaceEnd
+            )
+        }
+
+        Log.i(
+            "GoatVPN",
+            "LAN_BYPASS_ROUTES_ADDED=$routeCount"
+        )
+    }
+
+    private fun addIpv4Range(
+        builder: Builder,
+        start: Long,
+        endExclusive: Long
+    ): Int {
+
+        var current = start
+        var count = 0
+
+        while (current < endExclusive) {
+            val alignmentSize =
+                if (current == 0L) {
+                    1L shl 32
+                } else {
+                    java.lang.Long.lowestOneBit(current)
+                }
+
+            val remaining = endExclusive - current
+
+            val maximumBlockSize =
+                java.lang.Long.highestOneBit(remaining)
+
+            val blockSize = minOf(
+                alignmentSize,
+                maximumBlockSize
+            )
+
+            val prefixLength =
+                32 - java.lang.Long.numberOfTrailingZeros(blockSize)
+
+            val ip = ipv4ToString(current)
+
+            builder.addRoute(
+                ip,
+                prefixLength
+            )
+
+            Log.d(
+                "GoatVPN",
+                "LAN_BYPASS_ROUTE=$ip/$prefixLength"
+            )
+
+            current += blockSize
+            count++
+        }
+
+        return count
+    }
+
+    private fun ipv4ToString(ip: Long): String {
+        return "${(ip shr 24) and 0xFF}." +
+            "${(ip shr 16) and 0xFF}." +
+            "${(ip shr 8) and 0xFF}." +
+            "${ip and 0xFF}"
+    }
+
+    // ---------------------------------------------------------
+    // IPv6 routes
+    // ---------------------------------------------------------
+
+    private fun addIpv6RoutesBypassingLan(builder: Builder) {
+
+        val zero = BigInteger.ZERO
+        val one = BigInteger.ONE
+        val addressSpaceEnd = one.shiftLeft(128)
+
+        fun prefixStart(hexPrefix: String): BigInteger {
+            return BigInteger(hexPrefix, 16).shiftLeft(112)
+        }
+
+        val excludedRanges = listOf(
+            zero to one,
+            one to BigInteger.valueOf(2L),
+
+            // Unique Local Addresses: fc00::/7
+            prefixStart("fc00") to prefixStart("fe00"),
+
+            // Link-local: fe80::/10
+            prefixStart("fe80") to prefixStart("fec0"),
+
+            // Deprecated site-local: fec0::/10
+            prefixStart("fec0") to prefixStart("ff00"),
+
+            // Multicast: ff00::/8
+            prefixStart("ff00") to addressSpaceEnd
+        ).sortedBy { it.first }
+
+        var current = zero
+        var routeCount = 0
+
+        for ((excludedStart, excludedEnd) in excludedRanges) {
+
+            if (current < excludedStart) {
+                routeCount += addIpv6Range(
+                    builder,
+                    current,
+                    excludedStart
+                )
+            }
+
+            if (current < excludedEnd) {
+                current = excludedEnd
+            }
+        }
+
+        if (current < addressSpaceEnd) {
+            routeCount += addIpv6Range(
+                builder,
+                current,
+                addressSpaceEnd
+            )
+        }
+
+        Log.i(
+            "GoatVPN",
+            "IPV6_LAN_BYPASS_ROUTES_ADDED=$routeCount"
+        )
+    }
+
+    private fun addIpv6Range(
+        builder: Builder,
+        start: BigInteger,
+        endExclusive: BigInteger
+    ): Int {
+
+        var current = start
+        var count = 0
+
+        val one = BigInteger.ONE
+
+        while (current < endExclusive) {
+
+            val alignmentSize =
+                if (current.signum() == 0) {
+                    one.shiftLeft(128)
+                } else {
+                    one.shiftLeft(current.lowestSetBit)
+                }
+
+            val remaining = endExclusive.subtract(current)
+
+            val maximumBlockSize = one.shiftLeft(
+                remaining.bitLength() - 1
+            )
+
+            val blockSize =
+                if (alignmentSize <= maximumBlockSize) {
+                    alignmentSize
+                } else {
+                    maximumBlockSize
+                }
+
+            val prefixLength =
+                128 - (blockSize.bitLength() - 1)
+
+            val ip = ipv6ToString(current)
+
+            builder.addRoute(
+                ip,
+                prefixLength
+            )
+
+            Log.d(
+                "GoatVPN",
+                "IPV6_ROUTE=$ip/$prefixLength"
+            )
+
+            current = current.add(blockSize)
+            count++
+        }
+
+        return count
+    }
+
+    private fun ipv6ToString(ip: BigInteger): String {
+
+        val bytes = ByteArray(16)
+        val raw = ip.toByteArray()
+
+        val sourceOffset =
+            if (raw.size > bytes.size) {
+                raw.size - bytes.size
+            } else {
+                0
+            }
+
+        val length = minOf(
+            raw.size,
+            bytes.size
+        )
+
+        val destinationOffset = bytes.size - length
+
+        System.arraycopy(
+            raw,
+            sourceOffset,
+            bytes,
+            destinationOffset,
+            length
+        )
+
+        return InetAddress.getByAddress(bytes).hostAddress
+            ?: throw IllegalStateException("Unable to convert IPv6 address")
+    }
+
+    // ---------------------------------------------------------
+    // ساخت TUN
+    // ---------------------------------------------------------
+
+    private fun createTunInterface(): Boolean {
+        val builder = Builder()
+
+        builder.setSession("GoatVPN")
+        builder.setMtu(1300)
+
+        // IPv4
+        builder.addAddress("10.0.0.1", 30)
+        addIpv4RoutesBypassingLan(builder)
+
+        // IPv6
+        builder.addAddress("fd00:676f:6174::1", 126)
+        addIpv6RoutesBypassingLan(builder)
+
+        // DNS فعلی بدون تغییر
+        builder.addDnsServer("1.1.1.1")
+
+        val preferences = getSharedPreferences(
+            "goatvpn_settings",
+            Context.MODE_PRIVATE
+        )
+
+        val selectedApps = preferences.getStringSet(
+            "selected_apps",
+            emptySet()
+        )?.toSet() ?: emptySet()
+
+        // برنامه‌های انتخاب‌شده از VPN خارج می‌شوند.
+        // سایر برنامه‌ها از VPN استفاده خواهند کرد.
+        if (selectedApps.isNotEmpty()) {
+            for (packageName in selectedApps) {
+                try {
+                    builder.addDisallowedApplication(packageName)
+
+                    Log.d(
+                        "GoatVPN",
+                        "Disallowed app (bypassed VPN): $packageName"
+                    )
+                } catch (e: Exception) {
+                    Log.e(
+                        "GoatVPN",
+                        "Failed to exclude app from VPN: $packageName",
+                        e
+                    )
+                }
+            }
+        }
+
+        tunInterface = builder.establish()
+
+        Log.i(
+            "GoatVPN",
+            "TUN_ESTABLISHED=${tunInterface != null}, FD=${tunInterface?.fd}"
+        )
+
+        Log.i(
+            "GoatVPN",
+            "IPV4_TUN_ENABLED=true, IPV6_TUN_ENABLED=true"
+        )
+
+        Log.i(
+            "GoatVPN",
+            "PER_APP_MODE=SELECTED_APPS_BYPASS_VPN, " +
+                "EXCLUDED_APPS=${selectedApps.size}"
+        )
+
+        return tunInterface != null
+    }
+
+    // ---------------------------------------------------------
+    // ساخت کانفیگ Xray
+    // ---------------------------------------------------------
+
+    private fun createXrayConfig(
+        fd: Int,
+        outbounds: JSONArray
+    ): String {
+
+        val tunInbound = JSONObject()
+            .put("tag", "tun-in")
+            .put("port", 0)
+            .put("protocol", "tun")
+            .put(
+                "settings",
+                JSONObject()
+                    .put("name", "goatvpn")
+                    .put("mtu", 1300)
+            )
+
+        val config = JSONObject()
+            .put(
+                "env",
+                JSONObject().put(
+                    "xray.tun.fd",
+                    fd.toString()
+                )
+            )
+            .put(
+                "log",
+                JSONObject().put(
+                    "loglevel",
+                    "debug"
+                )
+            )
+            .put(
+                "inbounds",
+                JSONArray().put(tunInbound)
+            )
+            .put("outbounds", outbounds)
+            .put("stats", JSONObject())
+            .put(
+                "policy",
+                JSONObject().put(
+                    "system",
+                    JSONObject()
+                        .put("statsInboundUplink", true)
+                        .put("statsInboundDownlink", true)
+                        .put("statsOutboundUplink", true)
+                        .put("statsOutboundDownlink", true)
+                )
+            )
+
+        return config.toString()
+    }
+
+    private fun convertShareLinksToOutbounds(
+        links: String
+    ): JSONArray {
+
+        val payload = JSONObject()
+            .put("text", links)
+
+        val request = JSONObject()
+            .put("apiVersion", 3)
+            .put("method", "convertShareLinksToXrayJson")
+            .put("payload", payload)
+
+        val responseText = LibXray.invoke(request.toString())
+        val response = JSONObject(responseText)
+
+        if (!response.optBoolean("success")) {
+            throw IllegalStateException(
+                response.optString(
+                    "error",
+                    "Failed to convert proxy links"
+                )
+            )
+        }
+
+        val data = response.optJSONObject("data")
+            ?: throw IllegalStateException(
+                "Missing conversion data"
+            )
+
+        Log.d(
+            "GoatVPN",
+            "CONVERTED_OUTBOUNDS=${data.optJSONArray("outbounds")}"
+        )
+
+        return data.optJSONArray("outbounds")
+            ?: throw IllegalStateException(
+                "No valid outbounds returned"
+            )
+    }
+
+    private fun buildXrayConfig(
+        fd: Int,
+        shareLink: String
+    ): String {
+
+        val outbounds = convertShareLinksToOutbounds(
+            shareLink
+        )
+
+        return createXrayConfig(
+            fd = fd,
+            outbounds = outbounds
+        )
+    }
+
+    // ---------------------------------------------------------
+    // آماده‌سازی TUN برای شروع مستقیم Bootstrap
+    // ---------------------------------------------------------
+
+    /**
+     * Establishes the VPN TUN without selecting or starting an initial config.
+     *
+     * Bootstrap will test the local config pool and start the first healthy
+     * candidate through switchActiveConfig(). Until that succeeds, the TUN
+     * remains established while activeConfigId stays null.
+     */
+    private fun establishTunForBootstrap() {
+
+        Log.i(
+            "GoatVPN",
+            "STARTUP_BOOTSTRAP_MODE=true; INITIAL_ACTIVE_SELECTION=DISABLED"
+        )
+
+        if (!createTunInterface()) {
+            throw IllegalStateException(
+                "Failed to create VPN interface"
+            )
+        }
+
+        val fd = tunInterface?.fd
+            ?: throw IllegalStateException(
+                "TUN file descriptor is unavailable"
+            )
+
+        Log.i(
+            "GoatVPN",
+            "TUN_READY_FOR_BOOTSTRAP fd=$fd active=null"
+        )
+    }
+
+    // ---------------------------------------------------------
+    // تعویض Active
+    // ---------------------------------------------------------
+
+    /**
+     * تعویض کانفیگ Active بدون بستن TUN.
+     *
+     * حالت عادی:
+     * 1. وضعیت آخرین تست باید PASS یا SLOW باشد.
+     * 2. سرعت آخرین تست باید finite و حداقل 40 KB/s باشد.
+     *
+     * حالت Bootstrap:
+     * 1. فقط با مجوز صریح Scheduler فعال می‌شود.
+     * 2. وضعیت باید PASS یا SLOW باشد.
+     * 3. سرعت دانلود باید finite و حداقل 40 KB/s باشد.
+     *
+     * تصمیم درباره آستانه‌های مقایسه Bootstrap
+     * فقط در ConfigTestScheduler انجام می‌شود.
+     */
+    suspend fun switchActiveConfig(
+        newConfig: ConfigEntity,
+        allowBootstrapSwitch: Boolean = false
+    ): Boolean = configSwitchMutex.withLock {
+
+        if (!connectionStarted || tunInterface == null) {
+            Log.e(
+                "GoatVPN",
+                "Cannot switch config: VPN is not connected"
+            )
+            return@withLock false
+        }
+
+        if (!isSupportedConfig(newConfig.config)) {
+            Log.e(
+                "GoatVPN",
+                "Unsupported replacement config id=${newConfig.id}"
+            )
+            return@withLock false
+        }
+
+        val latestConfig = configDao.getConfigById(newConfig.id)
+
+        if (latestConfig == null) {
+            Log.e(
+                "GoatVPN",
+                "Cannot switch: config not found id=${newConfig.id}"
+            )
+            return@withLock false
+        }
+
+        val testStatus = latestConfig.lastOverallTestStatus
+        val downloadSpeed = latestConfig.downloadSpeedKbps
+
+        val eligibleStatus =
+            testStatus == "PASS" || testStatus == "SLOW"
+
+        val validSpeed =
+            downloadSpeed != null &&
+                downloadSpeed.isFinite() &&
+                downloadSpeed >= MINIMUM_SWITCH_SPEED_KBPS
+
+        val normalEligibility =
+            eligibleStatus && validSpeed
+
+        val bootstrapEligibility =
+            allowBootstrapSwitch &&
+                eligibleStatus &&
+                validSpeed
+
+        if (!normalEligibility && !bootstrapEligibility) {
+
+            Log.w(
+                "GoatVPN",
+                "SWITCH_REJECTED_INVALID_CANDIDATE " +
+                    "id=${latestConfig.id}, " +
+                    "status=$testStatus, " +
+                    "download=$downloadSpeed, " +
+                    "bootstrapAllowed=$allowBootstrapSwitch, " +
+                    "normalEligible=$normalEligibility, " +
+                    "bootstrapEligible=$bootstrapEligibility"
+            )
+
+            return@withLock false
+        }
+
+        val switchMode =
+            if (allowBootstrapSwitch) {
+                "BOOTSTRAP"
+            } else {
+                "NORMAL"
+            }
+
+        val ping = latestConfig.probeLatencyMs
+
+        Log.i(
+            "GoatVPN",
+            "SWITCH_CANDIDATE_VALIDATED " +
+                "mode=$switchMode, " +
+                "id=${latestConfig.id}, " +
+                "status=$testStatus, " +
+                "download=$downloadSpeed, " +
+                "ping=$ping"
+        )
+
+        val oldConfig = activeConfig
+
+        if (oldConfig?.id == latestConfig.id) {
+            Log.d(
+                "GoatVPN",
+                "Replacement config is already active"
+            )
+            return@withLock true
+        }
+
+        val fd = tunInterface?.fd
+
+        if (fd == null) {
+            Log.e(
+                "GoatVPN",
+                "Cannot switch config: TUN FD unavailable"
+            )
+            return@withLock false
+        }
+
+        Log.i(
+            "GoatVPN",
+            "SWITCH_START mode=$switchMode " +
+                "old=${oldConfig?.id} new=${latestConfig.id}"
+        )
+
+        xrayStatsMutex.withLock {
+            lastRxBytes = null
+            lastTxBytes = null
+
+            resetHealthTrafficCounters()
+
+            broadcastStats(0L, 0L)
+
+            try {
+                if (oldConfig != null) {
+                    stopXrayStrict()
+                } else {
+                    Log.i(
+                        "GoatVPN",
+                        "INITIAL_BOOTSTRAP_SWITCH_NO_EXISTING_CORE_TO_STOP"
+                    )
+                }
+
+                val newXrayJson = buildXrayConfig(
+                    fd = fd,
+                    shareLink = latestConfig.config
+                )
+
+                startXray(newXrayJson)
+
+                if (!isXrayRunning()) {
+                    throw IllegalStateException(
+                        "Replacement Xray is not running"
+                    )
+                }
+
+                activeConfig = latestConfig
+                activeConfigId = latestConfig.id
+
+                broadcastStatus(STATUS_CORE_RUNNING)
+
+                Log.i(
+                    "GoatVPN",
+                    "SWITCH_SUCCESS mode=$switchMode " +
+                        "active=${latestConfig.id}"
+                )
+
+                true
+
+            } catch (switchError: Exception) {
+                Log.e(
+                    "GoatVPN",
+                    "SWITCH_FAILED new=${latestConfig.id}",
+                    switchError
+                )
+
+                stopXraySafely()
+
+                if (oldConfig != null) {
+                    try {
+                        Log.w(
+                            "GoatVPN",
+                            "ROLLBACK_START id=${oldConfig.id}"
+                        )
+
+                        val oldXrayJson = buildXrayConfig(
+                            fd = fd,
+                            shareLink = oldConfig.config
+                        )
+
+                        startXray(oldXrayJson)
+
+                        if (!isXrayRunning()) {
+                            throw IllegalStateException(
+                                "Rollback Xray is not running"
+                            )
+                        }
+
+                        activeConfig = oldConfig
+                        activeConfigId = oldConfig.id
+
+                        Log.i(
+                            "GoatVPN",
+                            "ROLLBACK_SUCCESS id=${oldConfig.id}"
+                        )
+
+                    } catch (rollbackError: Exception) {
+                        Log.e(
+                            "GoatVPN",
+                            "ROLLBACK_FAILED",
+                            rollbackError
+                        )
+
+                        activeConfig = null
+                        activeConfigId = null
+
+                        broadcastStatus(STATUS_FAILED)
+                    }
+                } else {
+                    activeConfig = null
+                    activeConfigId = null
+
+                    Log.w(
+                        "GoatVPN",
+                        "NO_OLD_ACTIVE_AVAILABLE_AFTER_SWITCH_FAILURE"
+                    )
+                }
+
+                false
+            }
+        }
+    }
+
+    // ---------------------------------------------------------
+    // آمار ترافیک
+    // ---------------------------------------------------------
+
+    private fun releaseTunInterface() {
+        try {
+            tunInterface?.close()
+        } catch (e: Exception) {
+            Log.e(
+                "GoatVPN",
+                "Failed to close TUN interface",
+                e
+            )
+        } finally {
+            tunInterface = null
+        }
+    }
+
+    private fun broadcastStats(
+        downloadBytes: Long,
+        uploadBytes: Long
+    ) {
+        val duration =
+            (SystemClock.elapsedRealtime() - connectionStartTime) / 1000
+
+        val intent = Intent(ACTION_VPN_STATS).apply {
+            setPackage(packageName)
+            putExtra(EXTRA_DOWNLOAD_SPEED, downloadBytes)
+            putExtra(EXTRA_UPLOAD_SPEED, uploadBytes)
+            putExtra(EXTRA_TOTAL_USAGE, totalUsage)
+            putExtra(EXTRA_DURATION, duration)
+        }
+
+        sendBroadcast(intent)
+    }
+
+    private fun startStatsMonitoring() {
+        statsJob?.cancel()
+
+        lastRxBytes = null
+        lastTxBytes = null
+        totalUsage = 0L
+        connectionStartTime = SystemClock.elapsedRealtime()
+
+        serviceScope.launch {
+            resetHealthTrafficCounters()
+        }
+
+        statsJob = serviceScope.launch {
+            while (true) {
+                delay(1000)
+
+                // وقتی هنوز Active نداریم، Xray ممکن است اجرا نشده باشد.
+                // در این وضعیت آمارگیری متوقف می‌ماند تا Bootstrap
+                // اولین کانفیگ را با موفقیت Active کند.
+                if (activeConfigId == null) {
+                    lastRxBytes = null
+                    lastTxBytes = null
+                    continue
+                }
+
+                xrayStatsMutex.withLock {
+                    try {
+                        val snapshot = getXrayTrafficSnapshot()
+
+                        val previousRx = lastRxBytes
+                        val previousTx = lastTxBytes
+
+                        lastRxBytes = snapshot.downloadBytes
+                        lastTxBytes = snapshot.uploadBytes
+
+                        if (previousRx == null || previousTx == null) {
+                            Log.d(
+                                "GoatVPN",
+                                "XRAY_STATS_BASELINE " +
+                                    "download=${snapshot.downloadBytes}, " +
+                                    "upload=${snapshot.uploadBytes}"
+                            )
+                        } else {
+                            val downloadDelta =
+                                (snapshot.downloadBytes - previousRx)
+                                    .coerceAtLeast(0L)
+
+                            val uploadDelta =
+                                (snapshot.uploadBytes - previousTx)
+                                    .coerceAtLeast(0L)
+
+                            totalUsage += downloadDelta + uploadDelta
+
+                            addHealthTraffic(
+                                downloadBytes = downloadDelta,
+                                uploadBytes = uploadDelta
+                            )
+
+                            broadcastStats(
+                                downloadBytes = downloadDelta,
+                                uploadBytes = uploadDelta
+                            )
+                        }
+                    } catch (e: Exception) {
+                        Log.e(
+                            "GoatVPN",
+                            "XRAY_STATS_READ_FAILED",
+                            e
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------
+    // دریافت دوره‌ای کانفیگ
+    // ---------------------------------------------------------
+
+    private fun startConfigFetchSchedule(repository: ConfigRepository) {
+        configFetchJob?.cancel()
+
+        configFetchJob = serviceScope.launch {
+            while (true) {
+                delay(15 * 60 * 1000L)
+
+                try {
+                    val result = repository.fillConfigPool()
+
+                    result.onSuccess { added ->
+                        Log.i(
+                            "GoatVPN",
+                            "PERIODIC_CONFIG_FETCH_COMPLETED added=$added"
+                        )
+                    }.onFailure { error ->
+                        Log.e(
+                            "GoatVPN",
+                            "PERIODIC_CONFIG_FETCH_FAILED",
+                            error
+                        )
+                    }
+                } catch (e: Exception) {
+                    Log.e(
+                        "GoatVPN",
+                        "PERIODIC_CONFIG_FETCH_ERROR",
+                        e
+                    )
+                }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------
+    // شروع سرویس
+    // ---------------------------------------------------------
+
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int
+    ): Int {
+
+        if (intent?.action == ACTION_STOP_VPN) {
+            Log.i("GoatVPN", "VPN_STOP_REQUEST_RECEIVED")
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+
+        val notificationBuilder =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, CHANNEL_ID)
+            } else {
+                Notification.Builder(this)
+            }
+
+        val notification = notificationBuilder
+            .setContentTitle("GoatVPN")
+            .setContentText("Preparing VPN connection...")
+            .setSmallIcon(android.R.drawable.ic_lock_lock)
+            .setOngoing(true)
+            .build()
+
+        startForeground(
+            NOTIFICATION_ID,
+            notification
+        )
+
+        broadcastStatus(STATUS_STARTING)
+
+        if (!connectionStarted) {
+            connectionStarted = true
+
+            serviceScope.launch {
+                try {
+                    val repository = ConfigRepository(applicationContext)
+
+                    configRepository = repository
+
+                    val testClient = XrayTestClient(
+                        applicationContext
+                    ) { ready ->
+                        Log.i(
+                            "GoatVPN",
+                            "TEST_SERVICE_READY=$ready"
+                        )
+                    }
+
+                    xrayTestClient = testClient
+
+                    // ساخت TUN بدون انتخاب یا فعال‌سازی کانفیگ اولیه.
+                    // اولین Active فقط از مسیر Bootstrap انتخاب می‌شود.
+                    establishTunForBootstrap()
+
+                    broadcastStatus(STATUS_STARTING)
+
+                    startStatsMonitoring()
+                    startConfigFetchSchedule(repository)
+
+                    Log.i(
+                        "GoatVPN",
+                        "VPN_TUN_ESTABLISHED initialActive=$activeConfigId"
+                    )
+
+                    logDatabaseConfigReport()
+
+                    val scheduler = ConfigTestScheduler(
+                        service = this@GoatVpnService,
+                        dao = configDao,
+                        repository = repository,
+                        testClient = testClient
+                    )
+
+                    configTestScheduler = scheduler
+
+                    scheduler.start()
+
+                    Log.i(
+                        "GoatVPN",
+                        "CONFIG_TEST_SCHEDULER_STARTED"
+                    )
+
+                    // Bootstrap از همان شروع اتصال، بدون Active قبلی آغاز می‌شود.
+                    scheduler.startBootstrapWithoutActive(
+                        reason = "APP_STARTUP_BOOTSTRAP"
+                    )
+
+                    Log.i(
+                        "GoatVPN",
+                        "INITIAL_BOOTSTRAP_WITHOUT_ACTIVE_REQUESTED"
+                    )
+
+                    val runningNotificationBuilder =
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            Notification.Builder(
+                                this@GoatVpnService,
+                                CHANNEL_ID
+                            )
+                        } else {
+                            Notification.Builder(this@GoatVpnService)
+                        }
+
+                    val runningNotification =
+                        runningNotificationBuilder
+                            .setContentTitle("GoatVPN")
+                            .setContentText("Finding a working connection...")
+                            .setSmallIcon(
+                                android.R.drawable.ic_lock_lock
+                            )
+                            .setOngoing(true)
+                            .build()
+
+                    val manager = getSystemService(
+                        NotificationManager::class.java
+                    )
+
+                    manager.notify(
+                        NOTIFICATION_ID,
+                        runningNotification
+                    )
+
+                    Log.i(
+                        "GoatVPN",
+                        "VPN_SERVICE_INITIALIZATION_COMPLETED " +
+                            "active=$activeConfigId, " +
+                            "bootstrapRequired=true"
+                    )
+
+                } catch (e: CancellationException) {
+                    throw e
+
+                } catch (e: Exception) {
+                    broadcastStatus(STATUS_FAILED)
+
+                    Log.e(
+                        "GoatVPN",
+                        "VPN connection failed due to infrastructure/setup error",
+                        e
+                    )
+
+                    configTestScheduler?.stop()
+                    configTestScheduler = null
+
+                    xrayTestClient?.disconnect()
+                    xrayTestClient = null
+
+                    stopXraySafely()
+                    releaseTunInterface()
+
+                    activeConfig = null
+                    activeConfigId = null
+
+                    connectionStarted = false
+
+                    stopSelf()
+                }
+            }
+        }
+
+        return START_NOT_STICKY
+    }
+
+    // ---------------------------------------------------------
+    // پایان سرویس
+    // ---------------------------------------------------------
+
+    override fun onDestroy() {
+        broadcastStatus(STATUS_DISCONNECTED)
+
+        configTestScheduler?.stop()
+        configTestScheduler = null
+
+        xrayTestClient?.disconnect()
+        xrayTestClient = null
+
+        configRepository = null
+
+        Log.i(
+            "GoatVPN",
+            "CONFIG_TEST_SCHEDULER_STOPPED"
+        )
+
+        /*
+         * Stop the main Core before restoring Go's previous resolver.
+         * Keep activeInstance available until Core shutdown is attempted,
+         * because its DialerController may still need VpnService.protect().
+         */
+        stopXraySafely()
+
+        resetXrayDnsResolverSafely()
+
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+
+        releaseTunInterface()
+
+        activeConfig = null
+        activeConfigId = null
+
+        connectionStarted = false
+
+        statsJob?.cancel()
+        configFetchJob?.cancel()
+
+        configFetchJob = null
+        statsJob = null
+
+        serviceScope.cancel()
+        serviceJob.cancel()
+
+        Log.i(
+            "GoatVPN",
+            "VPN service destroyed"
+        )
+
+        super.onDestroy()
+    }
+
+    // ---------------------------------------------------------
+    // Notification
+    // ---------------------------------------------------------
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "VPN Connection",
+                NotificationManager.IMPORTANCE_LOW
+            )
+
+            val manager = getSystemService(
+                NotificationManager::class.java
+            )
+
+            manager.createNotificationChannel(channel)
+        }
+    }
+}

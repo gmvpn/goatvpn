@@ -1,0 +1,1228 @@
+﻿
+  xray_strings.txt:198:this config should be run on version 
+/proc/sys/net/ipv4/conf/all/rp_filter/proc/sys/net/ipv6/conf/all/rp_filteruse 
+inbound local ip as sendthrough: Invalid length of X25519 private key.invalid 
+type: got %v, want slice kindbisect.Hash: unexpected argument typeexec: StdinPipe 
+after process startedsubtle: slices have different lengthscipher: message 
+authentication failedcrypto/cipher: invalid buffer overlapcrypto/cipher: incorrect 
+GCM tag sizeout does not point to an integer typecrypto/ecdh: invalid private key 
+sizeinvalid Connection request header: %qmlkem: internal error: leftover 
+bytesgrpc.internal.resolver.configSelectorgrpc: compressor %q is not 
+registeredhttp2: unencrypted HTTP/2 not enabledError sending INVALID_TOKEN error: 
+%sError sending Version Negotiation: %sTemporary error reading from conn: %w%q is 
+an incomplete or empty templatedereference of nil pointer of type %scannot index 
+slice/array with type %sfailed to receive netlink message: %wstart IP %s is 
+greater than end IP %sfailed to compose ICMP Packet Too Bigreading local: unknown 
+network type: explicitly tagged member didn't matchhttp3: PRIORITY_UPDATE frame 
+for pushuse of http3.Server without TLSConfigserver opened bidirectional stream 
+%dinvalid header field value for %s: %quserinfo is not allowed in 
+:authorityopening the control stream failed: %wCN=Certainly Root 
+E1,O=Certainly,C=USCN=Certainly Root R1,O=Certainly,C=USCN=UCA Global G2 
+Root,O=UniTrust,C=CNNSEC(3) block too long in type bitmapTLS_DHE_DSS_EXPORT_WITH_DE
+S40_CBC_SHATLS_DHE_RSA_EXPORT_WITH_DES40_CBC_SHATLS_DH_anon_EXPORT_WITH_DES40_CBC_S
+HATLS_DHE_DSS_WITH_CAMELLIA_128_CBC_SHATLS_DHE_RSA_WITH_CAMELLIA_128_CBC_SHATLS_DH_
+anon_WITH_CAMELLIA_128_CBC_SHATLS_DHE_DSS_WITH_CAMELLIA_256_CBC_SHATLS_DHE_RSA_WITH
+_CAMELLIA_256_CBC_SHATLS_DH_anon_WITH_CAMELLIA_256_CBC_SHATLS_ECDHE_ECDSA_WITH_3DES
+_EDE_CBC_SHATLS_SRP_SHA_RSA_WITH_3DES_EDE_CBC_SHATLS_SRP_SHA_DSS_WITH_3DES_EDE_CBC_
+SHATLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256TLS_EC
+DHE_PSK_WITH_AES_256_CBC_SHA384TLS_ECDH_RSA_WITH_ARIA_128_CBC_SHA256TLS_ECDH_RSA_WI
+TH_ARIA_256_CBC_SHA384TLS_ECDH_RSA_WITH_ARIA_128_GCM_SHA256TLS_ECDH_RSA_WITH_ARIA_2
+56_GCM_SHA384TLS_PSK_WITH_CHACHA20_POLY1305_SHA256TLS_ECDHE_PSK_WITH_AES_128_GCM_SH
+A256TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256corru
+pt block: reserved bits not zeronewState (%d) outside table size (%d)internal 
+error: charnum > s.symbolLenbigmod: internal error: shrinking natfailed to fetch 
+hunk from gRPC tunnelxml: bad type for comment field of %sinvalid sequence <!- not 
+part of <!--failed to write addons protobuf valuefailed to read addons protobuf 
+lengthinvalid padding lenth/gap parameter: 
+Noise_IKpsk2_25519_ChaChaPoly_BLAKE2sMTU not updated to negative value: %vip rule 
+%d: from %s to %s table %d %s{OSeq: 0x%x, Seq: 0x%x, BitMap: 
+0x%x}(?i)^[[:space:]]*(unordered )?output:variable value type must be a 
+pointermldsa: internal error: invalid bitlencrypto/rsa: public exponent too 
+largecrypto/rsa: unsupported hash functionmalformed header: missing HTTP 
+statusbinarylogging: failed to parse %q: %vfailed to parse binary log config: 
+%vpprof: Profile.Add of duplicate value%d not allowed at encryption level %sall 
+ECN testing packets declared lostInstalled 0-RTT Write keys (using %s)Installed 
+1-RTT Write keys (using %s)unexpected write encryption level: %sPeer confirmed key 
+update to phase %dcomment ends before closing delimiterunrecognized character in 
+action: %#Uhash/adler32: invalid hash state sizecorrupt input: output table too 
+largecorruption detected: stream overrun 1corruption detected: stream overrun 
+2corruption detected: stream overrun 3corruption detected: stream overrun 4xxhash: 
+invalid hash state identifiertoken bucket fill interval is not > 0invalid hour 
+digit in time offset: %cPut called on closed buffer.Unboundedtimestamp (%v) has 
+out-of-range nanosinfinite loop from %v to %v on %q..%qtype not registered for 
+interface: %sgob NewTypeObject can't handle type: can not access a needed shared 
+librarynewline in format does not match inputnewline in input does not match 
+formatindex out of range [%x] with length %ym changed unexpectedly in 
+cgocallbackgmakechan: invalid channel element typeunreachable method called. 
+linker bug?not enough heapRandSeed bits 
+remaining/sched/goroutines/not-in-go:goroutinesgcBgMarkWorker: blackening not 
+enabledcannot read stack of running goroutineruntime: blocked read on free 
+polldescgp.xRegState.p != nil on async preemptruntime: sudog with non-false 
+isSelectarg size to reflect.call more than 1GBv could not fit in traceBytesPerNumbe
+r1110223024625156540423631668090820312555511151231257827021181583404541015625reflec
+t.typeptrdata: unexpected type, reflect: close of receive-only channelreflect: 
+Method on nil interface valuereflect.Select: multiple default casesnon-positive 
+interval for Ticker.Resettime: missing Location in call to Dateconcurrent map 
+iteration and map writestrings.Reader.ReadAt: negative offsetstrings.Reader.Seek: 
+negative positionstrings: Repeat output length overflowno support for 
+message_set_wire_format%v: unable to resolve extension %v: %vhttp: concurrent read 
+on response bodyfailed to parse Location header %q: %vhttp: ClientConn does not 
+support PINGhttp: HTTP/2 Server already registeredhttp: Accept error: %v; retrying 
+in %vincorrect identity for recipient blockinvalid mlkem768x25519 recipient 
+blocklegacy blockTypes qType out of range: Shadowsocks password is not 
+specified.Shadowsocks server address is not set.invalid minecraft profile 
+username: %qfailed to build fake DNS 
+configurationdeprecated_legacy_json_field_conflictstype mismatch: cannot convert 
+%v to %sIPv4 field has octet with leading zeroinsufficient data for base length 
+type}, Authorities: []dnsmessage.Resource{}, Additionals: 
+[]dnsmessage.Resource{unexpected additional overlap scenarioinvalid option: %s 
+(must be one of %s)%v; %v upvalues, %v params, %v stacks
+  xray_strings.txt:199:exec: StdoutPipe after process startedexec: StderrPipe 
+after process startedmlkem: internal error: bitsFilled != 0crypto/sha256: invalid 
+hash state sizegrpc: the client connection is closingXtlsFilterTls found tls 
+client hello! GODEBUG sys/cpu: unknown cpu feature 
+"QUIC_GO_DISABLE_CLIENTHELLO_SCRAMBLINGtemplate: %s: executing %q at <%s>: %scan't 
+give argument to non-function %sindirection through explicit nil in 
+%sevalEmptyInterface: nil (can't happen)connect-ip: failed to send request: 
+%wconnect-ip: datagram TTL too small: %dunable to find an available mux 
+clientreading source: unknown network type: internal error: unknown string type 
+%dasn1: Unmarshal recipient value is nilunexpected size for SETTINGS frame: 
+%d:path and :authority must not be emptyhttp3: unsupported protocol scheme: %sTLS_E
+CDH_ECDSA_WITH_AES_128_CBC_SHA256TLS_ECDH_ECDSA_WITH_AES_256_CBC_SHA384TLS_ECDH_ECD
+SA_WITH_AES_128_GCM_SHA256TLS_ECDH_ECDSA_WITH_AES_256_GCM_SHA384TLS_ECDHE_RSA_WITH_
+ARIA_128_CBC_SHA256TLS_ECDHE_RSA_WITH_ARIA_256_CBC_SHA384TLS_ECDHE_RSA_WITH_ARIA_12
+8_GCM_SHA256TLS_ECDHE_RSA_WITH_ARIA_256_GCM_SHA384TLS_ECDHE_PSK_WITH_ARIA_128_CBC_S
+HA256TLS_ECDHE_PSK_WITH_ARIA_256_CBC_SHA384application_layer_protocol_negotiationin
+valid input: compressed size too bigcorruption detected (bitCount %d > 32)output 
+bigger than max block size (%d)invalid P224 compressed point encodinginvalid P256 
+compressed point encodinginvalid P384 compressed point encodinginvalid P521 
+compressed point encodingxml: EncodeToken of invalid token typefailed to write 
+addons protobuf lengthfailed to encode request header addonsfailed to decode 
+request header addonsunexpected response header. Expecting Routine: receive 
+incoming %s - startedRoutine: receive incoming %s - stoppedRoutine: handshake 
+worker %d - startedRoutine: handshake worker %d - stoppedPacket with invalid IP 
+version from %vunknown ADT attribute from kernel: %+vtuntap IOCTL TUNSETIFF failed 
+[%d]: %winvalid headroom size. range is 0 - %dSpi must be set when adding xfrm 
+state-all and -email are mutually exclusive{{.Exec}} tls ping [-ip <ip>] 
+<domain>failed to generate TLS certificate: %sflag %s set at %s before being 
+definedinternal error: half-byte out of rangemldsa: internal error: unsupported 
+??2mldsa: internal error: unsupported ??1rsa: internal error: gcd(a, b) is 
+evenrsa: internal error: gcd(a, b) is zerobigmod: internal error: bad 
+arithmeticcrypto/sha512: invalid hash state sizeerror parsing config for policy 
+%q: %vearlyAbortStream not handled on clientreceived GOAWAY with no active 
+streamsno NT_GNU_BUILD_ID found in ELF binarypprof: Add called on built-in Profile 
+invalid connection ID length: %d bytes
+  xray_strings.txt:200:lost packet %d (reordering threshold)negative number of 
+outstanding packetsCryptoSetup: keys were already droppedReceived 0-RTT read key 
+for the clientfailed to read session ticket revisioninternalPort %d out of range 
+(0-65535)unexpected result size %d, expected %dgoupnp: got response status %s from 
+%qhuff0: nil count passed to BuildCTableinvalid octal escape code %q in stringdns: 
+error getting client hostname: %vline %d: cannot unmarshal %s%s into %sline %d: 
+field %s not found in type %sdid not find expected <document start>could not find 
+expected directive namefound an incorrect leading UTF-8 octettransport endpoint is 
+already connectedSetctty set but Ctty not valid in childsyscall.releaseForkLock: 
+negative countinvoke %s exceeds the %d MiB size limitexpected space in input to 
+match formatmissing verb: % at end of format stringmismatched count during itab 
+table copyout of memory allocating heap arena map/cpu/classes/gc/mark/assist:cpu-se
+conds/cpu/classes/scavenge/total:cpu-seconds/memory/classes/profiling/buckets:bytes
+spanQueue.destroy during the mark phasemspan.sweep: bad span state after 
+sweepruntime: blocked write on free polldescruntime.Pinner: object already 
+unpinnedsuspendG from non-preemptible goroutineruntime: casfrom_Gscanstatus failed 
+gp=attempted to release P into a bad statestack growth not allowed in system 
+calltraceback: unexpected SPWRITE function traceRegion: alloc with concurrent 
+drop277555756156289135105907917022705078125failed to start ping batch instance: %w 
+cannot produce iter.Seq2[Value, Value]reflect: OverflowUint of non-uint type 
+reflect.MakeMapWithSize of non-map type2006-01-02 15:04:05.999999999 -0700 
+MSTDescriptorSize: invalid type descriptorat least 2 ips is required to race 
+dialobject namespace is in an invalid statehttp: putIdleConn: keep alives 
+disabledhttp: Transport does not support HTTP/2username/password authentication 
+failedfailed to decode custom response data: rand lengthMin or lengthMax cannot be 
+0incorrect pinnedPeerCertSha256 length: unsupported address and port strategy: 
+VLESS "settings.flow" doesn't support "VLESS users: unsupported "encryption": 
+fd59:7153:2388:b5fd:0000:0000:0000:0001build line missing '=' after quoted keyIPv4 
+field must have at least one digitproxyproto: can't read version 1 
+headerdnsmessage.AAAAResource{AAAA: 
+[16]byte{dnsmessage.HTTPSResource{SVCBResource: asset path must stay in asset direc
+torygoogle.golang.org/genproto/protobuf/apigoogle.golang.org/protobuf/types/known/m
+ldsa: invalid parameters in public keytls: unsupported certificate curve (%s)TLS_EC
+DHE_ECDSA_WITH_AES_128_GCM_SHA256TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384TLS_ECDHE_E
+CDSA_WITH_AES_128_CBC_SHA256tls: internal error: wrong nonce lengthno mutually 
+supported protocol versionschain is not signed by an acceptable CAmultipart: can't 
+write to finished partapplication/vnd.android.package-archivehttp2: concurrent 
+read on response bodyUpstream closed the subscriber channel. shrinking cache map 
+to reclaim memory.DNS cache is disabled. Querying IP for failed to find an 
+available destinationHTTP/1.1 200 Connection established
+  xray_strings.txt:201:perform one-time health check for tags routing script 
+ruleTag must be a stringbad request: missing payload or paddingfailed to decrypt 
+client request headerx509: invalid subject alternative namesx509: invalid 
+NameConstraints extensionx509: failed to parse URI constraint %qx509: invalid 
+policy mappings extensionx509: failed to marshal private key: %vx509: unknown EC 
+private key version %d because it doesn't contain any IP SANsx509: unsupported 
+ML-DSA parameters: %sx509: signing with MD5 is not supportednoise.Random requires 
+a size of 0 to %dsudoku encode table missing for byte %dcustomTable produced empty 
+padding pooldecode key collision for byte %d and %dpadding turn length %d is 
+outside %d-%dfailed to generate new certificate for failed to create a new 
+certificate for Trying to query ECH config for domain: failed to unpack dns 
+response for ECH: bad Client Hello type, expected 0, got unable to read key share 
+extension dataunknown token binding key parameter: %secdsa: unsupported curve by 
+crypto/ecdhmath/big: buffer too small to fit valueecdsa: public key point is the 
+infinityecdsa: private key does not match curve is not allowed to create reverse 
+proxyNumber of subscribers has reached limitReader returns too many empty 
+payloads.failed to read UDP original destinationfailed to listen Unix Domain 
+Socket on %v: MessageSet with no extensions fieldinvalid value: merging into nil 
+messagemissing argument to repetition operatortrailing backslash at end of 
+expressionMotorola or Freescale Semiconductor Incexec: environment variable 
+contains NULcrypto/rsa: invalid options for Decryptcipher: incorrect tag size 
+given to GCMcrypto/cipher: incorrect GCM nonce sizecrypto/cipher: GCM nonce prefix 
+changedinvalid indexed representation index %dmlkem: invalid encapsulation key 
+lengthpbkdf2: keyLength must be larger than 0Creating new client transport to %q: 
+%vresolver returned an empty address listgrpc: failed to set send compressor: 
+%vIncreased receive buffer size to %d kiBError sending Stateless Reset to %s: 
+%stemplate: pattern matches no files: %#qCreateTUN(%q) failed; %s does not 
+existconnect-ip: failed to read response: %wfailed to handler mux client 
+connectiontags don't match (%d vs %+v) %+v %s @%dasn1: Unmarshal recipient value 
+is nil crypto/blake2b: invalid hash state sizeinvalid HTTP header value for header 
+%qcertification path solicitation message
+  xray_strings.txt:202:; EDNS: version comment length insufficient for parsingTLS_D
+H_DSS_WITH_CAMELLIA_128_CBC_SHA256TLS_DH_RSA_WITH_CAMELLIA_128_CBC_SHA256TLS_DH_DSS
+_WITH_CAMELLIA_256_CBC_SHA256TLS_DH_RSA_WITH_CAMELLIA_256_CBC_SHA256TLS_ECDHE_ECDSA
+_WITH_AES_256_CBC_SHA384TLS_ECDH_ECDSA_WITH_ARIA_128_CBC_SHA256TLS_ECDH_ECDSA_WITH_
+ARIA_256_CBC_SHA384TLS_ECDH_ECDSA_WITH_ARIA_128_GCM_SHA256TLS_ECDH_ECDSA_WITH_ARIA_
+256_GCM_SHA384TLS_DH_RSA_WITH_CAMELLIA_128_GCM_SHA256TLS_DH_RSA_WITH_CAMELLIA_256_G
+CM_SHA384TLS_DH_DSS_WITH_CAMELLIA_128_GCM_SHA256TLS_DH_DSS_WITH_CAMELLIA_256_GCM_SH
+A384TLS_GOSTR341112_256_WITH_MAGMA_CTR_OMACTLS_GOSTR341112_256_WITH_28147_CNT_IMITT
+LS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256corruption detected (remaining %d != 
+1)handshake did not complete successfullyclient sent unsupported CONNECT 
+requestproxy: destination host name too long: failed to marshal addons protobuf 
+valuefailed to encode response header addonsunexpected response version. Expecting 
+failed to decode response header addonsRoutine: decryption worker %d - 
+startedRoutine: decryption worker %d - stoppedReceived packet with unknown IP 
+versionRoutine: encryption worker %d - startedRoutine: encryption worker %d - 
+stoppedfailed to set remove, invalid value: %vInvalid resource summary entry type; 
+%dSEG6_LOCAL_NH4 has invalid IPv4 addresseither Dst.IP, Src.IP or Gw must be 
+setunix diag data short read (%d); want %deither -all or -email must be 
+specifiedDecompress the decoded bytes with gzip.failed to marshal proto config to 
+json.TLS Post-Quantum key exchange:
+> xray_strings.txt:203:stopTheWorld: broken CPU time accountingglobal runq empty 
+with non-zero runqsizemust be able to track idle limiter eventgoroutine stack size 
+is not a power of 2errors: target must be a non-nil pointer138777878078144567552953
+95851135253906256938893903907228377647697925567626953125unsupported socks link 
+user:password: %sping batch contains more than %d configsfailed to create ping 
+batch instance: %wMapIter.Key called on exhausted iteratorreflect: FieldByName of 
+non-struct type reflect.Value.Call: call of nil functionreflect.Value.Call: wrong 
+argument countattempted to copy pointer to FP registerreflect.Value.SetBytes of 
+non-byte slicereflect.Value.setRunes of non-rune slicetime: Stop called on 
+uninitialized Timerfailed to create default stream settingsaddr=%s, port=%d, 
+priority=%d, weight=%dafter array value (expecting ',' or ']')embedded raw value 
+must be a JSON objectregexp:^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ignore created 
+invalid prefix from addr host contains '{' (missing initial '/'?)bad wildcard 
+segment (must end with '}')len(item.Packet) > 0 && item.Rand.To > 0transform arg 
+must set exactly one valueMaxIdleTimeout must be between 4 and 120KeepAlivePeriod 
+must be between 2 and 60invalid negative value of maxHeaderBytesUdpIdleTimeout 
+must be between 2 and 600VLESS reverse: invalid "sniffing" configfailed to build 
+inbound config with tag streamSettings in inbounds and outboundsOnly one protobuf 
+config file is allowedIPv6 zones cannot be present in a prefix%v; function [%v] 
+definition (level %v)
+  xray_strings.txt:204:failed to find the default "name" configfailed to find the 
+default "alpn" configfailed to find the default "path" configfailed to build 
+reverse sniffing request/proc/sys/net/ipv6/conf/all/disable_ipv6message %T is 
+neither a v1 or v2 Messageinvalid type: no encoder for %v %v %v/%vcrypto/rsa: 
+input must be hashed messagecrypto/cipher: output smaller than inputcipher: the 
+nonce can't have zero lengthcrypto/cipher: message too large for 
+GCMquotedprintable: invalid hex byte 0x%02xevictOldest(%v) on table with %v 
+entriesXtlsFilterTls inconclusive server hello Dropping (potentially) duplicate 
+packet.received NEW_TOKEN frame from the clientconnection BUG: unexpected send 
+mode: %dfinished unexpected encryption level: %sfailed to determine send buffer 
+size: %wActivating reading of ECN bits for IPv4.Activating reading of ECN bits for 
+IPv6.IP address range %s-%s mixes IP versionsconnect-ip: failed to create request: 
+%wNumericString contains invalid charactercannot represent time as 
+GeneralizedTimehttp3: capsule reader is no longer validhttp3: invalid http header 
+field name %qcertification path advertisement messageoverflowing NSEC(3) block in 
+type bitmapTLS_DHE_DSS_WITH_CAMELLIA_128_CBC_SHA256TLS_DHE_RSA_WITH_CAMELLIA_128_CB
+C_SHA256TLS_DH_anon_WITH_CAMELLIA_128_CBC_SHA256TLS_DHE_DSS_WITH_CAMELLIA_256_CBC_S
+HA256TLS_DHE_RSA_WITH_CAMELLIA_256_CBC_SHA256TLS_DH_anon_WITH_CAMELLIA_256_CBC_SHA2
+56TLS_ECDHE_ECDSA_WITH_ARIA_128_CBC_SHA256TLS_ECDHE_ECDSA_WITH_ARIA_256_CBC_SHA384T
+LS_ECDHE_ECDSA_WITH_ARIA_128_GCM_SHA256TLS_ECDHE_ECDSA_WITH_ARIA_256_GCM_SHA384TLS_
+DHE_RSA_WITH_CAMELLIA_128_GCM_SHA256TLS_DHE_RSA_WITH_CAMELLIA_256_GCM_SHA384TLS_DHE
+_DSS_WITH_CAMELLIA_128_GCM_SHA256TLS_DHE_DSS_WITH_CAMELLIA_256_GCM_SHA384TLS_DH_ano
+n_WITH_CAMELLIA_128_GCM_SHA256TLS_DH_anon_WITH_CAMELLIA_256_GCM_SHA384TLS_DHE_PSK_W
+ITH_CAMELLIA_128_GCM_SHA256TLS_DHE_PSK_WITH_CAMELLIA_256_GCM_SHA384TLS_RSA_PSK_WITH
+_CAMELLIA_128_GCM_SHA256TLS_RSA_PSK_WITH_CAMELLIA_256_GCM_SHA384TLS_DHE_PSK_WITH_CA
+MELLIA_128_CBC_SHA256TLS_DHE_PSK_WITH_CAMELLIA_256_CBC_SHA384TLS_RSA_PSK_WITH_CAMEL
+LIA_128_CBC_SHA256TLS_RSA_PSK_WITH_CAMELLIA_256_CBC_SHA384invalid input: window 
+size was too smallframe size does not match size on streamtable %v: addBits 
+decreases at symbol %dREALITY: failed to send PROXY protocol: concurrent write to 
+websocket connectionxml: trailing '>' in field %s of type %sfailed to write 
+request address and portinvalid auth, but this is a AEAD requestinvalid state for 
+keypair derivation: %vFailed to load updated MTU of device: %vHTB: failed to 
+calculate ceil rate tableillegal divisor %d. Must be a power of 2invalid reqponse 
+for GENL_GTP_CMD_GETPDPCan't create %s link without ParentIndexFailed to get file 
+descriptor for %s: %vfailed to format config to TypedMessage.ed25519: bad 
+Ed25519ctx context length: rsa: prime size must be at least 16 bitsrsa: internal 
+error: inconsistent lengthUnexpected error from context packet: %vFailed to create 
+default buffer pool: %vno error details for status with code OKinvalid method 
+name: should start with /heap profile: %d: %d [%d: %d] @ heap/%d
+  xray_strings.txt:205:GRPC_GO_EXPERIMENTAL_ALTS_MAX_FRAME_SIZEGRPC_EXPERIMENTAL_XD
+S_EXT_PROC_ON_CLIENTmalformed duration %q: too many decimalsnet/trace: Failed 
+executing template: %vnet/trace: couldn't execute template: %vgrpc.reflection.v1alp
+ha.ServerReflectiongrpc/reflection/v1alpha/reflection.protoclient sent a 
+retry_source_connection_idCannot drop keys for encryption level %smismatching 
+version. Got %d, expected %d0-RTT was rejected. Dropping 0-RTT keys.Installed 
+Handshake Read keys (using %s)mismatched scale ratios, got %d, want %dtime.Time 
+year outside of range [0,9999]%v(%T) is negative so does not fit in %vinvalid 
+Unicode escape code %q in stringedwards25519: use of uninitialized Pointthe result 
+of (len(x) * count) overflowsmismatched message type: got %q, want %qgoupnp: error 
+decoding response body: %vline %d: field %s already set in type %sUnsupported flag 
+%q in tag %q of type %sclone(CLONE_PIDFD) failed to return pidfdunexpected call to 
+os.Exit(0) during test closed, unable to open /dev/null, errno=runtime: pointer to 
+heap type header nil?runtime: typeBitsBulkBarrier without typeWARNING: LIKELY 
+CLEANUP/FINALIZER ISSUES
+  xray_strings.txt:206:/memory/classes/metadata/mspan/free:bytesruntime.SetFinalize
+r: second argument is gcSweep being done but phase is not GCoffobjects added out 
+of order or overlappingmheap.freeSpanLocked - invalid stack 
+freemheap.freeSpanLocked - invalid span stateattempted to add zero-sized address 
+rangeruntime: blocked read on closing polldescstopTheWorld: not stopped (stopwait 
+!= 0) received on thread with no signal stack
+  xray_strings.txt:207:invalid timer: fake time but no 
+syncgroup34694469519536141888238489627838134765625strconv: illegal 
+AppendInt/FormatInt basesync/atomic: swap of nil value into Valueping config 
+contains multiple JSON valuescan't call pointer on a non-pointer ValueMapIter.Next 
+called on exhausted iteratorreflect: FieldByIndex of non-struct type reflect: 
+OverflowFloat of non-float type reflect.Value.Addr of unaddressable valuetime: 
+Reset called on uninitialized Timertime: missing Location in call to 
+Time.InTime.UnmarshalBinary: unsupported versionafter object value (expecting ',' 
+or '}')bytes.Buffer.WriteTo: invalid Write countbytes.Reader.WriteTo: invalid 
+Write counthttp: HTTP/2 Transport already registeredWriteHeader called after 
+Handler finishednet/url: invalid control character in URLno identity matched any 
+of the recipients"noise" in "streamSettings.finalmask.udp"neither a PKCS #8 nor a 
+SEC 1 private keyplease fill in a valid value for "target"failed to apply 
+environment configurationfailed to post-process configuration filefailed to build 
+outbound config with tag unexpected character after quoted key: %qbinary: varint 
+overflows a 64-bit integercolon must be followed by more charactersloop or 
+previous error loading module: %s; R(%v) := R(%v); followed by %v MOVE ops; if 
+((RK(%v) == RK(%v)) ~= %v) then pc++; if ((RK(%v) <  RK(%v)) ~= %v) then pc++; if 
+((RK(%v) <= RK(%v)) ~= %v) then pc++can not yield from outside of a 
+coroutinegoogle.golang.org/genproto/protobuf/ptypemldsa: internal error: unknown 
+parameterstls: internal error: unsupported key (%T)tls: handshake has not yet been 
+performedinvalid value length: expected %d, got %dtls: unsupported decryption key 
+type (%T)tls: failed to parse client certificate: tls: internal error: failed to 
+clone hashtls: internal error: unknown cipher suitetls: no supported elliptic 
+curves offeredtls: internal error: empty verified chainwriteEndsStream called on 
+nil writeFramerinvariant; can't close stream in state %vhttp2: server ignoring 
+unknown setting %vCloseNotify called after Handler finishedhttp2: no cached 
+connection was availablehttp2: Transport health check failure: %vtransport got 
+GOAWAY with error code = %vidna: internal error in punycode encodingtrailing data 
+after end of encrypted filev2ray.core.app.stats.command.StatsService starting 
+background cache migration for server:Query requires an active DNS queryconvert 
+file descriptor to connection: %sgeodata asset file extension must be .datfailed 
+to build loopback sniffing requestmetrics must have a tag or listen 
+addressoutbound.Manager is not a HandlerSelectorfailed to decrypt variable request 
+headerx509: OID components must be non-negativex509: cannot parse URI %q: invalid 
+domain%d candidate chains with invalid policiesthe plan HandleNoise was given is 
+missingnoise script must define HandleNoise(...)read minecraft custom payload 
+channel: %wpadding turn %d has invalid direction: %dprefix length %d leaves no 
+padding recordCache hit for domain after double check: no valid ECH config found 
+in DNS response[Warning] extension %d added without datacannot unmarshal into nil 
+ClientHelloSpectls: %s failed: the [%d] parameter is niluTLS does not support 0x%X 
+as min versionuTLS does not support 0x%X as max versionat most 2 grease extensions 
+are supportedunable to read server name extension datafailed to convert to 
+WebSocket connectionhttps://www.googleapis.com/drive/v3/filesretrying a failed 
+Drive request, attempt failed to parse the Drive upload responseREALITY localAddr: 
+%v
+  xray_strings.txt:208:failed to find available ipv6 table indexmismatching 
+message name: got %v, want %vinvalid Message.WhichOneof descriptor on crypto/md5: 
+invalid hash state identifierEXPERIMENTAL. Number of open connections.grpc: 
+unmarshalling service config %s: %vGODEBUG sys/cpu: no value specified for 
+"enqueueing PATH_CHALLENGE for new path %sDropping a packet with an unknown 
+versionSetting DF failed for both IPv4 and IPv6.wrong type for value; expected %s; 
+got %sread len %d overflows bufs element len %dconnect-ip: malformed datagram: too 
+shortA sampling of all past memory allocationsseconds and debug params are 
+incompatibleasn1: internal error in parseTagAndLength%s slice too big: %d elements 
+of %d bytes%x is invalid magic cookie (should be %x)http3: no cached connection 
+was availablecontradicting content lengths (%s and %s)expected Required Insert 
+Count to be zeroOU=certSIGN ROOT CA G2,O=CERTSIGN SA,C=ROout of order NSEC(3) 
+block in type bitmapbad svcbipv6hint: expected ipv6, got ipv4TLS_ECDH_RSA_WITH_CAME
+LLIA_128_CBC_SHA256TLS_ECDH_RSA_WITH_CAMELLIA_256_CBC_SHA384TLS_ECDH_RSA_WITH_CAMEL
+LIA_128_GCM_SHA256TLS_ECDH_RSA_WITH_CAMELLIA_256_GCM_SHA384TLS_GOSTR341112_256_WITH
+_KUZNYECHIK_MGM_LTLS_GOSTR341112_256_WITH_KUZNYECHIK_MGM_STLS_DHE_RSA_WITH_CHACHA20
+_POLY1305_SHA256TLS_DHE_PSK_WITH_CHACHA20_POLY1305_SHA256TLS_RSA_PSK_WITH_CHACHA20_
+POLY1305_SHA256corrupted input (position=%d, expected 0)REALITY remoteAddr: %v
+  xray_strings.txt:209:stop of synctest timer from outside bubbletraceInitReadCPU 
+called with trace enabledtraceStopReadCPU called with trace enabledattempted to 
+trace a bad status for a procout of memory allocating checkmarks bitmap173472347597
+680709441192448139190673828125867361737988403547205962240695953369140625sync/atomic
+: store of nil value into Valuelooking for beginning of object key stringoutbound 
+%q depends on missing outbound %qMapIter.Value called on exhausted 
+iteratorreflect: negative length passed to ArrayOfreflect: Call with too few input 
+argumentsmismatch between ABI description and typesreflect.Select: too many cases 
+(max 65536)reflect: cannot convert slice with length time: Reset called on 
+uninitialized TickerTime.MarshalBinary: unexpected zone offsethappy eyeballs 
+established connection for port 0 is not allowed for listening on TCPafter array 
+element (expecting ',' or ']')inaccurate year, month, week, or day 
+unitssingle-quoted string not terminated: %s...bad wildcard segment (must start 
+with '{')http: multipart handled by MultipartReaderhttp: ContentLength=%d with 
+Body length %dMetrics must have a tag or listen address.QUIC transport (without 
+web service, etc.)VLESS settings: unsupported "decryption": expected 3 columns for 
+replacement; got %dcould not parse Go build info: line %d: %wproxyproto: unknown 
+proxy protocol versioninsufficient data for resource body lengthcannot use '...' 
+outside a vararg function; R(%v+1) := R(%v); R(%v) := R(%v)[RK(%v)]GopherLua does 
+not support the string.dumptls: malformed ECHConfig, invalid %s fieldtls: private 
+key does not match public keymix of request and response pseudo headersPRIORITY 
+frame payload size was %d; want 5Failed to parse goroutine ID out of %q: %vhttp2: 
+server connection error from %v: %vpromised request headers cannot include 
+%qpoly1305: write to MAC after Sum or VerifyAPI server failed to parse listen 
+address DNS script must define HandleDNSQuery(...)tried to delete unknown outgoing 
+stream %dtried to delete unknown incoming stream %dfailed to decrypt initial 
+response payloadx509: RSA modulus is not a positive numberx509: invalid policy 
+constraints extensionx509: invalid inhibit any policy extensionx509: %q cannot be 
+encoded as an IA5Stringthe plan takes at most %d packets per callthe delay must be 
+a number of millisecondsgrid %d has no uniquely decodable clue setvariant %d chunk 
+%d has invalid length: %dwrite unknown login profile disconnect: %w[Warning] PSK 
+extension added without datacould not convert OutCipher to cipher.AEADGREASE 
+extension id must be a GREASE 
+value?fields=description&supportsAllDrives=trueREALITY localAddr: %v
+  xray_strings.txt:210:websocket: invalid compression negotiationinvalid option: 
+RequestOptionGlobalPadding%v - Failed to create response message: %v%v - Failed to 
+send handshake response: %vcollectInfoData: could not read attributesIncorrect 
+element type in vf info list: %dtuntap set to non-blocking failed [%d]: %wdecoding 
+failed: address family %d unknowncould not switch to new child balancer: %wchannel 
+%d references invalid parent ID %dtransport: unknown control message type 
+%TDraining transport: t.nextID > MaxStreamIDkeepalive ping not acked within 
+timeout %stransport: timeout string is too short: %qAddresses received from proxy 
+resolver: %suneven number of arguments to pprof.LabelsGRPC_XDS_ENDPOINT_HASH_KEY_BA
+CKWARD_COMPATGRPC_EXPERIMENTAL_XDS_BOOTSTRAP_CALL_CREDSGRPC_EXPERIMENTAL_XDS_ORCA_L
+RS_PROPAGATIONmalformed duration %q: contains no numbersmissing 
+original_destination_connection_idreceived duplicate transport parameter 
+%#xSending ACK because the ACK timer expired.packet %d not found in sent packet 
+historyhandshake BUG: unknown encryption level %dcorrupt input: last value not 
+power of twoinvalid key character after whitespace: %cwas expecting token %s, but 
+got %s insteaddns: error parsing service config json: %vgob: encoded unsigned 
+integer out of rangeinvalid array: want %d elements but got %dinterrupted system 
+call should be restartedprocess finder: no destination for %s %s:%druntime: opened 
+unexpected file descriptor 
+/memory/classes/metadata/mcache/inuse:bytesruntime.SetFinalizer: first argument is 
+nilruntime.SetFinalizer: finalizer already setgcBgMarkWorker: unexpected 
+gcMarkWorkerModenon in-use span found with specials bit setgrew heap, but no 
+adequate free space foundroot level max pages doesn't fit in summarymeasures of 
+the retained heap are not equalruntime.Pinner: argument is not a pointer: runtime: 
+releaseSudog with non-nil gp.paramunknown runnable goroutine during 
+bootstrapruntime: casfrom_Gscanstatus bad oldval gp=runtime:stoplockedm: lockedg 
+(atomicstatus=methodValueCallFrameObjs is not in a modulereset of synctest timer 
+from outside bubblesynctest timer accessed from outside bubbletraceSnapshotMemory: 
+tracing is not enabledGcSlice can't handle on-demand gcdata typesunsupported or 
+invalid Hysteria2 share linkfailed to copy outbounds for validation: %wmultiple 
+Read calls return no data or errorreflect: nil type passed to 
+Type.Implementsreflect: CallSlice of non-variadic functionreflect: Call with too 
+many input argumentsreflect.Select: default case has Chan valuereflect.Select: 
+default case has Send valuereflect.Select: RecvDir case has Send valuebufio: tried 
+to rewind past start of bufferin string (expecting non-control character)BUG: 
+copyQuotedBuffer not called beforehandBUG: second AppendQuote should never fail: 
+embedded Go struct field %s is not exportedfailed to reload GeoIP data for IP 
+matcher no multipart boundary param in Content-Typenet/http: timeout awaiting 
+response headersShadowsocks (with no Forward Secrecy, etc.)"script" and "noise" 
+can't be used togethersessionIDLength.from must be greater than 0"user" and "pass" 
+can't be used with "warp"replacement with no module on previous linerefusing to 
+Unmarshal into non-zero IPRangemodule() can not be called from GFunctions.no 
+visible label '%s' for <goto> at line %dregister overflow(too many local 
+variables)file %q has a package name conflict over 
+%vTLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256tls: received unexpected key update 
+messagetls: server did not select an ALPN protocoltls: server sent unrequested 
+session tickettls: received malformed key_share extensiontls: invalid early data 
+for QUIC connectiontls: client's Finished message is incorrecttls: handshake data 
+received at wrong leveltls: SendSessionTicket called on the clientchunked encoding 
+contains too much non-datahttp2: client conn could not be establishedtimeout 
+waiting for SETTINGS frames from %vhttp2: server closing client connection: 
+%vhttp2: unexpected ALPN protocol %q; want %qTransport: unhandled response frame 
+type %Tfailed to parse answer section for domain: DNS script error must be an 
+error or stringonly one address per IP family is supportedrouting script must 
+define HandleRoute(...)x509: failed to parse dnsName constraint %qx509: invalid 
+ML-DSA private key parametersx509: invalid ML-DSA private key length: %dx509: 
+invalid X25519 private key parametersedns0 != 0 && (edns0 < 512 || edns0 > 
+4096)Failed to query ECH DNS record for domain: extension name is unknown to the 
+dictionarytls: no supported elliptic curves for ECDHEunable to read token binding 
+extension dataecdsa: internal error: curve size too largethe token endpoint 
+returned no access tokenmultipart/related; boundary=xdrive-boundarydropping the 
+stale announcement of session exec: WaitDelay expired before I/O completegrpc: 
+received unexpected payload format %dconfig selector returned illegal status: 
+%vserver cannot initiate connection migrationstream %d canceled by %s with error 
+code %dDiscarded DATAGRAM frame (%d bytes payload)failed to determine receive 
+buffer size: %w%s is an unexported field of struct type %swrong number of args for 
+%s: want %d got %dwrong number of args for %s: got %d want %dconnect-ip: invalid 
+requested prefix %d: %sexplicit time type given to non-time memberhttp3: too many 
+1xx informational responsesbad svcbotthp: svcbotthp must have no valueTLS_ECDH_ECDS
+A_WITH_CAMELLIA_128_CBC_SHA256TLS_ECDH_ECDSA_WITH_CAMELLIA_256_CBC_SHA384TLS_ECDH_E
+CDSA_WITH_CAMELLIA_128_GCM_SHA256TLS_ECDH_ECDSA_WITH_CAMELLIA_256_GCM_SHA384TLS_ECD
+HE_PSK_WITH_CHACHA20_POLY1305_SHA256REALITY remoteAddr: %v
+  xray_strings.txt:211:ping batch timeout must be greater than zerooutbound 
+dependency cycle detected at tag %qreflect: call of MakeFunc with non-Func 
+typereflect: Value.SetIterKey called before Nextreflect: FieldByNameFunc of 
+non-struct type reflect: funcLayout with interface receiver  using value obtained 
+using unexported fieldreflect: function created by MakeFunc using reflect: slice 
+length out of range in SetLenthere is no outbound manager for dialerProxythere is 
+no outbound handler for dialerProxyuse of WriteTo with pre-connected 
+connectionjsontext.Value: UnmarshalJSON on nil pointerhttp: putIdleConn: too many 
+idle connectionshttp: attempting to traverse a non-directoryhttp: 
+Request.ContentLength=%d with nil Bodyfailed to generate post-quantum identity: 
+%vfailed to parse mlkem768x25519 recipient: %v"fragment" in 
+"streamSettings.finalmask.tcp"MASQUE: "mtu" must be between 1280 and 
+65535BurstObservatory requires a valid pingConfigservice "template" needs a 
+"template" objectfail to get system interface information: %wencoding alphabet 
+contains newline characterencoding alphabet includes duplicate symbolsnot enough 
+information for making a decisioninsufficient data for calculated length 
+typestrmatcher: MphMatcherGroup is already builtbad argument #%v to %v (%v 
+expected, got %v)metatable must be a table or nil, but got %v%s
+  xray_strings.txt:212:currently from:  %qtls: server's Finished message was 
+incorrecttls: server sent an incorrect legacy versiontls: SendSessionTicket called 
+multiple timestls: StoreSessionTicket called on the servermultipart: expecting a 
+new Part; got line %qmime: unexpected content after media subtypeconnection 
+exceeded flow control window sizehttp2: could not negotiate protocol 
+mutuallyhttp2: 1xx informational responses too 
+largev2ray.core.app.router.command.RoutingServiceDNS: created Local DNS-over-QUIC 
+client for x509: invalid RDNSequence: invalid attributex509: invalid Ed25519 
+private key parametersx509: invalid Ed25519 private key length: %dcrypto/x509: 
+error fetching intermediate: %wvariant %d chunk %d has an invalid delay: %wtls: 
+invalid server X25519MLKEM768 key sharetls: invalid X25519MLKEM768 server key 
+shareClientHello expected length: 32 bytes. Got: unable to read status request 
+extension dataunknown certificate compression algorithm %secdsa: requested hash 
+function unavailable: MASQUE: closing the tunnel as sending 
+failed`scMaxEachPostBytes` should be bigger than 0[tun] falied to set interface > 
+iface == nilfailed to disable ipv4 rp_filter for all: %wfailed to disable ipv6 
+rp_filter for all: %wcipher: NewGCM requires 128-bit block cipherinvalid 
+Transfer-Encoding request header: %qcrypto/sha256: invalid hash state 
+identifierSubchannel picks a new address %q to connectccResolverWrapper: reporting 
+error to cc: %vError parsing Version Negotiation packet: %sDATAGRAM frame too 
+large (maximum: %d bytes)activating ECN failed for both IPv4 and IPv6incompatible 
+types for comparison: %v and %vconnect-ip: invalid additional prefix %d: 
+%sconnect-ip: address request already answeredconnect-ip: datagram Hop Limit too 
+small: %dStack traces of holders of contended mutexeshttp3: server didn't enable 
+Extended CONNECThttp3: received pseudo header in trailer: %shome agent address 
+discovery request messageCN=Telia Root CA v2,O=Telia Finland Oyj,C=FICN=vTrus Root 
+CA,O=iTrusChina Co.\,Ltd.,C=CNrequires SecurityLevel %v; connection has %vTLS_ECDHE
+_ECDSA_WITH_CAMELLIA_128_CBC_SHA256TLS_ECDHE_ECDSA_WITH_CAMELLIA_256_CBC_SHA384TLS_
+ECDHE_ECDSA_WITH_CAMELLIA_128_GCM_SHA256TLS_ECDHE_ECDSA_WITH_CAMELLIA_256_GCM_SHA38
+4TLS_GOSTR341112_256_WITH_KUZNYECHIK_CTR_OMACliteral output size mismatch want %d, 
+got %dinvalid decoding table, base overflows int32Browser dialer http upgrade 
+unexpected errorrepeated read on failed websocket connectionInterface closed, 
+ignored requested state %sInterface state was %s, requested %s, now %s%v - Failed 
+to create initiation message: %v%v - Failed to send handshake initiation: %vfailed 
+to set update only, invalid value: %vinvalid response for 
+GENL_CTRL_CMD_GETFAMILYTuntap IOCTL TUNSETIFF failed [%d], errno %vInvalid 
+resource summary entry name type; %ddecoding failed: buffer too small (%d 
+bytes)Retrieve the online session count for a userfailed to perform balancer 
+health checks: %sinvalid GOMIPS: must be hardfloat, softfloated25519: bad 
+Ed25519ph message hash length: rsa: internal error: p and q must be 7 mod 
+8crypto/sha512: invalid hash state identifierentropy: repetition count health test 
+failedEncountered error while encoding headers: %vtransport: failed to write 
+window update: %vfailed to do connect handshake, response: %qconflicting method 
+rules for method %v foundinvalid header/message length config: %q, %vackhandler 
+BUG: ackedPackets slice not emptyPTO timer in unexpected encryption level: 
+%stemplate: multiple definition of template %qmismatch: sample has: %d values vs. 
+%d typeserror requesting root device details from %qmax-age=31536000; 
+includesubdomains; preloadincorrect date/time separation character: %ccannot have 
+multiple equals for the same keypredefined escaper %q disallowed in 
+templateunfinished escape sequence in CSS string: %qmapping keys are not allowed 
+in this contextdid not find expected digit or '.' charactercannot send after 
+transport endpoint shutdownhandleTransientAcquire called in invalid 
+modehandleTransientRelease called in invalid modeclose of synctest channel from 
+outside bubble  may be in the same tiny block as finalizer
+  xray_strings.txt:213:excluded port must be between 1 and 65535: %dreflect: 
+OverflowComplex of non-complex type reflect: nil type passed to 
+Type.AssignableToreflect: internal error: invalid method indexcontext: internal 
+error: missing cancel errorthe source address is not from local machine.happy 
+eyeballs no connection established for failed to create default unix stream 
+settingsdomain address is not allowed for listening: bufio.Scanner: Read returned 
+impossible counthttp: putIdleConn: connection is in bad statehttp: no 
+Client.Transport or DefaultTransporthttp: multipart handled by 
+ParseMultipartFormHTTP/1.1 %d %s%sUnsupported transfer encodingnet/http: internal 
+error: connCount underflownumber of URL query parameters exceeded 
+limitMaxStreamReceiveWindow must be at least 16384gRPC transport (with unnecessary 
+costs, etc.)HTTP transport (without header padding, etc.)failed to build inbound 
+handler for protocol parsing/packing of this section has completedcharacter string 
+exceeds maximum length (255)Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:cannot 
+change the environment of given object; R(%v)[(%v-1)*FPF+i] := R(%v+i) 1 <= i <= 
+%vcannot perform %v operation between %v and 
+%vTLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256tls: internal error: unexpected 
+renegotiationtls: invalid reconstructed inner client hellotls: no server 
+certificates in client sessiontls: failed to find any PEM data in key 
+inputPRIORITY_UPDATE frame with non-zero stream IDunbuffered done channel passed 
+in for type %Tinvalid data range: data[%d]=%d 
+(frombits=%d)/xray.app.stats.command.StatsService/GetStatsstep of range should be 
+a positive number: %ssocks 4 is not allowed when auth is required.x509: IP 
+constraint contained invalid mask %xx509: certificate signed by unknown 
+authorityx509: trailing data after ASN.1 of public-keybad login acknowledged 
+packet data length: %dimpossible pinnedPeerCertSha256 verify resulttls: internal 
+error: failed to update binderstls: %s failed: undesired controller state %decdsa: 
+curve not supported by PublicKey.Bytesecdsa: private key scalar is zero or 
+negativemath/big: cannot unmarshal %q into a *big.Inthttp2: the connection carries 
+a single stream[tun] failed to update interface > got == nildetected mutation on 
+the default bytes for %vdecode failure in lazy extension decoding: %vcrypto: 
+requested hash function unavailable: crypto/rsa: message too long for RSA key 
+sizeinvalid request :path %q from URL.Opaque = 
+%qgrpc.subchannel.connection_attempts_succeedederror from 
+balancer.UpdateClientConnState: %vccb RemoveSubConn(%v) called unexpectedly, 
+sccould not get resolver for default scheme: %qreceived picker error with illegal 
+status: %vretired connection ID %d (highest issued: %d)Dropping packet with 
+version %x. Expected %x.ADDRESS_REQUEST capsule contains no addressesconnect-ip: 
+failed to open request stream: %wzero length explicit tag was not an 
+asn1.Flagcrypto/blake2b: invalid hash state identifierunexpected size for 
+PRIORITY_UPDATE frame: %dbad svcbipv4hint: expected ipv4, hint is ipv6bad 
+svcbipv6hint: expected ipv6, hint is ipv4match len (%d) bigger than max allowed 
+lengthtransport/internet/grpc/encoding/stream.protoREALITY remoteAddr: %v
+  xray_strings.txt:236:crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only 
+modecrypto/cipher: use of CFB is not allowed in FIPS 140-only modeexpected 
+original_destination_connection_id to equal %s, is %sDropping packet from %s (%d 
+bytes). Server receive queue full.Received a stateless reset with token %#x. 
+Closing connection.CN=CFCA EV ROOT,O=China Financial Certification 
+Authority,C=CNcredentials: no peer certificates found to verify authority 
+%qwebsocket: internal error, unexpected text or binary in Readergateway, source, 
+and destination ip are not the same IP family{{.Exec}} api statsgetallonlineusers 
+[--server=127.0.0.1:8080]crypto/rsa: hashed message length does not match hash 
+functionpickfirst: unable to unmarshal LB policy config: %s, error: %vwrong length 
+for disable_active_migration: %d (expected empty)
+  xray_strings.txt:237:invalid bytes.Buffer.Write call after calling 
+bytes.Buffer.NextBUG: popObject should never fail immediately after pushObject: 
+cannot change whitespace formatting within a MarshalEncode callhttp: NewClientConn 
+returned something that is not a ClientConninternal error: exactly one of res or 
+err should be set; nil=%vmaxConnections cannot be specified together with 
+maxConcurrency"address" in "warp" takes at most one IPv4 and one IPv6 
+addressTrojan fallbacks: please fill in a valid value for every "dest"freedom 
+outbound does not support "sockopt.addressPortStrategy"text/html,application/xhtml+
+xml,application/xml;q=0.9,*/*;q=0.8tls: internal error: supportsCurve accepted 
+unimplemented curvetls: unexpected encrypted client hello extension in 
+serverHellotls: unexpected switch in encrypted client hello extension typehttp2: 
+push would exceed peer's SETTINGS_MAX_CONCURRENT_STREAMSrequest declared a 
+Content-Length of %d but only wrote %d bytes<h1>HTTP Error 431</h1><p>Request 
+Header Field(s) Too Large</p>failed to reload geodata after downloading assets, 
+rolling backtls: FakePreSharedKeyExtension.Read failed: invalid binder sizeecdsa: 
+Sign must be called with a hash, not with crypto.Hash(0)XHTTP is downloading from 
+%s, mode %s, HTTP version %s, host %scryptobyte: BuilderContinuation reallocated a 
+fixed-size buffercrypto/ecdh: use of X25519 is not allowed in FIPS 140-only 
+modecrypto/ecdh: internal error: public key is the identity elementgrpc: 
+addrConn.createTransport failed to connect to %s. Err: %vHealth check is requested 
+but health check function is not set.received invalid offset %d on crypto stream, 
+maximum allowed %dPacketPacker BUG: packet too large (%d bytes, allowed %d 
+bytes)quic: OOBCapablePacketConn must implement net.Conn or ReadBatchStack traces 
+that led to blocking on synchronization primitiveshttp3: invalid duplicate use of 
+RequestStream.SendRequestHeadertclass=%#x hoplim=%d src=%v dst=%v ifindex=%d 
+nexthop=%v mtu=%ddns: internal error: unpack should never be called on 
+RR_Headerdisabled UDP GSO on %s, NIC(s) may not support checksum offloadnew 
+destination and destination are not the same address family{Dst: %v, Src: %v, 
+Proto: %s, Mode: %s, Spi: 0x%x, Reqid: 0x%x}{{.Exec}} api lsi 
+[--server=127.0.0.1:8080] [--isOnlyTags=true]{{.Exec}} api statsonline 
+[--server=127.0.0.1:8080] [-email '']failed to add routing rule: config did not 
+have "routing" fieldattempt to delete an entry (id=%d) that doesn't currently 
+existtransport: received per-RPC creds error with illegal status: %vnet/trace: 
+trace used after finish:
+  xray_strings.txt:238:neither outboundTag nor balancerTag is specified in routing 
+ruleABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/ABCDEFGHIJKLMNO
+PQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_tls: certificate private key does 
+not implement crypto.Decrypterhttp: request method or response status code does 
+not allow bodyhttp2: too many control frames in send queue, closing 
+connectionflate: invalid compression level %d: want value in range [-2, 9]ebed6475c
+2c2d80fcb199f3fe8dd6e6b3ce60b77eb15d4e42c3dec0c6f5b510549dd353dc2b919a3770645117d0e
+60c16115e7d1bc259eefe734b00ea434fe5fe0254c7fcdc265e2f0f8a428dabb75ab4ae039b4872d62f
+5ee57f0877d5a8a415c0660a2b164910d8ff589c18e14552e9e0ec237dcefe2cb736d41a4811f81a043
+bffa19d6ef651451f6841e019931e96f6f2eaeff28ab4b6f1ce4576de2717b63ecefee431d49523bc11
+36c4e72d0206a477086caf606cd5cf025686c109cf8ec4ffa1ad0ac88081314b7aaffef6a91f97cd572
+91bb5ba686c5415f5eb4f6b692c063d67e8f14db71d288e11266ffdaf69cbf115f7bab14f3bc2f68d25
+e0e30peer cert is invalid (against root CAs and verifyPeerCertByName)tls: 
+Initialize is not implemented for the PreSharedKeyExtensiontls: initialization 
+failed: the extension is already initialized5ac635d8aa3a93e7b3ebbd55769886bc651d06b
+0cc53b0f63bce3c3e27d2604b6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d8
+98c2964fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5Generate key 
+pair for ML-DSA-65 post-quantum signature (REALITY)extension %v has mismatching 
+containing message: got %v, want %vgrpc: Compressor is not installed for requested 
+grpc-encoding %qshouldn't queue undecryptable packets after handshake 
+completionClient sent an invalid retry token. Sending INVALID_TOKEN to %s.failed 
+to increase send buffer size (wanted: %d kiB, got %d kiB)554153b13d2cf9ddb753bfbe1a
+4e0ae08d0aa4187058fe60a2b862b2e4b87bcb9a6ec012e1a7da9dbe34194d478ad7c0db1822fb071df
+12981496ed10438411355926084ec963a64b96e2abe01ce0ba86a64fbfebcc7aab5afc155b37fd76066
+8ecde6884f3d87b1125ba31ac3fcb13d7016de7f57cc904fe1cb97c6ae98196e1ba5b2aa8c65401a829
+60118f80bec4f62304d83cec4713a19c39c011ea46db418ce6cfe7bf14e60b2e347b8dfe868cb31d02e
+bb3ada271569f50343b46db3a4e35d28419ed02025cfa69038cd623962458da5c695fbdea3c22b0bfb2
+5897092b2fae53e14ccd7ab9212064701ae279c1d8988facb775fa8a008914e663988a881a9088ea59f
+b364c548a6f85559099b6f0405efbf18e5324ec9f457ba00112f57de0583efd2b26e0361da99da9df46
+48def7ee8441c3b728afa9bcde0f9b26af3896f88fe7c0a882766a7fa6ad2749fb57a7f3e98fb769c1f
+a7b09c2c44d5ae574df6931e278039667b720afdc1600fc27eb66dd3092979fb738564872128829a114
+025197c5bb95d94e63d55cd43790847b646b23cdf11ada4a00eff15fb48edf7ebbca27a2a384d387b7d
+4010c666e2edb4843e4c29b4ae1d5b9332e6b24de23d4a036d7b70e9f595b1422079d2b91edfbb1fb65
+1a0633eaa8a9dc5f807035cc3d78e4e1d5e45547a04e6873e64f90cf9536d1ccc2ef800f355c4c5fd70
+fd1793927a0614549789adce2f8f34f7f0b66d0f3ae3a3b84d21ec15dbba4fadc752f0e1c4e58ec6292
+91b60317f074671b85d7ea80d5b07273463534b32b40234b4585f22e4ac756a4e8612a1361c5d9d031a
+93fd84febb778fa3068b0fc42dc277b82cd8644c4305f7acc5cb156b45675004033d51c60c6202a8e0c
+33467d3a0d48d3d23eedb50a459e55197601c27774b9d7b18c94d5a059511a10250b931686b32808562
+5318aa50d173c98d8bda09d57e27413d114cf787a0f5d06c030cf6b676f2eddae8775cd36cb0f63cd1d
+4603961f49e6265ba013a2f0307b6d0b8045c58468d55f58e497e743982d2b50010b6d165374acf83a7
+d4a32db768c4408efe7696573855773e37a95e7ad4d9cc96c30157c15d31765ba9b15704e1ae78fde59
+aaa816009c22bff5b25bad37df306f049797c1f81d85ab089e657bd8f00440552e6f83fdf65e8fa9670
+e666df28a4e21340b510cbe52566f97c4fb94b2bd108170d1aa36453901a2f959245e347db0c8d37aba
+abc56b81aa100dc958970db8e8221b2e7d4007836a1672f0dcc299c33bc07d316f132fa1a206d587150
+f1ce49e7a442acf0ea6287050054b52564b650e4f49e42e348d6aa38e039e957b1c1eec5496b988ce98
+625b934092eec2908bed0b0f316c2d4730c84eaf1f3d348817d05ebb682339f8c9451ee094eebfefa79
+53a114edb2f44949452fab7d2fc1857e37cb8b4c47090cab36551ba6f45db840680fba166a952db1007
+17f43053fc2cb3ccbb76031e5e0138f8dd39a23f9de47ffc35e43c1144cea27d46a5ab1cb5f31ad6648
+f8104138c738f39ea4320133393e3a18cc02296ef97c2ac9ef6731d0018e13f0772532cf809bd1b1728
+1867283fc48c6e13be9c69812854a490c1b05371a00dc0533b3721a7eeb40e8419e70799d2b0a0f2c1d
+80693165f7cec4ad75552f7bdcf1a7af9e6ce672017f4f12abf77240c78e761ac203d1d9d20ac89988b
+fff8fd04433487d6a8aa60c1a29767a9fc2bbb05e420f713a13b992891d3893d947432abde7b7fa90fc
+2e6b59101b1280e0e1c7e4e40fa3c6887fff57a7f4cf34d8a73ee208d9bcdb0d956520934b4e40e6948
+2596e8b6f73c8426b010a6f48349dfa4058c5e263123b398ae795573c4e1313c83fe68f93556cd5e803
+1b3c7dcbb9c44d84b8043e1050ea31a69f514955d7bfd2e2c6b49301019ad61d9f50584fa3126d8d3a1
+1d1c4855a4f807cbad6cf919d3a5a88b03bea2c6372d93c40c9b085d70b964f191a73e4af0d54ae7a0e
+07aafdaf9b71dd0862138ab7325a24a2179fbc148a3dd00fd24ea13458cc43bfa7f59c8182d783a513f
+6ebec100c8924cbb522d7b7f127ad6a0113865bdf1cd4102e7d0759af635a7cf4720dc963c53b2cabea
+fe37d06ca22aba7391c0033d25982952c453647349763a3ab5ad6ccf6945140b3247eb9cc8c5b4f0d7b
+53091f73292089e6e5a63e2749dd3aca9198eda3f99cc474acfce4dfed58794665e478d1547739f2e78
+0f1bb4ca9b133097d401d95d0e8eda79525bf9beb11b14d2100d3294985f0c62d9fabd9cd999eccb7b1
+d44b545aa8a25e65a73ca15dc27fc36d24c1cb9953a066539b11582dc487b4833a040929a02ce53b4ac
+f4f2ffc6981ce4496f755e6d45fe0b2a692bcd52523f36f015ce3cc239bfef064be9f1d2c417e1a0264
+a0a94be1f0c8d121864eb6949cc5a2fc03f0c83b090bbfa40604b0988446c7636183df9846e17101a44
+7fb8efd696bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c669729b8e15a
+86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb14705d56499be4d2e08bcfcad08a3e3872
+3d50503bde706948e42f55603019e528ae30d0895a9a448a262091635522d1f52010b5867acae12c78e
+f958fd4f4389f2f2530cc8e98321502bad96f9b1fba1b099e2d299e0f4548bb914f363bc0d4531f3c5f
+81fea5fab82c64bfa2eaecafcde8e077fc8620a7cae537163df36edbf378358df39d764af9e1b766e9c
+972df352ee15cfac227af6ad1d70e8e4a6edcba02c741f70f4b2a8d88bf2e71c14122ef53ef10eba0cf
+a5e64cfa20f418853073e088f438dcf8ffd1fa8f429115ffe5f82ae1e06e0c70c375faad717b34a49e7
+2656c61dac3a2def031506be036d2a6fe401994fbd13df9c8d466599274c446ec98eec997c0c30f216f
+7e3b8b307d2bae42412d753fc8219dafd1520b2572850f499ae36232a5189ffddb353dfd26520c01539
+5d22777dac59db57b98c089a651e66b9c08e86eb0f767cfad65cd98b62149e5494a67f5845e7bd1ed01
+9f27b86bd68560f91c3624daba9570b5fea0dbe36ff11a8323be9486854fb3f34a5571198d8a866fd1b
+276b57e578e921c65828a2bed58e9f2f288054134b7f1f4bfc9cc748fe4fb0af93a4d0d67db0bebb23e
+37c71bf325dcbcdd240ea04daf58b47e184088ef81de202eb018452e43f864725cea5fbd1fc2d9d2057
+30709c5d8b8690f466ab2ab75f51cb4f4f0156203fbf6f646232f514be059f62833308b82b4d72db114
+35f225c5d252d7a21948cc3ce62aecfa88001e3dd72d1cc3555100eb372f9322a2c1f7bded704cc1e70
+1b5f408c310880fe956b5de2a4a44f99c873a25a7c82e7bf16cc22485a7bbe2aa8696750761b0ae39be
+3b2fe9d0cc6d4ef73491425c3417bb06cc6007da1b961c920b8ab4ce3fad820e4aa30b9acbc4a74ebdc
+ebc6585666a562ee0be5ce925c1d8890a6f76a87ec16d4d7d5f29ea7419cf20123b69c32ffd9f46f936
+d16c3673990959434b9ad60aafbb9e7cf33654f144cc1ba1438faf7d2e2cb4709bb8e0b33666bf75a5d
+d45b5de480f8ea8d4bfe6bebc17f2eda1339d33281a0b56e557d3d32b1ce7f9367eb094bd5fa72a7e50
+04c8ded7cafec90f26f0fb1b4018b22227519b5ca2b53e2ca5b3be5cf18efe1bef47380c53837bb647a
+62aeeac88bf257aa522d01ffea395e0ab45c73f93f65654ec38f25a064b009c1034494f9ab56bba3ba1
+d62731fc4d20d8955adcec10a925607261e338e778f0f095fe843729cd1a0082179e5314a9c29144280
+5e1fb1d8fb6b8886c3ae74fbda55bd564c473a36b441aa799c8a68e077440e8288b9fa1e50e4bbaca11
+2ce1cb0bf9d2f9e102993fbe215152c3b2dd0cabde1c68e5319b839154dbb7f5568d6905a2c88708a4b
+3025190edcfedb1974a606a13c6e5290fcb2ae63edab5193144f431e0fddb740717d4de926a57113388
+4b4360d30e272913cbe660ce4191e2f5788d5810eba7ba58737de1548a8ecacd014598bc0b143e041b1
+7052552fd73dad31c644ff1b43bef0ccdda96710b9cd9875eca7e31707af3e96d522bbd3f63bb2814be
+174ec8b6439cf08d6d56f0b7c405883a5648a334424d6b3ec55859769007f7685d0fcd50872f9f95d57
+55a5b2b457d81f3692b610a98672f0e1bCN=TWCA Root Certification Authority,OU=Root CA,O=
+TAIWAN-CA,C=TWbfd88fe1101c41ae3e801bf8be56350ee9bad1a6b9bd515edc5c6d5b8711ac44578af
+4ded0853f4e5998db4aeaf9cbea8d945f60b620a38d1a3c13b2bc7ba8e1efc65cadbb59adb6efe84da2
+2311b35624b71b3b1ea0da8b6655174ec8978646098e08a91dbbf77478b96cceb89b1413a5da37b7c86
+2606a955deb07179f4326d13db1294c45ebc6fc86c6bbf69fa29bdfe692dff7c713c243c7a956c6a228
+4c242b69742fcb1e5b2abf98898b94572187544e5b4d9911786573621f6a74b82ce0d3226aeb1163c2e
+48ff9be3b50b4c6431be7bb1eacc5c36b5d5ec509039a08be4b56cb5056c0136a526df444508daa36a0
+b54f42e4ac38f72af470e479654cc0076b9ef0531fb1a656d67c4ebe97cd5dbaa41ef44598acc248987
+8c92d871106c08d7dafd876971eb1124fe67f847ec0c7a158d3ea53cbe940e2ea9791f4c32e44102ab5
+8cb85419451c8e19d9acf3662cafbc614b6a53960a30f7d0e2eb41d43af9b35473755c9684fc06d7d8c
+b70ee5c28e773fb294eb41ee71722924d249bea11c976fe014764c1be56a6f914b5a560317abd998839
+3382e5161aa0493c4ff460d54b9c86dabfbcfc5712e0400d2bed3fbc4d4fbdaa86e06adcd2a9ad7ae79
+3c9b02fd8aa13e21c31228accb08119643b749c898964b1746d46c3d4cbd2beb00b30839b9bc32c32e4
+447905950641f26421b15ed089198b518ae2ea1b99b49141502d00663d740f2e7ec340c528009626661
+21a36d09cf7dd2b90384fb440f6af0346a99aa1cd1d555a4e9cce62c7f9634603ee406615833dc8c8d0
+036730fbba2c32238e2a98547af97931e550428b9b3f1c8eeb6633dcfa86c5b27dd38a71de6559336f4
+26c26e53880d00d88a18da4c6a91f0dcb6194e206c5c96387ebc5570c29018c4d67b1aa127baf12f703
+b4611ebc17b7dab5573894179b93fa513b2cecb810d4cde5dd85391adfc6c2dd60d87bb736d2b521484
+aa47a0ebef6657cfe2fa73faa38462571f332a2363a46fce7020951710702cdfbb6eeda3305fb8fec75
+9169b9106b1e511644c618c51304373f6c0643088d8beffd1b997599literal count is too big: 
+total available %d, total requested %dsuppressing panic for copyResponse error in 
+test; copy error: %vcan't switch protocols using non-Hijacker ResponseWriter type 
+%Tproxy: failed to read authentication reply from SOCKS5 proxy at {{.Exec}} api 
+statsquery [--server=127.0.0.1:8080] [-pattern '']{{.Exec}} tls cert [--ca] 
+[--domain=example.com] [--expire=240h]Happy Eyeballs timer expired while waiting 
+for connection to %q.Received %d labels in call to record metric %q, but expected 
+%d.the stream is rejected because server is draining the 
+connectiondelegating_resolver: resolver for proxy not found for scheme dnsheader 
+key %q contains value with non-printable ASCII charactersRestoring of transport 
+parameters from session ticket failed: %sunmarshaling transport parameters from 
+session ticket failed: %sDropping key phase %d ahead of scheduled time. Drop time 
+was: %s{"success":false,"data":null,"error":"failed to encode response"}user arena 
+chunk size is not a multiple of the physical page sizeruntime: function marked 
+with #cgo nocallback called back into Goruntime.SetFinalizer: pointer not at 
+beginning of allocated blockreflect: StructOf does not support methods of embedded 
+interfaceshttp: response.WriteHeader on hijacked connection from %s 
+(%s:%d)net/http: Transport.DialTLS or DialTLSContext returned (nil, nil)only one 
+element is allowed in "alpn" when using "fromMitm" in ittls: internal error: 
+attempted to read record with QUIC transporttls: server selected an invalid 
+version after a HelloRetryRequesttls: session supported extended_master_secret but 
+client does nottls: second client hello missing encrypted client hello 
+extensionapplication/vnd.openxmlformats-officedocument.spreadsheetml.sheetx509: 
+inner and outer signature algorithm identifiers don't matchx509: issuer name does 
+not match subject from issuing certificatepeer cert is invalid (against pinned CA 
+and verifyPeerCertByName)using non-randomized ClientHelloID %v to generate 
+randomized spectls: %s failed: you must not modify the session after it's 
+lockedstatus request v2 extension statusType is not 
+statusV2TypeOCSP(2)findFieldInfo: error building index when looking for field %d: 
+%vcrypto/des: use of TripleDES is not allowed in FIPS 140-only modecrypto/cipher: 
+incorrect nonce length given to GCMWithRandomNoncecryptobyte: high-tag number 
+identifier octets not supported: 0x%xcryptobyte: pending child length %d exceeds 
+%d-byte length prefixReceived first packet. Switching destination connection ID 
+to: %sencryption level changed, but crypto stream has more data to readextended 
+CONNECT: :scheme, :path and :authority must not be emptyCN=Autoridad de 
+Certificacion Firmaprofesional CIF A62634068,C=ESCN=TrustAsia TLS ECC Root 
+CA,O=TrustAsia Technologies\, Inc.,C=CNCN=TrustAsia TLS RSA Root CA,O=TrustAsia 
+Technologies\, Inc.,C=CNunexpected literal count, want %d bytes, but only %d is 
+availablenistec: internal error: p224Table called with out-of-bounds valuenistec: 
+internal error: p384Table called with out-of-bounds valuenistec: internal error: 
+p521Table called with out-of-bounds valueproxy: failed to write authentication 
+request to SOCKS5 proxy at xml: name %q in tag of %s.%s conflicts with name %q in 
+%s.XMLName{{.Exec}} api inboundusercount [--server=127.0.0.1:8080] 
+-tag=tagbinarylogging: message to log is neither proto.message nor []byte
+  xray_strings.txt:239:sync: WaitGroup.Add called from inside and outside synctest 
+bubblereflect: indirection through nil pointer to embedded struct field Go struct 
+field %s has malformed value for `format` tag option: %vGo struct field %s cannot 
+have empty value for `format` tag optioninvalid character %q at start of option 
+(expecting Unicode letter)cannot derive concrete type for nil interface with 
+finite type settls: certificate private key (%T) does not implement 
+crypto.Signerclient doesn't support ECDHE, can only use legacy RSA key 
+exchangetls: handshake buffer not empty before setting read traffic secrettls: 
+internal error: did not keep handshake transcript for TLS 1.2tls: server sent an 
+unexpected quic_transport_parameters extensiontls: ML-DSA certificates require TLS 
+1.3, but client negotiated %stls: client sent an unexpected 
+quic_transport_parameters extensionsender tried to send more than declared 
+Content-Length of %d bytesx509: certificate is not valid for any names, but wanted 
+to match x509: requested SignatureAlgorithm does not match private key 
+typeuconn.Extensions contains %v separate SupportedVersions extensionstls: 
+writeToUConn is not implemented for the PreSharedKeyExtensiontls: InitializeByUtls 
+failed: the session is not a tls 1.2 sessionS3 virtual-hosted addressing requires 
+a DNS-compatible bucket nameREALITY: received real certificate (potential MITM or 
+redirection)Descriptor.Options called without importing the descriptor 
+packageinvalid number of function arguments (%d or more expected, got 
+%d)crypto/cipher: incorrect output length given to GCMWithRandomNoncegrpc: 
+credentials.Bundle must return non-nil transport credentialsreceived conflicting 
+stateless reset tokens for sequence number %dParsed a coalesced packet. Part %d: 
+%d bytes. Remaining: %d bytes.Dropping %s packet (%d bytes) because we already 
+dropped the keys.-> Sending packet %d (%d bytes) for connection %s, 1-RTT (ECN: 
+%s)-> Sending coalesced packet (%d parts, %d bytes) for connection %sIncreasing 
+receive flow control window for the connection to %d kBreceived packet for path %s 
+that was already probed, validated: %tfailed to parse version for sending version 
+negotiation packet: %s:scheme and :path must be omitted and :authority must not be 
+emptyhttp3: invalid use of RequestStream.Write before SendRequestHeadercan only 
+use a single QUIC version for dialing a HTTP/3 connectionCN=DigiCert Global Root 
+G2,OU=www.digicert.com,O=DigiCert Inc,C=USCN=DigiCert Global Root 
+G3,OU=www.digicert.com,O=DigiCert Inc,C=UScredentials: cannot check peer: missing 
+selected ALPN property. %sinternal error: expected cumul[s.symbolLen] (%d) == 
+tableSize (%d)websocket: internal error, unexpected bytes at end of flate 
+stream{{.Exec}} api adu [--server=127.0.0.1:8080] <c1.json> [c2.json]...{{.Exec}} 
+api adi [--server=127.0.0.1:8080] <c1.json> [c2.json]...{{.Exec}} api ado 
+[--server=127.0.0.1:8080] <c1.json> [c2.json]...{{.Exec}} base64 decode [-gzip] 
+<value | - | stdin:> [output-file]metadata: Pairs got the odd number of input 
+pairs for metadata: %dfailed to join group %s on system assigned multicast 
+interface: %sBUG: consumeArray must be called with a buffer that starts with 
+'['unexported Go struct field %s cannot have non-ignored `json:%q` taghttp: when 
+using HTTP3, Transport.Protocols must contain only HTTP3pattern string does not 
+conform to Letter-Digit-Hyphen (LDH) subsettls: server sent certificate containing 
+RSA key larger than %d bitstls: client sent certificate containing RSA key larger 
+than %d bitsx509: requested SignatureAlgorithm does not match ML-DSA 
+parametersx509: internal error: supported public key does not implement Equaltls: 
+IsInitialized is not implemented for the PreSharedKeyExtensionfake dns sniffer did 
+not set address in range option, assume false.invalid field: %v: unsupported type 
+for opaque repeated message: %vfield %v with invalid Mutable call on field with 
+non-composite typecrypto/cipher: invalid buffer overlap of output and additional 
+dataServer retry pushback specified multiple values (%q); not retrying.Received %d 
+packets after sending CONNECTION_CLOSE. Retransmitting.Dropping %s packet (%d 
+bytes) that could not be unpacked. Error: %sfailed to increase receive buffer size 
+(wanted: %d kiB, got %d kiB)%w: ADDRESS_ASSIGN capsule contains too many addresses 
+(maximum %d)CN=DigiCert Trusted Root G4,OU=www.digicert.com,O=DigiCert 
+Inc,C=USCN=SECOM TLS ECC Root CA 2024,O=SECOM Trust Systems Co.\, 
+Ltd.,C=JPCN=SECOM TLS RSA Root CA 2024,O=SECOM Trust Systems Co.\, 
+Ltd.,C=JPCN=TrustAsia Global Root CA G3,O=TrustAsia Technologies\, 
+Inc.,C=CNCN=TrustAsia Global Root CA G4,O=TrustAsia Technologies\, Inc.,C=CN%s - 
+Handshake did not complete after %d seconds, retrying (try %d){LinkIndex: %d, 
+Handle: %s, Parent: %s, Priority: %d, Protocol: %d}transport: cannot send secure 
+credentials on an insecure connectiondelegating_resolver: unable to build the 
+resolver for target %s: %vinconsistent transport parameter length for transport 
+parameter %#xno compatible QUIC version found (we support %s, server offered 
+%s)tls: TLS_CHACHA20_POLY1305_SHA256 is not allowed in FIPS 140-3 modeattribute 
+0x%02x of length %d is truncated, only %d bytes remainingrefill of span with 
+reusable pointers remaining on pointer free listAllThreadsSyscall6 results differ 
+between threads; runtime corruptedgp.xRegs.state == nil on a scanstack attempt 
+during async preemptionreflect: reflect.Value.UnsafePointer on an invalid 
+notinheap pointerBUG: consumeObject must be called with a buffer that starts with 
+'{'BUG: reformatArray must be called with a buffer that starts with '['http: 
+message cannot contain multiple Content-Length headers; got %qVLESS settings: 
+please add/set "decryption":"none" to every settingsembedded IPv4 address must 
+replace the final 2 fields of the addresstls: internal error: sending 
+non-handshake message to QUIC transportcrypto/hmac: hash generation function does 
+not produce unique valuespadding bytes must all be zeros unless AllowIllegalWrites 
+is enabledhttp2: Transport conn %p received error from processing frame %v: 
+%vhttp2: Transport received unsolicited DATA frame; closing connectionnewer server 
+session rejected: old session is less than 1 minute oldtls: generating grease ech 
+encapsulated key: short read for %d bytes269599466671506397946670150870196306735579
+16260026308143510066298881269599466671506397946670150870196259404578077144243917216
+82722368061big: invalid 2nd argument to Int.Jacobi: need odd integer but got 
+%sinvalid descriptor: using edition features in a proto with syntax %sextension %v 
+does not implement protoreflect.ExtensionTypeDescriptorcrypto/rsa: only 
+crypto/rand.Reader is allowed in FIPS 140-only modecrypto/cipher: incorrect nonce 
+length given to SetNoncePrefixAndMaskinvalid retry throttling config: tokenRatio 
+(%v) may not be negativereceived retry_source_connection_id, although no Retry was 
+performedDropping a packet that is too small to be a valid Initial (%d 
+bytes)Replacing connection for connection IDs %s with a closed connection.%w: 
+ADDRESS_REQUEST capsule contains too many addresses (maximum %d)
+  xray_strings.txt:240:entropy: at least 1024 samples are required for startup 
+health testsexpected a JSON struct with one entry; received entry %v at index 
+%ddelegating_resolver: failed to determine proxy URL for target %q: %vVersion 
+Negotiation packet has a version list with an invalid lengthquic: 
+tls.Config.VerifyConnection is not supported with ChromeParrotruntime.Pinner: 
+found leaking pinned pointer; forgot to call Unpin()?testXray requires an isolated 
+process without a managed Xray instancereflect: embedded interface with unexported 
+method(s) not implementedBUG: reformatObject must be called with a buffer that 
+starts with '{'%s matches more methods than %s, but has a more specific path 
+pattern%s matches fewer methods than %s, but has a more general path patternhttp: 
+HTTP/2 configuration does not implement ExternalTransportConfigtoo many hex fields 
+to fit an embedded IPv4 at the end of the address; R(%v)+=R(%v+2); if R(%v) <?= 
+R(%v+1) then { pc+=%v; R(%v+3)=R(%v) }tls: peer doesn't support the certificate 
+custom signature algorithmstls: handshake message of length %d bytes exceeds 
+maximum of %d bytestls: client certificate contains an unsupported public key of 
+type %Thttp2: Transport closing idle conn %p (forSingleUse=%v, maxStream=%v)tls: 
+SetOmitEmptyPsk is not implemented for the PreSharedKeyExtensionGenerate key pair 
+for X25519 key exchange (REALITY, VLESS Encryption)crypto/cipher: 
+SetNoncePrefixAndMask called twice or after first Sealcrypto/ecdh: only 
+crypto/rand.Reader is allowed in FIPS 140-only modeOnLost callback called although 
+there's no MTU probe packet in flightpacket too small, expected at least 20 bytes 
+after the header, got %d%w: ROUTE_ADVERTISEMENT capsule contains too many routes 
+(maximum %d)connect-ip: response writer is neither an HTTP/3 nor an HTTP/2 
+streambas svcbipv6hint: ipv6 address byte array length not a multiple of 
+16couldn't generate netlink data for conntrack flow's TCP protoinfo: %w
+> xray_strings.txt:241:%s &wire.StreamDataBlockedFrame{StreamID: %d, 
+MaximumStreamData: %d}edwards25519: internal error: setShortBytes called with a 
+long stringsync/atomic: compare and swap of inconsistently typed value into 
+ValuepingBatch requires an isolated process without a managed Xray instanceGo 
+struct field %s has `format` tag option that was not specified lastbytes.Buffer: 
+UnreadByte: previous operation was not a successful readVLESS settings: 
+"fallbacks" can not be used together with "decryption"got %s for stream %d; 
+expected CONTINUATION following %s for stream %dchacha20poly1305: invalid buffer 
+overlap of output and additional dataMASQUE: no remote DNS server is reachable 
+from the assigned addresses x509: semi-expanded ML-DSA private keys without seed 
+are not supportedx509: PKCS#8 wrapping contained private key with unknown 
+algorithm: %vx509: certificate relies on legacy Common Name field, use SANs 
+insteadtls: ReadWithRawHello is not implemented for the 
+PreSharedKeyExtensioncrypto/ecdsa: only crypto/rand.Reader is allowed in FIPS 
+140-only modeToNearestEvenToNearestAwayToZeroAwayFromZeroToNegativeInfToPositiveInf
+crypto/ed25519: use of Ed25519ctx is not allowed in FIPS 140-only 
+modeblockingPicker: the picked transport is not ready, loop back to repickinvalid 
+retry throttling config: maxTokens (%v) out of range (0, 1000]OnAcked callback 
+called although there's no MTU probe packet in flightskipping validation of new 
+path %s since no connection ID is availableCN=DigiCert Assured ID Root 
+G2,OU=www.digicert.com,O=DigiCert Inc,C=USCN=DigiCert Assured ID Root 
+G3,OU=www.digicert.com,O=DigiCert Inc,C=USOU=Security Communication 
+RootCA2,O=SECOM Trust Systems CO.\,LTD.,C=JP{Latency: %v, Limit: %v, Loss: %v, 
+Gap: %v, Duplicate: %v, Jitter: %v}{{.Exec}} api adrules [--server=127.0.0.1:8080] 
+<c1.json> [c2.json]...
+  xray_strings.txt:242:bytes.Buffer: UnreadRune: previous operation was not a 
+successful ReadRuneshadowsocks 2022 (multi-user): only blake3-aes-*-gcm methods 
+are supportedtls: certificate RSA key size too small for supported signature 
+algorithmsmalformed response from server: malformed non-numeric status pseudo 
+headernet/http: server replied with more than declared Content-Length; 
+truncatedcrypto/rand: failed to read random data (see https://go.dev/issue/66821): 
+cannot call RemoveSNIExtension on a UConn with a HelloGolang ClientHelloIDhybrid 
+keyshare reuse mismatch: hybrid group %v is not supported for reusetls: %s failed: 
+we can't modify the session after the clientHello is builtcrypto/rsa: use of keys 
+with odd size is not allowed in FIPS 140-only modegcm: internal error: using 
+generic implementation despite hardware supportreceived NEW_CONNECTION_ID frame 
+but zero-length connection IDs are in useDropping undecryptable packet (%d bytes). 
+Undecryptable packet queue full.CN=Security Communication ECC RootCA1,O=SECOM 
+Trust Systems CO.\,LTD.,C=JPREALITY remoteAddr: %v
+  xray_strings.txt:243:permessage-deflate; server_no_context_takeover; 
+client_no_context_takeoverSubConn %p reported connectivity state READY. 
+Registering health listener.Amplification window limited. Received %d bytes, 
+already sent out %d bytesAddAttrs unsafely called on copy of Record made without 
+using Record.Cloneunknown number base: %s. possible options are x (hex) o (octal) 
+b (binary)could not add key or sub-table to exist inline table or its sub-table : 
+%selementNoneelementScriptelementStyleelementTextareaelementTitleelementMetacannot 
+change UTF-8 checks after a JSON object has already begun processingGo struct 
+field %s has malformed `json` tag: invalid trailing ',' characterUnsolicited 
+response received on idle HTTP channel starting with %q; err=%vVLESS users: please 
+use simplified outbound's config style to use "reverse". Please update your 
+config(s) according to release note and documentation.tls: internal error: 
+attempted to read record with pending application datatls: client sent 
+encrypted_client_hello extension with unsupported versionstls: client sent 
+encrypted_client_hello extension but did not offer TLS 1.3tls: 
+LoadSessionCoordinator.onLoadSessionReturn failed: unimplemented statetls: 
+GetPreSharedKeyCommon is not implemented for the PreSharedKeyExtensionREALITY 
+localAddr: %v
+  xray_strings.txt:244:VLESS fallbacks: invalid PROXY protocol version, "xver" 
+only accepts 0, 1, 2tls: failed to send closeNotify alert (but connection was 
+closed anyway): %wtls: no cipher suite supported by both client and server; client 
+offered: %xtls: server certificate contains incorrect key type for selected 
+ciphersuiteuTLS does not support reprocessing of PSK key triggered by 
+HelloRetryRequest[Warning] Unsupported extension %d added as a &GenericExtension 
+without Datait is not allowed to use a FakeQUICTransportParameter without setting 
+the IDmultiple names of the same name_type in server name extension are 
+prohibitedXMUX: creating xmuxClient because maxConnections was not hit, 
+xmuxClients = S3 needs AccessKeyID, SecretAccessKey and optionally SessionToken in 
+secrets{{.Exec}} x25519 [-i "private key (base64.RawURLEncoding)"] 
+[--std-encoding]crypto/rsa: use of even public exponent is not allowed in FIPS 
+140-only modeconnection doesn't allow setting of receive buffer size. Not a 
+*net.UDPConn?the highest bit of the last byte of the peer-sent X25519 public key 
+is not 0{%v -- Target: %v, Limit: %v, Interval: %v, ECM: %v, Flows: %v, Quantum: 
+%v}{{.Exec}} {{.LongName}} provides tools to encode and decode arbitrary 
+bytes.transport: trying to send header list size larger than the limit set by 
+peertransport: http2Server.HandleStreams received bogus greeting from client: 
+%qtransport: http2Server.HandleStreams saw invalid preface type %T from client
+  xray_strings.txt:245:%s &wire.CryptoFrame{Offset: %d, Data length: %d, Offset + 
+Data length: %d}MapIter.Next called on an iterator that does not have an 
+associated map Valueembedded Go struct fields %s and %s cannot both be a Go map or 
+jsontext.Valueinvalid Body.Read call. After hijacked, the original Request must 
+not be usedInvalid integer range, expected either string of form "1-2" or plain 
+integer.DNS script cannot be used with domains, skipFallback or finalQuery in 
+server Google Drive needs 3 secrets in order of ClientID, ClientSecret, 
+RefreshTokenTrojan fallbacks: invalid PROXY protocol version, "xver" only accepts 
+0, 1, 2the xdrive transport needs VLESS "encryption", run "xray vlessenc" to get 
+onethe xdrive transport needs VLESS "decryption", run "xray vlessenc" to get 
+onecrypto/tls: ExportKeyingMaterial is unavailable when renegotiation is 
+enabledgithub.com/apernet/quic-go/internal/utils/ringbuffer: pop from an empty 
+queuescheduled health check not finished before next round, canceling previous 
+oneshadowsocks-2022: udp separate AEAD cipher only available for chacha20 method{"t
+ype":"translatable","translate":"multiplayer.disconnect.authservers_down"}github.co
+m/quic-go/quic-go/internal/utils/ringbuffer: pop from an empty queueGenerate key 
+pair for ML-KEM-768 post-quantum key exchange (VLESS Encryption)grpc: 
+credentials.Bundle may not be used with individual 
+TransportCredentialsClientConn's authority from transport creds %q and dial option 
+%q don't matchreceived offset %d for stream %d, but final offset was already 
+received at %dreceived final offset %d for stream %d, but already received offset 
+%d beforeRemoving connection IDs %s for a closed connection after it has been 
+retired.invalid function signature for %s: second return value should be error; is 
+%sCN=Microsoft ECC Root Certificate Authority 2017,O=Microsoft 
+Corporation,C=USCN=Microsoft RSA Root Certificate Authority 2017,O=Microsoft 
+Corporation,C=USrange function continued iteration after function for loop body 
+returned falsereflect: embedded type with methods not implemented if type is not 
+first fieldpattern %q (registered at %s) conflicts with pattern %q (registered at 
+%s):
+  xray_strings.txt:246:%schacha20poly1305: use of ChaCha20Poly1305 is not allowed 
+in FIPS 140-only modegithub.com/apernet/quic-go/internal/utils/ringbuffer: peek 
+from an empty queuex509: signature check attempts limit reached while verifying 
+certificate chaingithub.com/quic-go/quic-go/internal/utils/ringbuffer: back from 
+an empty queuetls: checkSessionExts failed: PreSharedKeyExtension must be the last 
+extension11579208921035624876269744694940757353008614341529031419553363130886709785
+3951115792089210356248762697446949407573529996955224135760342422259061068512044369c
+rypto/rsa: use of PKCS#1 v1.5 encryption is not allowed in FIPS 140-only 
+modeCN=OISTE WISeKey Global Root GB CA,OU=OISTE Foundation 
+Endorsed,O=WISeKey,C=CHCN=OISTE WISeKey Global Root GC CA,OU=OISTE Foundation 
+Endorsed,O=WISeKey,C=CHwebsocket: unsupported version: 13 not found in 
+'Sec-Websocket-Version' headertransport: http2Server.HandleStreams failed to read 
+initial settings frame: %vinvalid quic-go log level, see 
+https://github.com/apernet/quic-go/wiki/LoggingDisabling ECN. ECN-marked packet 
+acknowledged, but no ECN counts on ACK frame.receivedPacketTracker BUG: 
+ReceivedPacket called for old / duplicate packet %dunknown protocol version 2 
+(server responded with PCP / Port Control Protocol)cannot convert slice with 
+length %y to array or pointer to array with length %xGo struct field %s cannot 
+have both `case:ignore` and `case:strict` tag optionshttp: Transport.Protocols 
+contains HTTP3, but Transport does not support HTTP/3proxyproto: upstream 
+connection sent PROXY header but isn't allowed to send onetls: client certificate 
+private key of type %T does not implement crypto.Signerhttp2: server closing 
+client connection; error reading frame from client %s: 
+%vgithub.com/quic-go/quic-go/internal/utils/ringbuffer: front from an empty 
+queuegithub.com/quic-go/quic-go/internal/utils/ringbuffer: offset from invalid 
+indextls: LoadSessionCoordinator.onEnterLoadSessionCheck failed: unimplemented 
+statehybrid keyshare reuse mismatch: classical marker is invalid for hybrid group 
+%vAuthentication: ML-KEM-768, Post-Quantum
+  xray_strings.txt:247:crypto/ecdh: internal error: nistec ScalarBaseMult failed 
+for a fixed-size inputcardinality violation: received no request message from 
+non-client-streaming RPCDropping %s packet (%d bytes) for which we couldn't unpack 
+the header. Error: %sno port can be announced, specify it explicitly using 
+Server.Port or Server.AddrUnable to extract port from listener, will not be 
+announced using SetQUICHeadersCN=e-Szigno Root CA 2017,O=Microsec 
+Ltd.,L=Budapest,C=HU,2.5.4.97=VATHU-23584497xml: end tag </%s> in namespace %s 
+does not match start tag <%s> in namespace %s{{.Exec}} api rmi 
+[--server=127.0.0.1:8080] <json_file|tag> [json_file] [tag]...{{.Exec}} api rmo 
+[--server=127.0.0.1:8080] <json_file|tag> [json_file] [tag]...crypto/rand: blocked 
+for 60 seconds waiting to read random data from the kernel
+  xray_strings.txt:248:Long Header{Type: %s, DestConnectionID: %s, 
+SrcConnectionID: %s, %sVersion: %s}Disabling ECN. Received more ECT(0) / ECT(1) 
+acknowledgements than packets sent.received packet number %d on a 0-RTT packet 
+after receiving %d on a 1-RTT packet (bad use of unsafe.Pointer or having race 
+conditions? try -d=checkptr or -race)
+  xray_strings.txt:249:tls: initialization failed: the extension is not 
+initialized after initializationcrypto/rsa: use of public exponent <= 2????? is 
+not allowed in FIPS 140-only modecrypto/rsa: use of primes of different sizes is 
+not allowed in FIPS 140-only modecrypto/aes: internal error: using generic 
+implementation despite hardware supportContext cancellation detected; not 
+recording this as a failed connection attempt.cardinality violation: received no 
+response message from non-server-streaming RPCCN=NAVER Global Root Certification 
+Authority,O=NAVER BUSINESS PLATFORM Corp.,C=KRBUG: ackhandler would have acked 
+wrong packet %d, while evaluating range %d -> %dhandshake BUG: Chrome ClientHello 
+spec has no quic_transport_parameters extensionGo struct field %s has invalid 
+appearance of `%s` tag option; specify `%s` insteadinvalid character %q at start 
+of option (expecting Unicode letter or single quote) is deprecated, not 
+recommended for using and might be removed. Please migrate to refusing to use 
+HTTP_PROXY value in CGI environment; see golang.org/s/cgihttpproxyx509: a root or 
+intermediate certificate is not authorized to sign for this name: classical 
+keyshare reuse mismatch: hybrid marker is invalid for classical group %vtls: 
+setPskToUConn failed: only binders are allowed to change on state `PskAllSet`grpc: 
+Server.RegisterService found the handler of type %v that does not satisfy 
+%vconnect-ip: datagram destination address / protocol not allowed: %s (protocol: 
+%d)websocket: application specific 'Sec-WebSocket-Extensions' headers are 
+unsupportedreceived goaway with stream id: %v, which exceeds stream id of previous 
+goaway: %vtransport: http2Server.HandleStreams failed to receive the preface from 
+client: %vexpected all size classes up to min size for malloc header to fit in 
+one-page spansreflect: embedded type with methods not implemented if there is more 
+than one fieldembedded Go struct field %s of non-struct type must be explicitly 
+given a JSON nametls: failed to decrypt second client hello encrypted client hello 
+extension payloadcrypto/hkdf: use of keys shorter than 112 bits is not allowed in 
+FIPS 140-only modecrypto/hmac: use of keys shorter than 112 bits is not allowed in 
+FIPS 140-only modex509: issuer has name constraints but leaf contains unknown or 
+unconstrained name:  (possibly because of %q while trying to verify candidate 
+authority certificate %q)BandwidthEstimate: %s, CongestionWindowGain: %.2f, 
+PacingGain: %.2f, PacingRate: %stls: client sent encrypted_client_hello extension 
+and offered incompatible versionscrypto/rsa: use of keys smaller than 2048 bits is 
+not allowed in FIPS 140-only modecrypto/cipher: use of CBC with non-AES ciphers is 
+not allowed in FIPS 140-only modecrypto/cipher: use of CTR with non-AES ciphers is 
+not allowed in FIPS 140-only modecrypto/cipher: use of GCM with non-AES ciphers is 
+not allowed in FIPS 140-only modemethod configs in service config will be ignored 
+due to presence of config selector{{.Exec}} convert pb [-outpbfile file] [-debug] 
+[-type] [json file] [json file] ...cannot change duplicate name checks after a 
+JSON object has already begun processingtrojan without TLS is prohibited unless 
+the server address is a private IP or domaintls: downgrade attempt detected, 
+possibly due to a MitM attack or a broken middleboxx509: signature algorithm 
+specifies an %s public key, but have public key of type %Thttps://www.googleapis.co
+m/upload/drive/v3/files?uploadType=multipart&fields=id,namegrpc: peer compressed 
+the response with %q which is not allowed by AcceptCompressorspacketPacker BUG: 
+Peeked and Popped packet numbers do not match: expected %d, got %dDropping a 
+packet with an unsupported version number %d that is too small (%d 
+bytes)connect-ip: IP flow forwarding not supported: URL contains a URI Template 
+expressionCN=HARICA TLS ECC Root CA 2021,O=Hellenic Academic and Research 
+Institutions CA,C=GRCN=HARICA TLS RSA Root CA 2021,O=Hellenic Academic and 
+Research Institutions CA,C=GRCN=e-Szigno TLS Root CA 2023,O=Microsec 
+Ltd.,L=Budapest,C=HU,2.5.4.97=VATHU-23584497websocket: the client is not using the 
+websocket protocol: request method is not GET{{.Exec}} api sib 
+[--server=127.0.0.1:8080] -outbound=blocked -inbound=socks 1.2.3.4invalid GOARM: 
+must start with 5, 6, or 7, and may optionally end in either %q or %qstack too 
+short to match cached location; stk = %#x, l.pcs = %#x, original stk = 
+%#xreflect.Value.Interface: cannot return value obtained from unexported field or 
+methodhttp: WriteHeader called with both Transfer-Encoding of %q and a 
+Content-Length of %dhttp: HTTP/2 implementation does not support NewClientConn 
+(update golang.org/x/net?)x509: failed to parse private key (use ParseECPrivateKey 
+instead for this key format)BuildHandshakeState failed: invalid call, client hello 
+has already been built by utlstls: checkSessionExts failed: multiple 
+ISessionTicketExtensions in the extension listcrypto/rsa: use of PSS salt longer 
+than the hash is not allowed in FIPS 140-only modeDropping a packet with an 
+unknown version for which we failed to parse connection IDsPacketConn is not a 
+net.UDPConn. Disabling optimizations possible on UDP connections.IP address ranges 
+%s-%s and %s-%s (protocol %d) overlap or are not in ascending orderCN=Certum 
+EC-384 CA,OU=Certum Certification Authority,O=Asseco Data Systems 
+S.A.,C=PLCN=SSL.com Root Certification Authority ECC,O=SSL 
+Corporation,L=Houston,ST=Texas,C=USCN=SSL.com Root Certification Authority 
+RSA,O=SSL Corporation,L=Houston,ST=Texas,C=US{%s -- {RSC: {m1=%d d=%d m2=%d}} 
+{FSC: {m1=%d d=%d m2=%d}} {USC: {m1=%d d=%d m2=%d}}}attempt to delete child with 
+id %d from a parent (id=%d) that doesn't currently existprotocol error: 
+informational header with status code %d must not have END_STREAM setreflect: New 
+of type that may not be allocated in heap (possibly undefined cgo C type)embedded 
+Go struct field %s of type %s must not implement marshal or unmarshal 
+methodsXDRIVE: brutal is for Hysteria servers, over h3 "congestion" is "bbr" or 
+"reno", not "tls: MinVersion must be >= VersionTLS13 if 
+EncryptedClientHelloConfigList is populatedtls: MaxVersion must be >= VersionTLS13 
+if EncryptedClientHelloConfigList is populatedx509: a root or intermediate 
+certificate is not authorized for an extended key usage: x509: failed to parse 
+public key (use ParsePKCS1PublicKey instead for this key format)Reader is not 
+timeout reader, will send out vless header separately from first payloadSubchannel 
+health check is unimplemented at server side, thus health check is 
+disabledcardinality violation: received multiple request messages for 
+non-client-streaming RPCconnect-ip: malformed IPv4 header: header length %d, total 
+length %d, packet length %dHTTP/1.1 407 Proxy Authentication Required
+  xray_strings.txt:250:Ping the domain with TLS handshake.
+  xray_strings.txt:251:Short Header{DestConnectionID: %s, PacketNumber: %d, 
+PacketNumberLen: %d, KeyPhase: %s}CN=AC RAIZ FNMT-RCM SERVIDORES 
+SEGUROS,OU=Ceres,O=FNMT-RCM,C=ES,2.5.4.97=VATES-Q2826004JCN=SSL.com EV Root 
+Certification Authority ECC,O=SSL Corporation,L=Houston,ST=Texas,C=UScouldn't 
+generate netlink data for conntrack: field 'ProtoInfo' only supports TCP or nil" 
+as the target will increase the likelihood of your server's IP being blocked by 
+the GFWunsupported Curve in KeyShareExtension: %v.To mimic it, fill the Data(key) 
+field manuallyDropping Initial packet (%d bytes) with unexpected source connection 
+ID: %s (expected %s). Please update your config(s) according to release note and 
+documentation before removal.http2: server sent GOAWAY and closed the connection; 
+LastStreamID=%v, ErrCode=%v, debug=%qtls: unexpected encrypted client hello 
+extension in server hello despite ECH being acceptedMASQUE: the proxy assigned 
+another IP family, which is used once the tunnel is set up againUnsupported codec 
+%q. Defaulting to %q for now. This will start to fail in future releases.failed to 
+sufficiently increase send buffer size (was: %d kiB, wanted: %d kiB, got: %d 
+kiB)CN=Certum Trusted Root CA,OU=Certum Certification Authority,O=Asseco Data 
+Systems S.A.,C=PLCN=SSL.com EV Root Certification Authority RSA R2,O=SSL 
+Corporation,L=Houston,ST=Texas,C=USxml: EncodeToken of ProcInst xml target only 
+valid for xml declaration, first token encoded{{.Exec}} tls ech [--serverName 
+(string)] [--pem] [-i "ECHServerKeys (base64.StdEncoding)"]attempt to add child of 
+type %T with id %d to a parent (id=%d) that doesn't currently existReceived %d 
+packets with current key phase. Initiating key update to the next key phase: %d 
+has been removed. Please update your config(s) according to release note and 
+documentation.tls: server sent encrypted client hello retry configs after 
+accepting encrypted client hellotls: handshake hash for a client certificate 
+requested after discarding the handshake bufferhttp3: invalid use of 
+RequestStream.SendRequestHeader with a request that has a request bodyinvalid 
+GOARM64: must start with v8.{0-9} or v9.{0-5} and may optionally end in %q and/or 
+%qDNS script cannot be used with disableFallback, disableFallbackIfMatch or 
+enableParallelQuerytls: unsupported certificate: private key is 
+*ed25519.PrivateKey, expected ed25519.PrivateKeycrypto/rsa: %d-bit keys are 
+insecure (see https://go.dev/pkg/crypto/rsa#hdr-Minimum_key_size)retired 
+connection ID %d (%s), which was used as the Destination Connection ID on this 
+packetCN=Go Daddy Root Certificate Authority - G2,O=GoDaddy.com\, 
+Inc.,L=Scottsdale,ST=Arizona,C=USsize mismatch (see 
+https://github.com/golang/protobuf/issues/1609): calculated=%d, measured=%d--------
+-----------------------------------------------------------------------------------
+---tls: uApplyPatch Failed: the patch should never change the length of the 
+marshaled clientHellofailed to sufficiently increase receive buffer size (was: %d 
+kiB, wanted: %d kiB, got: %d kiB)CN=COMODO ECC Certification Authority,O=COMODO CA 
+Limited,L=Salford,ST=Greater Manchester,C=GBCN=COMODO RSA Certification 
+Authority,O=COMODO CA Limited,L=Salford,ST=Greater 
+Manchester,C=GBgrpc-status-details-bin mismatch: grpc-status=%v, grpc-message=%q, g
+rpc-status-details-bin=%+v&wire.TransportParameters{OriginalDestinationConnectionID
+: %s, InitialSourceConnectionID: %s, Go struct field %s has unnecessarily quoted 
+appearance of `%s` tag option; specify `%s` insteadCN=Certum Trusted Network 
+CA,OU=Certum Certification Authority,O=Unizeto Technologies S.A.,C=PLtls: 
+checkSessionExts failed: the user provided a psk, but the specification doesn't 
+contain oneb3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d
+8a2ed19d2a85c8edd3ec2aefaa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e0825
+42a385502f25dbf55296c3a545e3872760ab73617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a14
+7ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5fcrypto/rsa: use of hash 
+functions other than SHA-2 or SHA-3 is not allowed in FIPS 140-only modehttp: 
+RoundTripper implementation (%T) returned a *Response with content length %d but a 
+nil BodyMozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 
+(KHTML, like Gecko) Version/crypto/hkdf: use of hash functions other than SHA-2 or 
+SHA-3 is not allowed in FIPS 140-only modecrypto/hmac: use of hash functions other 
+than SHA-2 or SHA-3 is not allowed in FIPS 140-only modetls: 
+LoadSessionCoordinator.onEnterLoadSessionCheck failed: you must not call 
+loadSession() twicecardinality violation: expected <EOF> for non server-streaming 
+RPCs, but received another messageCN=Certum Trusted Network CA 2,OU=Certum 
+Certification Authority,O=Unizeto Technologies S.A.,C=PLCN=USERTrust ECC 
+Certification Authority,O=The USERTRUST Network,L=Jersey City,ST=New 
+Jersey,C=USCN=USERTrust RSA Certification Authority,O=The USERTRUST 
+Network,L=Jersey City,ST=New Jersey,C=USHTTP/1.1 101 Switching Protocols
+  xray_strings.txt:698:github.com/xtls/libxray/xray.startPingBatchServer
+  xray_strings.txt:699:github.com/xtls/libxray/xray.TestXray
+  xray_strings.txt:700:github.com/xtls/libxray/xray.RunXray
+  xray_strings.txt:701:github.com/xtls/libxray/xray.GetXrayState
+  xray_strings.txt:702:github.com/xtls/libxray/xray.StopXray
+> xray_strings.txt:703:github.com/xtls/libxray/xray.PingBatch.func1
+> xray_strings.txt:704:github.com/xtls/libxray/xray.PingBatch.func1.deferwrap1
+  xray_strings.txt:705:github.com/xtls/libxray/xray.PingBatch.deferwrap2
+  xray_strings.txt:706:github.com/xtls/libxray/xray.PingBatch.deferwrap1
+  xray_strings.txt:707:github.com/xtls/libxray/xray.collectPingOutboundDependencies
+.func1
+  xray_strings.txt:708:github.com/xtls/libxray/xray.pingOutboundDependencyTags
+  xray_strings.txt:709:github.com/xtls/libxray/xray.TestXray.deferwrap1
+  xray_strings.txt:710:github.com/xtls/libxray/xray.RunXray.deferwrap1
+  xray_strings.txt:711:github.com/xtls/libxray/xray.GetXrayState.deferwrap1
+  xray_strings.txt:712:github.com/xtls/libxray/xray.StopXray.deferwrap1
+  xray_strings.txt:713:github.com/xtls/libxray.Invoke
+  xray_strings.txt:714:github.com/xtls/libxray.invokeJSONSizeLimitMessage
+  xray_strings.txt:721:github.com/xtls/libxray.invokeDecodeSubscriptionText
+  xray_strings.txt:722:github.com/xtls/libxray.invokeConvertShareLinksToXrayJson
+  xray_strings.txt:723:github.com/xtls/libxray.invokeGenerateAgeKeyPair
+  xray_strings.txt:724:github.com/xtls/libxray.invokeConvertXrayJsonToShareLinks
+  xray_strings.txt:725:github.com/xtls/libxray.invokeCountGeoData
+> xray_strings.txt:726:github.com/xtls/libxray.invokePingBatch
+  xray_strings.txt:727:github.com/xtls/libxray.invokeTestXray
+  xray_strings.txt:728:github.com/xtls/libxray.invokeRunXray
+  xray_strings.txt:729:github.com/xtls/libxray.decodePayload[go.shape.struct { 
+Configs []github.com/xtls/libxray.PingBatchItemRequest 
+"json:\"configs,omitempty\""; Timeout int "json:\"timeout,omitempty\""; URL string 
+"json:\"url,omitempty\"" }]
+  xray_strings.txt:730:main.proxylibXray_GetXrayStateResponse_Running_Set
+  xray_strings.txt:731:main.proxylibXray_GetXrayStateResponse_Running_Get
+  xray_strings.txt:732:main.proxylibXray_LibXrayInvokeRequest_APIVersion_Set
+  xray_strings.txt:733:main.proxylibXray_LibXrayInvokeRequest_APIVersion_Get
+  xray_strings.txt:734:main.proxylibXray_PingBatchItemRequest_XrayJson_Set
+  xray_strings.txt:735:main.proxylibXray_PingBatchItemRequest_XrayJson_Get
+  xray_strings.txt:736:main.proxylibXray_PingBatchItemRequest_OutboundTag_Set
+
+

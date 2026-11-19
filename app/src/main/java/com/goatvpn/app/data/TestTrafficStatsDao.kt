@@ -1,0 +1,66 @@
+package com.goatvpn.app.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+
+@Dao
+interface TestTrafficStatsDao {
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun ensureRow(stats: TestTrafficStatsEntity = TestTrafficStatsEntity())
+
+    @Query("SELECT * FROM test_traffic_stats WHERE id = 1")
+    suspend fun getStats(): TestTrafficStatsEntity?
+
+    @Query(
+        """
+        UPDATE test_traffic_stats
+        SET
+            activeDirectBytes = activeDirectBytes +
+                CASE WHEN :testType = 'ACTIVE' THEN :directBytes ELSE 0 END,
+
+            activeProxyBytes = activeProxyBytes +
+                CASE WHEN :testType = 'ACTIVE' THEN :proxyBytes ELSE 0 END,
+
+            activeTestCount = activeTestCount +
+                CASE WHEN :testType = 'ACTIVE' AND :isRetry = 0 THEN 1 ELSE 0 END,
+
+            activeRetryCount = activeRetryCount +
+                CASE WHEN :testType = 'ACTIVE' AND :isRetry = 1 THEN 1 ELSE 0 END,
+
+            standbyDirectBytes = standbyDirectBytes +
+                CASE WHEN :testType = 'STANDBY' THEN :directBytes ELSE 0 END,
+
+            standbyProxyBytes = standbyProxyBytes +
+                CASE WHEN :testType = 'STANDBY' THEN :proxyBytes ELSE 0 END,
+
+            standbyTestCount = standbyTestCount +
+                CASE WHEN :testType = 'STANDBY' AND :isRetry = 0 THEN 1 ELSE 0 END,
+
+            standbyRetryCount = standbyRetryCount +
+                CASE WHEN :testType = 'STANDBY' AND :isRetry = 1 THEN 1 ELSE 0 END,
+
+            generalDirectBytes = generalDirectBytes +
+                CASE WHEN :testType = 'GENERAL' THEN :directBytes ELSE 0 END,
+
+            generalProxyBytes = generalProxyBytes +
+                CASE WHEN :testType = 'GENERAL' THEN :proxyBytes ELSE 0 END,
+
+            generalTestCount = generalTestCount +
+                CASE WHEN :testType = 'GENERAL' AND :isRetry = 0 THEN 1 ELSE 0 END,
+
+            generalRetryCount = generalRetryCount +
+                CASE WHEN :testType = 'GENERAL' AND :isRetry = 1 THEN 1 ELSE 0 END
+
+        WHERE id = 1
+        """
+    )
+    suspend fun addTraffic(
+        testType: String,
+        isRetry: Boolean,
+        directBytes: Long,
+        proxyBytes: Long
+    )
+}

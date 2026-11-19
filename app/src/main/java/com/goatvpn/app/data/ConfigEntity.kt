@@ -1,0 +1,85 @@
+package com.goatvpn.app.data
+
+import androidx.room.Entity
+import androidx.room.PrimaryKey
+import androidx.room.ColumnInfo
+
+@Entity(tableName = "configs")
+data class ConfigEntity(
+
+    @PrimaryKey
+    val id: String,
+
+    val config: String,
+
+    val protocol: String,
+
+    // آخرین اطلاعات تست Local
+    val probeLatencyMs: Long? = null,
+
+    val downloadSpeedKbps: Double? = null,
+
+    val testDurationMs: Long? = null,
+
+    // وضعیت مستقل پشتیبانی IPv6
+    // مقادیر مجاز:
+    // UNKNOWN / SUPPORTED / UNSUPPORTED / INCONCLUSIVE
+    @ColumnInfo(defaultValue = "'UNKNOWN'")
+    val ipv6SupportStatus: String = "UNKNOWN",
+
+    // تأخیر آخرین تست موفق IPv6
+    val ipv6ProbeLatencyMs: Long? = null,
+
+    // زمان آخرین تلاش برای تست IPv6
+    val lastIpv6TestAt: Long? = null,
+
+    // تعداد شکست‌های متوالی در تست عمومی
+    // فقط FAIL این شمارنده را افزایش می‌دهد.
+    // PASS و SLOW آن را صفر می‌کنند.
+    // INCONCLUSIVE تغییری در آن ایجاد نمی‌کند.
+    val consecutiveFailures: Int = 0,
+
+    // فیلد قدیمی برای سازگاری با دیتابیس
+    // دیگر مبنای حذف کانفیگ نیست.
+    val consecutiveGeneralInconclusive: Int = 0,
+
+    // زمان آخرین تست Local
+    val lastTestedAt: Long? = null,
+
+    // زمان آخرین تلاش برای تست General
+    val lastGeneralTestAt: Long? = null,
+
+    // وضعیت آخرین تلاش برای تست General
+    // مقادیر مجاز: PASS / SLOW / FAIL / INCONCLUSIVE
+    val lastGeneralTestStatus: String? = null,
+
+    // آخرین اطلاعات معتبر تست General
+    // نتیجه INCONCLUSIVE نباید این اطلاعات را تغییر دهد.
+    val lastGeneralPingMs: Long? = null,
+
+    val lastGeneralDownloadSpeedKbps: Double? = null,
+
+    val lastGeneralTestDurationMs: Long? = null,
+
+    // زمان آخرین نتیجه معتبر General
+    val lastGeneralValidAt: Long? = null,
+
+    // وضعیت آخرین نتیجه معتبر General
+    // مقادیر معتبر: PASS / SLOW / FAIL
+    val lastGeneralValidStatus: String? = null,
+
+    // وضعیت آخرین تست Local
+    // مقادیر مجاز: PASS / SLOW / FAIL
+    // INCONCLUSIVE وضعیت معتبر قبلی را بازنویسی نمی‌کند.
+    val lastOverallTestStatus: String? = null,
+
+    // نتیجه آخرین تست Local
+    // PASS و SLOW برابر true، و FAIL برابر false هستند.
+    val lastTestPassed: Boolean? = null,
+
+    // عضویت دائمی کانفیگ در مجموعه Standby
+    @ColumnInfo(defaultValue = "0")
+    val isStandby: Boolean = false,
+
+    val addedAt: Long = System.currentTimeMillis()
+)

@@ -1,0 +1,178 @@
+﻿
+xray_strings.txt:7:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemRequest_XrayJson_
+Set
+xray_strings.txt:8:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemRequest_XrayJson_
+Get
+xray_strings.txt:9:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemRequest_OutboundT
+ag_Set
+xray_strings.txt:10:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemRequest_Outbound
+Tag_Get
+xray_strings.txt:11:_cgoexp_e2ec10cdea57_new_libXray_PingBatchItemRequest
+xray_strings.txt:12:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemResponse_Success
+_Set
+xray_strings.txt:13:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemResponse_Success
+_Get
+xray_strings.txt:14:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemResponse_Delay_S
+et
+xray_strings.txt:15:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemResponse_Delay_G
+et
+xray_strings.txt:16:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemResponse_Error_S
+et
+xray_strings.txt:17:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemResponse_Error_G
+et
+xray_strings.txt:18:_cgoexp_e2ec10cdea57_new_libXray_PingBatchItemResponse
+xray_strings.txt:19:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchRequest_Timeout_Set
+xray_strings.txt:20:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchRequest_Timeout_Get
+xray_strings.txt:21:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchRequest_URL_Set
+xray_strings.txt:22:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchRequest_URL_Get
+xray_strings.txt:23:_cgoexp_e2ec10cdea57_new_libXray_PingBatchRequest
+xray_strings.txt:24:_cgoexp_e2ec10cdea57_new_libXray_PingBatchResponse
+xray_strings.txt:41:proxylibXray_PingBatchItemRequest_XrayJson_Set
+xray_strings.txt:42:proxylibXray_PingBatchItemRequest_XrayJson_Get
+xray_strings.txt:43:proxylibXray_PingBatchItemRequest_OutboundTag_Set
+xray_strings.txt:44:proxylibXray_PingBatchItemRequest_OutboundTag_Get
+xray_strings.txt:45:new_libXray_PingBatchItemRequest
+xray_strings.txt:46:proxylibXray_PingBatchItemResponse_Success_Set
+xray_strings.txt:47:proxylibXray_PingBatchItemResponse_Success_Get
+xray_strings.txt:48:proxylibXray_PingBatchItemResponse_Delay_Set
+xray_strings.txt:49:proxylibXray_PingBatchItemResponse_Delay_Get
+xray_strings.txt:50:proxylibXray_PingBatchItemResponse_Error_Set
+xray_strings.txt:51:proxylibXray_PingBatchItemResponse_Error_Get
+xray_strings.txt:52:new_libXray_PingBatchItemResponse
+xray_strings.txt:53:proxylibXray_PingBatchRequest_Timeout_Set
+xray_strings.txt:54:proxylibXray_PingBatchRequest_Timeout_Get
+xray_strings.txt:55:proxylibXray_PingBatchRequest_URL_Set
+xray_strings.txt:56:proxylibXray_PingBatchRequest_URL_Get
+xray_strings.txt:57:new_libXray_PingBatchRequest
+xray_strings.txt:58:new_libXray_PingBatchResponse
+xray_strings.txt:73:proxy_class_libXray_PingBatchItemRequest
+xray_strings.txt:74:proxy_class_libXray_PingBatchItemRequest_cons
+xray_strings.txt:75:proxy_class_libXray_PingBatchItemResponse
+xray_strings.txt:76:proxy_class_libXray_PingBatchItemResponse_cons
+xray_strings.txt:77:proxy_class_libXray_PingBatchRequest
+xray_strings.txt:78:proxy_class_libXray_PingBatchRequest_cons
+xray_strings.txt:79:proxy_class_libXray_PingBatchResponse
+xray_strings.txt:80:proxy_class_libXray_PingBatchResponse_cons
+xray_strings.txt:94:Java_libXray_PingBatchItemRequest__1_1New
+xray_strings.txt:95:Java_libXray_PingBatchItemRequest_setXrayJson
+xray_strings.txt:96:Java_libXray_PingBatchItemRequest_getXrayJson
+xray_strings.txt:97:Java_libXray_PingBatchItemRequest_setOutboundTag
+xray_strings.txt:98:Java_libXray_PingBatchItemRequest_getOutboundTag
+xray_strings.txt:99:Java_libXray_PingBatchItemResponse__1_1New
+xray_strings.txt:100:Java_libXray_PingBatchItemResponse_setSuccess
+xray_strings.txt:101:Java_libXray_PingBatchItemResponse_getSuccess
+xray_strings.txt:102:Java_libXray_PingBatchItemResponse_setDelay
+xray_strings.txt:103:Java_libXray_PingBatchItemResponse_getDelay
+xray_strings.txt:104:Java_libXray_PingBatchItemResponse_setError
+xray_strings.txt:105:Java_libXray_PingBatchItemResponse_getError
+xray_strings.txt:106:Java_libXray_PingBatchRequest__1_1New
+xray_strings.txt:107:Java_libXray_PingBatchRequest_setTimeout
+xray_strings.txt:108:Java_libXray_PingBatchRequest_getTimeout
+xray_strings.txt:109:Java_libXray_PingBatchRequest_setURL
+xray_strings.txt:110:Java_libXray_PingBatchRequest_getURL
+xray_strings.txt:111:Java_libXray_PingBatchResponse__1_1New
+xray_strings.txt:241:%s &wire.StreamDataBlockedFrame{StreamID: %d, 
+MaximumStreamData: %d}edwards25519: internal error: setShortBytes called with a 
+long stringsync/atomic: compare and swap of inconsistently typed value into 
+ValuepingBatch requires an isolated process without a managed Xray instanceGo 
+struct field %s has `format` tag option that was not specified lastbytes.Buffer: 
+UnreadByte: previous operation was not a successful readVLESS settings: 
+"fallbacks" can not be used together with "decryption"got %s for stream %d; 
+expected CONTINUATION following %s for stream %dchacha20poly1305: invalid buffer 
+overlap of output and additional dataMASQUE: no remote DNS server is reachable 
+from the assigned addresses x509: semi-expanded ML-DSA private keys without seed 
+are not supportedx509: PKCS#8 wrapping contained private key with unknown 
+algorithm: %vx509: certificate relies on legacy Common Name field, use SANs 
+insteadtls: ReadWithRawHello is not implemented for the 
+PreSharedKeyExtensioncrypto/ecdsa: only crypto/rand.Reader is allowed in FIPS 
+140-only modeToNearestEvenToNearestAwayToZeroAwayFromZeroToNegativeInfToPositiveInf
+crypto/ed25519: use of Ed25519ctx is not allowed in FIPS 140-only 
+modeblockingPicker: the picked transport is not ready, loop back to repickinvalid 
+retry throttling config: maxTokens (%v) out of range (0, 1000]OnAcked callback 
+called although there's no MTU probe packet in flightskipping validation of new 
+path %s since no connection ID is availableCN=DigiCert Assured ID Root 
+G2,OU=www.digicert.com,O=DigiCert Inc,C=USCN=DigiCert Assured ID Root 
+G3,OU=www.digicert.com,O=DigiCert Inc,C=USOU=Security Communication 
+RootCA2,O=SECOM Trust Systems CO.\,LTD.,C=JP{Latency: %v, Limit: %v, Loss: %v, 
+Gap: %v, Duplicate: %v, Jitter: %v}{{.Exec}} api adrules [--server=127.0.0.1:8080] 
+<c1.json> [c2.json]...
+xray_strings.txt:299:libXray/PingBatchRequest
+xray_strings.txt:303:libXray/PingBatchResponse
+xray_strings.txt:304:libXray/PingBatchItemResponse
+xray_strings.txt:305:libXray/PingBatchItemRequest
+xray_strings.txt:692:github.com/xtls/libxray/xray.PingBatch
+xray_strings.txt:693:github.com/xtls/libxray/xray.failedPingBatchResult
+xray_strings.txt:694:github.com/xtls/libxray/xray.validatePingBatchRequest
+xray_strings.txt:698:github.com/xtls/libxray/xray.startPingBatchServer
+xray_strings.txt:703:github.com/xtls/libxray/xray.PingBatch.func1
+xray_strings.txt:704:github.com/xtls/libxray/xray.PingBatch.func1.deferwrap1
+xray_strings.txt:705:github.com/xtls/libxray/xray.PingBatch.deferwrap2
+xray_strings.txt:706:github.com/xtls/libxray/xray.PingBatch.deferwrap1
+xray_strings.txt:726:github.com/xtls/libxray.invokePingBatch
+xray_strings.txt:729:github.com/xtls/libxray.decodePayload[go.shape.struct { 
+Configs []github.com/xtls/libxray.PingBatchItemRequest 
+"json:\"configs,omitempty\""; Timeout int "json:\"timeout,omitempty\""; URL string 
+"json:\"url,omitempty\"" }]
+xray_strings.txt:734:main.proxylibXray_PingBatchItemRequest_XrayJson_Set
+xray_strings.txt:735:main.proxylibXray_PingBatchItemRequest_XrayJson_Get
+xray_strings.txt:736:main.proxylibXray_PingBatchItemRequest_OutboundTag_Set
+xray_strings.txt:737:main.proxylibXray_PingBatchItemRequest_OutboundTag_Get
+xray_strings.txt:738:main.proxylibXray_PingBatchItemResponse_Success_Set
+xray_strings.txt:739:main.proxylibXray_PingBatchItemResponse_Success_Get
+xray_strings.txt:740:main.proxylibXray_PingBatchItemResponse_Delay_Set
+xray_strings.txt:741:main.proxylibXray_PingBatchItemResponse_Delay_Get
+xray_strings.txt:742:main.proxylibXray_PingBatchItemResponse_Error_Set
+xray_strings.txt:743:main.proxylibXray_PingBatchItemResponse_Error_Get
+xray_strings.txt:744:main.proxylibXray_PingBatchRequest_Timeout_Set
+xray_strings.txt:745:main.proxylibXray_PingBatchRequest_Timeout_Get
+xray_strings.txt:746:main.proxylibXray_PingBatchRequest_URL_Set
+xray_strings.txt:747:main.proxylibXray_PingBatchRequest_URL_Get
+xray_strings.txt:763:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemRequest_XrayJso
+n_Set
+xray_strings.txt:764:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemRequest_XrayJso
+n_Get
+xray_strings.txt:765:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemRequest_Outboun
+dTag_Set
+xray_strings.txt:766:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemRequest_Outboun
+dTag_Get
+xray_strings.txt:767:_cgoexp_e2ec10cdea57_new_libXray_PingBatchItemRequest
+xray_strings.txt:768:main.new_libXray_PingBatchItemRequest
+xray_strings.txt:769:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemResponse_Succes
+s_Set
+xray_strings.txt:770:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemResponse_Succes
+s_Get
+xray_strings.txt:771:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemResponse_Delay_
+Set
+xray_strings.txt:772:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemResponse_Delay_
+Get
+xray_strings.txt:773:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemResponse_Error_
+Set
+xray_strings.txt:774:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchItemResponse_Error_
+Get
+xray_strings.txt:775:_cgoexp_e2ec10cdea57_new_libXray_PingBatchItemResponse
+xray_strings.txt:776:main.new_libXray_PingBatchItemResponse
+xray_strings.txt:777:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchRequest_Timeout_Set
+xray_strings.txt:778:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchRequest_Timeout_Get
+xray_strings.txt:779:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchRequest_URL_Set
+xray_strings.txt:780:_cgoexp_e2ec10cdea57_proxylibXray_PingBatchRequest_URL_Get
+xray_strings.txt:781:_cgoexp_e2ec10cdea57_new_libXray_PingBatchRequest
+xray_strings.txt:782:main.new_libXray_PingBatchRequest
+xray_strings.txt:783:_cgoexp_e2ec10cdea57_new_libXray_PingBatchResponse
+xray_strings.txt:784:main.new_libXray_PingBatchResponse
+xray_strings.txt:919:*xray.PingBatchItem
+xray_strings.txt:937:*xray.PingBatchResult
+xray_strings.txt:955:*[]xray.PingBatchResult
+xray_strings.txt:966:*libXray.PingBatchRequest
+xray_strings.txt:974:*libXray.PingBatchResponse
+xray_strings.txt:993:*libXray.PingBatchItemRequest
+xray_strings.txt:1000:*libXray.PingBatchItemResponse
+xray_strings.txt:1008:*[]libXray.PingBatchItemRequest
+xray_strings.txt:1012: *[]libXray.PingBatchItemResponse
+xray_strings.txt:1105:*struct { F uintptr; X0 *sync.WaitGroup; X1 chan 
+xray.preparedPingItem; X2 []xray.PingBatchResult; X3 *core.Instance; X4 int; X5 
+string }
+xray_strings.txt:1110:*go.shape.struct { Configs 
+[]github.com/xtls/libxray.PingBatchItemRequest "json:\"configs,omitempty\""; 
+Timeout int "json:\"timeout,omitempty\""; URL string "json:\"url,omitempty\"" }
+
+

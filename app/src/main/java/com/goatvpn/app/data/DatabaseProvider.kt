@@ -1,0 +1,53 @@
+package com.goatvpn.app.data
+
+import android.content.Context
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.sqlite.db.SupportSQLiteDatabase
+
+object DatabaseProvider {
+
+    @Volatile
+    private var INSTANCE: GoatDatabase? = null
+
+    fun getDatabase(context: Context): GoatDatabase {
+        return INSTANCE ?: synchronized(this) {
+            INSTANCE ?: Room.databaseBuilder(
+                context.applicationContext,
+                GoatDatabase::class.java,
+                "goatvpn_database"
+            )
+                .addMigrations(
+                    GoatDatabase.MIGRATION_1_2,
+                    GoatDatabase.MIGRATION_2_3,
+                    GoatDatabase.MIGRATION_3_4,
+                    GoatDatabase.MIGRATION_4_5,
+                    GoatDatabase.MIGRATION_5_6,
+                    GoatDatabase.MIGRATION_6_7,
+                    GoatDatabase.MIGRATION_7_8,
+                    GoatDatabase.MIGRATION_8_9,
+                    GoatDatabase.MIGRATION_9_10,
+                    GoatDatabase.MIGRATION_10_11,
+                    GoatDatabase.MIGRATION_11_12
+                )
+                .addCallback(
+                    object : RoomDatabase.Callback() {
+                        override fun onCreate(db: SupportSQLiteDatabase) {
+                            super.onCreate(db)
+
+                            db.execSQL(
+                                """
+                                INSERT OR IGNORE INTO test_traffic_stats (id)
+                                VALUES (1)
+                                """.trimIndent()
+                            )
+                        }
+                    }
+                )
+                .build()
+                .also {
+                    INSTANCE = it
+                }
+        }
+    }
+}
