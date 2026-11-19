@@ -97,7 +97,7 @@ class ConfigTestScheduler(
         val now = System.currentTimeMillis()
         nextInitialBootstrapAt = now
         nextActiveHealthAt = now
-        nextReserveAt = now + RESERVE_INTERVAL_MS
+        nextReserveAt = now
         nextReserveDiscoveryAt = now
         nextGeneralAt = now
         nextIpv6ScanAt = now

@@ -1492,8 +1492,8 @@ class GoatVpnService : VpnService() {
             notification
         )
 
-        MaintenanceWorkScheduler.ensureScheduled(applicationContext)
-
+        // The Activity queues an immediate maintenance run on each app launch.
+        // Keep this service path limited to VPN lifecycle and test priorities.
         broadcastStatus(STATUS_STARTING)
 
         if (!connectionStarted) {
