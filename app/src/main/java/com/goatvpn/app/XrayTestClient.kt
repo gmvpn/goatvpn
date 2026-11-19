@@ -105,6 +105,18 @@ class XrayTestClient(
     private var activeTestType: String? = null
 
     /**
+     * Request identity is used to reject replies from an older test.
+     */
+    @Volatile
+    private var activeRequestId: Long? = null
+
+    @Volatile
+    private var activeSlotRequestId: Long? = null
+
+    @Volatile
+    private var activeTestReplyMessenger: Messenger? = null
+
+    /**
      * وقتی Active Health درخواست شده، تست‌های پایین‌اولویت
      * اجازه شروع یا Retry ندارند.
      *
@@ -143,6 +155,24 @@ class XrayTestClient(
                     }
 
                     XrayTestService.MSG_TEST_RESULT -> {
+
+                        val requestId = msg.data.getLong(
+                            EXTRA_CLIENT_REQUEST_ID,
+                            -1L
+                        ).takeIf { it > 0L }
+                            ?: synchronized(stateLock) {
+                                activeRequestId
+                            }
+
+                        if (requestId == null) {
+
+                            Log.w(
+                                TAG,
+                                "Ignoring test result without a matching request"
+                            )
+
+                            return
+                        }
 
                         val resultText = msg.data.getString(
                             XrayTestService.EXTRA_RESULT
@@ -259,6 +289,7 @@ class XrayTestClient(
                         Log.d(
                             TAG,
                             "Test result: " +
+                                "requestId=$requestId, " +
                                 "status=${result.status}, " +
                                 "ping=${result.pingMs}, " +
                                 "direct=${result.directSpeedKbps}, " +
@@ -286,12 +317,54 @@ class XrayTestClient(
                             )
                         }
 
-                        deliverTestResult(result)
+                        deliverTestResult(requestId, result)
                     }
                 }
             }
         }
     )
+
+    /**
+     * Each test receives its own reply Messenger. The request ID is
+     * captured by that Messenger and attached before forwarding the
+     * response to the shared result handler.
+     */
+    private fun createTestReplyMessenger(
+        requestId: Long
+    ): Messenger {
+        return Messenger(
+            object : Handler(Looper.getMainLooper()) {
+
+                override fun handleMessage(msg: Message) {
+
+                    if (msg.what != XrayTestService.MSG_TEST_RESULT) {
+                        Log.w(
+                            TAG,
+                            "Ignoring unexpected test reply " +
+                                "requestId=$requestId what=${msg.what}"
+                        )
+                        return
+                    }
+
+                    val forwarded = Message.obtain(msg)
+                    forwarded.data = Bundle(msg.data).apply {
+                        putLong(EXTRA_CLIENT_REQUEST_ID, requestId)
+                    }
+
+                    try {
+                        replyMessenger.send(forwarded)
+                    } catch (e: Exception) {
+                        Log.e(
+                            TAG,
+                            "Failed to forward test result " +
+                                "requestId=$requestId",
+                            e
+                        )
+                    }
+                }
+            }
+        )
+    }
 
     // ---------------------------------------------------------
     // Service connection
@@ -342,9 +415,11 @@ class XrayTestClient(
             serviceMessenger = null
             serviceReady = false
 
-            notifyReadiness(false)
+            failPendingTestForServiceLoss(
+                "Test service process disconnected"
+            )
 
-            // قفل تست عمداً آزاد نمی‌شود.
+            notifyReadiness(false)
         }
 
         override fun onBindingDied(name: ComponentName?) {
@@ -353,6 +428,10 @@ class XrayTestClient(
 
             serviceMessenger = null
             serviceReady = false
+
+            failPendingTestForServiceLoss(
+                "Test service binding died"
+            )
 
             unbindAfterBindingFailure()
 
@@ -365,6 +444,10 @@ class XrayTestClient(
 
             serviceMessenger = null
             serviceReady = false
+
+            failPendingTestForServiceLoss(
+                "Test service returned null binding"
+            )
 
             unbindAfterBindingFailure()
 
@@ -406,6 +489,10 @@ class XrayTestClient(
 
         serviceMessenger = null
         serviceReady = false
+
+        failPendingTestForServiceLoss(
+            "Test service connection failed"
+        )
 
         unbindAfterBindingFailure()
 
@@ -489,6 +576,10 @@ class XrayTestClient(
             serviceMessenger = null
             serviceReady = false
 
+            failPendingTestForServiceLoss(
+                "Test service bind failed"
+            )
+
             notifyReadiness(false)
         }
     }
@@ -560,6 +651,7 @@ class XrayTestClient(
     // ---------------------------------------------------------
 
     private fun startTestWithReservedSlot(
+        requestId: Long,
         shareLink: String,
         testType: String,
         isRetry: Boolean,
@@ -567,9 +659,33 @@ class XrayTestClient(
         callback: (XrayTestResult) -> Unit
     ) {
 
+        if (!registerPendingTest(
+                requestId = requestId,
+                testType = testType.uppercase(),
+                callback = callback,
+                rejectIfActiveHealthPending = true
+            )
+        ) {
+            val preempted = activeHealthPending
+            releaseTestSlotIfOwned(requestId)
+            invokeResultCallback(
+                callback,
+                XrayTestResult(
+                    status = if (preempted) "CANCELLED" else "INCONCLUSIVE",
+                    reason = if (preempted) {
+                        "Preempted by pending Active Health"
+                    } else {
+                        "Test slot was released before request registration"
+                    }
+                )
+            )
+            return
+        }
+
         if (shareLink.isBlank()) {
 
             releaseReservedSlot(
+                requestId,
                 callback,
                 XrayTestResult(
                     status = "INCONCLUSIVE",
@@ -586,6 +702,7 @@ class XrayTestClient(
         ) {
 
             releaseReservedSlot(
+                requestId,
                 callback,
                 XrayTestResult(
                     status = "INCONCLUSIVE",
@@ -599,6 +716,7 @@ class XrayTestClient(
         if (activeHealthPending) {
 
             releaseReservedSlot(
+                requestId,
                 callback,
                 XrayTestResult(
                     status = "CANCELLED",
@@ -614,6 +732,7 @@ class XrayTestClient(
         if (messenger == null || !serviceReady) {
 
             releaseReservedSlot(
+                requestId,
                 callback,
                 XrayTestResult(
                     status = "INCONCLUSIVE",
@@ -622,25 +741,6 @@ class XrayTestClient(
             )
 
             return
-        }
-
-        synchronized(stateLock) {
-
-            if (activeHealthPending) {
-
-                releaseReservedSlot(
-                    callback,
-                    XrayTestResult(
-                        status = "CANCELLED",
-                        reason = "Preempted by Active Health"
-                    )
-                )
-
-                return
-            }
-
-            testCallback = callback
-            activeTestType = testType.uppercase()
         }
 
         try {
@@ -673,13 +773,14 @@ class XrayTestClient(
                 )
             }
 
-            message.replyTo = replyMessenger
+            message.replyTo = activeTestReplyMessenger ?: replyMessenger
 
             messenger.send(message)
 
             Log.d(
                 TAG,
                 "Config sent: " +
+                    "requestId=$requestId " +
                     "type=$testType " +
                     "retry=$isRetry " +
                     "slowThreshold=$slowThresholdKbps"
@@ -690,6 +791,7 @@ class XrayTestClient(
             Log.e(TAG, "Config send failed", e)
 
             deliverTestResult(
+                requestId,
                 XrayTestResult(
                     status = "INCONCLUSIVE",
                     reason = e.message ?: "Failed to send config"
@@ -703,13 +805,38 @@ class XrayTestClient(
     // ---------------------------------------------------------
 
     private fun startIpv6TestWithReservedSlot(
+        requestId: Long,
         shareLink: String,
         callback: (XrayTestResult) -> Unit
     ) {
 
+        if (!registerPendingTest(
+                requestId = requestId,
+                testType = "IPV6",
+                callback = callback,
+                rejectIfActiveHealthPending = true
+            )
+        ) {
+            val preempted = activeHealthPending
+            releaseTestSlotIfOwned(requestId)
+            invokeResultCallback(
+                callback,
+                XrayTestResult(
+                    status = if (preempted) "CANCELLED" else "INCONCLUSIVE",
+                    reason = if (preempted) {
+                        "Preempted by pending Active Health"
+                    } else {
+                        "Test slot was released before request registration"
+                    }
+                )
+            )
+            return
+        }
+
         if (shareLink.isBlank()) {
 
             releaseReservedSlot(
+                requestId,
                 callback,
                 XrayTestResult(
                     status = "INCONCLUSIVE",
@@ -723,6 +850,7 @@ class XrayTestClient(
         if (activeHealthPending) {
 
             releaseReservedSlot(
+                requestId,
                 callback,
                 XrayTestResult(
                     status = "CANCELLED",
@@ -738,6 +866,7 @@ class XrayTestClient(
         if (messenger == null || !serviceReady) {
 
             releaseReservedSlot(
+                requestId,
                 callback,
                 XrayTestResult(
                     status = "INCONCLUSIVE",
@@ -746,25 +875,6 @@ class XrayTestClient(
             )
 
             return
-        }
-
-        synchronized(stateLock) {
-
-            if (activeHealthPending) {
-
-                releaseReservedSlot(
-                    callback,
-                    XrayTestResult(
-                        status = "CANCELLED",
-                        reason = "Preempted by Active Health"
-                    )
-                )
-
-                return
-            }
-
-            testCallback = callback
-            activeTestType = "IPV6"
         }
 
         try {
@@ -782,13 +892,13 @@ class XrayTestClient(
                 )
             }
 
-            message.replyTo = replyMessenger
+            message.replyTo = activeTestReplyMessenger ?: replyMessenger
 
             messenger.send(message)
 
             Log.i(
                 TAG,
-                "IPv6 capability test request sent"
+                "IPv6 capability test request sent requestId=$requestId"
             )
 
         } catch (e: Exception) {
@@ -796,6 +906,7 @@ class XrayTestClient(
             Log.e(TAG, "IPv6 test request failed", e)
 
             deliverTestResult(
+                requestId,
                 XrayTestResult(
                     status = "INCONCLUSIVE",
                     reason = e.message
@@ -810,9 +921,28 @@ class XrayTestClient(
     // ---------------------------------------------------------
 
     private fun startActiveHealthWithReservedSlot(
+        requestId: Long,
         slowThresholdKbps: Double,
         callback: (XrayTestResult) -> Unit
     ) {
+
+        if (!registerPendingTest(
+                requestId = requestId,
+                testType = "ACTIVE_HEALTH",
+                callback = callback,
+                rejectIfActiveHealthPending = false
+            )
+        ) {
+            releaseTestSlotIfOwned(requestId)
+            invokeResultCallback(
+                callback,
+                XrayTestResult(
+                    status = "INCONCLUSIVE",
+                    reason = "Test slot was released before Active Health registration"
+                )
+            )
+            return
+        }
 
         if (
             !slowThresholdKbps.isFinite() ||
@@ -820,6 +950,7 @@ class XrayTestClient(
         ) {
 
             releaseReservedSlot(
+                requestId,
                 callback,
                 XrayTestResult(
                     status = "INCONCLUSIVE",
@@ -835,6 +966,7 @@ class XrayTestClient(
         if (messenger == null || !serviceReady) {
 
             releaseReservedSlot(
+                requestId,
                 callback,
                 XrayTestResult(
                     status = "INCONCLUSIVE",
@@ -843,12 +975,6 @@ class XrayTestClient(
             )
 
             return
-        }
-
-        synchronized(stateLock) {
-            testCallback = callback
-            activeTestType = "ACTIVE_HEALTH"
-            activeHealthOwnsSlot = true
         }
 
         try {
@@ -866,13 +992,14 @@ class XrayTestClient(
                 )
             }
 
-            message.replyTo = replyMessenger
+            message.replyTo = activeTestReplyMessenger ?: replyMessenger
 
             messenger.send(message)
 
             Log.d(
                 TAG,
                 "Active health test request sent: " +
+                    "requestId=$requestId " +
                     "slowThreshold=$slowThresholdKbps"
             )
 
@@ -881,6 +1008,7 @@ class XrayTestClient(
             Log.e(TAG, "Active health request failed", e)
 
             deliverTestResult(
+                requestId,
                 XrayTestResult(
                     status = "INCONCLUSIVE",
                     reason = e.message
@@ -895,9 +1023,33 @@ class XrayTestClient(
     // ---------------------------------------------------------
 
     private fun startActiveSpeedWithReservedSlot(
+        requestId: Long,
         slowThresholdKbps: Double,
         callback: (XrayTestResult) -> Unit
     ) {
+
+        if (!registerPendingTest(
+                requestId = requestId,
+                testType = "ACTIVE_SPEED",
+                callback = callback,
+                rejectIfActiveHealthPending = true
+            )
+        ) {
+            val preempted = activeHealthPending
+            releaseTestSlotIfOwned(requestId)
+            invokeResultCallback(
+                callback,
+                XrayTestResult(
+                    status = if (preempted) "CANCELLED" else "INCONCLUSIVE",
+                    reason = if (preempted) {
+                        "Preempted by pending Active Health"
+                    } else {
+                        "Test slot was released before request registration"
+                    }
+                )
+            )
+            return
+        }
 
         if (
             !slowThresholdKbps.isFinite() ||
@@ -905,6 +1057,7 @@ class XrayTestClient(
         ) {
 
             releaseReservedSlot(
+                requestId,
                 callback,
                 XrayTestResult(
                     status = "INCONCLUSIVE",
@@ -918,10 +1071,11 @@ class XrayTestClient(
         if (activeHealthPending) {
 
             releaseReservedSlot(
+                requestId,
                 callback,
                 XrayTestResult(
                     status = "CANCELLED",
-                    reason = "Preempted by pending Active Health"
+                    reason = "Preempted by Active Health"
                 )
             )
 
@@ -933,6 +1087,7 @@ class XrayTestClient(
         if (messenger == null || !serviceReady) {
 
             releaseReservedSlot(
+                requestId,
                 callback,
                 XrayTestResult(
                     status = "INCONCLUSIVE",
@@ -941,25 +1096,6 @@ class XrayTestClient(
             )
 
             return
-        }
-
-        synchronized(stateLock) {
-
-            if (activeHealthPending) {
-
-                releaseReservedSlot(
-                    callback,
-                    XrayTestResult(
-                        status = "CANCELLED",
-                        reason = "Preempted by Active Health"
-                    )
-                )
-
-                return
-            }
-
-            testCallback = callback
-            activeTestType = "ACTIVE_SPEED"
         }
 
         try {
@@ -977,13 +1113,14 @@ class XrayTestClient(
                 )
             }
 
-            message.replyTo = replyMessenger
+            message.replyTo = activeTestReplyMessenger ?: replyMessenger
 
             messenger.send(message)
 
             Log.d(
                 TAG,
                 "Active speed test request sent: " +
+                    "requestId=$requestId " +
                     "slowThreshold=$slowThresholdKbps"
             )
 
@@ -992,6 +1129,7 @@ class XrayTestClient(
             Log.e(TAG, "Active speed request failed", e)
 
             deliverTestResult(
+                requestId,
                 XrayTestResult(
                     status = "INCONCLUSIVE",
                     reason = e.message
@@ -1122,14 +1260,18 @@ class XrayTestClient(
             )
         }
 
-        val slotAvailable = withTimeoutOrNull(timeoutMs) {
+        val requestId = withTimeoutOrNull(timeoutMs) {
 
             testSlotMutex.lock()
 
-            true
+            val id = REQUEST_ID_COUNTER.getAndIncrement()
+            synchronized(stateLock) {
+                activeSlotRequestId = id
+            }
+            id
         }
 
-        if (slotAvailable != true) {
+        if (requestId == null) {
 
             Log.w(
                 TAG,
@@ -1150,7 +1292,7 @@ class XrayTestClient(
                     "type=$testType"
             )
 
-            testSlotMutex.unlock()
+            releaseTestSlotIfOwned(requestId)
 
             return XrayTestResult(
                 status = "CANCELLED",
@@ -1163,6 +1305,7 @@ class XrayTestClient(
             suspendCancellableCoroutine<XrayTestResult> { continuation ->
 
                 startTestWithReservedSlot(
+                    requestId = requestId,
                     shareLink = shareLink,
                     testType = testType,
                     isRetry = isRetry,
@@ -1241,14 +1384,18 @@ class XrayTestClient(
             )
         }
 
-        val slotAvailable = withTimeoutOrNull(timeoutMs) {
+        val requestId = withTimeoutOrNull(timeoutMs) {
 
             testSlotMutex.lock()
 
-            true
+            val id = REQUEST_ID_COUNTER.getAndIncrement()
+            synchronized(stateLock) {
+                activeSlotRequestId = id
+            }
+            id
         }
 
-        if (slotAvailable != true) {
+        if (requestId == null) {
 
             Log.w(
                 TAG,
@@ -1269,7 +1416,7 @@ class XrayTestClient(
                     "reason=ACTIVE_HEALTH_PENDING"
             )
 
-            testSlotMutex.unlock()
+            releaseTestSlotIfOwned(requestId)
 
             return XrayTestResult(
                 status = "CANCELLED",
@@ -1280,7 +1427,7 @@ class XrayTestClient(
         Log.i(
             TAG,
             "IPV6_TEST_SLOT_ACQUIRED " +
-                "timeout=${timeoutMs}ms"
+                "requestId=$requestId timeout=${timeoutMs}ms"
         )
 
         val result = withTimeoutOrNull(timeoutMs) {
@@ -1288,6 +1435,7 @@ class XrayTestClient(
             suspendCancellableCoroutine<XrayTestResult> { continuation ->
 
                 startIpv6TestWithReservedSlot(
+                    requestId = requestId,
                     shareLink = shareLink
                 ) { testResult ->
 
@@ -1302,19 +1450,15 @@ class XrayTestClient(
 
             Log.e(
                 TAG,
-                "IPV6_TEST_RESPONSE_TIMEOUT after ${timeoutMs}ms; " +
-                    "waiting for actual service completion"
+                "IPV6_TEST_RESPONSE_TIMEOUT requestId=$requestId " +
+                    "after ${timeoutMs}ms; waiting for actual service completion"
             )
 
             /*
-             * Mutex عمداً آزاد نمی‌شود.
-             *
-             * نتیجه واقعی سرویس ممکن است بعد از Timeout برسد.
-             * callback همچنان ثبت شده و deliverTestResult بعداً
-             * جایگاه را آزاد خواهد کرد.
-             *
-             * اگر Active Health درخواست شود، سرویس تست IPv6 را
-             * لغو می‌کند و نتیجه CANCELLED واقعی برمی‌گرداند.
+             * The slot remains reserved after a caller timeout.
+             * The service may still finish and deliver its reply.
+             * If the service process dies, ServiceConnection releases
+             * this exact reservation and completes it as INCONCLUSIVE.
              */
 
             return XrayTestResult(
@@ -1328,6 +1472,7 @@ class XrayTestClient(
         Log.i(
             TAG,
             "IPV6_TEST_COMPLETED " +
+                "requestId=$requestId " +
                 "status=${result.status} " +
                 "latency=${result.pingMs}ms " +
                 "reason=${result.reason}"
@@ -1358,14 +1503,18 @@ class XrayTestClient(
 
         cancelLowerPriorityTestForActiveHealth()
 
-        val slotAvailable = withTimeoutOrNull(timeoutMs) {
+        val requestId = withTimeoutOrNull(timeoutMs) {
 
             testSlotMutex.lock()
 
-            true
+            val id = REQUEST_ID_COUNTER.getAndIncrement()
+            synchronized(stateLock) {
+                activeSlotRequestId = id
+            }
+            id
         }
 
-        if (slotAvailable != true) {
+        if (requestId == null) {
 
             Log.w(
                 TAG,
@@ -1383,13 +1532,12 @@ class XrayTestClient(
             )
         }
 
-        activeHealthOwnsSlot = true
-
         val result = withTimeoutOrNull(timeoutMs) {
 
             suspendCancellableCoroutine<XrayTestResult> { continuation ->
 
                 startActiveHealthWithReservedSlot(
+                    requestId = requestId,
                     slowThresholdKbps = slowThresholdKbps
                 ) { testResult ->
 
@@ -1407,8 +1555,8 @@ class XrayTestClient(
                 "Active health response timeout after ${timeoutMs}ms"
             )
 
-            // activeHealthPending و Mutex عمداً حفظ می‌شوند.
-            // فقط deliverTestResult پس از نتیجه واقعی آن‌ها را آزاد می‌کند.
+            // The request remains registered until a real result or
+            // service-process death releases its request-specific slot.
 
             return XrayTestResult(
                 status = "INCONCLUSIVE",
@@ -1455,14 +1603,18 @@ class XrayTestClient(
             )
         }
 
-        val slotAvailable = withTimeoutOrNull(timeoutMs) {
+        val requestId = withTimeoutOrNull(timeoutMs) {
 
             testSlotMutex.lock()
 
-            true
+            val id = REQUEST_ID_COUNTER.getAndIncrement()
+            synchronized(stateLock) {
+                activeSlotRequestId = id
+            }
+            id
         }
 
-        if (slotAvailable != true) {
+        if (requestId == null) {
 
             Log.w(
                 TAG,
@@ -1483,7 +1635,7 @@ class XrayTestClient(
                 "ACTIVE_SPEED_CANCELLED_BEFORE_START"
             )
 
-            testSlotMutex.unlock()
+            releaseTestSlotIfOwned(requestId)
 
             return XrayTestResult(
                 status = "CANCELLED",
@@ -1496,6 +1648,7 @@ class XrayTestClient(
             suspendCancellableCoroutine<XrayTestResult> { continuation ->
 
                 startActiveSpeedWithReservedSlot(
+                    requestId = requestId,
                     slowThresholdKbps = slowThresholdKbps
                 ) { testResult ->
 
@@ -1513,8 +1666,8 @@ class XrayTestClient(
                 "Active speed response timeout after ${timeoutMs}ms"
             )
 
-            // Mutex عمداً آزاد نمی‌شود.
-            // فقط دریافت نتیجه واقعی Worker باعث آزادسازی آن خواهد شد.
+            // The request remains registered until a real result or
+            // service-process death releases its request-specific slot.
 
             return XrayTestResult(
                 status = "INCONCLUSIVE",
@@ -1528,61 +1681,139 @@ class XrayTestClient(
     }
 
     // ---------------------------------------------------------
-    // Release reserved slot
+    // Request registration and recovery
     // ---------------------------------------------------------
 
+    private fun registerPendingTest(
+        requestId: Long,
+        testType: String,
+        callback: (XrayTestResult) -> Unit,
+        rejectIfActiveHealthPending: Boolean
+    ): Boolean {
+
+        return synchronized(stateLock) {
+
+            if (
+                activeSlotRequestId != requestId ||
+                (
+                    rejectIfActiveHealthPending &&
+                        activeHealthPending
+                    )
+            ) {
+                false
+            } else {
+
+                testCallback = callback
+                activeTestType = testType
+                activeRequestId = requestId
+                activeTestReplyMessenger =
+                    createTestReplyMessenger(requestId)
+
+                if (testType == "ACTIVE_HEALTH") {
+                    activeHealthOwnsSlot = true
+                }
+
+                Log.d(
+                    TAG,
+                    "TEST_REQUEST_REGISTERED " +
+                        "requestId=$requestId type=$testType"
+                )
+
+                true
+            }
+        }
+    }
+
+    /**
+     * Releases only the slot belonging to requestId.
+     * A delayed reply or failure from an older test cannot unlock
+     * a newer request's Mutex.
+     */
+    private fun releaseTestSlotIfOwned(
+        requestId: Long
+    ): Boolean {
+
+        val released = synchronized(stateLock) {
+
+            if (activeSlotRequestId != requestId) {
+                false
+            } else {
+
+                val wasActiveHealth =
+                    activeTestType == "ACTIVE_HEALTH" ||
+                        activeHealthOwnsSlot
+
+                activeSlotRequestId = null
+
+                if (activeRequestId == requestId) {
+                    activeRequestId = null
+                    activeTestReplyMessenger = null
+                    testCallback = null
+                    activeTestType = null
+                }
+
+                if (wasActiveHealth) {
+                    activeHealthOwnsSlot = false
+                    activeHealthPending = false
+                }
+
+                true
+            }
+        }
+
+        if (released) {
+
+            try {
+                testSlotMutex.unlock()
+            } catch (e: Exception) {
+                Log.e(
+                    TAG,
+                    "Failed to unlock test slot requestId=$requestId",
+                    e
+                )
+                return false
+            }
+
+            Log.d(
+                TAG,
+                "TEST_SLOT_RELEASED requestId=$requestId"
+            )
+        }
+
+        return released
+    }
+
     private fun releaseReservedSlot(
+        requestId: Long,
         callback: (XrayTestResult) -> Unit,
         result: XrayTestResult
     ) {
 
-        synchronized(stateLock) {
-
-            activeTestType = null
-            testCallback = null
-
-            if (activeHealthOwnsSlot) {
-                activeHealthOwnsSlot = false
-                activeHealthPending = false
-            }
-        }
-
-        testSlotMutex.unlock()
-
-        try {
-
-            callback.invoke(result)
-
-        } catch (e: Exception) {
-
-            Log.e(
+        if (!releaseTestSlotIfOwned(requestId)) {
+            Log.w(
                 TAG,
-                "Test result callback failed",
-                e
+                "Reserved slot already released requestId=$requestId"
             )
+            return
         }
+
+        invokeResultCallback(callback, result)
     }
 
-    // ---------------------------------------------------------
-    // Deliver test result
-    // ---------------------------------------------------------
+    private fun deliverTestResult(
+        requestId: Long,
+        result: XrayTestResult
+    ) {
 
-    private fun deliverTestResult(result: XrayTestResult) {
+        val callback = synchronized(stateLock) {
 
-        val callback: ((XrayTestResult) -> Unit)?
-        val wasActiveHealth: Boolean
-
-        synchronized(stateLock) {
-
-            callback = testCallback
-            wasActiveHealth = activeTestType == "ACTIVE_HEALTH"
-
-            testCallback = null
-            activeTestType = null
-
-            if (wasActiveHealth) {
-                activeHealthOwnsSlot = false
-                activeHealthPending = false
+            if (
+                activeRequestId != requestId ||
+                activeSlotRequestId != requestId
+            ) {
+                null
+            } else {
+                testCallback
             }
         }
 
@@ -1590,8 +1821,19 @@ class XrayTestClient(
 
             Log.w(
                 TAG,
-                "Test result received without pending callback: " +
-                    result.status
+                "Ignoring stale/unmatched test result: " +
+                    "requestId=$requestId status=${result.status}"
+            )
+
+            return
+        }
+
+        if (!releaseTestSlotIfOwned(requestId)) {
+
+            Log.w(
+                TAG,
+                "Ignoring test result after slot ownership changed: " +
+                    "requestId=$requestId status=${result.status}"
             )
 
             return
@@ -1599,17 +1841,63 @@ class XrayTestClient(
 
         Log.d(
             TAG,
-            "Releasing test slot after actual result: ${result.status}"
+            "Test result accepted requestId=$requestId " +
+                "status=${result.status}"
         )
 
-        testSlotMutex.unlock()
+        invokeResultCallback(callback, result)
+    }
+
+    private fun failPendingTestForServiceLoss(
+        reason: String
+    ) {
+
+        val pending = synchronized(stateLock) {
+
+            val requestId = activeSlotRequestId
+                ?: return@synchronized null
+
+            val callback = if (activeRequestId == requestId) {
+                testCallback
+            } else {
+                null
+            }
+
+            requestId to callback
+        } ?: return
+
+        val requestId = pending.first
+        val callback = pending.second
+
+        if (!releaseTestSlotIfOwned(requestId)) {
+            return
+        }
+
+        Log.e(
+            TAG,
+            "TEST_ABORTED_SERVICE_LOSS " +
+                "requestId=$requestId reason=$reason"
+        )
+
+        if (callback != null) {
+            invokeResultCallback(
+                callback,
+                XrayTestResult(
+                    status = "INCONCLUSIVE",
+                    reason = reason
+                )
+            )
+        }
+    }
+
+    private fun invokeResultCallback(
+        callback: (XrayTestResult) -> Unit,
+        result: XrayTestResult
+    ) {
 
         try {
-
             callback.invoke(result)
-
         } catch (e: Exception) {
-
             Log.e(
                 TAG,
                 "Test result callback failed",
@@ -1748,9 +2036,11 @@ class XrayTestClient(
         serviceMessenger = null
         serviceReady = false
 
-        notifyReadiness(false)
+        failPendingTestForServiceLoss(
+            "Test client disconnected"
+        )
 
-        // قطع اتصال Client باعث آزادشدن Mutex نمی‌شود.
+        notifyReadiness(false)
 
         Log.d(TAG, "Test client disconnected")
     }
@@ -1809,6 +2099,10 @@ class XrayTestClient(
 
     companion object {
 
+        private val REQUEST_ID_COUNTER =
+            java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+
+        private const val EXTRA_CLIENT_REQUEST_ID = "client_request_id"
         private const val TAG = "XrayTestClient"
 
         private const val DEFAULT_MINIMUM_SPEED_KBPS = 125.0
