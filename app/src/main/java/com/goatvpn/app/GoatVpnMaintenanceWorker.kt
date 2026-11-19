@@ -677,8 +677,8 @@ class GoatVpnMaintenanceWorker(
                 return@run true
             }
 
-            Log.w(TAG, "OFFLINE_RESERVE_DISCOVERY_EXHAUSTED active=$activeId")
-            true
+            Log.w(TAG, "OFFLINE_RESERVE_DISCOVERY_BATCH_EXHAUSTED active=$activeId retryLater=true")
+            false
         }
 
         if (activeFailed) {
@@ -724,7 +724,7 @@ class GoatVpnMaintenanceWorker(
             }
         }
 
-        return discovered || activeRecovered
+        return discovered
     }
 
     private suspend fun testRoleConfig(
