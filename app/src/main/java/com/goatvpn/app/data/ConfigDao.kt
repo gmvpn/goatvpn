@@ -165,36 +165,6 @@ interface ConfigDao {
     )
 
     // --------------------------------------------------
-    // مدیریت دائمی اعضای Standby
-    // --------------------------------------------------
-
-    @Query("""
-        SELECT * FROM configs
-        WHERE isStandby = 1
-        ORDER BY addedAt ASC
-    """)
-    suspend fun getStandbyConfigs(): List<ConfigEntity>
-
-    @Query("""
-        UPDATE configs
-        SET isStandby = :isStandby
-        WHERE id = :configId
-    """)
-    suspend fun setStandbyStatus(
-        configId: String,
-        isStandby: Boolean
-    )
-
-    @Query("""
-        UPDATE configs
-        SET isStandby = 0
-        WHERE id = :configId
-    """)
-    suspend fun removeFromStandby(
-        configId: String
-    )
-
-    // --------------------------------------------------
     // تست General
     // --------------------------------------------------
 
@@ -309,115 +279,6 @@ interface ConfigDao {
     suspend fun getValidLocalTestCandidates(): List<ConfigEntity>
 
     // --------------------------------------------------
-    // کاندیدهای عمومی Standby
-    // --------------------------------------------------
-
-    @Query("""
-        SELECT * FROM configs
-        WHERE isStandby = 0
-          AND id != :activeId
-          AND (
-              (
-                  SELECT COUNT(*)
-                  FROM config_test_history
-                  WHERE configId = configs.id
-              ) >= 3
-              OR
-              (
-                  lastGeneralValidStatus IN ('PASS', 'SLOW')
-                  AND lastGeneralDownloadSpeedKbps IS NOT NULL
-                  AND lastGeneralDownloadSpeedKbps >= 40
-              )
-          )
-          AND (
-              lastOverallTestStatus IS NULL
-              OR lastOverallTestStatus != 'FAIL'
-          )
-        ORDER BY addedAt ASC
-    """)
-    suspend fun getStandbyCandidates(
-        activeId: String
-    ): List<ConfigEntity>
-
-    // --------------------------------------------------
-    // کاندیدهای Local برای پر کردن جای خالی Standby
-    // --------------------------------------------------
-
-    @Query("""
-        SELECT * FROM configs
-        WHERE isStandby = 0
-          AND id != :activeId
-          AND lastTestPassed = 1
-          AND lastTestedAt IS NOT NULL
-          AND (
-              SELECT COUNT(*)
-              FROM config_test_history
-              WHERE configId = configs.id
-          ) >= 1
-          AND lastTestedAt = (
-              SELECT testedAt
-              FROM config_test_history
-              WHERE configId = configs.id
-              ORDER BY testedAt DESC, id DESC
-              LIMIT 1
-          )
-          AND (
-              SELECT downloadSpeedKbps
-              FROM config_test_history
-              WHERE configId = configs.id
-              ORDER BY testedAt DESC, id DESC
-              LIMIT 1
-          ) >= 40
-        ORDER BY
-            (
-                SELECT downloadSpeedKbps
-                FROM config_test_history
-                WHERE configId = configs.id
-                ORDER BY testedAt DESC, id DESC
-                LIMIT 1
-            ) DESC,
-            addedAt ASC
-    """)
-    suspend fun getStandbyVacancyLocalCandidates(
-        activeId: String
-    ): List<ConfigEntity>
-
-    // --------------------------------------------------
-    // اعضای Standby واجد شرایط مقایسه میانگین سه تست Local
-    // --------------------------------------------------
-
-    @Query("""
-        SELECT * FROM configs
-        WHERE isStandby = 1
-          AND (
-              SELECT COUNT(*)
-              FROM config_test_history
-              WHERE configId = configs.id
-          ) >= 3
-        ORDER BY addedAt ASC
-    """)
-    suspend fun getStandbyLocalAverageMembers(): List<ConfigEntity>
-
-    // --------------------------------------------------
-    // کاندیدهای Local خارج از Standby برای مقایسه میانگین
-    // --------------------------------------------------
-
-    @Query("""
-        SELECT * FROM configs
-        WHERE isStandby = 0
-          AND id != :activeId
-          AND (
-              SELECT COUNT(*)
-              FROM config_test_history
-              WHERE configId = configs.id
-          ) >= 3
-        ORDER BY addedAt ASC
-    """)
-    suspend fun getStandbyLocalAverageCandidates(
-        activeId: String
-    ): List<ConfigEntity>
-
-    // --------------------------------------------------
     // تست مستقل
     // --------------------------------------------------
 
@@ -427,29 +288,6 @@ interface ConfigDao {
         LIMIT :limit
     """)
     suspend fun getNewestConfigs(
-        limit: Int
-    ): List<ConfigEntity>
-
-    // --------------------------------------------------
-    // کاندیدهای General برای ورود به Standby
-    // --------------------------------------------------
-
-    @Query("""
-        SELECT * FROM configs
-        WHERE isStandby = 0
-          AND lastGeneralValidStatus IN ('PASS', 'SLOW')
-          AND lastGeneralDownloadSpeedKbps IS NOT NULL
-          AND lastGeneralDownloadSpeedKbps >= 40
-          AND (
-              lastOverallTestStatus IS NULL
-              OR lastOverallTestStatus != 'FAIL'
-          )
-          AND id NOT IN (:excludedIds)
-        ORDER BY addedAt ASC
-        LIMIT :limit
-    """)
-    suspend fun getBestGeneralCandidates(
-        excludedIds: List<String>,
         limit: Int
     ): List<ConfigEntity>
 
@@ -649,39 +487,6 @@ interface ConfigDao {
     suspend fun clearActiveSpeedHistory(
         configId: String
     )
-
-    // --------------------------------------------------
-    // آمار Local و Standby
-    // --------------------------------------------------
-
-    @Query("""
-        SELECT COUNT(*) FROM configs
-        WHERE lastOverallTestStatus IN ('PASS', 'SLOW')
-    """)
-    suspend fun getStandbyPassedCount(): Int
-
-    @Query("""
-        SELECT COUNT(*) FROM configs
-        WHERE lastOverallTestStatus IN ('PASS', 'SLOW')
-          AND probeLatencyMs IS NOT NULL
-          AND probeLatencyMs >= 0
-    """)
-    suspend fun getStandbyWithPingCount(): Int
-
-    @Query("""
-        SELECT COUNT(*) FROM configs
-        WHERE lastOverallTestStatus IN ('PASS', 'SLOW')
-          AND downloadSpeedKbps IS NOT NULL
-    """)
-    suspend fun getStandbyWithDownloadCount(): Int
-
-    @Query("""
-        SELECT COUNT(*) FROM configs
-        WHERE lastOverallTestStatus IN ('PASS', 'SLOW')
-          AND downloadSpeedKbps IS NOT NULL
-          AND downloadSpeedKbps >= 40
-    """)
-    suspend fun getStandbyEligibleCount(): Int
 
     // --------------------------------------------------
     // آمار General
