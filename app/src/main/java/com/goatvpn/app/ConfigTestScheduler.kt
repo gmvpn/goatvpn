@@ -306,7 +306,24 @@ class ConfigTestScheduler(
                                 key = "OPTIMIZATION_$candidateId",
                                 priority = TestCoordinator.Priority.OPTIMIZATION
                             ) {
-                                bootstrapManager.optimizeThreeWay(candidateId)
+                                try {
+                                    bootstrapManager.optimizeThreeWay(candidateId)
+                                } catch (cancelled: CancellationException) {
+                                    // Keep a discovered candidate eligible for a fresh,
+                                    // non-interleaved comparison after higher-priority recovery.
+                                    if (running) {
+                                        scope.launch {
+                                            delay(RESERVE_INTERVAL_MS)
+                                            submitTask(
+                                                key = "OPTIMIZATION_$candidateId",
+                                                priority = TestCoordinator.Priority.OPTIMIZATION
+                                            ) {
+                                                bootstrapManager.optimizeThreeWay(candidateId)
+                                            }
+                                        }
+                                    }
+                                    throw cancelled
+                                }
                             }
                         }
                     }
