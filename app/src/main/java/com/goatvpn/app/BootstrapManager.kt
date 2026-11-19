@@ -816,25 +816,80 @@ class BootstrapManager(
         excludedIds: Set<String>,
         includeFailed: Boolean
     ): List<ConfigEntity> {
+        data class CandidateScore(
+            val config: ConfigEntity,
+            val status: String?,
+            val testedAt: Long?,
+            val freshSpeedKbps: Double?
+        )
+
+        val now = System.currentTimeMillis()
+        val speedFreshnessCutoff = now - SPEED_SAMPLE_MAX_AGE_MS
+
         val all = dao.getAllConfigs().filter {
             it.id !in excludedIds && repository.isSupportedConfig(it.config)
         }
-        val metadata = all.map { config ->
-            val latest = dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()
-            val latestValidSpeed = dao.getLastThreeLocalTests(config.id)
-                .firstOrNull()
-                ?.takeIf { it.testedAt == config.lastTestedAt }
-                ?.downloadSpeedKbps
-                ?.takeIf { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
 
-            Triple(config, latest, latestValidSpeed)
+        val scored = all.map { config ->
+            val latestLocalOutcome =
+                dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()
+
+            // Databases created before Local outcome history was introduced may
+            // have a valid lastOverallTestStatus without a matching outcome row.
+            val localStatus = latestLocalOutcome?.status?.uppercase()
+                ?: config.lastOverallTestStatus?.uppercase()
+            val localTestedAt = latestLocalOutcome?.testedAt ?: config.lastTestedAt
+
+            val generalStatus = config.lastGeneralTestStatus?.uppercase()
+                ?: config.lastGeneralValidStatus?.uppercase()
+            val generalTestedAt = config.lastGeneralTestAt
+                ?: config.lastGeneralValidAt
+
+            val localIsLatest = localTestedAt != null &&
+                localStatus != null &&
+                (generalTestedAt == null || localTestedAt >= generalTestedAt)
+
+            val status = if (localIsLatest) localStatus else generalStatus
+            val testedAt = if (localIsLatest) localTestedAt else generalTestedAt
+
+            val measuredSpeed = when {
+                status !in setOf("PASS", "SLOW") -> null
+
+                localIsLatest &&
+                    config.lastTestedAt == testedAt &&
+                    config.lastOverallTestStatus?.uppercase() == status ->
+                    config.downloadSpeedKbps
+
+                !localIsLatest &&
+                    config.lastGeneralValidAt == testedAt &&
+                    config.lastGeneralValidStatus?.uppercase() == status ->
+                    config.lastGeneralDownloadSpeedKbps
+
+                else -> null
+            }?.takeIf {
+                testedAt != null &&
+                    testedAt >= speedFreshnessCutoff &&
+                    testedAt <= now &&
+                    it.isFinite() &&
+                    it >= MINIMUM_SPEED_KBPS
+            }
+
+            CandidateScore(
+                config = config,
+                status = status,
+                testedAt = testedAt,
+                freshSpeedKbps = measuredSpeed
+            )
         }
 
-        return metadata
-            .filter { includeFailed || it.second?.status?.uppercase() != "FAIL" }
+        return scored
+            .filter {
+                includeFailed ||
+                    it.status !in setOf("FAIL", "INCONCLUSIVE")
+            }
             .sortedWith(
-                compareBy<Triple<ConfigEntity, com.goatvpn.app.data.ConfigTestOutcomeEntity?, Double?>> {
-                    when (it.second?.status?.uppercase()) {
+                compareBy<CandidateScore> {
+                    when (it.status) {
                         "PASS" -> 0
                         "SLOW" -> 1
                         null -> 2
@@ -842,27 +897,30 @@ class BootstrapManager(
                         else -> 3
                     }
                 }
-                    .thenBy {
-                        val status = it.second?.status?.uppercase()
-                        if (status == "PASS" || status == "SLOW") {
-                            -(it.third ?: 0.0)
-                        } else {
-                            0.0
-                        }
+                    // A speed sample older than one maintenance interval is not
+                    // treated as a current performance measurement.
+                    .thenByDescending {
+                        it.freshSpeedKbps ?: Double.NEGATIVE_INFINITY
                     }
-                    .thenBy {
-                        val status = it.second?.status?.uppercase()
-                        if (status == "FAIL" || status == "INCONCLUSIVE") {
-                            it.second?.testedAt ?: Long.MAX_VALUE
+                    .thenByDescending {
+                        if (it.status == "PASS" || it.status == "SLOW") {
+                            it.testedAt ?: 0L
                         } else {
                             0L
                         }
                     }
-                    .thenBy { it.first.backendRank ?: Int.MAX_VALUE }
-                    .thenBy { it.first.addedAt }
-                    .thenBy { it.first.id }
+                    .thenBy {
+                        if (it.status == "FAIL" || it.status == "INCONCLUSIVE") {
+                            it.testedAt ?: Long.MIN_VALUE
+                        } else {
+                            0L
+                        }
+                    }
+                    .thenBy { it.config.backendRank ?: Int.MAX_VALUE }
+                    .thenBy { it.config.addedAt }
+                    .thenBy { it.config.id }
             )
-            .map { it.first }
+            .map { it.config }
     }
 
     private suspend fun testConfigWithBoundedRetry(
@@ -941,12 +999,15 @@ class BootstrapManager(
     }
 
     private suspend fun slowThreshold(config: ConfigEntity): Double {
+        val now = System.currentTimeMillis()
+        val freshnessCutoff = now - SPEED_SAMPLE_MAX_AGE_MS
         val history = dao.getLastThreeLocalTests(config.id)
         val currentHistory = history.takeIf {
             it.isNotEmpty() && it.first().testedAt == config.lastTestedAt
         }.orEmpty()
 
         val validSamples = currentHistory
+            .filter { it.testedAt >= freshnessCutoff && it.testedAt <= now }
             .map { it.downloadSpeedKbps }
             .filter { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
 
@@ -1026,6 +1087,7 @@ class BootstrapManager(
         private const val SWITCH_ADVANTAGE = 1.10
         private const val ACTIVE_HEALTH_TIMEOUT_MS = 45_000L
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
+        private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
         private const val RETRY_DELAY_MS = 5_000L
     }
 }

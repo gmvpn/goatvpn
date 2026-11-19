@@ -462,11 +462,23 @@ class GoatVpnMaintenanceWorker(
         var rejectedReserveId: String? = null
 
         if (state.activeConfigId != null && active == null) {
-            repository.setBootstrapRoles(null, reserve?.id)
+            if (!setBootstrapRolesWhileVpnOff(
+                    repository = repository,
+                    activeId = null,
+                    reserveId = reserve?.id,
+                    priority = TestCoordinator.Priority.ACTIVE_RECOVERY.order
+                )
+            ) return false
         }
 
         if (state.reserveConfigId != null && reserve == null) {
-            repository.setBootstrapRoles(active?.id, null)
+            if (!setBootstrapRolesWhileVpnOff(
+                    repository = repository,
+                    activeId = active?.id,
+                    reserveId = null,
+                    priority = TestCoordinator.Priority.RESERVE_HEALTH.order
+                )
+            ) return false
         }
 
         if (active != null) {
@@ -488,10 +500,13 @@ class GoatVpnMaintenanceWorker(
 
             if (!isHealthy(activeResult)) {
                 failedActiveId = active.id
-                repository.setBootstrapRoles(
-                    activeConfigId = null,
-                    reserveConfigId = reserve?.id
-                )
+                if (!setBootstrapRolesWhileVpnOff(
+                        repository = repository,
+                        activeId = null,
+                        reserveId = reserve?.id,
+                        priority = TestCoordinator.Priority.ACTIVE_RECOVERY.order
+                    )
+                ) return false
                 Log.w(
                     TAG,
                     "MAINTENANCE_ACTIVE_CONFIRMED_BAD id=${active.id} status=${activeResult.status} activeRoleCleared=true"
@@ -543,7 +558,13 @@ class GoatVpnMaintenanceWorker(
             reserveSpeed != null
 
         if (!activeHealthy && reserveHealthy && reserve != null) {
-            repository.setBootstrapRoles(reserve.id, null)
+            if (!setBootstrapRolesWhileVpnOff(
+                    repository = repository,
+                    activeId = reserve.id,
+                    reserveId = null,
+                    priority = TestCoordinator.Priority.ACTIVE_RECOVERY.order
+                )
+            ) return false
             Log.i(TAG, "MAINTENANCE_RESERVE_PROMOTED active=${reserve.id} reason=ACTIVE_OFFLINE_FAILURE")
             active = reserve
             reserve = null
@@ -555,7 +576,13 @@ class GoatVpnMaintenanceWorker(
             )
         } else if (reserve != null && !reserveHealthy) {
             rejectedReserveId = reserve.id
-            repository.setBootstrapRoles(active?.id, null)
+            if (!setBootstrapRolesWhileVpnOff(
+                    repository = repository,
+                    activeId = active?.id,
+                    reserveId = null,
+                    priority = TestCoordinator.Priority.RESERVE_DISCOVERY.order
+                )
+            ) return false
             Log.w(TAG, "MAINTENANCE_RESERVE_CLEARED id=${reserve.id}")
             reserve = null
         }
@@ -579,7 +606,13 @@ class GoatVpnMaintenanceWorker(
                 if (isNetworkUnknown(result)) return false
                 repository.recordTestResult(candidate.id, result, isGeneralTest = false)
                 if (isHealthy(result)) {
-                    repository.setBootstrapRoles(candidate.id, null)
+                    if (!setBootstrapRolesWhileVpnOff(
+                            repository = repository,
+                            activeId = candidate.id,
+                            reserveId = null,
+                            priority = TestCoordinator.Priority.ACTIVE_RECOVERY.order
+                        )
+                    ) return false
                     active = dao.getConfigById(candidate.id) ?: candidate
                     Log.i(TAG, "MAINTENANCE_INITIAL_ACTIVE_SELECTED id=${candidate.id}")
                     break
@@ -604,6 +637,33 @@ class GoatVpnMaintenanceWorker(
         }
 
         return true
+    }
+
+    /**
+     * Persist offline-maintenance role changes under the shared test gate.
+     * A foreground VpnService start preempts the gate; the state check after
+     * acquisition prevents a queued worker from mutating roles after VPN start.
+     */
+    private suspend fun setBootstrapRolesWhileVpnOff(
+        repository: ConfigRepository,
+        activeId: String?,
+        reserveId: String?,
+        priority: Int
+    ): Boolean = ProcessTestGate.run(priority) {
+        if (GoatVpnService.isVpnServiceActive()) {
+            Log.i(
+                TAG,
+                "BACKGROUND_ROLE_UPDATE_DEFERRED foregroundVpnActive=true " +
+                    "active=$activeId reserve=$reserveId"
+            )
+            return@run false
+        }
+
+        repository.setBootstrapRoles(
+            activeConfigId = activeId,
+            reserveConfigId = reserveId
+        )
+        true
     }
 
     /**
@@ -824,12 +884,19 @@ class GoatVpnMaintenanceWorker(
 
             ensureTimeForTest()
 
-            testClient.testConfigDetailedAwait(
+            val result = testClient.testConfigDetailedAwait(
                 shareLink = config.config,
                 testType = type,
                 isRetry = false,
                 slowThresholdKbps = threshold
             )
+
+            if (GoatVpnService.isVpnServiceActive()) {
+                throw CancellationException(
+                    "Foreground VPN started while offline test was running"
+                )
+            }
+            result
         }
 
         return if (throughGate) {
@@ -859,12 +926,15 @@ class GoatVpnMaintenanceWorker(
         config: com.goatvpn.app.data.ConfigEntity,
         dao: ConfigDao
     ): Double {
+        val now = System.currentTimeMillis()
+        val freshnessCutoff = now - SPEED_SAMPLE_MAX_AGE_MS
         val history = dao.getLastThreeLocalTests(config.id)
         val currentHistory = history.takeIf {
             it.isNotEmpty() && it.first().testedAt == config.lastTestedAt
         }.orEmpty()
 
         val speeds = currentHistory
+            .filter { it.testedAt >= freshnessCutoff && it.testedAt <= now }
             .map { it.downloadSpeedKbps }
             .filter { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
 
@@ -883,14 +953,56 @@ class GoatVpnMaintenanceWorker(
         repository: ConfigRepository,
         excluded: Set<String>
     ): List<com.goatvpn.app.data.ConfigEntity> {
+        data class CandidateScore(
+            val config: com.goatvpn.app.data.ConfigEntity,
+            val statusRank: Int,
+            val testedAt: Long?,
+            val freshSpeedKbps: Double?
+        )
+
+        val now = System.currentTimeMillis()
+        val speedFreshnessCutoff = now - SPEED_SAMPLE_MAX_AGE_MS
         val all = dao.getAllConfigs().filter {
             it.id !in excluded && repository.isSupportedConfig(it.config)
         }
-        val scored = all.map { config ->
-            val latest = dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()
-            val latestStatus = latest?.status?.uppercase()
 
-            val statusRank = when (latestStatus) {
+        val scored = all.map { config ->
+            val latestLocal = dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()
+            val localStatus = latestLocal?.status?.uppercase()
+                ?: config.lastOverallTestStatus?.uppercase()
+            val localAt = latestLocal?.testedAt ?: config.lastTestedAt
+
+            val generalStatus = config.lastGeneralTestStatus?.uppercase()
+                ?: config.lastGeneralValidStatus?.uppercase()
+            val generalAt = config.lastGeneralTestAt ?: config.lastGeneralValidAt
+
+            val localIsLatest = localAt != null &&
+                localStatus != null &&
+                (generalAt == null || localAt >= generalAt)
+
+            val status = if (localIsLatest) localStatus else generalStatus
+            val testedAt = if (localIsLatest) localAt else generalAt
+
+            val speed = when {
+                status !in setOf("PASS", "SLOW") -> null
+                localIsLatest &&
+                    config.lastTestedAt == testedAt &&
+                    config.lastOverallTestStatus?.uppercase() == status ->
+                    config.downloadSpeedKbps
+                !localIsLatest &&
+                    config.lastGeneralValidAt == testedAt &&
+                    config.lastGeneralValidStatus?.uppercase() == status ->
+                    config.lastGeneralDownloadSpeedKbps
+                else -> null
+            }?.takeIf {
+                testedAt != null &&
+                    testedAt >= speedFreshnessCutoff &&
+                    testedAt <= now &&
+                    it.isFinite() &&
+                    it >= MINIMUM_SPEED_KBPS
+            }
+
+            val statusRank = when (status) {
                 "PASS" -> 0
                 "SLOW" -> 1
                 null -> 2
@@ -898,20 +1010,25 @@ class GoatVpnMaintenanceWorker(
                 else -> 3
             }
 
-            Triple(config, statusRank, latest?.testedAt)
+            CandidateScore(config, statusRank, testedAt, speed)
         }
 
         return scored.sortedWith(
-            compareBy<Triple<com.goatvpn.app.data.ConfigEntity, Int, Long?>> { it.second }
-                .thenBy {
-                    // Rotate through failed/inconclusive candidates oldest-first.
-                    // A candidate just retested moves behind peers in the same rank.
-                    if (it.second == 3) it.third ?: Long.MIN_VALUE else 0L
+            compareBy<CandidateScore> { it.statusRank }
+                .thenByDescending { it.freshSpeedKbps ?: Double.NEGATIVE_INFINITY }
+                .thenByDescending {
+                    if (it.statusRank <= 1) it.testedAt ?: 0L else 0L
                 }
-                .thenBy { it.first.backendRank ?: Int.MAX_VALUE }
-                .thenBy { it.first.addedAt }
-                .thenBy { it.first.id }
-        ).map { it.first }
+                .thenBy {
+                    // Rotate through failures oldest-first so never-tested candidates
+                    // and older failures are eventually reached instead of retrying
+                    // the same failed candidates at the front of every bounded batch.
+                    if (it.statusRank == 3) it.testedAt ?: Long.MIN_VALUE else 0L
+                }
+                .thenBy { it.config.backendRank ?: Int.MAX_VALUE }
+                .thenBy { it.config.addedAt }
+                .thenBy { it.config.id }
+        ).map { it.config }
     }
 
     private fun isHealthy(result: XrayTestResult): Boolean =
@@ -944,6 +1061,7 @@ class GoatVpnMaintenanceWorker(
         private const val MAX_OPTIMIZATION_BATCH = 1
         private const val MAX_DISCOVERY_BATCH = 3
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
+        private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
         private const val DEFAULT_SLOW_THRESHOLD_KBPS = 125.0
         private const val MINIMUM_SPEED_KBPS = 125.0
         private const val REQUIRED_COMPARISON_SAMPLES = 3
