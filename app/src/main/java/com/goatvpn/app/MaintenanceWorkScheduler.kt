@@ -45,7 +45,7 @@ object MaintenanceWorkScheduler {
 
         manager.enqueueUniqueWork(
             INITIAL_WORK_NAME,
-            ExistingWorkPolicy.APPEND_OR_REPLACE,
+            ExistingWorkPolicy.KEEP,
             initial
         )
     }

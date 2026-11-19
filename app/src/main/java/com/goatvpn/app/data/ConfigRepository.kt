@@ -573,12 +573,19 @@ class ConfigRepository(context: Context) {
 
             val testedAt = System.currentTimeMillis()
 
-            dao.updateGeneralTestStatus(
-                id = configId,
-                status = status
-            )
-
             if (result.isInconclusive) {
+                if (result.directHealthy == true) {
+                    dao.updateGeneralTestStatus(
+                        id = configId,
+                        status = "INCONCLUSIVE"
+                    )
+                } else {
+                    Log.d(
+                        TAG,
+                        "INITIAL_TEST_NETWORK_UNKNOWN_RANKING_PRESERVED " +
+                            "id=$configId directHealthy=${result.directHealthy}"
+                    )
+                }
 
                 dao.updateGeneralTestResult(
                     id = configId,
@@ -590,13 +597,19 @@ class ConfigRepository(context: Context) {
                 Log.d(
                     TAG,
                     "INITIAL_TEST_INCONCLUSIVE " +
-                        "id=$configId reason=${result.reason}"
+                        "id=$configId reason=${result.reason} " +
+                        "directHealthy=${result.directHealthy}"
                 )
 
                 logGeneralTestStatistics()
 
                 return@withContext false
             }
+
+            dao.updateGeneralTestStatus(
+                id = configId,
+                status = status
+            )
 
             val successful = status == "PASS" || status == "SLOW"
 
@@ -692,12 +705,17 @@ class ConfigRepository(context: Context) {
                 )
 
                 if (isGeneralTest) {
+                    // INCONCLUSIVE is evidence against the config only when
+                    // the direct path was independently confirmed healthy.
+                    if (result.directHealthy == true) {
+                        dao.updateGeneralTestStatus(
+                            id = configId,
+                            status = "INCONCLUSIVE"
+                        )
+                    }
 
-                    dao.updateGeneralTestStatus(
-                        id = configId,
-                        status = "INCONCLUSIVE"
-                    )
-
+                    // Always record the attempt and inconclusive count, but
+                    // never increment the consecutive config-failure counter.
                     dao.updateGeneralTestResult(
                         id = configId,
                         testedAt = testedAt,
@@ -707,26 +725,38 @@ class ConfigRepository(context: Context) {
 
                     Log.d(
                         TAG,
-                        "GENERAL_INCONCLUSIVE_RECORDED id=$configId " +
-                            "failureCountUnchanged=true"
+                        if (result.directHealthy == true) {
+                            "GENERAL_INCONCLUSIVE_CONFIG_SUSPECT id=$configId " +
+                                "failureCountUnchanged=true"
+                        } else {
+                            "GENERAL_NETWORK_UNKNOWN_RANKING_PRESERVED id=$configId " +
+                                "directHealthy=${result.directHealthy} failureCountUnchanged=true"
+                        }
                     )
 
                 } else {
-
-                    // ثبت INCONCLUSIVE در Outcome
-                    // بدون تغییر آخرین نتیجه معتبر Local
-                    saveLocalTestOutcome(
-                        configId = configId,
-                        status = "INCONCLUSIVE",
-                        testedAt = testedAt
-                    )
-
-                    Log.d(
-                        TAG,
-                        "LOCAL_INCONCLUSIVE_RECORDED " +
-                            "id=$configId " +
-                            "previousValidStatusPreserved=true"
-                    )
+                    if (result.directHealthy == true) {
+                        // A proxy inconclusive result with working direct
+                        // internet belongs below SLOW in candidate ranking.
+                        saveLocalTestOutcome(
+                            configId = configId,
+                            status = "INCONCLUSIVE",
+                            testedAt = testedAt
+                        )
+                        Log.d(
+                            TAG,
+                            "LOCAL_INCONCLUSIVE_CONFIG_SUSPECT id=$configId " +
+                                "validStatusPreserved=true"
+                        )
+                    } else {
+                        // Direct connectivity is not established. Do not add an
+                        // outcome that would demote this config during ranking.
+                        Log.d(
+                            TAG,
+                            "LOCAL_NETWORK_UNKNOWN_RANKING_PRESERVED id=$configId " +
+                                "directHealthy=${result.directHealthy}"
+                        )
+                    }
                 }
 
                 if (isGeneralTest) {
