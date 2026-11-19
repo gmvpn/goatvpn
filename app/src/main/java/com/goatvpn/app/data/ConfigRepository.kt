@@ -43,6 +43,75 @@ class ConfigRepository(context: Context) {
             dao.getConfigCount()
         }
 
+
+    // --------------------------------------------------
+    // Bootstrap persistent role management
+    // --------------------------------------------------
+
+    suspend fun getBootstrapState(): BootstrapStateEntity =
+        withContext(Dispatchers.IO) {
+            dao.getBootstrapState() ?: BootstrapStateEntity().also {
+                dao.saveBootstrapState(it)
+            }
+        }
+
+    suspend fun setBootstrapRoles(
+        activeConfigId: String?,
+        reserveConfigId: String?
+    ) = withContext(Dispatchers.IO) {
+        require(activeConfigId == null || activeConfigId != reserveConfigId) {
+            "Active and Reserve must refer to different configs"
+        }
+
+        val activeExists = activeConfigId?.let {
+            dao.getConfigById(it) != null
+        } ?: true
+        val reserveExists = reserveConfigId?.let {
+            dao.getConfigById(it) != null
+        } ?: true
+
+        require(activeExists) { "Active config does not exist: $activeConfigId" }
+        require(reserveExists) { "Reserve config does not exist: $reserveConfigId" }
+
+        dao.updateBootstrapRoles(
+            activeId = activeConfigId,
+            reserveId = reserveConfigId,
+            updatedAt = System.currentTimeMillis()
+        )
+
+        Log.i(
+            TAG,
+            "BOOTSTRAP_ROLES_UPDATED active=$activeConfigId reserve=$reserveConfigId"
+        )
+    }
+
+    suspend fun clearBootstrapRole(configId: String) =
+        withContext(Dispatchers.IO) {
+            val state = getBootstrapState()
+            val active = state.activeConfigId.takeUnless { it == configId }
+            val reserve = state.reserveConfigId.takeUnless { it == configId }
+
+            dao.updateBootstrapRoles(
+                activeId = active,
+                reserveId = reserve,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
+
+    suspend fun getActiveConfig(): ConfigEntity? =
+        withContext(Dispatchers.IO) {
+            val id = getBootstrapState().activeConfigId
+                ?: return@withContext null
+            dao.getConfigById(id)
+        }
+
+    suspend fun getReserveConfig(): ConfigEntity? =
+        withContext(Dispatchers.IO) {
+            val id = getBootstrapState().reserveConfigId
+                ?: return@withContext null
+            dao.getConfigById(id)
+        }
+
     suspend fun logGeneralTestStatistics() =
         withContext(Dispatchers.IO) {
 
@@ -732,6 +801,7 @@ class ConfigRepository(context: Context) {
                                         id = id,
                                         config = config,
                                         protocol = item.optString("protocol"),
+                                        backendRank = item.optInt("rank", i),
                                         probeLatencyMs =
                                             if (item.isNull("probe_latency_ms")) {
                                                 null
