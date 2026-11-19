@@ -3,6 +3,7 @@ package com.goatvpn.app.data
 import android.content.Context
 import android.util.Log
 import com.goatvpn.app.ApiClient
+import com.goatvpn.app.DeviceManager
 import com.goatvpn.app.XrayTestResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
