@@ -12,9 +12,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         TestTrafficStatsEntity::class,
         ActiveSpeedHistoryEntity::class,
         ConfigTestOutcomeEntity::class,
-        BootstrapStateEntity::class
+        BootstrapStateEntity::class,
+        MaintenanceStateEntity::class,
+        MaintenanceQueueEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 abstract class GoatDatabase : RoomDatabase() {
@@ -255,6 +257,51 @@ abstract class GoatDatabase : RoomDatabase() {
                     INSERT OR IGNORE INTO bootstrap_state
                     (id, activeConfigId, reserveConfigId, updatedAt)
                     VALUES (1, NULL, NULL, ${System.currentTimeMillis()})
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS maintenance_state (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        apiCursor TEXT,
+                        lastApiSyncAt INTEGER,
+                        lastGeneralScanAt INTEGER,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO maintenance_state
+                    (id, apiCursor, lastApiSyncAt, lastGeneralScanAt, updatedAt)
+                    VALUES (1, NULL, NULL, NULL, ${System.currentTimeMillis()})
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS maintenance_queue (
+                        configId TEXT NOT NULL,
+                        taskType TEXT NOT NULL,
+                        enqueuedAt INTEGER NOT NULL,
+                        attempts INTEGER NOT NULL,
+                        lastAttemptAt INTEGER,
+                        PRIMARY KEY(configId, taskType)
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE INDEX IF NOT EXISTS
+                    index_maintenance_queue_taskType_enqueuedAt
+                    ON maintenance_queue (taskType, enqueuedAt)
                     """.trimIndent()
                 )
             }
