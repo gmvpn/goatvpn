@@ -349,6 +349,7 @@ class BootstrapManager(
         }
 
         for (candidate in rankedCandidates(exclusions, includeFailed = true)) {
+            val comparisonNetworkBefore = directNetworkFingerprint()
             val candidateResult = testConfigWithBoundedRetry(
                 candidate,
                 testType = TEST_TYPE_RESERVE_DISCOVERY,
@@ -383,6 +384,21 @@ class BootstrapManager(
             if (!isHealthy(activeResult)) {
                 recoverActive(activeId, "ACTIVE_FAILED_DURING_RESERVE_DISCOVERY")
                 return false
+            }
+
+            val comparisonNetworkAfter = directNetworkFingerprint()
+            if (
+                comparisonNetworkBefore == null ||
+                comparisonNetworkAfter == null ||
+                comparisonNetworkBefore != comparisonNetworkAfter
+            ) {
+                repository.setBootstrapRoles(activeId, candidate.id)
+                Log.w(
+                    TAG,
+                    "RESERVE_COMPARISON_INVALID networkChangedOrUnknown=true " +
+                        "before=$comparisonNetworkBefore after=$comparisonNetworkAfter; reserveOnly=true"
+                )
+                return true
             }
 
             if (isMeaningfullyFaster(candidateResult, activeResult)) {
@@ -443,6 +459,25 @@ class BootstrapManager(
             return discoverReserve(excludedIds = setOf(reserveId))
         }
 
+        // The ordinary Reserve health check above uses the config's adaptive
+        // threshold. Performance promotion is a separate, equal-profile comparison.
+        val comparisonNetworkBefore = directNetworkFingerprint()
+        val reserveComparison = testConfigWithBoundedRetry(
+            reserve,
+            testType = TEST_TYPE_RESERVE_COMPARISON,
+            fixedThreshold = COMPARISON_THRESHOLD_KBPS
+        )
+
+        if (reserveComparison.isCancelled) throw CancellationException(reserveComparison.reason)
+        if (isNetworkUnavailable(reserveComparison)) return true
+        persistLocalOutcome(reserveId, reserveComparison)
+
+        if (!isHealthy(reserveComparison)) {
+            repository.setBootstrapRoles(activeId, null)
+            Log.w(TAG, "RESERVE_COMPARISON_CONFIRMED_BAD id=$reserveId status=${reserveComparison.status}")
+            return discoverReserve(excludedIds = setOf(reserveId))
+        }
+
         val currentActive = dao.getConfigById(activeId) ?: return false
         val activeResult = testConfigWithBoundedRetry(
             currentActive,
@@ -459,7 +494,21 @@ class BootstrapManager(
             return false
         }
 
-        if (isMeaningfullyFaster(result, activeResult)) {
+        val comparisonNetworkAfter = directNetworkFingerprint()
+        if (
+            comparisonNetworkBefore == null ||
+            comparisonNetworkAfter == null ||
+            comparisonNetworkBefore != comparisonNetworkAfter
+        ) {
+            Log.w(
+                TAG,
+                "RESERVE_PERFORMANCE_COMPARISON_INVALID networkChangedOrUnknown=true " +
+                    "before=$comparisonNetworkBefore after=$comparisonNetworkAfter"
+            )
+            return true
+        }
+
+        if (isMeaningfullyFaster(reserveComparison, activeResult)) {
             val switched = switchAndVerify(
                 candidate = dao.getConfigById(reserveId) ?: reserve,
                 reserveAfterSwitch = currentActive,
@@ -568,8 +617,12 @@ class BootstrapManager(
         }
 
         val networkAfter = directNetworkFingerprint()
-        if (networkBefore != networkAfter) {
-            Log.w(TAG, "OPTIMIZATION_INVALID directNetworkChanged=true before=$networkBefore after=$networkAfter")
+        if (
+            networkBefore == null ||
+            networkAfter == null ||
+            networkBefore != networkAfter
+        ) {
+            Log.w(TAG, "OPTIMIZATION_INVALID directNetworkChangedOrUnknown=true before=$networkBefore after=$networkAfter")
             return false
         }
 
@@ -885,6 +938,7 @@ class BootstrapManager(
         private const val TEST_TYPE_RESERVE_RECOVERY = "RESERVE_RECOVERY"
         private const val TEST_TYPE_RESERVE_DISCOVERY = "RESERVE_DISCOVERY"
         private const val TEST_TYPE_ACTIVE_COMPARISON = "ACTIVE_COMPARISON"
+        private const val TEST_TYPE_RESERVE_COMPARISON = "RESERVE_COMPARISON"
         private const val TEST_TYPE_OPTIMIZATION = "OPTIMIZATION"
         private const val TEST_TYPE_GENERAL = "GENERAL"
 
