@@ -81,7 +81,9 @@ data class ConfigEntity(
     // PASS و SLOW برابر true، و FAIL برابر false هستند.
     val lastTestPassed: Boolean? = null,
 
-    // عضویت دائمی کانفیگ در مجموعه Standby
+    // Deprecated legacy column kept only to preserve existing Room databases.
+    // Bootstrap no longer reads or writes this field; Active/Reserve are
+    // stored exclusively in bootstrap_state.
     @ColumnInfo(defaultValue = "0")
     val isStandby: Boolean = false,
 
