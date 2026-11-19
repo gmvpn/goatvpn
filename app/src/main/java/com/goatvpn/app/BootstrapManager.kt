@@ -198,11 +198,20 @@ class BootstrapManager(
         )
 
         when {
-            result.isPassed || result.isSlow -> {
+            isHealthy(result) -> {
                 persistLocalOutcome(activeId, result)
                 if (result.isSlow) {
-                    Log.w(TAG, "ACTIVE_HEALTH_SLOW retained=true id=$activeId")
+                    Log.w(TAG, "ACTIVE_HEALTH_SLOW retained=true id=$activeId speed=${result.downloadSpeedKbps}")
                 }
+            }
+
+            (result.isPassed || result.isSlow) && !isHealthy(result) -> {
+                persistLocalOutcome(activeId, result)
+                Log.e(
+                    TAG,
+                    "ACTIVE_HEALTH_BELOW_MINIMUM_SPEED id=$activeId speed=${result.downloadSpeedKbps} minimum=$MINIMUM_SPEED_KBPS"
+                )
+                recoverActive(activeId, "ACTIVE_HEALTH_BELOW_MINIMUM_SPEED")
             }
 
             (result.isFailed || result.isInconclusive) &&
@@ -753,7 +762,7 @@ class BootstrapManager(
         if (service.activeConfigId != candidate.id) return false
 
         when {
-            verification.isPassed || verification.isSlow -> {
+            isHealthy(verification) -> {
                 persistLocalOutcome(candidate.id, verification)
                 repository.setBootstrapRoles(
                     candidate.id,
@@ -1009,7 +1018,7 @@ class BootstrapManager(
         private const val TEST_TYPE_OPTIMIZATION = "OPTIMIZATION"
         private const val TEST_TYPE_GENERAL = "GENERAL"
 
-        private const val MINIMUM_SPEED_KBPS = 40.0
+        private const val MINIMUM_SPEED_KBPS = 125.0
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
         private const val BASE_SLOW_THRESHOLD_KBPS = 125.0
