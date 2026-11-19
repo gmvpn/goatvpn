@@ -184,6 +184,7 @@ class GoatVpnMaintenanceWorker(
         var state = repository.getBootstrapState()
         var active = state.activeConfigId?.let { dao.getConfigById(it) }
         var reserve = state.reserveConfigId?.let { dao.getConfigById(it) }
+        var failedActiveId: String? = null
 
         if (state.activeConfigId != null && active == null) {
             repository.setBootstrapRoles(null, reserve?.id)
@@ -206,7 +207,16 @@ class GoatVpnMaintenanceWorker(
             active = dao.getConfigById(active.id) ?: active
 
             if (!isHealthy(activeResult)) {
-                Log.w(TAG, "MAINTENANCE_ACTIVE_CONFIRMED_BAD id=${active.id} status=${activeResult.status}")
+                failedActiveId = active.id
+                repository.setBootstrapRoles(
+                    activeConfigId = null,
+                    reserveConfigId = reserve?.id
+                )
+                Log.w(
+                    TAG,
+                    "MAINTENANCE_ACTIVE_CONFIRMED_BAD id=${active.id} status=${activeResult.status} activeRoleCleared=true"
+                )
+                active = null
             }
         }
 
@@ -269,15 +279,19 @@ class GoatVpnMaintenanceWorker(
                 active = reserve
                 reserve = dao.getConfigById(state.activeConfigId ?: "")
             }
-        } else if (reserve != null && !reserveHealthy && active != null) {
-            repository.setBootstrapRoles(active.id, null)
+        } else if (reserve != null && !reserveHealthy) {
+            repository.setBootstrapRoles(active?.id, null)
             Log.w(TAG, "MAINTENANCE_RESERVE_CLEARED id=${reserve.id}")
             reserve = null
         }
 
-        // No Active or Reserve: find a first working candidate from backend order.
+        // No Active: find a first working candidate in backend order.
+        // Exclude the Active that just failed in this pass to avoid an immediate loop.
         if (active == null) {
-            val candidates = orderedCandidates(dao, setOfNotNull(reserve?.id))
+            val candidates = orderedCandidates(
+                dao,
+                setOfNotNull(failedActiveId, reserve?.id)
+            )
             for (candidate in candidates) {
                 val result = testRoleConfig(
                     candidate,
