@@ -152,6 +152,15 @@ class GoatVpnMaintenanceWorker(
                     TAG,
                     "MAINTENANCE_GENERAL_RESULT id=${task.configId} status=${result.status}"
                 )
+
+                if (isHealthy(result)) {
+                    optimizeOfflineThreeWay(
+                        candidateId = config.id,
+                        dao = dao,
+                        repository = repository,
+                        testClient = testClient
+                    )
+                }
             }
 
             val oldState = dao.getMaintenanceState() ?: MaintenanceStateEntity()
@@ -176,6 +185,154 @@ class GoatVpnMaintenanceWorker(
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 testClient.disconnectAndAwaitIdle()
             }
+        }
+    }
+
+    /**
+     * VPN-off equivalent of the foreground three-way optimization.
+     * Active, Reserve and the new General candidate are freshly tested
+     * sequentially with the same test profile before persistent roles change.
+     */
+    private suspend fun optimizeOfflineThreeWay(
+        candidateId: String,
+        dao: ConfigDao,
+        repository: ConfigRepository,
+        testClient: XrayTestClient
+    ): Boolean {
+        if (GoatVpnService.isVpnServiceActive()) return false
+
+        val state = repository.getBootstrapState()
+        val activeId = state.activeConfigId ?: return false
+        val reserveId = state.reserveConfigId ?: return false
+        if (candidateId == activeId || candidateId == reserveId) return false
+
+        val configs = listOf(activeId, reserveId, candidateId)
+            .mapNotNull { dao.getConfigById(it) }
+        if (configs.size != 3) return false
+
+        val networkBefore = directNetworkFingerprint()
+        val measured = mutableListOf<Pair<com.goatvpn.app.data.ConfigEntity, XrayTestResult>>()
+
+        for ((index, config) in configs.withIndex()) {
+            if (GoatVpnService.isVpnServiceActive()) return false
+
+            val result = testRoleConfig(
+                config = config,
+                type = "OPTIMIZATION_OFFLINE",
+                priority = TestCoordinator.Priority.OPTIMIZATION.order,
+                testClient = testClient
+            )
+
+            if (result.isCancelled) throw CancellationException(result.reason)
+            if (isNetworkUnknown(result)) {
+                Log.w(TAG, "OFFLINE_OPTIMIZATION_INVALID networkUnknown=true id=${config.id}")
+                return false
+            }
+
+            repository.recordTestResult(
+                configId = config.id,
+                result = result,
+                isGeneralTest = false
+            )
+            measured.add(config to result)
+
+            if (index == 0 && !isHealthy(result)) {
+                repository.setBootstrapRoles(null, reserveId)
+                Log.w(TAG, "OFFLINE_OPTIMIZATION_ACTIVE_FAILED id=$activeId")
+                maintainActiveAndReserve(dao, repository, testClient)
+                return false
+            }
+
+            if (index == 1 && !isHealthy(result)) {
+                repository.setBootstrapRoles(activeId, null)
+                Log.w(TAG, "OFFLINE_OPTIMIZATION_RESERVE_FAILED id=$reserveId")
+                return false
+            }
+
+            if (index == 2 && !isHealthy(result)) {
+                Log.i(TAG, "OFFLINE_OPTIMIZATION_CANDIDATE_REJECTED id=$candidateId status=${result.status}")
+                return false
+            }
+        }
+
+        if (networkBefore != directNetworkFingerprint()) {
+            Log.w(TAG, "OFFLINE_OPTIMIZATION_INVALID directNetworkChanged=true")
+            return false
+        }
+
+        val ranked = measured.sortedWith(
+            compareBy<Pair<com.goatvpn.app.data.ConfigEntity, XrayTestResult>> {
+                when {
+                    it.second.isPassed -> 0
+                    it.second.isSlow -> 1
+                    else -> 2
+                }
+            }.thenByDescending {
+                it.second.downloadSpeedKbps ?: 0.0
+            }
+        )
+
+        val activeMeasurement = measured.first { it.first.id == activeId }
+        val winner = ranked.first()
+        val winnerStatus = winner.second.status
+        val activeStatus = activeMeasurement.second.status
+        val winnerSpeed = winner.second.downloadSpeedKbps
+        val activeSpeed = activeMeasurement.second.downloadSpeedKbps
+
+        val winnerIsBetter = when {
+            winner.first.id == activeId -> false
+            winnerStatus == "PASS" && activeStatus == "SLOW" -> true
+            winnerStatus == "SLOW" && activeStatus == "PASS" -> false
+            winnerSpeed != null && activeSpeed != null ->
+                winnerSpeed >= activeSpeed * SWITCH_ADVANTAGE
+            else -> false
+        }
+
+        if (!winnerIsBetter) {
+            Log.i(TAG, "OFFLINE_OPTIMIZATION_NO_GAIN active=$activeId winner=${winner.first.id}")
+            return false
+        }
+
+        val second = ranked.getOrNull(1)?.first
+        repository.setBootstrapRoles(
+            activeConfigId = winner.first.id,
+            reserveConfigId = second?.id
+        )
+
+        Log.i(
+            TAG,
+            "OFFLINE_OPTIMIZATION_PROMOTION active=${winner.first.id} reserve=${second?.id} formerActive=$activeId"
+        )
+        return true
+    }
+
+    private fun directNetworkFingerprint(): String? {
+        return try {
+            val manager = applicationContext.getSystemService(
+                android.net.ConnectivityManager::class.java
+            ) ?: return null
+
+            manager.allNetworks.mapNotNull { network ->
+                val capabilities = manager.getNetworkCapabilities(network)
+                    ?: return@mapNotNull null
+
+                if (
+                    !capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                    !capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                    !capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                ) return@mapNotNull null
+
+                val transports = buildList {
+                    if (capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)) add("WIFI")
+                    if (capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) add("CELLULAR")
+                    if (capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) add("ETHERNET")
+                }.sorted().joinToString(",")
+
+                "${network}:$transports"
+            }.sorted().joinToString("|")
+        } catch (error: Exception) {
+            Log.w(TAG, "OFFLINE_NETWORK_FINGERPRINT_FAILED", error)
+            null
         }
     }
 
@@ -392,9 +549,8 @@ class GoatVpnMaintenanceWorker(
                 "PASS" -> 0
                 "SLOW" -> 1
                 null -> 2
-                "INCONCLUSIVE" -> 3
-                "FAIL" -> 4
-                else -> 4
+                "INCONCLUSIVE", "FAIL" -> 3
+                else -> 3
             }
 
             Triple(config, statusRank, latestStatus)
