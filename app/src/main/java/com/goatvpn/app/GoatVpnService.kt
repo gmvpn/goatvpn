@@ -1482,6 +1482,11 @@ class GoatVpnService : VpnService() {
             .setOngoing(true)
             .build()
 
+        // A foreground VPN connection has higher priority than any VPN-off
+        // WorkManager maintenance test. Cancel it before this service starts
+        // routing user traffic; the durable queue will be retried later.
+        ProcessTestGate.preemptAll("FOREGROUND_VPN_START_REQUESTED")
+
         startForeground(
             NOTIFICATION_ID,
             notification
