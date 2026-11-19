@@ -201,6 +201,12 @@ class GoatVpnMaintenanceWorker(
     ): Boolean {
         if (GoatVpnService.isVpnServiceActive()) return false
 
+        var activeFailed = false
+        var reserveFailed = false
+
+        val optimized = ProcessTestGate.run(
+            TestCoordinator.Priority.OPTIMIZATION.order
+        ) {
         val state = repository.getBootstrapState()
         val activeId = state.activeConfigId ?: return false
         val reserveId = state.reserveConfigId ?: return false
@@ -222,13 +228,14 @@ class GoatVpnMaintenanceWorker(
                 priority = TestCoordinator.Priority.OPTIMIZATION.order,
                 testClient = testClient,
                 dao = dao,
-                fixedThresholdKbps = DEFAULT_SLOW_THRESHOLD_KBPS
+                fixedThresholdKbps = DEFAULT_SLOW_THRESHOLD_KBPS,
+                throughGate = false
             )
 
             if (result.isCancelled) throw CancellationException(result.reason)
             if (isNetworkUnknown(result)) {
                 Log.w(TAG, "OFFLINE_OPTIMIZATION_INVALID networkUnknown=true id=${config.id}")
-                return false
+                return@run false
             }
 
             repository.recordTestResult(
@@ -240,27 +247,27 @@ class GoatVpnMaintenanceWorker(
 
             if (index == 0 && !isHealthy(result)) {
                 repository.setBootstrapRoles(null, reserveId)
+                activeFailed = true
                 Log.w(TAG, "OFFLINE_OPTIMIZATION_ACTIVE_FAILED id=$activeId")
-                maintainActiveAndReserve(dao, repository, testClient)
-                return false
+                return@run false
             }
 
             if (index == 1 && !isHealthy(result)) {
                 repository.setBootstrapRoles(activeId, null)
+                reserveFailed = true
                 Log.w(TAG, "OFFLINE_OPTIMIZATION_RESERVE_FAILED id=$reserveId")
-                maintainActiveAndReserve(dao, repository, testClient)
-                return false
+                return@run false
             }
 
             if (index == 2 && !isHealthy(result)) {
                 Log.i(TAG, "OFFLINE_OPTIMIZATION_CANDIDATE_REJECTED id=$candidateId status=${result.status}")
-                return false
+                return@run false
             }
         }
 
         if (networkBefore != directNetworkFingerprint()) {
             Log.w(TAG, "OFFLINE_OPTIMIZATION_INVALID directNetworkChanged=true")
-            return false
+            return@run false
         }
 
         val ranked = measured.sortedWith(
@@ -293,7 +300,7 @@ class GoatVpnMaintenanceWorker(
 
         if (!winnerIsBetter) {
             Log.i(TAG, "OFFLINE_OPTIMIZATION_NO_GAIN active=$activeId winner=${winner.first.id}")
-            return false
+            return@run false
         }
 
         val second = ranked.getOrNull(1)?.first
@@ -306,7 +313,22 @@ class GoatVpnMaintenanceWorker(
             TAG,
             "OFFLINE_OPTIMIZATION_PROMOTION active=${winner.first.id} reserve=${second?.id} formerActive=$activeId"
         )
-        return true
+        true
+        }
+
+        // Emergency work is reacquired only after the comparison gate has
+        // been released; it must not be trapped behind Optimization priority.
+        if (activeFailed) {
+            ProcessTestGate.run(TestCoordinator.Priority.ACTIVE_RECOVERY.order) {
+                maintainActiveAndReserve(dao, repository, testClient)
+            }
+        } else if (reserveFailed) {
+            ProcessTestGate.run(TestCoordinator.Priority.RESERVE_DISCOVERY.order) {
+                maintainActiveAndReserve(dao, repository, testClient)
+            }
+        }
+
+        return optimized
     }
 
     private fun directNetworkFingerprint(): String? {
@@ -527,7 +549,8 @@ class GoatVpnMaintenanceWorker(
         priority: Int,
         testClient: XrayTestClient,
         dao: ConfigDao,
-        fixedThresholdKbps: Double? = null
+        fixedThresholdKbps: Double? = null,
+        throughGate: Boolean = true
     ): XrayTestResult {
         val threshold = fixedThresholdKbps ?: dynamicSlowThreshold(config, dao)
         val ready = testClient.connectAndAwaitReady()
@@ -538,13 +561,19 @@ class GoatVpnMaintenanceWorker(
             )
         }
 
-        return ProcessTestGate.run(priority) {
+        val testAction: suspend () -> XrayTestResult = {
             testClient.testConfigDetailedAwait(
                 shareLink = config.config,
                 testType = type,
                 isRetry = false,
                 slowThresholdKbps = threshold
             )
+        }
+
+        return if (throughGate) {
+            ProcessTestGate.run(priority, testAction)
+        } else {
+            testAction()
         }
     }
 
