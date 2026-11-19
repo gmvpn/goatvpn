@@ -718,9 +718,14 @@ class BootstrapManager(
         val measured = mutableListOf<RankedMeasurement>()
 
         for ((index, config) in configs.withIndex()) {
+            val comparisonTestType = when (index) {
+                0 -> TEST_TYPE_ACTIVE_COMPARISON
+                1 -> TEST_TYPE_RESERVE_COMPARISON
+                else -> TEST_TYPE_OPTIMIZATION
+            }
             val result = testConfigWithBoundedRetry(
                 config,
-                testType = TEST_TYPE_OPTIMIZATION,
+                testType = comparisonTestType,
                 fixedThreshold = COMPARISON_THRESHOLD_KBPS
             )
 

@@ -299,9 +299,14 @@ class GoatVpnMaintenanceWorker(
                 throw CancellationException("Foreground VPN started during offline optimization")
             }
 
+            val comparisonTestType = when (index) {
+                0 -> "ACTIVE_COMPARISON_OFFLINE"
+                1 -> "RESERVE_COMPARISON_OFFLINE"
+                else -> "OPTIMIZATION_OFFLINE"
+            }
             val result = testRoleConfig(
                 config = config,
-                type = "OPTIMIZATION_OFFLINE",
+                type = comparisonTestType,
                 priority = TestCoordinator.Priority.OPTIMIZATION.order,
                 testClient = testClient,
                 dao = dao,
