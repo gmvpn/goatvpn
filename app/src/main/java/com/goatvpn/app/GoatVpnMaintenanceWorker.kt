@@ -529,6 +529,7 @@ class GoatVpnMaintenanceWorker(
         testClient: XrayTestClient
     ): Boolean {
         var activeFailed = false
+        var activeRecovered = false
 
         val discovered = ProcessTestGate.run(
             TestCoordinator.Priority.RESERVE_DISCOVERY.order
@@ -661,6 +662,7 @@ class GoatVpnMaintenanceWorker(
 
                     if (isHealthy(result)) {
                         repository.setBootstrapRoles(candidate.id, null)
+                        activeRecovered = true
                         Log.i(TAG, "OFFLINE_ACTIVE_RECOVERY_SUCCESS active=${candidate.id}")
                         break
                     }
@@ -668,7 +670,20 @@ class GoatVpnMaintenanceWorker(
             }
         }
 
-        return discovered
+        if (activeRecovered) {
+            val newActiveId = repository.getBootstrapState().activeConfigId
+            if (!newActiveId.isNullOrBlank()) {
+                return discoverOfflineReserve(
+                    activeId = newActiveId,
+                    excludedIds = excludedIds + activeId,
+                    dao = dao,
+                    repository = repository,
+                    testClient = testClient
+                )
+            }
+        }
+
+        return discovered || activeRecovered
     }
 
     private suspend fun testRoleConfig(
