@@ -55,12 +55,13 @@ class GoatVpnMaintenanceWorker(
                 testClient = testClient
             )
 
-            if (!rolesHealthy && GoatVpnService.isVpnServiceActive()) {
+            if (GoatVpnService.isVpnServiceActive()) {
                 return Result.success()
             }
 
-            if (GoatVpnService.isVpnServiceActive()) {
-                return Result.success()
+            if (!rolesHealthy) {
+                Log.w(TAG, "MAINTENANCE_DEFERRED roleHealthUnknown=true")
+                return Result.retry()
             }
 
             val state = repository.getBootstrapState()
