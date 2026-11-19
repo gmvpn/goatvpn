@@ -109,7 +109,10 @@ class BootstrapManager(
         )
 
         for (candidate in candidates) {
-            ensureRunningWithoutActive()
+            if (service.activeConfigId == candidate.id) {
+                Log.w(TAG, "INITIAL_BOOTSTRAP_SKIP_ALREADY_ACTIVE id=${candidate.id}")
+                continue
+            }
 
             val test = testConfigWithBoundedRetry(
                 candidate,
@@ -776,14 +779,40 @@ class BootstrapManager(
         active: XrayTestResult
     ): Boolean {
         if (!isHealthy(candidate) || !isHealthy(active)) return false
+
+        // PASS outranks SLOW independent of the measured speed.
+        if (candidate.isPassed && active.isSlow) return true
+        if (candidate.isSlow && active.isPassed) return false
+
         val candidateSpeed = candidate.downloadSpeedKbps ?: return false
         val activeSpeed = active.downloadSpeedKbps ?: return false
         return candidateSpeed >= activeSpeed * SWITCH_ADVANTAGE
     }
 
-    private fun slowThreshold(config: ConfigEntity): Double {
-        // Dynamic threshold is deliberately derived only from matching, valid local samples.
-        return BASE_SLOW_THRESHOLD_KBPS
+    private suspend fun slowThreshold(config: ConfigEntity): Double {
+        val validSamples = dao.getLastThreeLocalTests(config.id)
+            .map { it.downloadSpeedKbps }
+            .filter { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
+
+        if (validSamples.size < REQUIRED_COMPARISON_SAMPLES) {
+            Log.d(
+                TAG,
+                "SLOW_THRESHOLD_DEFAULT id=${config.id} samples=${validSamples.size} threshold=$BASE_SLOW_THRESHOLD_KBPS"
+            )
+            return BASE_SLOW_THRESHOLD_KBPS
+        }
+
+        val localAverage = validSamples.take(REQUIRED_COMPARISON_SAMPLES).average()
+        val threshold = maxOf(
+            BASE_SLOW_THRESHOLD_KBPS,
+            localAverage * SLOW_THRESHOLD_FACTOR
+        )
+
+        Log.d(
+            TAG,
+            "DYNAMIC_SLOW_THRESHOLD id=${config.id} samples=${validSamples.size} localAverage=$localAverage threshold=$threshold"
+        )
+        return threshold
     }
 
     private fun directNetworkFingerprint(): String? {
@@ -833,6 +862,8 @@ class BootstrapManager(
         private const val TEST_TYPE_GENERAL = "GENERAL"
 
         private const val MINIMUM_SPEED_KBPS = 40.0
+        private const val REQUIRED_COMPARISON_SAMPLES = 3
+        private const val SLOW_THRESHOLD_FACTOR = 0.5
         private const val BASE_SLOW_THRESHOLD_KBPS = 125.0
         private const val COMPARISON_THRESHOLD_KBPS = 125.0
         private const val SWITCH_ADVANTAGE = 1.10
