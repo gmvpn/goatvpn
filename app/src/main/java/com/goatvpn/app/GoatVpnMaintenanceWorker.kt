@@ -363,20 +363,30 @@ class GoatVpnMaintenanceWorker(
         excluded: Set<String>
     ): List<com.goatvpn.app.data.ConfigEntity> {
         val all = dao.getAllConfigs().filter { it.id !in excluded }
-        return all.sortedWith(
-            compareBy<com.goatvpn.app.data.ConfigEntity> {
-                when (dao.getLastTwoLocalTestOutcomes(it.id).firstOrNull()?.status) {
-                    "PASS" -> 0
-                    "SLOW" -> 1
-                    null -> 2
-                    "INCONCLUSIVE" -> 3
-                    "FAIL" -> 4
-                    else -> 4
-                }
+        val scored = all.map { config ->
+            val latestStatus = dao.getLastTwoLocalTestOutcomes(config.id)
+                .firstOrNull()
+                ?.status
+                ?.uppercase()
+
+            val statusRank = when (latestStatus) {
+                "PASS" -> 0
+                "SLOW" -> 1
+                null -> 2
+                "INCONCLUSIVE" -> 3
+                "FAIL" -> 4
+                else -> 4
             }
-                .thenBy { it.backendRank ?: Int.MAX_VALUE }
-                .thenBy { it.addedAt }
-        )
+
+            Triple(config, statusRank, latestStatus)
+        }
+
+        return scored.sortedWith(
+            compareBy<Triple<com.goatvpn.app.data.ConfigEntity, Int, String?>> { it.second }
+                .thenBy { it.first.backendRank ?: Int.MAX_VALUE }
+                .thenBy { it.first.addedAt }
+                .thenBy { it.first.id }
+        ).map { it.first }
     }
 
     private fun isHealthy(result: XrayTestResult): Boolean =
