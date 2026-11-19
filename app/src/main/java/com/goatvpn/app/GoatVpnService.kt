@@ -1475,6 +1475,8 @@ class GoatVpnService : VpnService() {
             notification
         )
 
+        MaintenanceWorkScheduler.ensureScheduled(applicationContext)
+
         broadcastStatus(STATUS_STARTING)
 
         if (!connectionStarted) {
