@@ -109,7 +109,9 @@ class GoatVpnMaintenanceWorker(
                 val cutoff = System.currentTimeMillis() - GENERAL_RETEST_INTERVAL_MS
                 val due = dao.getGeneralTestCandidates(cutoff)
                     .asSequence()
-                    .filter { it.id !in excluded }
+                    .filter {
+                        it.id !in excluded && repository.isSupportedConfig(it.config)
+                    }
                     .take(MAX_GENERAL_BATCH)
                     .toList()
 
@@ -563,6 +565,7 @@ class GoatVpnMaintenanceWorker(
         if (active == null) {
             val candidates = orderedCandidates(
                 dao,
+                repository,
                 setOfNotNull(failedActiveId, rejectedReserveId, reserve?.id)
             ).take(MAX_DISCOVERY_BATCH)
             for (candidate in candidates) {
@@ -662,6 +665,7 @@ class GoatVpnMaintenanceWorker(
 
             val candidates = orderedCandidates(
                 dao,
+                repository,
                 excludedIds + activeId
             ).take(MAX_DISCOVERY_BATCH)
 
@@ -738,7 +742,7 @@ class GoatVpnMaintenanceWorker(
         if (activeFailed) {
             // Release the discovery lock before entering emergency Active recovery.
             ProcessTestGate.run(TestCoordinator.Priority.ACTIVE_RECOVERY.order) {
-                val candidates = orderedCandidates(dao, excludedIds + activeId)
+                val candidates = orderedCandidates(dao, repository, excludedIds + activeId)
                     .take(MAX_DISCOVERY_BATCH)
                 for (candidate in candidates) {
                     if (GoatVpnService.isVpnServiceActive()) return@run
@@ -865,9 +869,12 @@ class GoatVpnMaintenanceWorker(
 
     private suspend fun orderedCandidates(
         dao: ConfigDao,
+        repository: ConfigRepository,
         excluded: Set<String>
     ): List<com.goatvpn.app.data.ConfigEntity> {
-        val all = dao.getAllConfigs().filter { it.id !in excluded }
+        val all = dao.getAllConfigs().filter {
+            it.id !in excluded && repository.isSupportedConfig(it.config)
+        }
         val scored = all.map { config ->
             val latest = dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()
             val latestStatus = latest?.status?.uppercase()
