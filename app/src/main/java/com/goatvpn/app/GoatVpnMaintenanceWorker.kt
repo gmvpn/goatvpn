@@ -220,7 +220,9 @@ class GoatVpnMaintenanceWorker(
                 config = config,
                 type = "OPTIMIZATION_OFFLINE",
                 priority = TestCoordinator.Priority.OPTIMIZATION.order,
-                testClient = testClient
+                testClient = testClient,
+                dao = dao,
+                fixedThresholdKbps = DEFAULT_SLOW_THRESHOLD_KBPS
             )
 
             if (result.isCancelled) throw CancellationException(result.reason)
@@ -246,6 +248,7 @@ class GoatVpnMaintenanceWorker(
             if (index == 1 && !isHealthy(result)) {
                 repository.setBootstrapRoles(activeId, null)
                 Log.w(TAG, "OFFLINE_OPTIMIZATION_RESERVE_FAILED id=$reserveId")
+                maintainActiveAndReserve(dao, repository, testClient)
                 return false
             }
 
@@ -351,12 +354,17 @@ class GoatVpnMaintenanceWorker(
             repository.setBootstrapRoles(null, reserve?.id)
         }
 
+        if (state.reserveConfigId != null && reserve == null) {
+            repository.setBootstrapRoles(active?.id, null)
+        }
+
         if (active != null) {
             val activeResult = testRoleConfig(
                 config = active,
                 type = "ACTIVE_OFFLINE",
                 priority = TestCoordinator.Priority.ACTIVE_RECOVERY.order,
-                testClient = testClient
+                testClient = testClient,
+                dao = dao
             )
 
             if (isNetworkUnknown(activeResult)) {
@@ -392,7 +400,8 @@ class GoatVpnMaintenanceWorker(
                 config = reserve,
                 type = "RESERVE_OFFLINE",
                 priority = TestCoordinator.Priority.RESERVE_HEALTH.order,
-                testClient = testClient
+                testClient = testClient,
+                dao = dao
             )
 
             if (isNetworkUnknown(reserveResult)) {
@@ -459,7 +468,8 @@ class GoatVpnMaintenanceWorker(
                     candidate,
                     "BOOTSTRAP_OFFLINE",
                     TestCoordinator.Priority.ACTIVE_RECOVERY.order,
-                    testClient
+                    testClient,
+                    dao
                 )
                 if (isNetworkUnknown(result)) return false
                 repository.recordTestResult(candidate.id, result, isGeneralTest = false)
@@ -480,7 +490,8 @@ class GoatVpnMaintenanceWorker(
                     candidate,
                     "RESERVE_DISCOVERY_OFFLINE",
                     TestCoordinator.Priority.RESERVE_DISCOVERY.order,
-                    testClient
+                    testClient,
+                    dao
                 )
                 if (isNetworkUnknown(result)) return false
                 repository.recordTestResult(candidate.id, result, isGeneralTest = false)
@@ -514,8 +525,11 @@ class GoatVpnMaintenanceWorker(
         config: com.goatvpn.app.data.ConfigEntity,
         type: String,
         priority: Int,
-        testClient: XrayTestClient
+        testClient: XrayTestClient,
+        dao: ConfigDao,
+        fixedThresholdKbps: Double? = null
     ): XrayTestResult {
+        val threshold = fixedThresholdKbps ?: dynamicSlowThreshold(config, dao)
         val ready = testClient.connectAndAwaitReady()
         if (!ready) {
             return XrayTestResult(
@@ -529,9 +543,32 @@ class GoatVpnMaintenanceWorker(
                 shareLink = config.config,
                 testType = type,
                 isRetry = false,
-                slowThresholdKbps = DEFAULT_SLOW_THRESHOLD_KBPS
+                slowThresholdKbps = threshold
             )
         }
+    }
+
+    private suspend fun dynamicSlowThreshold(
+        config: com.goatvpn.app.data.ConfigEntity,
+        dao: ConfigDao
+    ): Double {
+        val history = dao.getLastThreeLocalTests(config.id)
+        val currentHistory = history.takeIf {
+            it.isNotEmpty() && it.first().testedAt == config.lastTestedAt
+        }.orEmpty()
+
+        val speeds = currentHistory
+            .map { it.downloadSpeedKbps }
+            .filter { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
+
+        if (speeds.size < REQUIRED_COMPARISON_SAMPLES) {
+            return DEFAULT_SLOW_THRESHOLD_KBPS
+        }
+
+        return maxOf(
+            DEFAULT_SLOW_THRESHOLD_KBPS,
+            speeds.take(REQUIRED_COMPARISON_SAMPLES).average() * SLOW_THRESHOLD_FACTOR
+        )
     }
 
     private suspend fun orderedCandidates(
@@ -593,6 +630,8 @@ class GoatVpnMaintenanceWorker(
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
         private const val DEFAULT_SLOW_THRESHOLD_KBPS = 125.0
         private const val MINIMUM_SPEED_KBPS = 40.0
+        private const val REQUIRED_COMPARISON_SAMPLES = 3
+        private const val SLOW_THRESHOLD_FACTOR = 0.5
         private const val SWITCH_ADVANTAGE = 1.10
     }
 }
