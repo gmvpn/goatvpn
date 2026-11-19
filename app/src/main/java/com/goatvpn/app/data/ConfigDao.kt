@@ -56,6 +56,9 @@ interface ConfigDao {
     @Query("DELETE FROM maintenance_queue WHERE taskType = :taskType")
     suspend fun clearMaintenanceTasks(taskType: String)
 
+    @Query("DELETE FROM maintenance_queue WHERE configId = :configId")
+    suspend fun removeAllMaintenanceTasks(configId: String)
+
     // --------------------------------------------------
     // وضعیت پایدار Bootstrap: Active و Reserve
     // --------------------------------------------------
