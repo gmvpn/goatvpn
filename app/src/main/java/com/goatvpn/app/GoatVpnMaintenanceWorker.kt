@@ -20,7 +20,12 @@ class GoatVpnMaintenanceWorker(
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
 
+    @Volatile
+    private var workerDeadlineAtMs: Long = Long.MAX_VALUE
+
     override suspend fun doWork(): Result {
+        workerDeadlineAtMs =
+            System.currentTimeMillis() + WORKER_TIME_BUDGET_MS
         if (GoatVpnService.isVpnServiceActive()) {
             Log.i(TAG, "MAINTENANCE_SKIPPED foregroundVpnActive=true")
             return Result.success()
@@ -115,6 +120,8 @@ class GoatVpnMaintenanceWorker(
                     taskType = task.taskType,
                     attemptedAt = System.currentTimeMillis()
                 )
+
+                ensureTimeForTest()
 
                 val result = ProcessTestGate.run(
                     TestCoordinator.Priority.GENERAL.order
@@ -726,6 +733,7 @@ class GoatVpnMaintenanceWorker(
         fixedThresholdKbps: Double? = null,
         throughGate: Boolean = true
     ): XrayTestResult {
+        ensureTimeForTest()
         val threshold = fixedThresholdKbps ?: dynamicSlowThreshold(config, dao)
         val ready = testClient.connectAndAwaitReady()
         if (!ready) {
@@ -734,6 +742,8 @@ class GoatVpnMaintenanceWorker(
                 reason = "Test service is not ready"
             )
         }
+
+        ensureTimeForTest()
 
         val testAction: suspend () -> XrayTestResult = {
             testClient.testConfigDetailedAwait(
@@ -748,6 +758,22 @@ class GoatVpnMaintenanceWorker(
             ProcessTestGate.run(priority, testAction)
         } else {
             testAction()
+        }
+    }
+
+    /**
+     * WorkManager workers have a bounded execution window. Leave enough
+     * time for one maximum-duration config test and orderly Xray shutdown.
+     * Unfinished durable queue items are retried by the next worker run.
+     */
+    private fun ensureTimeForTest() {
+        val remaining = workerDeadlineAtMs - System.currentTimeMillis()
+        if (remaining < MINIMUM_REMAINING_TEST_WINDOW_MS) {
+            Log.i(
+                TAG,
+                "MAINTENANCE_TIME_SLICE_EXHAUSTED remainingMs=$remaining; durableWorkWillRetry=true"
+            )
+            throw CancellationException("Maintenance time slice ended before next test")
         }
     }
 
@@ -780,10 +806,8 @@ class GoatVpnMaintenanceWorker(
     ): List<com.goatvpn.app.data.ConfigEntity> {
         val all = dao.getAllConfigs().filter { it.id !in excluded }
         val scored = all.map { config ->
-            val latestStatus = dao.getLastTwoLocalTestOutcomes(config.id)
-                .firstOrNull()
-                ?.status
-                ?.uppercase()
+            val latest = dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()
+            val latestStatus = latest?.status?.uppercase()
 
             val statusRank = when (latestStatus) {
                 "PASS" -> 0
@@ -793,11 +817,16 @@ class GoatVpnMaintenanceWorker(
                 else -> 3
             }
 
-            Triple(config, statusRank, latestStatus)
+            Triple(config, statusRank, latest?.testedAt)
         }
 
         return scored.sortedWith(
-            compareBy<Triple<com.goatvpn.app.data.ConfigEntity, Int, String?>> { it.second }
+            compareBy<Triple<com.goatvpn.app.data.ConfigEntity, Int, Long?>> { it.second }
+                .thenBy {
+                    // Rotate through failed/inconclusive candidates oldest-first.
+                    // A candidate just retested moves behind peers in the same rank.
+                    if (it.second == 3) it.third ?: Long.MIN_VALUE else 0L
+                }
                 .thenBy { it.first.backendRank ?: Int.MAX_VALUE }
                 .thenBy { it.first.addedAt }
                 .thenBy { it.first.id }
@@ -837,5 +866,7 @@ class GoatVpnMaintenanceWorker(
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
         private const val SWITCH_ADVANTAGE = 1.10
+        private const val WORKER_TIME_BUDGET_MS = 7 * 60 * 1_000L
+        private const val MINIMUM_REMAINING_TEST_WINDOW_MS = 150_000L
     }
 }
