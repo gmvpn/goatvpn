@@ -217,6 +217,10 @@ class GoatVpnMaintenanceWorker(
         if (configs.size != 3) return@run false
 
         val networkBefore = directNetworkFingerprint()
+        if (networkBefore == null) {
+            Log.w(TAG, "OFFLINE_OPTIMIZATION_SKIPPED directNetworkUnknown=true")
+            return@run false
+        }
         val measured = mutableListOf<Pair<com.goatvpn.app.data.ConfigEntity, XrayTestResult>>()
 
         for ((index, config) in configs.withIndex()) {
@@ -243,6 +247,20 @@ class GoatVpnMaintenanceWorker(
                 result = result,
                 isGeneralTest = false
             )
+
+            val networkAfterCurrentTest = directNetworkFingerprint()
+            if (
+                networkAfterCurrentTest == null ||
+                networkAfterCurrentTest != networkBefore
+            ) {
+                Log.w(
+                    TAG,
+                    "OFFLINE_OPTIMIZATION_INVALID networkChangedDuringSequence=true " +
+                        "config=${config.id} before=$networkBefore after=$networkAfterCurrentTest"
+                )
+                return@run false
+            }
+
             measured.add(config to result)
 
             if (index == 0 && !isHealthy(result)) {
@@ -568,7 +586,7 @@ class GoatVpnMaintenanceWorker(
             }
 
             val networkAfterActive = directNetworkFingerprint()
-            val activeComparisonStable =
+            var activeComparisonStable =
                 networkBefore != null &&
                     networkAfterActive != null &&
                     networkBefore == networkAfterActive
@@ -605,9 +623,16 @@ class GoatVpnMaintenanceWorker(
                     isGeneralTest = false
                 )
 
+                val networkAfterCandidate = directNetworkFingerprint()
+                if (
+                    networkAfterCandidate == null ||
+                    networkAfterCandidate != networkAfterActive
+                ) {
+                    activeComparisonStable = false
+                }
+
                 if (!isHealthy(candidateResult)) continue
 
-                val networkAfterCandidate = directNetworkFingerprint()
                 val comparisonStable = activeComparisonStable &&
                     networkAfterCandidate != null &&
                     networkAfterCandidate == networkAfterActive
