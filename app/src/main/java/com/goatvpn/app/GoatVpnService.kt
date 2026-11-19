@@ -51,7 +51,7 @@ class GoatVpnService : VpnService() {
         const val EXTRA_TOTAL_USAGE = "total_usage"
         const val EXTRA_DURATION = "duration"
 
-        private const val MINIMUM_SWITCH_SPEED_KBPS = 40.0
+        private const val MINIMUM_SWITCH_SPEED_KBPS = 125.0
 
         /*
          * DNS endpoint used by the Android TUN configuration.
