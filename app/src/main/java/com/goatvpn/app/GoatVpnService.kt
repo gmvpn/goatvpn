@@ -164,6 +164,9 @@ class GoatVpnService : VpnService() {
 
         activeInstance = this
 
+        // Foreground VPN startup has priority over every VPN-off maintenance test.
+        ProcessTestGate.preemptAll("FOREGROUND_VPN_SERVICE_CREATED")
+
         LibXray.touch()
         LibXray.registerDialerController(dialerController)
 
