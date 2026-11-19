@@ -785,21 +785,31 @@ class BootstrapManager(
         val winner = ranked.first()
         val activeMeasurement = measured.first { it.config.id == activeId }
 
-        if (
+        val promoteWinner =
             winner.config.id != activeId &&
-            !isMeaningfullyFaster(winner.result, activeMeasurement.result)
-        ) {
-            Log.i(TAG, "OPTIMIZATION_NO_SIGNIFICANT_GAIN active=$activeId winner=${winner.config.id}")
-            return false
-        }
+                isMeaningfullyFaster(winner.result, activeMeasurement.result)
 
-        val second = ranked.getOrNull(1)?.config
-        if (winner.config.id == activeId) {
-            repository.setBootstrapRoles(activeId, second?.id)
-            Log.i(TAG, "OPTIMIZATION_ROLES_UPDATED active=$activeId reserve=${second?.id}")
+        if (!promoteWinner) {
+            // Active stays in place unless the winner clears the explicit switch
+            // advantage. Reserve is still re-ranked from the other fresh result
+            // so a better General candidate can replace the previous Reserve.
+            val bestReserve = ranked.firstOrNull {
+                it.config.id != activeId
+            }?.config
+
+            repository.setBootstrapRoles(activeId, bestReserve?.id)
+            Log.i(
+                TAG,
+                "OPTIMIZATION_ACTIVE_RETAINED active=$activeId " +
+                    "reserve=${bestReserve?.id} comparisonWinner=${winner.config.id} " +
+                    "promotionThresholdReached=false"
+            )
             return true
         }
 
+        val second = ranked.firstOrNull {
+            it.config.id != winner.config.id
+        }?.config
         val fallback = dao.getConfigById(activeId)
         val switched = switchAndVerify(
             candidate = winner.config,
