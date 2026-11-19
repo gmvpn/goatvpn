@@ -137,7 +137,7 @@ abstract class GoatDatabase : RoomDatabase() {
             }
         }
 
-        // اضافه شدن وضعیت دائمی عضویت در Standby
+        // Deprecated legacy column retained for on-device schema migration compatibility.
         val MIGRATION_7_8 = object : Migration(7, 8) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
