@@ -199,7 +199,7 @@ class GoatVpnMaintenanceWorker(
         repository: ConfigRepository,
         testClient: XrayTestClient
     ): Boolean {
-        if (GoatVpnService.isVpnServiceActive()) return@run false
+        if (GoatVpnService.isVpnServiceActive()) return false
 
         var activeFailed = false
         var reserveFailed = false
@@ -220,7 +220,7 @@ class GoatVpnMaintenanceWorker(
         val measured = mutableListOf<Pair<com.goatvpn.app.data.ConfigEntity, XrayTestResult>>()
 
         for ((index, config) in configs.withIndex()) {
-            if (GoatVpnService.isVpnServiceActive()) return false
+            if (GoatVpnService.isVpnServiceActive()) return@run false
 
             val result = testRoleConfig(
                 config = config,
