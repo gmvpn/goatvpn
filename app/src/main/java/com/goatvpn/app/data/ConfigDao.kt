@@ -9,6 +9,54 @@ import androidx.room.Query
 interface ConfigDao {
 
     // --------------------------------------------------
+    // Durable background maintenance state and queue
+    // --------------------------------------------------
+
+    @Query("SELECT * FROM maintenance_state WHERE id = 1 LIMIT 1")
+    suspend fun getMaintenanceState(): MaintenanceStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveMaintenanceState(state: MaintenanceStateEntity)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun enqueueMaintenanceTask(task: MaintenanceQueueEntity)
+
+    @Query("""
+        SELECT * FROM maintenance_queue
+        WHERE taskType = :taskType
+        ORDER BY enqueuedAt ASC
+        LIMIT :limit
+    """)
+    suspend fun getMaintenanceTasks(
+        taskType: String,
+        limit: Int
+    ): List<MaintenanceQueueEntity>
+
+    @Query("""
+        UPDATE maintenance_queue
+        SET attempts = attempts + 1,
+            lastAttemptAt = :attemptedAt
+        WHERE configId = :configId AND taskType = :taskType
+    """)
+    suspend fun markMaintenanceAttempt(
+        configId: String,
+        taskType: String,
+        attemptedAt: Long
+    )
+
+    @Query("""
+        DELETE FROM maintenance_queue
+        WHERE configId = :configId AND taskType = :taskType
+    """)
+    suspend fun removeMaintenanceTask(
+        configId: String,
+        taskType: String
+    )
+
+    @Query("DELETE FROM maintenance_queue WHERE taskType = :taskType")
+    suspend fun clearMaintenanceTasks(taskType: String)
+
+    // --------------------------------------------------
     // وضعیت پایدار Bootstrap: Active و Reserve
     // --------------------------------------------------
 
