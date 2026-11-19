@@ -76,16 +76,15 @@ class TestCoordinator(
             result = result
         )
 
-        if (priority == Priority.ACTIVE_RECOVERY) {
-            ProcessTestGate.preemptBelow(priority.order)
-        }
+        // A higher-priority request may preempt any lower-priority
+        // test, including an in-progress three-way comparison.
+        ProcessTestGate.preemptBelow(priority.order)
 
         synchronized(lock) {
             queue.add(task)
 
             val current = runningTask
             if (
-                priority == Priority.ACTIVE_RECOVERY &&
                 current != null &&
                 current.priority.order > priority.order
             ) {
@@ -197,6 +196,14 @@ class TestCoordinator(
             }
 
             actionJob.join()
+
+            // The job may be cancelled before its body starts. Always
+            // complete the caller's deferred so no queued task can hang.
+            if (!task.result.isCompleted) {
+                task.result.cancel(
+                    CancellationException("Task was cancelled before completion: ${task.name}")
+                )
+            }
 
             synchronized(lock) {
                 if (runningTask === task) {
