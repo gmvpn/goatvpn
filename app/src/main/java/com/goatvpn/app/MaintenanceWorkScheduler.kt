@@ -24,8 +24,8 @@ object MaintenanceWorkScheduler {
             .build()
 
         val periodic = PeriodicWorkRequestBuilder<GoatVpnMaintenanceWorker>(
-            15,
-            TimeUnit.MINUTES
+            1,
+            TimeUnit.HOURS
         )
             .setConstraints(constraints)
             .addTag("goatvpn-maintenance")
