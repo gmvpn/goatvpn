@@ -303,7 +303,7 @@ class ConfigRepository(context: Context) {
                                 dao.insertConfigs(configsToInsert)
                             }
 
-                            val nextCursor = when {
+                            val backendCursor = when {
                                 response.has("next_cursor") ->
                                     response.optString("next_cursor")
                                         .takeIf { it.isNotBlank() && it != "null" }
@@ -311,6 +311,18 @@ class ConfigRepository(context: Context) {
                                     response.optString("nextCursor")
                                         .takeIf { it.isNotBlank() && it != "null" }
                                 else -> maintenanceState.apiCursor
+                            }
+
+                            // Do not move past an API page if some of its new
+                            // configs could not be inserted because the protected
+                            // pool had no evictable capacity. With exclude_ids,
+                            // the next sync can request the uninserted remainder.
+                            val pageFullyAccepted =
+                                configsToInsert.size == newConfigs.size
+                            val nextCursor = if (pageFullyAccepted) {
+                                backendCursor
+                            } else {
+                                maintenanceState.apiCursor
                             }
 
                             val now = System.currentTimeMillis()
