@@ -500,7 +500,7 @@ class GoatVpnMaintenanceWorker(
             val candidates = orderedCandidates(
                 dao,
                 setOfNotNull(failedActiveId, rejectedReserveId, reserve?.id)
-            )
+            ).take(MAX_DISCOVERY_BATCH)
             for (candidate in candidates) {
                 val result = testRoleConfig(
                     candidate,
@@ -518,6 +518,11 @@ class GoatVpnMaintenanceWorker(
                     break
                 }
             }
+        }
+
+        if (active == null) {
+            Log.w(TAG, "MAINTENANCE_ACTIVE_DISCOVERY_BATCH_EXHAUSTED retryLater=true")
+            return false
         }
 
         // Reserve discovery is a single, equal-profile Active-vs-candidate comparison.
@@ -594,7 +599,7 @@ class GoatVpnMaintenanceWorker(
             val candidates = orderedCandidates(
                 dao,
                 excludedIds + activeId
-            )
+            ).take(MAX_DISCOVERY_BATCH)
 
             for (candidate in candidates) {
                 if (GoatVpnService.isVpnServiceActive()) return@run true
@@ -670,6 +675,7 @@ class GoatVpnMaintenanceWorker(
             // Release the discovery lock before entering emergency Active recovery.
             ProcessTestGate.run(TestCoordinator.Priority.ACTIVE_RECOVERY.order) {
                 val candidates = orderedCandidates(dao, excludedIds + activeId)
+                    .take(MAX_DISCOVERY_BATCH)
                 for (candidate in candidates) {
                     if (GoatVpnService.isVpnServiceActive()) return@run
 
@@ -823,7 +829,8 @@ class GoatVpnMaintenanceWorker(
     companion object {
         private const val TAG = "GoatVpnMaintenanceWorker"
         private const val GENERAL_TASK = "GENERAL"
-        private const val MAX_GENERAL_BATCH = 5
+        private const val MAX_GENERAL_BATCH = 2
+        private const val MAX_DISCOVERY_BATCH = 3
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
         private const val DEFAULT_SLOW_THRESHOLD_KBPS = 125.0
         private const val MINIMUM_SPEED_KBPS = 40.0
