@@ -191,6 +191,18 @@ class GoatVpnMaintenanceWorker(
                     result = result,
                     isGeneralTest = true
                 )
+
+                // Persist the next stage before acknowledging completion of
+                // the General queue item, so process death cannot lose it.
+                if (isHealthy(result)) {
+                    dao.enqueueMaintenanceTask(
+                        MaintenanceQueueEntity(
+                            configId = config.id,
+                            taskType = OPTIMIZATION_TASK
+                        )
+                    )
+                }
+
                 dao.removeMaintenanceTask(task.configId, task.taskType)
                 processed++
 
@@ -200,16 +212,8 @@ class GoatVpnMaintenanceWorker(
                 )
 
                 if (isHealthy(result)) {
-                    // Persist optimization intent before doing expensive work.
-                    // If this Worker reaches its time slice or is preempted,
-                    // the next run resumes the three-way comparison.
-                    dao.enqueueMaintenanceTask(
-                        MaintenanceQueueEntity(
-                            configId = config.id,
-                            taskType = OPTIMIZATION_TASK
-                        )
-                    )
-
+                    // The durable Optimization row was inserted before
+                    // the General task was acknowledged above.
                     optimizeOfflineThreeWay(
                         candidateId = config.id,
                         dao = dao,
@@ -281,8 +285,8 @@ class GoatVpnMaintenanceWorker(
 
         val networkBefore = directNetworkFingerprint()
         if (networkBefore == null) {
-            Log.w(TAG, "OFFLINE_OPTIMIZATION_SKIPPED directNetworkUnknown=true")
-            return@run false
+            Log.w(TAG, "OFFLINE_OPTIMIZATION_DEFERRED directNetworkUnknown=true")
+            throw CancellationException("Direct network unavailable before offline optimization")
         }
         val measured = mutableListOf<Pair<com.goatvpn.app.data.ConfigEntity, XrayTestResult>>()
 
