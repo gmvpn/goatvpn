@@ -746,134 +746,136 @@ class ConfigRepository(context: Context) {
 
     suspend fun fillConfigPool(): Result<Int> =
         fillMutex.withLock {
-
             withContext(Dispatchers.IO) {
-
                 try {
+                    val currentConfigs = dao.getAllConfigs()
+                    val currentCount = currentConfigs.size
+                    val existingIds = currentConfigs.map { it.id }.toSet()
+                    val roles = getBootstrapState()
+                    val maintenanceState = dao.getMaintenanceState()
+                        ?: MaintenanceStateEntity()
 
-                    val currentCount = dao.getConfigCount()
-                    val missingCount = MAX_CONFIGS - currentCount
-
-                    if (missingCount <= 0) {
-                        return@withContext Result.success(0)
-                    }
-
+                    // Always ask the backend, including when the local pool is full.
+                    // exclude_ids/cursor are forward-compatible API parameters; the
+                    // backend must implement them to guarantee discovery beyond its top page.
                     when (
                         val result = ApiClient.fetchBestConfigs(
                             context = appContext,
-                            limit = missingCount
+                            limit = MAX_CONFIGS,
+                            excludeIds = existingIds.toList(),
+                            cursor = maintenanceState.apiCursor
                         )
                     ) {
-
                         is ApiClient.ConfigFetchResult.Success -> {
+                            val response = JSONObject(result.json)
+                            val items = response.optJSONArray("items")
+                                ?: throw IllegalStateException("Backend response has no items array")
 
-                            Log.d(
-                                TAG,
-                                "API_RESPONSE=${result.json}"
-                            )
-
-                            val items = JSONObject(result.json)
-                                .getJSONArray("items")
-
-                            Log.d(
-                                TAG,
-                                "API_RETURNED_ITEMS=${items.length()}"
-                            )
-
-                            val configs = mutableListOf<ConfigEntity>()
-
+                            val parsed = mutableListOf<ConfigEntity>()
                             for (i in 0 until items.length()) {
-
-                                val item = items.getJSONObject(i)
-
+                                val item = items.optJSONObject(i) ?: continue
                                 val id = item.optString("id")
-                                val config = item.optString("config")
+                                val shareLink = item.optString("config")
+                                if (id.isBlank() || shareLink.isBlank() || id in existingIds) continue
 
-                                if (
-                                    id.isBlank() ||
-                                    config.isBlank()
-                                ) {
-                                    continue
-                                }
-
-                                configs.add(
+                                parsed.add(
                                     ConfigEntity(
                                         id = id,
-                                        config = config,
+                                        config = shareLink,
                                         protocol = item.optString("protocol"),
                                         backendRank = item.optInt("rank", i),
-                                        probeLatencyMs =
-                                            if (item.isNull("probe_latency_ms")) {
-                                                null
-                                            } else {
-                                                item.optLong("probe_latency_ms")
-                                            },
-                                        downloadSpeedKbps =
-                                            if (item.isNull("download_speed_kbps")) {
-                                                null
-                                            } else {
-                                                item.optDouble("download_speed_kbps")
-                                            },
-                                        testDurationMs =
-                                            if (item.isNull("test_duration_ms")) {
-                                                null
-                                            } else {
-                                                item.optLong("test_duration_ms")
-                                            }
+                                        probeLatencyMs = if (item.isNull("probe_latency_ms")) null else item.optLong("probe_latency_ms"),
+                                        downloadSpeedKbps = if (item.isNull("download_speed_kbps")) null else item.optDouble("download_speed_kbps"),
+                                        testDurationMs = if (item.isNull("test_duration_ms")) null else item.optLong("test_duration_ms")
                                     )
                                 )
                             }
 
-                            val availableSlots = MAX_CONFIGS - currentCount
+                            val newConfigs = parsed.distinctBy { it.id }
+                            var availableSlots = (MAX_CONFIGS - dao.getConfigCount()).coerceAtLeast(0)
+                            var evicted = 0
 
-                            val configsToInsert = configs
-                                .distinctBy { it.id }
-                                .take(availableSlots)
+                            if (availableSlots < newConfigs.size) {
+                                val protectedIds = setOfNotNull(
+                                    roles.activeConfigId,
+                                    roles.reserveConfigId
+                                )
+                                val evictionCandidates = currentConfigs
+                                    .filter { it.id !in protectedIds }
+                                    .filter { config ->
+                                        config.lastOverallTestStatus == "FAIL" ||
+                                            (
+                                                config.lastGeneralTestStatus == "FAIL" &&
+                                                    config.consecutiveFailures >= 2 &&
+                                                    config.lastOverallTestStatus !in setOf("PASS", "SLOW")
+                                            )
+                                    }
+                                    .sortedWith(
+                                        compareByDescending<ConfigEntity> { it.consecutiveFailures }
+                                            .thenBy { it.lastGeneralTestAt ?: 0L }
+                                            .thenBy { it.lastTestedAt ?: 0L }
+                                            .thenBy { it.addedAt }
+                                    )
 
-                            dao.insertConfigs(configsToInsert)
+                                for (candidate in evictionCandidates) {
+                                    if (availableSlots >= newConfigs.size) break
+                                    val removed = deleteConfigAndHistory(candidate.id)
+                                    if (removed) {
+                                        evicted++
+                                        availableSlots++
+                                        Log.w(
+                                            TAG,
+                                            "POOL_CONFIG_EVICTED id=${candidate.id} reason=LOW_QUALITY_REPLACEMENT"
+                                        )
+                                    }
+                                }
+                            }
 
-                            Log.d(
-                                TAG,
-                                "POOL_INSERT_ATTEMPT=${configsToInsert.size}"
+                            val configsToInsert = newConfigs.take(availableSlots)
+                            if (configsToInsert.isNotEmpty()) {
+                                dao.insertConfigs(configsToInsert)
+                            }
+
+                            val nextCursor = when {
+                                response.has("next_cursor") && !response.isNull("next_cursor") ->
+                                    response.optString("next_cursor").takeIf { it.isNotBlank() }
+                                response.has("nextCursor") && !response.isNull("nextCursor") ->
+                                    response.optString("nextCursor").takeIf { it.isNotBlank() }
+                                else -> maintenanceState.apiCursor
+                            }
+
+                            val now = System.currentTimeMillis()
+                            dao.saveMaintenanceState(
+                                maintenanceState.copy(
+                                    apiCursor = nextCursor,
+                                    lastApiSyncAt = now,
+                                    updatedAt = now
+                                )
                             )
 
                             val afterCount = dao.getConfigCount()
+                            val inserted = (afterCount - (currentCount - evicted)).coerceAtLeast(0)
 
-                            Log.d(
+                            Log.i(
                                 TAG,
-                                "POOL_AFTER_COUNT=$afterCount, " +
-                                    "ADDED=${afterCount - currentCount}"
+                                "API_SYNC_COMPLETED current=$currentCount returned=${items.length()} " +
+                                    "uniqueNew=${newConfigs.size} inserted=$inserted evicted=$evicted " +
+                                    "after=$afterCount cursorPresent=${!nextCursor.isNullOrBlank()}"
                             )
 
                             logConfigPoolStatus()
-
-                            Result.success(afterCount - currentCount)
+                            Result.success(inserted)
                         }
 
-                        is ApiClient.ConfigFetchResult.MissingToken -> {
+                        is ApiClient.ConfigFetchResult.MissingToken ->
+                            Result.failure(Exception("Device token is missing"))
 
-                            Result.failure(
-                                Exception("Device token is missing")
-                            )
-                        }
-
-                        is ApiClient.ConfigFetchResult.Error -> {
-
-                            Result.failure(
-                                Exception(result.message)
-                            )
-                        }
+                        is ApiClient.ConfigFetchResult.Error ->
+                            Result.failure(Exception(result.message))
                     }
-
-                } catch (e: Exception) {
-
-                    Log.e(
-                        TAG,
-                        "Filling config pool failed",
-                        e
-                    )
-
-                    Result.failure(e)
+                } catch (error: Exception) {
+                    Log.e(TAG, "Config API synchronization failed", error)
+                    Result.failure(error)
                 }
             }
         }
@@ -960,11 +962,18 @@ class ConfigRepository(context: Context) {
 
     private suspend fun deleteConfigAndHistory(
         configId: String
-    ) {
+    ): Boolean {
+        val roles = getBootstrapState()
+        if (configId == roles.activeConfigId || configId == roles.reserveConfigId) {
+            Log.w(TAG, "CONFIG_DELETE_BLOCKED_PROTECTED_ROLE id=$configId")
+            return false
+        }
 
         dao.clearLocalTestHistory(configId)
         dao.clearLocalTestOutcomes(configId)
-        dao.deleteConfig(configId)
+        dao.clearActiveSpeedHistory(configId)
+        dao.deleteConfig(id = configId)
+        return true
     }
 
     // --------------------------------------------------
@@ -1049,12 +1058,15 @@ class ConfigRepository(context: Context) {
                 updatedConfig.consecutiveFailures >= MAX_GENERAL_FAILURES
             ) {
 
-                deleteConfigAndHistory(configId)
+                val deleted = deleteConfigAndHistory(configId)
 
                 Log.w(
                     TAG,
-                    "INITIAL_CONFIG_DELETED_AFTER_GENERAL_FAILURES " +
-                        "id=$configId"
+                    if (deleted) {
+                        "INITIAL_CONFIG_DELETED_AFTER_GENERAL_FAILURES id=$configId"
+                    } else {
+                        "INITIAL_CONFIG_DELETE_PROTECTED_ROLE id=$configId"
+                    }
                 )
             }
 
@@ -1202,12 +1214,15 @@ class ConfigRepository(context: Context) {
                     MAX_GENERAL_FAILURES
                 ) {
 
-                    deleteConfigAndHistory(configId)
+                    val deleted = deleteConfigAndHistory(configId)
 
                     Log.w(
                         TAG,
-                        "CONFIG_DELETED_AFTER_GENERAL_FAILURES " +
-                            "id=$configId"
+                        if (deleted) {
+                            "CONFIG_DELETED_AFTER_GENERAL_FAILURES id=$configId"
+                        } else {
+                            "CONFIG_DELETE_PROTECTED_ROLE id=$configId"
+                        }
                     )
                 }
 
