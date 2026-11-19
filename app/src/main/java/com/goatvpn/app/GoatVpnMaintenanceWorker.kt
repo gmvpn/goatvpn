@@ -121,6 +121,9 @@ class GoatVpnMaintenanceWorker(
                     attemptedAt = System.currentTimeMillis()
                 )
 
+                if (GoatVpnService.isVpnServiceActive()) {
+                    return Result.success()
+                }
                 ensureTimeForTest()
 
                 val result = ProcessTestGate.run(
@@ -733,6 +736,9 @@ class GoatVpnMaintenanceWorker(
         fixedThresholdKbps: Double? = null,
         throughGate: Boolean = true
     ): XrayTestResult {
+        if (GoatVpnService.isVpnServiceActive()) {
+            throw CancellationException("Foreground VPN service started during background maintenance")
+        }
         ensureTimeForTest()
         val threshold = fixedThresholdKbps ?: dynamicSlowThreshold(config, dao)
         val ready = testClient.connectAndAwaitReady()
@@ -743,6 +749,9 @@ class GoatVpnMaintenanceWorker(
             )
         }
 
+        if (GoatVpnService.isVpnServiceActive()) {
+            throw CancellationException("Foreground VPN service started before background test")
+        }
         ensureTimeForTest()
 
         val testAction: suspend () -> XrayTestResult = {
