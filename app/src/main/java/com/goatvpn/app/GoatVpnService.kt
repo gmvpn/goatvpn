@@ -1066,15 +1066,27 @@ class GoatVpnService : VpnService() {
 
         val ping = latestConfig.probeLatencyMs
 
-        Log.i(
-            "GoatVPN",
-            "SWITCH_CANDIDATE_VALIDATED " +
-                "mode=$switchMode, " +
-                "id=${latestConfig.id}, " +
-                "status=$testStatus, " +
-                "download=$downloadSpeed, " +
-                "ping=$ping"
-        )
+        if (isSavedActiveCandidate) {
+            Log.i(
+                "GoatVPN",
+                "PERSISTED_ACTIVE_CANDIDATE_ACCEPTED_PENDING_HEALTH " +
+                    "id=${latestConfig.id}, " +
+                    "historicalStatus=$testStatus, " +
+                    "historicalDownload=$downloadSpeed, " +
+                    "historicalPing=$ping, " +
+                    "freshHealthCheckRequired=true"
+            )
+        } else {
+            Log.i(
+                "GoatVPN",
+                "SWITCH_CANDIDATE_VALIDATED " +
+                    "mode=$switchMode, " +
+                    "id=${latestConfig.id}, " +
+                    "status=$testStatus, " +
+                    "download=$downloadSpeed, " +
+                    "ping=$ping"
+            )
+        }
 
         val oldConfig = activeConfig
 
