@@ -9,6 +9,30 @@ import androidx.room.Query
 interface ConfigDao {
 
     // --------------------------------------------------
+    // وضعیت پایدار Bootstrap: Active و Reserve
+    // --------------------------------------------------
+
+    @Query("SELECT * FROM bootstrap_state WHERE id = 1 LIMIT 1")
+    suspend fun getBootstrapState(): BootstrapStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveBootstrapState(state: BootstrapStateEntity)
+
+    @Query("""
+        UPDATE bootstrap_state
+        SET activeConfigId = :activeId,
+            reserveConfigId = :reserveId,
+            updatedAt = :updatedAt
+        WHERE id = 1
+    """)
+    suspend fun updateBootstrapRoles(
+        activeId: String?,
+        reserveId: String?,
+        updatedAt: Long
+    )
+
+
+    // --------------------------------------------------
     // کاندیدهای اولیه Active
     // --------------------------------------------------
 
