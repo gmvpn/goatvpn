@@ -2056,6 +2056,29 @@ class XrayTestClient(
     // Disconnect
     // ---------------------------------------------------------
 
+    /**
+     * Cancels a remote test and waits for its request-specific completion
+     * before unbinding. Background workers use this from NonCancellable
+     * cleanup so a foreground recovery cannot race the previous Xray thread.
+     */
+    suspend fun disconnectAndAwaitIdle(timeoutMs: Long = 10_000L) {
+        val requestId = synchronized(stateLock) { activeSlotRequestId }
+        requestId?.let { cancelServiceTest(it, "DISCONNECT_AND_WAIT") }
+
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (
+            synchronized(stateLock) { activeSlotRequestId != null } &&
+            System.currentTimeMillis() < deadline
+        ) {
+            kotlinx.coroutines.delay(50L)
+        }
+
+        if (synchronized(stateLock) { activeSlotRequestId != null }) {
+            Log.w(TAG, "DISCONNECT_WAIT_TIMEOUT request still owned; forcing service disconnect")
+        }
+        disconnect()
+    }
+
     fun disconnect() {
 
         val pendingRequestId = synchronized(stateLock) {
