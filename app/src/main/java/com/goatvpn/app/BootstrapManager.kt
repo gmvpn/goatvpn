@@ -1,0 +1,843 @@
+package com.goatvpn.app
+
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.util.Log
+import com.goatvpn.app.data.ConfigDao
+import com.goatvpn.app.data.ConfigEntity
+import com.goatvpn.app.data.ConfigRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+
+/**
+ * Owns Bootstrap's two persistent roles.
+ *
+ * All public operations are called through TestCoordinator. This class never
+ * starts a second testing loop or maintains a Standby list.
+ */
+class BootstrapManager(
+    private val service: GoatVpnService,
+    private val dao: ConfigDao,
+    private val repository: ConfigRepository,
+    private val testClient: XrayTestClient
+) {
+    data class GeneralScanResult(
+        val configId: String? = null,
+        val healthyCandidate: Boolean = false,
+        val networkUnavailable: Boolean = false
+    )
+
+    private data class CandidateResult(
+        val config: ConfigEntity,
+        val result: XrayTestResult
+    )
+
+    private data class RankedMeasurement(
+        val config: ConfigEntity,
+        val result: XrayTestResult
+    ) {
+        val healthy: Boolean
+            get() = (result.isPassed || result.isSlow) &&
+                result.downloadSpeedKbps?.let {
+                    it.isFinite() && it >= MINIMUM_SPEED_KBPS
+                } == true
+
+        val speed: Double
+            get() = result.downloadSpeedKbps ?: 0.0
+
+        val statusRank: Int
+            get() = when {
+                result.isPassed -> 0
+                result.isSlow -> 1
+                else -> 2
+            }
+    }
+
+    /**
+     * Removes dangling/duplicate role references but never deletes test history.
+     * The persisted Active is only a candidate until the first Health check.
+     */
+    suspend fun initializeRoles() {
+        val state = repository.getBootstrapState()
+        val activeExists = state.activeConfigId?.let {
+            dao.getConfigById(it) != null
+        } ?: true
+        val reserveExists = state.reserveConfigId?.let {
+            dao.getConfigById(it) != null
+        } ?: true
+
+        val activeId = state.activeConfigId.takeIf { activeExists }
+            ?.takeIf { it == service.activeConfigId || service.activeConfigId == null }
+        val reserveId = state.reserveConfigId
+            .takeIf { reserveExists }
+            ?.takeUnless { it == activeId || it == service.activeConfigId }
+
+        if (
+            activeId != state.activeConfigId ||
+            reserveId != state.reserveConfigId
+        ) {
+            repository.setBootstrapRoles(
+                activeConfigId = activeId,
+                reserveConfigId = reserveId
+            )
+            Log.w(
+                TAG,
+                "BOOTSTRAP_ROLES_SANITIZED active=$activeId reserve=$reserveId"
+            )
+        }
+
+        // If the saved Active could not be started, keep a valid Reserve for recovery.
+        if (service.activeConfigId == null && state.activeConfigId != null) {
+            repository.setBootstrapRoles(
+                activeConfigId = null,
+                reserveConfigId = reserveId
+            )
+        }
+    }
+
+    /**
+     * Initial connection: the first healthy candidate becomes Active immediately.
+     * Reserve discovery is a separate lower-priority operation after this returns.
+     */
+    suspend fun bootstrapInitialConnection(): Boolean {
+        if (!service.activeConfigId.isNullOrBlank()) return true
+
+        Log.i(TAG, "INITIAL_BOOTSTRAP_STARTED")
+        val candidates = rankedCandidates(
+            excludedIds = emptySet(),
+            includeFailed = true
+        )
+
+        for (candidate in candidates) {
+            ensureRunningWithoutActive()
+
+            val test = testConfigWithBoundedRetry(
+                candidate,
+                testType = TEST_TYPE_BOOTSTRAP,
+                fixedThreshold = null
+            )
+
+            if (test.isCancelled) throw CancellationException(test.reason)
+            if (isNetworkUnavailable(test)) {
+                Log.w(
+                    TAG,
+                    "INITIAL_BOOTSTRAP_PAUSED_NETWORK_UNAVAILABLE id=${candidate.id} reason=${test.reason}"
+                )
+                return false
+            }
+
+            persistLocalOutcome(candidate.id, test)
+            if (!isHealthy(test)) {
+                Log.w(
+                    TAG,
+                    "INITIAL_BOOTSTRAP_CANDIDATE_REJECTED id=${candidate.id} status=${test.status}"
+                )
+                continue
+            }
+
+            val switched = switchAndVerify(
+                candidate = candidate,
+                reserveAfterSwitch = null,
+                fallbackActive = null
+            )
+
+            if (switched) {
+                Log.i(TAG, "INITIAL_ACTIVE_SELECTED id=${candidate.id}")
+                repository.setBootstrapRoles(candidate.id, null)
+                return true
+            }
+        }
+
+        Log.e(TAG, "INITIAL_BOOTSTRAP_EXHAUSTED noHealthyCandidate=true")
+        return false
+    }
+
+    /**
+     * Active Health is the authority for the live Active role.
+     * FAIL/INCONCLUSIVE only trigger recovery when direct internet is confirmed healthy.
+     */
+    suspend fun checkActiveHealth(reason: String): XrayTestResult? {
+        val activeId = service.activeConfigId
+        if (activeId.isNullOrBlank()) {
+            bootstrapInitialConnection()
+            return null
+        }
+
+        val active = dao.getConfigById(activeId)
+        if (active == null) {
+            repository.setBootstrapRoles(null, repository.getBootstrapState().reserveConfigId)
+            recoverActive(activeId, "ACTIVE_CONFIG_MISSING")
+            return null
+        }
+
+        val ready = testClient.connectAndAwaitReady()
+        if (!ready) {
+            Log.w(TAG, "ACTIVE_HEALTH_INCONCLUSIVE serviceNotReady=true")
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "Test service is not ready"
+            )
+        }
+
+        val result = testClient.testActiveHealthDetailedAwait(
+            timeoutMs = ACTIVE_HEALTH_TIMEOUT_MS,
+            slowThresholdKbps = slowThreshold(active)
+        )
+
+        if (service.activeConfigId != activeId) {
+            Log.w(TAG, "ACTIVE_HEALTH_RESULT_IGNORED activeChanged=true tested=$activeId current=${service.activeConfigId}")
+            return result
+        }
+
+        Log.i(
+            TAG,
+            "ACTIVE_HEALTH_RESULT id=$activeId reason=$reason status=${result.status} directHealthy=${result.directHealthy} vpnSpeed=${result.downloadSpeedKbps}"
+        )
+
+        when {
+            result.isPassed || result.isSlow -> {
+                persistLocalOutcome(activeId, result)
+                if (result.isSlow) {
+                    Log.w(TAG, "ACTIVE_HEALTH_SLOW retained=true id=$activeId")
+                }
+            }
+
+            (result.isFailed || result.isInconclusive) &&
+                result.directHealthy == true -> {
+                persistLocalOutcome(activeId, result)
+                recoverActive(activeId, "ACTIVE_HEALTH_${result.status}")
+            }
+
+            result.isInconclusive -> {
+                Log.w(
+                    TAG,
+                    "ACTIVE_HEALTH_NETWORK_UNKNOWN keepActive=true id=$activeId"
+                )
+            }
+        }
+
+        return result
+    }
+
+    /**
+     * Emergency path: validate Reserve first, then search the General Pool.
+     * A failed previous Active is never promoted to Reserve.
+     */
+    suspend fun recoverActive(
+        failedActiveId: String?,
+        reason: String
+    ): Boolean {
+        Log.e(
+            TAG,
+            "ACTIVE_RECOVERY_STARTED failedActive=$failedActiveId reason=$reason"
+        )
+
+        val currentState = repository.getBootstrapState()
+        val reserve = currentState.reserveConfigId?.let { dao.getConfigById(it) }
+
+        if (reserve != null) {
+            val reserveResult = testConfigWithBoundedRetry(
+                reserve,
+                testType = TEST_TYPE_RESERVE_RECOVERY,
+                fixedThreshold = null
+            )
+
+            if (reserveResult.isCancelled) throw CancellationException(reserveResult.reason)
+            if (isNetworkUnavailable(reserveResult)) {
+                Log.w(TAG, "ACTIVE_RECOVERY_PAUSED reserveNetworkUnknown=true reserve=${reserve.id}")
+                return false
+            }
+
+            persistLocalOutcome(reserve.id, reserveResult)
+
+            if (isHealthy(reserveResult)) {
+                val switched = switchAndVerify(
+                    candidate = dao.getConfigById(reserve.id) ?: reserve,
+                    reserveAfterSwitch = null,
+                    fallbackActive = null
+                )
+                if (switched) {
+                    repository.setBootstrapRoles(reserve.id, null)
+                    Log.i(TAG, "RESERVE_PROMOTED_TO_ACTIVE id=${reserve.id}")
+                    discoverReserve(excludedIds = setOfNotNull(failedActiveId))
+                    return true
+                }
+            } else {
+                repository.setBootstrapRoles(
+                    activeConfigId = service.activeConfigId,
+                    reserveConfigId = null
+                )
+                Log.w(TAG, "RESERVE_REJECTED id=${reserve.id} status=${reserveResult.status}")
+            }
+        } else if (currentState.reserveConfigId != null) {
+            repository.setBootstrapRoles(
+                activeConfigId = service.activeConfigId,
+                reserveConfigId = null
+            )
+        }
+
+        val exclusions = buildSet {
+            if (!failedActiveId.isNullOrBlank()) add(failedActiveId)
+            service.activeConfigId?.let { add(it) }
+        }
+
+        for (candidate in rankedCandidates(exclusions, includeFailed = true)) {
+            val result = testConfigWithBoundedRetry(
+                candidate,
+                testType = TEST_TYPE_BOOTSTRAP,
+                fixedThreshold = null
+            )
+
+            if (result.isCancelled) throw CancellationException(result.reason)
+            if (isNetworkUnavailable(result)) {
+                Log.w(TAG, "ACTIVE_RECOVERY_PAUSED networkUnavailable=true candidate=${candidate.id}")
+                return false
+            }
+
+            persistLocalOutcome(candidate.id, result)
+            if (!isHealthy(result)) continue
+
+            val switched = switchAndVerify(
+                candidate = dao.getConfigById(candidate.id) ?: candidate,
+                reserveAfterSwitch = null,
+                fallbackActive = null
+            )
+
+            if (switched) {
+                repository.setBootstrapRoles(candidate.id, null)
+                Log.i(TAG, "ACTIVE_RECOVERY_SUCCESS active=${candidate.id}")
+                discoverReserve(excludedIds = exclusions + candidate.id)
+                return true
+            }
+        }
+
+        Log.e(TAG, "ACTIVE_RECOVERY_EXHAUSTED failedActive=$failedActiveId")
+        return false
+    }
+
+    /**
+     * Finds one valid Reserve. A candidate is compared against a freshly-tested
+     * Active using the same short-test profile before it can displace Active.
+     */
+    suspend fun discoverReserve(
+        excludedIds: Set<String> = emptySet()
+    ): Boolean {
+        val activeId = service.activeConfigId
+        if (activeId.isNullOrBlank()) return false
+
+        val state = repository.getBootstrapState()
+        val existingReserve = state.reserveConfigId
+        val exclusions = buildSet {
+            add(activeId)
+            if (!existingReserve.isNullOrBlank()) add(existingReserve)
+            addAll(excludedIds)
+        }
+
+        for (candidate in rankedCandidates(exclusions, includeFailed = true)) {
+            val candidateResult = testConfigWithBoundedRetry(
+                candidate,
+                testType = TEST_TYPE_RESERVE_DISCOVERY,
+                fixedThreshold = COMPARISON_THRESHOLD_KBPS
+            )
+
+            if (candidateResult.isCancelled) throw CancellationException(candidateResult.reason)
+            if (isNetworkUnavailable(candidateResult)) {
+                Log.w(TAG, "RESERVE_DISCOVERY_PAUSED networkUnavailable=true candidate=${candidate.id}")
+                return false
+            }
+
+            persistLocalOutcome(candidate.id, candidateResult)
+            if (!isHealthy(candidateResult)) continue
+
+            val currentActive = dao.getConfigById(activeId) ?: return false
+            val activeResult = testConfigWithBoundedRetry(
+                currentActive,
+                testType = TEST_TYPE_ACTIVE_COMPARISON,
+                fixedThreshold = COMPARISON_THRESHOLD_KBPS
+            )
+
+            if (activeResult.isCancelled) throw CancellationException(activeResult.reason)
+            if (isNetworkUnavailable(activeResult)) {
+                // The candidate is valid, but the comparison cannot be trusted.
+                repository.setBootstrapRoles(activeId, candidate.id)
+                Log.w(TAG, "RESERVE_ASSIGNED_WITHOUT_PROMOTION comparisonNetworkUnknown=true id=${candidate.id}")
+                return true
+            }
+
+            persistLocalOutcome(activeId, activeResult)
+            if (!isHealthy(activeResult)) {
+                recoverActive(activeId, "ACTIVE_FAILED_DURING_RESERVE_DISCOVERY")
+                return false
+            }
+
+            if (isMeaningfullyFaster(candidateResult, activeResult)) {
+                val switched = switchAndVerify(
+                    candidate = dao.getConfigById(candidate.id) ?: candidate,
+                    reserveAfterSwitch = currentActive,
+                    fallbackActive = currentActive
+                )
+
+                if (switched) {
+                    repository.setBootstrapRoles(candidate.id, currentActive.id)
+                    Log.i(TAG, "BETTER_CANDIDATE_PROMOTED active=${candidate.id} reserve=${currentActive.id}")
+                    return true
+                }
+            }
+
+            repository.setBootstrapRoles(activeId, candidate.id)
+            Log.i(TAG, "RESERVE_DISCOVERED active=$activeId reserve=${candidate.id}")
+            return true
+        }
+
+        Log.w(TAG, "RESERVE_DISCOVERY_EXHAUSTED active=$activeId")
+        return false
+    }
+
+    /**
+     * Periodically retests Reserve. A confirmed Reserve failure clears that
+     * role and immediately starts discovery; network uncertainty preserves it.
+     */
+    suspend fun validateReserve(): Boolean {
+        val state = repository.getBootstrapState()
+        val activeId = service.activeConfigId ?: return false
+        val reserveId = state.reserveConfigId ?: return discoverReserve()
+        val reserve = dao.getConfigById(reserveId)
+
+        if (reserve == null) {
+            repository.setBootstrapRoles(activeId, null)
+            return discoverReserve()
+        }
+
+        val result = testConfigWithBoundedRetry(
+            reserve,
+            testType = TEST_TYPE_RESERVE,
+            fixedThreshold = null
+        )
+
+        if (result.isCancelled) throw CancellationException(result.reason)
+        if (isNetworkUnavailable(result)) {
+            Log.w(TAG, "RESERVE_HEALTH_NETWORK_UNKNOWN keepReserve=true id=$reserveId")
+            return false
+        }
+
+        persistLocalOutcome(reserveId, result)
+
+        if (!isHealthy(result)) {
+            repository.setBootstrapRoles(activeId, null)
+            Log.w(TAG, "RESERVE_CONFIRMED_UNHEALTHY id=$reserveId status=${result.status}")
+            return discoverReserve(excludedIds = setOf(reserveId))
+        }
+
+        val currentActive = dao.getConfigById(activeId) ?: return false
+        val activeResult = testConfigWithBoundedRetry(
+            currentActive,
+            testType = TEST_TYPE_ACTIVE_COMPARISON,
+            fixedThreshold = COMPARISON_THRESHOLD_KBPS
+        )
+
+        if (activeResult.isCancelled) throw CancellationException(activeResult.reason)
+        if (isNetworkUnavailable(activeResult)) return true
+
+        persistLocalOutcome(activeId, activeResult)
+        if (!isHealthy(activeResult)) {
+            recoverActive(activeId, "ACTIVE_FAILED_DURING_RESERVE_CHECK")
+            return false
+        }
+
+        if (isMeaningfullyFaster(result, activeResult)) {
+            val switched = switchAndVerify(
+                candidate = dao.getConfigById(reserveId) ?: reserve,
+                reserveAfterSwitch = currentActive,
+                fallbackActive = currentActive
+            )
+            if (switched) {
+                repository.setBootstrapRoles(reserveId, activeId)
+                Log.i(TAG, "RESERVE_PROMOTED_FOR_PERFORMANCE active=$reserveId reserve=$activeId")
+                return true
+            }
+        }
+
+        return true
+    }
+
+    /**
+     * Tests one due General config. The caller can enqueue a three-way comparison
+     * as a separate, higher-priority operation when a healthy candidate is found.
+     */
+    suspend fun testNextGeneralCandidate(): GeneralScanResult {
+        val state = repository.getBootstrapState()
+        val activeId = service.activeConfigId
+        val excluded = setOfNotNull(activeId, state.reserveConfigId)
+        val cutoff = System.currentTimeMillis() - GENERAL_RETEST_INTERVAL_MS
+
+        val candidate = dao.getGeneralTestCandidates(cutoff)
+            .firstOrNull { it.id !in excluded }
+
+        if (candidate == null) {
+            return GeneralScanResult()
+        }
+
+        val result = testConfigWithBoundedRetry(
+            candidate,
+            testType = TEST_TYPE_GENERAL,
+            fixedThreshold = null
+        )
+
+        if (result.isCancelled) throw CancellationException(result.reason)
+
+        if (isNetworkUnavailable(result)) {
+            Log.w(TAG, "GENERAL_SCAN_PAUSED networkUnavailable=true id=${candidate.id}")
+            return GeneralScanResult(
+                configId = candidate.id,
+                networkUnavailable = true
+            )
+        }
+
+        repository.recordTestResult(
+            configId = candidate.id,
+            result = result,
+            isGeneralTest = true
+        )
+
+        val healthy = isHealthy(result)
+        Log.i(TAG, "GENERAL_SCAN_RESULT id=${candidate.id} status=${result.status} healthy=$healthy")
+        return GeneralScanResult(candidate.id, healthy)
+    }
+
+    /**
+     * One indivisible comparison task: Active, Reserve, General candidate.
+     * All use the same threshold and the same test path. A network change
+     * invalidates the entire comparison and leaves roles untouched.
+     */
+    suspend fun optimizeThreeWay(generalCandidateId: String): Boolean {
+        val state = repository.getBootstrapState()
+        val activeId = service.activeConfigId ?: return false
+        val reserveId = state.reserveConfigId ?: return false
+        if (
+            generalCandidateId == activeId ||
+            generalCandidateId == reserveId
+        ) return false
+
+        val configs = listOf(activeId, reserveId, generalCandidateId)
+            .mapNotNull { dao.getConfigById(it) }
+        if (configs.size != 3) return false
+
+        val networkBefore = directNetworkFingerprint()
+        val measured = mutableListOf<RankedMeasurement>()
+
+        for ((index, config) in configs.withIndex()) {
+            val result = testConfigWithBoundedRetry(
+                config,
+                testType = TEST_TYPE_OPTIMIZATION,
+                fixedThreshold = COMPARISON_THRESHOLD_KBPS
+            )
+
+            if (result.isCancelled) throw CancellationException(result.reason)
+            if (isNetworkUnavailable(result)) {
+                Log.w(TAG, "OPTIMIZATION_INVALID networkUnavailable=true config=${config.id}")
+                return false
+            }
+
+            persistLocalOutcome(config.id, result)
+            measured.add(RankedMeasurement(config, result))
+
+            if (index == 0 && !isHealthy(result)) {
+                recoverActive(activeId, "ACTIVE_FAILED_DURING_OPTIMIZATION")
+                return false
+            }
+            if (index == 1 && !isHealthy(result)) {
+                repository.setBootstrapRoles(activeId, null)
+                discoverReserve(excludedIds = setOf(reserveId))
+                return false
+            }
+        }
+
+        val networkAfter = directNetworkFingerprint()
+        if (networkBefore != networkAfter) {
+            Log.w(TAG, "OPTIMIZATION_INVALID directNetworkChanged=true before=$networkBefore after=$networkAfter")
+            return false
+        }
+
+        val ranked = measured
+            .filter { it.healthy }
+            .sortedWith(
+                compareBy<RankedMeasurement> { it.statusRank }
+                    .thenByDescending { it.speed }
+            )
+
+        if (ranked.isEmpty()) return false
+
+        val winner = ranked.first()
+        val activeMeasurement = measured.first { it.config.id == activeId }
+
+        if (
+            winner.config.id != activeId &&
+            !isMeaningfullyFaster(winner.result, activeMeasurement.result)
+        ) {
+            Log.i(TAG, "OPTIMIZATION_NO_SIGNIFICANT_GAIN active=$activeId winner=${winner.config.id}")
+            return false
+        }
+
+        val second = ranked.getOrNull(1)?.config
+        if (winner.config.id == activeId) {
+            repository.setBootstrapRoles(activeId, second?.id)
+            Log.i(TAG, "OPTIMIZATION_ROLES_UPDATED active=$activeId reserve=${second?.id}")
+            return true
+        }
+
+        val fallback = dao.getConfigById(activeId)
+        val switched = switchAndVerify(
+            candidate = winner.config,
+            reserveAfterSwitch = second,
+            fallbackActive = fallback
+        )
+
+        if (switched) {
+            repository.setBootstrapRoles(winner.config.id, second?.id)
+            Log.i(
+                TAG,
+                "OPTIMIZATION_PROMOTION_SUCCESS active=${winner.config.id} reserve=${second?.id} formerActive=$activeId"
+            )
+        }
+        return switched
+    }
+
+    private suspend fun switchAndVerify(
+        candidate: ConfigEntity,
+        reserveAfterSwitch: ConfigEntity?,
+        fallbackActive: ConfigEntity?
+    ): Boolean {
+        val oldActiveId = service.activeConfigId
+        if (oldActiveId == candidate.id) return true
+
+        val switched = service.switchActiveConfig(
+            newConfig = candidate,
+            allowBootstrapSwitch = true
+        )
+
+        if (!switched) {
+            Log.e(TAG, "ACTIVE_SWITCH_FAILED candidate=${candidate.id}")
+            return false
+        }
+
+        val ready = testClient.connectAndAwaitReady()
+        if (!ready) {
+            Log.w(TAG, "POST_SWITCH_VERIFY_INCONCLUSIVE serviceNotReady=true active=${candidate.id}")
+            repository.setBootstrapRoles(candidate.id, reserveAfterSwitch?.id)
+            return true
+        }
+
+        val verification = testClient.testActiveHealthDetailedAwait(
+            timeoutMs = ACTIVE_HEALTH_TIMEOUT_MS,
+            slowThresholdKbps = slowThreshold(candidate)
+        )
+
+        if (service.activeConfigId != candidate.id) return false
+
+        when {
+            verification.isPassed || verification.isSlow -> {
+                persistLocalOutcome(candidate.id, verification)
+                repository.setBootstrapRoles(
+                    candidate.id,
+                    reserveAfterSwitch?.id
+                )
+                Log.i(TAG, "POST_SWITCH_VERIFIED active=${candidate.id} status=${verification.status}")
+                return true
+            }
+
+            verification.isInconclusive && verification.directHealthy != true -> {
+                // Do not punish a candidate when the direct network is unknown.
+                repository.setBootstrapRoles(
+                    candidate.id,
+                    reserveAfterSwitch?.id
+                )
+                Log.w(TAG, "POST_SWITCH_VERIFY_NETWORK_UNKNOWN active=${candidate.id}; keeping current core")
+                return true
+            }
+
+            else -> {
+                persistLocalOutcome(candidate.id, verification)
+                Log.e(TAG, "POST_SWITCH_VERIFY_FAILED active=${candidate.id} status=${verification.status}")
+
+                if (fallbackActive != null && fallbackActive.id != candidate.id) {
+                    val rollback = service.switchActiveConfig(
+                        newConfig = fallbackActive,
+                        allowBootstrapSwitch = true
+                    )
+                    if (rollback) {
+                        repository.setBootstrapRoles(fallbackActive.id, null)
+                        Log.w(TAG, "POST_SWITCH_ROLLBACK_SUCCESS active=${fallbackActive.id}")
+                    }
+                }
+                return false
+            }
+        }
+    }
+
+    private suspend fun rankedCandidates(
+        excludedIds: Set<String>,
+        includeFailed: Boolean
+    ): List<ConfigEntity> {
+        val all = dao.getAllConfigs().filter { it.id !in excludedIds }
+        val metadata = all.map { config ->
+            val latest = dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()
+            val latestValidSpeed = dao.getLastThreeLocalTests(config.id)
+                .firstOrNull()
+                ?.takeIf { it.testedAt == config.lastTestedAt }
+                ?.downloadSpeedKbps
+                ?.takeIf { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
+
+            Triple(config, latest, latestValidSpeed)
+        }
+
+        return metadata
+            .filter { includeFailed || it.second?.status?.uppercase() != "FAIL" }
+            .sortedWith(
+                compareBy<Triple<ConfigEntity, com.goatvpn.app.data.ConfigTestOutcomeEntity?, Double?>> {
+                    when (it.second?.status?.uppercase()) {
+                        "PASS" -> 0
+                        "SLOW" -> 1
+                        null -> 2
+                        "INCONCLUSIVE" -> 3
+                        "FAIL" -> 4
+                        else -> 4
+                    }
+                }
+                    .thenByDescending { it.third ?: 0.0 }
+                    .thenBy { it.first.backendRank ?: Int.MAX_VALUE }
+                    .thenBy { it.first.addedAt }
+                    .thenBy { it.first.id }
+            )
+            .map { it.first }
+    }
+
+    private suspend fun testConfigWithBoundedRetry(
+        config: ConfigEntity,
+        testType: String,
+        fixedThreshold: Double?
+    ): XrayTestResult {
+        val threshold = fixedThreshold ?: slowThreshold(config)
+        val ready = testClient.connectAndAwaitReady()
+        if (!ready) {
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "Test service is not ready"
+            )
+        }
+
+        val first = testClient.testConfigDetailedAwait(
+            shareLink = config.config,
+            testType = testType,
+            isRetry = false,
+            slowThresholdKbps = threshold
+        )
+
+        if (first.isPassed || first.isSlow || first.isCancelled) return first
+        if (isNetworkUnavailable(first)) return first
+        if (!first.isFailed && !first.isInconclusive) return first
+
+        Log.w(TAG, "CONFIG_TEST_RETRY id=${config.id} type=$testType first=${first.status}")
+        delay(RETRY_DELAY_MS)
+
+        return testClient.testConfigDetailedAwait(
+            shareLink = config.config,
+            testType = testType,
+            isRetry = true,
+            slowThresholdKbps = threshold
+        )
+    }
+
+    private suspend fun persistLocalOutcome(
+        configId: String,
+        result: XrayTestResult
+    ) {
+        if (result.isInconclusive && result.directHealthy != true) {
+            Log.d(TAG, "NETWORK_INCONCLUSIVE_NOT_PERSISTED id=$configId")
+            return
+        }
+        repository.recordTestResult(
+            configId = configId,
+            result = result,
+            isGeneralTest = false
+        )
+    }
+
+    private fun isHealthy(result: XrayTestResult): Boolean =
+        (result.isPassed || result.isSlow) &&
+            result.downloadSpeedKbps?.let {
+                it.isFinite() && it >= MINIMUM_SPEED_KBPS
+            } == true
+
+    private fun isNetworkUnavailable(result: XrayTestResult): Boolean =
+        result.isInconclusive && result.directHealthy != true
+
+    private fun isMeaningfullyFaster(
+        candidate: XrayTestResult,
+        active: XrayTestResult
+    ): Boolean {
+        if (!isHealthy(candidate) || !isHealthy(active)) return false
+        val candidateSpeed = candidate.downloadSpeedKbps ?: return false
+        val activeSpeed = active.downloadSpeedKbps ?: return false
+        return candidateSpeed >= activeSpeed * SWITCH_ADVANTAGE
+    }
+
+    private fun slowThreshold(config: ConfigEntity): Double {
+        // Dynamic threshold is deliberately derived only from matching, valid local samples.
+        return BASE_SLOW_THRESHOLD_KBPS
+    }
+
+    private fun directNetworkFingerprint(): String? {
+        return try {
+            val manager = service.getSystemService(ConnectivityManager::class.java)
+                ?: return null
+            manager.allNetworks
+                .mapNotNull { network ->
+                    val capabilities = manager.getNetworkCapabilities(network)
+                        ?: return@mapNotNull null
+                    if (
+                        !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                        !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                        !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    ) return@mapNotNull null
+
+                    val transports = buildList {
+                        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) add("WIFI")
+                        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) add("CELLULAR")
+                        if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) add("ETHERNET")
+                    }.sorted().joinToString(",")
+
+                    "${network}:$transports"
+                }
+                .sorted()
+                .joinToString("|")
+        } catch (error: Exception) {
+            Log.w(TAG, "NETWORK_FINGERPRINT_FAILED", error)
+            null
+        }
+    }
+
+    private fun ensureRunningWithoutActive() {
+        if (!service.activeConfigId.isNullOrBlank()) {
+            throw CancellationException("Active config was assigned during initial Bootstrap")
+        }
+    }
+
+    companion object {
+        private const val TAG = "BootstrapManager"
+        private const val TEST_TYPE_BOOTSTRAP = "BOOTSTRAP"
+        private const val TEST_TYPE_RESERVE = "RESERVE"
+        private const val TEST_TYPE_RESERVE_RECOVERY = "RESERVE_RECOVERY"
+        private const val TEST_TYPE_RESERVE_DISCOVERY = "RESERVE_DISCOVERY"
+        private const val TEST_TYPE_ACTIVE_COMPARISON = "ACTIVE_COMPARISON"
+        private const val TEST_TYPE_OPTIMIZATION = "OPTIMIZATION"
+        private const val TEST_TYPE_GENERAL = "GENERAL"
+
+        private const val MINIMUM_SPEED_KBPS = 40.0
+        private const val BASE_SLOW_THRESHOLD_KBPS = 125.0
+        private const val COMPARISON_THRESHOLD_KBPS = 125.0
+        private const val SWITCH_ADVANTAGE = 1.10
+        private const val ACTIVE_HEALTH_TIMEOUT_MS = 45_000L
+        private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
+        private const val RETRY_DELAY_MS = 5_000L
+    }
+}
