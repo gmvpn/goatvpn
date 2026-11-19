@@ -21,9 +21,7 @@ object ProcessTestGate {
         priority: Int,
         block: suspend () -> T
     ): T {
-        if (priority == 0) {
-            preemptBelow(priority)
-        }
+        preemptBelow(priority)
 
         return mutex.withLock {
             val currentJob = currentCoroutineContext()[Job]
