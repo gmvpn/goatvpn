@@ -10,6 +10,8 @@ import com.goatvpn.app.data.DatabaseProvider
 import com.goatvpn.app.data.MaintenanceQueueEntity
 import com.goatvpn.app.data.MaintenanceStateEntity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * VPN-off maintenance. It performs bounded batches and stores pending work
@@ -23,7 +25,12 @@ class GoatVpnMaintenanceWorker(
     @Volatile
     private var workerDeadlineAtMs: Long = Long.MAX_VALUE
 
-    override suspend fun doWork(): Result {
+    override suspend fun doWork(): Result =
+        PROCESS_MUTEX.withLock {
+            doWorkExclusive()
+        }
+
+    private suspend fun doWorkExclusive(): Result {
         workerDeadlineAtMs =
             System.currentTimeMillis() + WORKER_TIME_BUDGET_MS
         val dao = DatabaseProvider.getDatabase(applicationContext).configDao()
@@ -989,7 +996,7 @@ class GoatVpnMaintenanceWorker(
             val testedAt = if (localIsLatest) localAt else generalAt
 
             val speed = when {
-                status !in setOf("PASS", "SLOW") -> null
+                status != "PASS" && status != "SLOW" -> null
                 localIsLatest &&
                     config.lastTestedAt == testedAt &&
                     config.lastOverallTestStatus?.uppercase() == status ->
@@ -1059,6 +1066,8 @@ class GoatVpnMaintenanceWorker(
     }
 
     companion object {
+        private val PROCESS_MUTEX = Mutex()
+
         private const val TAG = "GoatVpnMaintenanceWorker"
         private const val GENERAL_TASK = "GENERAL"
         private const val OPTIMIZATION_TASK = "OPTIMIZATION"

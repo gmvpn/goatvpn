@@ -1491,7 +1491,7 @@ class XrayTestClient(
     // ---------------------------------------------------------
 
     suspend fun testActiveHealthDetailedAwait(
-        timeoutMs: Long = 45_000L,
+        timeoutMs: Long = 75_000L,
         slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS
     ): XrayTestResult {
 

@@ -871,7 +871,7 @@ class BootstrapManager(
             val testedAt = if (localIsLatest) localTestedAt else generalTestedAt
 
             val measuredSpeed = when {
-                status !in setOf("PASS", "SLOW") -> null
+                status != "PASS" && status != "SLOW" -> null
 
                 localIsLatest &&
                     config.lastTestedAt == testedAt &&
@@ -903,7 +903,7 @@ class BootstrapManager(
         return scored
             .filter {
                 includeFailed ||
-                    it.status !in setOf("FAIL", "INCONCLUSIVE")
+                    (it.status != "FAIL" && it.status != "INCONCLUSIVE")
             }
             .sortedWith(
                 compareBy<CandidateScore> {
@@ -1103,7 +1103,7 @@ class BootstrapManager(
         private const val BASE_SLOW_THRESHOLD_KBPS = 125.0
         private const val COMPARISON_THRESHOLD_KBPS = 125.0
         private const val SWITCH_ADVANTAGE = 1.10
-        private const val ACTIVE_HEALTH_TIMEOUT_MS = 45_000L
+        private const val ACTIVE_HEALTH_TIMEOUT_MS = 75_000L
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
         private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
         private const val RETRY_DELAY_MS = 5_000L
