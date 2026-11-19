@@ -65,6 +65,8 @@ class GoatVpnService : VpnService() {
         @Volatile
         private var activeInstance: GoatVpnService? = null
 
+        fun isVpnServiceActive(): Boolean = activeInstance != null
+
         fun protectSocket(fd: Int): Boolean {
             val instance = activeInstance
 
@@ -73,7 +75,9 @@ class GoatVpnService : VpnService() {
                 "PROTECT_CHECK activeInstance=${instance != null}, fd=$fd"
             )
 
-            val result = instance?.protect(fd) ?: false
+            // When no VPN service owns a TUN, sockets already use the
+            // normal Android network and do not need VpnService.protect().
+            val result = if (instance == null) true else instance.protect(fd)
 
             Log.d(
                 "GoatVPN",
