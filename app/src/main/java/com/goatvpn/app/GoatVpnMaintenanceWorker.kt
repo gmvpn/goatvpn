@@ -69,6 +69,42 @@ class GoatVpnMaintenanceWorker(
                 return Result.retry()
             }
 
+            // Resume a previously discovered healthy General candidate before
+            // starting another General scan. The durable row is removed only
+            // after a complete comparison or a definitive role change.
+            val pendingOptimizations = dao.getMaintenanceTasks(
+                OPTIMIZATION_TASK,
+                MAX_OPTIMIZATION_BATCH
+            )
+
+            for (task in pendingOptimizations) {
+                if (GoatVpnService.isVpnServiceActive()) {
+                    Log.i(TAG, "OPTIMIZATION_DEFERRED foregroundVpnStarted=true id=${task.configId}")
+                    return Result.success()
+                }
+
+                val roles = repository.getBootstrapState()
+                val candidate = dao.getConfigById(task.configId)
+                if (
+                    candidate == null ||
+                    roles.activeConfigId.isNullOrBlank() ||
+                    roles.reserveConfigId.isNullOrBlank() ||
+                    task.configId == roles.activeConfigId ||
+                    task.configId == roles.reserveConfigId
+                ) {
+                    dao.removeMaintenanceTask(task.configId, OPTIMIZATION_TASK)
+                    continue
+                }
+
+                optimizeOfflineThreeWay(
+                    candidateId = task.configId,
+                    dao = dao,
+                    repository = repository,
+                    testClient = testClient
+                )
+                dao.removeMaintenanceTask(task.configId, OPTIMIZATION_TASK)
+            }
+
             val state = repository.getBootstrapState()
             val excluded = setOfNotNull(state.activeConfigId, state.reserveConfigId)
 
@@ -164,11 +200,26 @@ class GoatVpnMaintenanceWorker(
                 )
 
                 if (isHealthy(result)) {
+                    // Persist optimization intent before doing expensive work.
+                    // If this Worker reaches its time slice or is preempted,
+                    // the next run resumes the three-way comparison.
+                    dao.enqueueMaintenanceTask(
+                        MaintenanceQueueEntity(
+                            configId = config.id,
+                            taskType = OPTIMIZATION_TASK
+                        )
+                    )
+
                     optimizeOfflineThreeWay(
                         candidateId = config.id,
                         dao = dao,
                         repository = repository,
                         testClient = testClient
+                    )
+
+                    dao.removeMaintenanceTask(
+                        config.id,
+                        OPTIMIZATION_TASK
                     )
                 }
             }
@@ -209,7 +260,9 @@ class GoatVpnMaintenanceWorker(
         repository: ConfigRepository,
         testClient: XrayTestClient
     ): Boolean {
-        if (GoatVpnService.isVpnServiceActive()) return false
+        if (GoatVpnService.isVpnServiceActive()) {
+            throw CancellationException("Foreground VPN started before offline optimization")
+        }
 
         var activeFailed = false
         var reserveFailed = false
@@ -234,7 +287,9 @@ class GoatVpnMaintenanceWorker(
         val measured = mutableListOf<Pair<com.goatvpn.app.data.ConfigEntity, XrayTestResult>>()
 
         for ((index, config) in configs.withIndex()) {
-            if (GoatVpnService.isVpnServiceActive()) return@run false
+            if (GoatVpnService.isVpnServiceActive()) {
+                throw CancellationException("Foreground VPN started during offline optimization")
+            }
 
             val result = testRoleConfig(
                 config = config,
@@ -249,7 +304,7 @@ class GoatVpnMaintenanceWorker(
             if (result.isCancelled) throw CancellationException(result.reason)
             if (isNetworkUnknown(result)) {
                 Log.w(TAG, "OFFLINE_OPTIMIZATION_INVALID networkUnknown=true id=${config.id}")
-                return@run false
+                throw CancellationException("Direct network unavailable during offline optimization")
             }
 
             repository.recordTestResult(
@@ -268,7 +323,7 @@ class GoatVpnMaintenanceWorker(
                     "OFFLINE_OPTIMIZATION_INVALID networkChangedDuringSequence=true " +
                         "config=${config.id} before=$networkBefore after=$networkAfterCurrentTest"
                 )
-                return@run false
+                throw CancellationException("Direct network changed during offline optimization")
             }
 
             measured.add(config to result)
@@ -300,7 +355,7 @@ class GoatVpnMaintenanceWorker(
             networkBefore != networkAfter
         ) {
             Log.w(TAG, "OFFLINE_OPTIMIZATION_INVALID directNetworkChangedOrUnknown=true before=$networkBefore after=$networkAfter")
-            return@run false
+            throw CancellationException("Direct network changed during offline optimization")
         }
 
         val ranked = measured.sortedWith(
@@ -867,7 +922,9 @@ class GoatVpnMaintenanceWorker(
     companion object {
         private const val TAG = "GoatVpnMaintenanceWorker"
         private const val GENERAL_TASK = "GENERAL"
+        private const val OPTIMIZATION_TASK = "OPTIMIZATION"
         private const val MAX_GENERAL_BATCH = 2
+        private const val MAX_OPTIMIZATION_BATCH = 1
         private const val MAX_DISCOVERY_BATCH = 3
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
         private const val DEFAULT_SLOW_THRESHOLD_KBPS = 125.0
