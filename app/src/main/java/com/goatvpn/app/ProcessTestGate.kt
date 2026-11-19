@@ -21,6 +21,18 @@ object ProcessTestGate {
         priority: Int,
         block: suspend () -> T
     ): T {
+        val callerJob = currentCoroutineContext()[Job]
+        val alreadyOwnsGate = callerJob != null &&
+            synchronized(stateLock) {
+                ownerJob === callerJob
+            }
+
+        // Nested work in the same coroutine is part of the already-exclusive
+        // operation; do not reacquire the Mutex or preempt its own owner.
+        if (alreadyOwnsGate) {
+            return block()
+        }
+
         preemptBelow(priority)
 
         return mutex.withLock {
