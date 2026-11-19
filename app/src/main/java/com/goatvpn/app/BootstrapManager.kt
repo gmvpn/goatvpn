@@ -793,8 +793,22 @@ class BootstrapManager(
                         allowBootstrapSwitch = true
                     )
                     if (rollbackSucceeded) {
-                        repository.setBootstrapRoles(fallbackActive.id, null)
-                        Log.w(TAG, "POST_SWITCH_ROLLBACK_SUCCESS active=${fallbackActive.id}")
+                        // switchActiveConfig restores the previous role snapshot.
+                        // Keep its Reserve unless that Reserve is the candidate
+                        // whose post-switch verification just failed.
+                        val restoredRoles = repository.getBootstrapState()
+                        val survivingReserveId = restoredRoles.reserveConfigId
+                            ?.takeUnless { it == candidate.id }
+
+                        repository.setBootstrapRoles(
+                            activeConfigId = fallbackActive.id,
+                            reserveConfigId = survivingReserveId
+                        )
+                        Log.w(
+                            TAG,
+                            "POST_SWITCH_ROLLBACK_SUCCESS active=${fallbackActive.id} " +
+                                "reserve=$survivingReserveId"
+                        )
                     }
                 }
 
@@ -840,10 +854,14 @@ class BootstrapManager(
                 ?: config.lastOverallTestStatus?.uppercase()
             val localTestedAt = latestLocalOutcome?.testedAt ?: config.lastTestedAt
 
+            val hasGeneralAttemptStatus = !config.lastGeneralTestStatus.isNullOrBlank()
             val generalStatus = config.lastGeneralTestStatus?.uppercase()
                 ?: config.lastGeneralValidStatus?.uppercase()
-            val generalTestedAt = config.lastGeneralTestAt
-                ?: config.lastGeneralValidAt
+            val generalTestedAt = if (hasGeneralAttemptStatus) {
+                config.lastGeneralTestAt
+            } else {
+                config.lastGeneralValidAt
+            }
 
             val localIsLatest = localTestedAt != null &&
                 localStatus != null &&

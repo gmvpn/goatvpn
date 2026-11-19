@@ -972,9 +972,14 @@ class GoatVpnMaintenanceWorker(
                 ?: config.lastOverallTestStatus?.uppercase()
             val localAt = latestLocal?.testedAt ?: config.lastTestedAt
 
+            val hasGeneralAttemptStatus = !config.lastGeneralTestStatus.isNullOrBlank()
             val generalStatus = config.lastGeneralTestStatus?.uppercase()
                 ?: config.lastGeneralValidStatus?.uppercase()
-            val generalAt = config.lastGeneralTestAt ?: config.lastGeneralValidAt
+            val generalAt = if (hasGeneralAttemptStatus) {
+                config.lastGeneralTestAt
+            } else {
+                config.lastGeneralValidAt
+            }
 
             val localIsLatest = localAt != null &&
                 localStatus != null &&
