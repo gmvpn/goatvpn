@@ -28,7 +28,8 @@ object DatabaseProvider {
                     GoatDatabase.MIGRATION_8_9,
                     GoatDatabase.MIGRATION_9_10,
                     GoatDatabase.MIGRATION_10_11,
-                    GoatDatabase.MIGRATION_11_12
+                    GoatDatabase.MIGRATION_11_12,
+                    GoatDatabase.MIGRATION_12_13
                 )
                 .addCallback(
                     object : RoomDatabase.Callback() {
@@ -39,6 +40,14 @@ object DatabaseProvider {
                                 """
                                 INSERT OR IGNORE INTO test_traffic_stats (id)
                                 VALUES (1)
+                                """.trimIndent()
+                            )
+
+                            db.execSQL(
+                                """
+                                INSERT OR IGNORE INTO bootstrap_state
+                                (id, activeConfigId, reserveConfigId, updatedAt)
+                                VALUES (1, NULL, NULL, ${System.currentTimeMillis()})
                                 """.trimIndent()
                             )
                         }
