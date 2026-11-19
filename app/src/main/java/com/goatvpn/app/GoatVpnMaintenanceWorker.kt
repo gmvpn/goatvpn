@@ -934,7 +934,7 @@ class GoatVpnMaintenanceWorker(
         private const val MAX_DISCOVERY_BATCH = 3
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
         private const val DEFAULT_SLOW_THRESHOLD_KBPS = 125.0
-        private const val MINIMUM_SPEED_KBPS = 40.0
+        private const val MINIMUM_SPEED_KBPS = 125.0
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
         private const val SWITCH_ADVANTAGE = 1.10
