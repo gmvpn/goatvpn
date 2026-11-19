@@ -26,11 +26,6 @@ class GoatVpnMaintenanceWorker(
     override suspend fun doWork(): Result {
         workerDeadlineAtMs =
             System.currentTimeMillis() + WORKER_TIME_BUDGET_MS
-        if (GoatVpnService.isVpnServiceActive()) {
-            Log.i(TAG, "MAINTENANCE_SKIPPED foregroundVpnActive=true")
-            return Result.success()
-        }
-
         val dao = DatabaseProvider.getDatabase(applicationContext).configDao()
         val repository = ConfigRepository(applicationContext)
         val testClient = XrayTestClient(applicationContext) { ready ->
