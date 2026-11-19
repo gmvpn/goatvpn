@@ -103,14 +103,95 @@ class BootstrapManager(
         if (!service.activeConfigId.isNullOrBlank()) return true
 
         Log.i(TAG, "INITIAL_BOOTSTRAP_STARTED")
+
+        // A persisted Reserve is the first recovery candidate when no Active
+        // could be restored. Never let General ranking bypass this role.
+        val excludedIds = mutableSetOf<String>()
+        val savedReserveId = repository.getBootstrapState().reserveConfigId
+
+        if (!savedReserveId.isNullOrBlank()) {
+            val savedReserve = dao.getConfigById(savedReserveId)
+
+            if (savedReserve == null) {
+                repository.setBootstrapRoles(
+                    activeConfigId = null,
+                    reserveConfigId = null
+                )
+                excludedIds.add(savedReserveId)
+                Log.w(TAG, "INITIAL_RESERVE_MISSING id=\${savedReserveId}; roleCleared=true")
+            } else {
+                Log.i(TAG, "INITIAL_RESERVE_RECOVERY_START id=\${savedReserveId}")
+
+                val reserveResult = testConfigWithBoundedRetry(
+                    savedReserve,
+                    testType = TEST_TYPE_RESERVE_RECOVERY,
+                    fixedThreshold = null
+                )
+
+                if (reserveResult.isCancelled) {
+                    throw CancellationException(reserveResult.reason)
+                }
+
+                if (isNetworkUnavailable(reserveResult)) {
+                    Log.w(
+                        TAG,
+                        "INITIAL_RESERVE_RECOVERY_PAUSED_NETWORK_UNAVAILABLE " +
+                            "id=\${savedReserveId} reason=\${reserveResult.reason}"
+                    )
+                    return false
+                }
+
+                persistLocalOutcome(savedReserveId, reserveResult)
+
+                if (isHealthy(reserveResult)) {
+                    val promoted = switchAndVerify(
+                        candidate = dao.getConfigById(savedReserveId) ?: savedReserve,
+                        reserveAfterSwitch = null,
+                        fallbackActive = null
+                    )
+
+                    if (promoted) {
+                        repository.setBootstrapRoles(
+                            activeConfigId = savedReserveId,
+                            reserveConfigId = null
+                        )
+                        Log.i(TAG, "INITIAL_SAVED_RESERVE_PROMOTED active=\${savedReserveId}")
+                        return true
+                    }
+
+                    // The reserve failed core startup or post-switch verification.
+                    // Do not select it again in the General fallback pass.
+                    excludedIds.add(savedReserveId)
+                    if (repository.getBootstrapState().reserveConfigId == savedReserveId) {
+                        repository.setBootstrapRoles(
+                            activeConfigId = null,
+                            reserveConfigId = null
+                        )
+                    }
+                    Log.w(TAG, "INITIAL_RESERVE_REJECTED id=\${savedReserveId}; tryingGeneralPool=true")
+                } else {
+                    repository.setBootstrapRoles(
+                        activeConfigId = null,
+                        reserveConfigId = null
+                    )
+                    excludedIds.add(savedReserveId)
+                    Log.w(
+                        TAG,
+                        "INITIAL_RESERVE_UNHEALTHY id=\${savedReserveId} " +
+                            "status=\${reserveResult.status}; tryingGeneralPool=true"
+                    )
+                }
+            }
+        }
+
         val candidates = rankedCandidates(
-            excludedIds = emptySet(),
+            excludedIds = excludedIds,
             includeFailed = true
         )
 
         for (candidate in candidates) {
             if (service.activeConfigId == candidate.id) {
-                Log.w(TAG, "INITIAL_BOOTSTRAP_SKIP_ALREADY_ACTIVE id=${candidate.id}")
+                Log.w(TAG, "INITIAL_BOOTSTRAP_SKIP_ALREADY_ACTIVE id=\${candidate.id}")
                 continue
             }
 
@@ -124,7 +205,8 @@ class BootstrapManager(
             if (isNetworkUnavailable(test)) {
                 Log.w(
                     TAG,
-                    "INITIAL_BOOTSTRAP_PAUSED_NETWORK_UNAVAILABLE id=${candidate.id} reason=${test.reason}"
+                    "INITIAL_BOOTSTRAP_PAUSED_NETWORK_UNAVAILABLE " +
+                        "id=\${candidate.id} reason=\${test.reason}"
                 )
                 return false
             }
@@ -133,19 +215,20 @@ class BootstrapManager(
             if (!isHealthy(test)) {
                 Log.w(
                     TAG,
-                    "INITIAL_BOOTSTRAP_CANDIDATE_REJECTED id=${candidate.id} status=${test.status}"
+                    "INITIAL_BOOTSTRAP_CANDIDATE_REJECTED " +
+                        "id=\${candidate.id} status=\${test.status}"
                 )
                 continue
             }
 
             val switched = switchAndVerify(
-                candidate = candidate,
+                candidate = dao.getConfigById(candidate.id) ?: candidate,
                 reserveAfterSwitch = null,
                 fallbackActive = null
             )
 
             if (switched) {
-                Log.i(TAG, "INITIAL_ACTIVE_SELECTED id=${candidate.id}")
+                Log.i(TAG, "INITIAL_ACTIVE_SELECTED id=\${candidate.id}")
                 repository.setBootstrapRoles(candidate.id, null)
                 return true
             }
