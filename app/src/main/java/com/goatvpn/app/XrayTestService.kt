@@ -3443,7 +3443,7 @@ class XrayTestService : VpnService() {
 
                         DATABASE_TOTAL:
                         ACTIVE direct=${stats.activeDirectBytes} proxy=${stats.activeProxyBytes} tests=${stats.activeTestCount} retries=${stats.activeRetryCount}
-                        STANDBY direct=${stats.standbyDirectBytes} proxy=${stats.standbyProxyBytes} tests=${stats.standbyTestCount} retries=${stats.standbyRetryCount}
+                        RESERVE direct=${stats.standbyDirectBytes} proxy=${stats.standbyProxyBytes} tests=${stats.standbyTestCount} retries=${stats.standbyRetryCount}
                         GENERAL direct=${stats.generalDirectBytes} proxy=${stats.generalProxyBytes} tests=${stats.generalTestCount} retries=${stats.generalRetryCount}
                         """.trimIndent()
                     )
