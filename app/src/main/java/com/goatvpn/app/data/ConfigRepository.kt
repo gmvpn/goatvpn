@@ -17,9 +17,8 @@ class ConfigRepository(context: Context) {
     private val database = DatabaseProvider.getDatabase(appContext)
     private val dao = database.configDao()
 
-    private val fillMutex = Mutex()
-
     companion object {
+        private val FILL_MUTEX = Mutex()
         private const val MAX_CONFIGS = 50
         private const val MAX_GENERAL_FAILURES = 3
         private const val MINIMUM_LOCAL_HISTORY_SPEED = 40.0
@@ -200,7 +199,7 @@ class ConfigRepository(context: Context) {
     // --------------------------------------------------
 
     suspend fun fillConfigPool(): Result<Int> =
-        fillMutex.withLock {
+        FILL_MUTEX.withLock {
             withContext(Dispatchers.IO) {
                 try {
                     val currentConfigs = dao.getAllConfigs()
