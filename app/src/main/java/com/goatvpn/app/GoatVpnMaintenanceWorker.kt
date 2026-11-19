@@ -199,7 +199,7 @@ class GoatVpnMaintenanceWorker(
         repository: ConfigRepository,
         testClient: XrayTestClient
     ): Boolean {
-        if (GoatVpnService.isVpnServiceActive()) return false
+        if (GoatVpnService.isVpnServiceActive()) return@run false
 
         var activeFailed = false
         var reserveFailed = false
@@ -208,13 +208,13 @@ class GoatVpnMaintenanceWorker(
             TestCoordinator.Priority.OPTIMIZATION.order
         ) {
         val state = repository.getBootstrapState()
-        val activeId = state.activeConfigId ?: return false
-        val reserveId = state.reserveConfigId ?: return false
-        if (candidateId == activeId || candidateId == reserveId) return false
+        val activeId = state.activeConfigId ?: return@run false
+        val reserveId = state.reserveConfigId ?: return@run false
+        if (candidateId == activeId || candidateId == reserveId) return@run false
 
         val configs = listOf(activeId, reserveId, candidateId)
             .mapNotNull { dao.getConfigById(it) }
-        if (configs.size != 3) return false
+        if (configs.size != 3) return@run false
 
         val networkBefore = directNetworkFingerprint()
         val measured = mutableListOf<Pair<com.goatvpn.app.data.ConfigEntity, XrayTestResult>>()
