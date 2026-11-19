@@ -724,9 +724,8 @@ class BootstrapManager(
                         "PASS" -> 0
                         "SLOW" -> 1
                         null -> 2
-                        "INCONCLUSIVE" -> 3
-                        "FAIL" -> 4
-                        else -> 4
+                        "INCONCLUSIVE", "FAIL" -> 3
+                        else -> 3
                     }
                 }
                     .thenByDescending { it.third ?: 0.0 }
@@ -813,7 +812,12 @@ class BootstrapManager(
     }
 
     private suspend fun slowThreshold(config: ConfigEntity): Double {
-        val validSamples = dao.getLastThreeLocalTests(config.id)
+        val history = dao.getLastThreeLocalTests(config.id)
+        val currentHistory = history.takeIf {
+            it.isNotEmpty() && it.first().testedAt == config.lastTestedAt
+        }.orEmpty()
+
+        val validSamples = currentHistory
             .map { it.downloadSpeedKbps }
             .filter { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
 
