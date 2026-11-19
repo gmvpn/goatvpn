@@ -106,7 +106,6 @@ class GoatVpnService : VpnService() {
 
     private var activeConfig: ConfigEntity? = null
 
-    private var configFetchJob: Job? = null
     private var statsJob: Job? = null
 
     private var lastRxBytes: Long? = null
@@ -1451,43 +1450,6 @@ class GoatVpnService : VpnService() {
     }
 
     // ---------------------------------------------------------
-    // دریافت دوره‌ای کانفیگ
-    // ---------------------------------------------------------
-
-    private fun startConfigFetchSchedule(repository: ConfigRepository) {
-        configFetchJob?.cancel()
-
-        configFetchJob = serviceScope.launch {
-            while (true) {
-                delay(15 * 60 * 1000L)
-
-                try {
-                    val result = repository.fillConfigPool()
-
-                    result.onSuccess { added ->
-                        Log.i(
-                            "GoatVPN",
-                            "PERIODIC_CONFIG_FETCH_COMPLETED added=$added"
-                        )
-                    }.onFailure { error ->
-                        Log.e(
-                            "GoatVPN",
-                            "PERIODIC_CONFIG_FETCH_FAILED",
-                            error
-                        )
-                    }
-                } catch (e: Exception) {
-                    Log.e(
-                        "GoatVPN",
-                        "PERIODIC_CONFIG_FETCH_ERROR",
-                        e
-                    )
-                }
-            }
-        }
-    }
-
-    // ---------------------------------------------------------
     // شروع سرویس
     // ---------------------------------------------------------
 
@@ -1585,7 +1547,6 @@ class GoatVpnService : VpnService() {
                     broadcastStatus(STATUS_STARTING)
 
                     startStatsMonitoring()
-                    startConfigFetchSchedule(repository)
 
                     Log.i(
                         "GoatVPN",
@@ -1739,9 +1700,6 @@ class GoatVpnService : VpnService() {
         connectionStarted = false
 
         statsJob?.cancel()
-        configFetchJob?.cancel()
-
-        configFetchJob = null
         statsJob = null
 
         serviceScope.cancel()
