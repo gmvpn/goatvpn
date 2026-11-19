@@ -279,9 +279,21 @@ class BootstrapManager(
             )
         }
 
+        // The previous Active is confirmed unusable. Do not keep forwarding
+        // user traffic through it while the General Pool is being searched.
+        if (
+            !failedActiveId.isNullOrBlank() &&
+            service.activeConfigId == failedActiveId
+        ) {
+            service.clearActiveForRecovery(reason = "ACTIVE_AND_RESERVE_UNAVAILABLE_$reason")
+            repository.setBootstrapRoles(
+                activeConfigId = null,
+                reserveConfigId = null
+            )
+        }
+
         val exclusions = buildSet {
             if (!failedActiveId.isNullOrBlank()) add(failedActiveId)
-            service.activeConfigId?.let { add(it) }
         }
 
         for (candidate in rankedCandidates(exclusions, includeFailed = true)) {
