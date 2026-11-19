@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.graphics.drawable.Drawable
 import android.net.VpnService
 import android.os.Bundle
+import android.provider.Settings
 import android.widget.ImageView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -427,15 +428,38 @@ fun GoatVPNApp() {
                         )
                     },
                     confirmButton = {
-                        TextButton(
-                            onClick = {
-                                preferences.edit()
-                                    .putBoolean("background_maintenance_info_dismissed", true)
-                                    .apply()
-                                showBackgroundMaintenanceInfo = false
+                        Row {
+                            TextButton(
+                                onClick = {
+                                    val settingsIntent = Intent(
+                                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS
+                                    ).apply {
+                                        data = android.net.Uri.parse("package:${context.packageName}")
+                                    }
+                                    runCatching {
+                                        context.startActivity(settingsIntent)
+                                    }.onFailure { error ->
+                                        Log.w("GoatVPN", "APP_BATTERY_SETTINGS_OPEN_FAILED", error)
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                            )
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text("Battery settings")
                             }
-                        ) {
-                            Text("Got it")
+                            TextButton(
+                                onClick = {
+                                    preferences.edit()
+                                        .putBoolean("background_maintenance_info_dismissed", true)
+                                        .apply()
+                                    showBackgroundMaintenanceInfo = false
+                                }
+                            ) {
+                                Text("Got it")
+                            }
                         }
                     },
                     dismissButton = {

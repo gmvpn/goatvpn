@@ -27,8 +27,10 @@ class BootstrapManager(
         val networkUnavailable: Boolean = false
     )
 
+    private enum class SwitchOutcome { FAILED, VERIFIED, UNVERIFIED }
+
     private data class CandidateResult(
-        val config: ConfigEntity,
+          val config: ConfigEntity,
         val result: XrayTestResult
     )
 
@@ -150,7 +152,7 @@ class BootstrapManager(
                         fallbackActive = null
                     )
 
-                    if (promoted) {
+                    if (promoted != SwitchOutcome.FAILED) {
                         repository.setBootstrapRoles(
                             activeConfigId = savedReserveId,
                             reserveConfigId = null
@@ -227,7 +229,7 @@ class BootstrapManager(
                 fallbackActive = null
             )
 
-            if (switched) {
+            if (switched != SwitchOutcome.FAILED) {
                 Log.i(TAG, "INITIAL_ACTIVE_SELECTED id=${candidate.id}")
                 repository.setBootstrapRoles(candidate.id, null)
                 return true
@@ -351,7 +353,7 @@ class BootstrapManager(
                     reserveAfterSwitch = null,
                     fallbackActive = null
                 )
-                if (switched) {
+                if (switched != SwitchOutcome.FAILED) {
                     repository.setBootstrapRoles(reserve.id, null)
                     Log.i(TAG, "RESERVE_PROMOTED_TO_ACTIVE id=${reserve.id}")
                     discoverReserve(excludedIds = setOfNotNull(failedActiveId))
@@ -410,7 +412,7 @@ class BootstrapManager(
                 fallbackActive = null
             )
 
-            if (switched) {
+            if (switched != SwitchOutcome.FAILED) {
                 repository.setBootstrapRoles(candidate.id, null)
                 Log.i(TAG, "ACTIVE_RECOVERY_SUCCESS active=${candidate.id}")
                 discoverReserve(excludedIds = exclusions + candidate.id)
@@ -515,7 +517,7 @@ class BootstrapManager(
                     fallbackActive = currentActive
                 )
 
-                if (switched) {
+                if (switched != SwitchOutcome.FAILED) {
                     repository.setBootstrapRoles(candidate.id, currentActive.id)
                     Log.i(TAG, "BETTER_CANDIDATE_PROMOTED active=${candidate.id} reserve=${currentActive.id}")
                     return true
@@ -546,56 +548,37 @@ class BootstrapManager(
             return discoverReserve()
         }
 
-        val result = testConfigWithBoundedRetry(
-            reserve,
-            testType = TEST_TYPE_RESERVE,
-            fixedThreshold = null
-        )
-
-        if (result.isCancelled) throw CancellationException(result.reason)
-        if (isNetworkUnavailable(result)) {
-            Log.w(TAG, "RESERVE_HEALTH_NETWORK_UNKNOWN keepReserve=true id=$reserveId")
+        // One equal-profile Reserve test is sufficient for both health and ranking.
+        // The former adaptive health test followed by another comparison test
+        // duplicated the same Reserve traffic in one maintenance cycle.
+        val comparisonNetworkBefore = directNetworkFingerprint()
+        if (comparisonNetworkBefore == null) {
+            Log.w(TAG, "RESERVE_VALIDATION_DEFERRED directNetworkUnknown=true id=$reserveId")
             return false
         }
 
-        persistLocalOutcome(reserveId, result)
-
-        if (!isHealthy(result)) {
-            repository.setBootstrapRoles(activeId, null)
-            Log.w(TAG, "RESERVE_CONFIRMED_UNHEALTHY id=$reserveId status=${result.status}")
-            return discoverReserve(excludedIds = setOf(reserveId))
-        }
-
-        // The ordinary Reserve health check above uses the config's adaptive
-        // threshold. Performance promotion is a separate, equal-profile comparison.
-        val comparisonNetworkBefore = directNetworkFingerprint()
-        val reserveComparison = testConfigWithBoundedRetry(
+        val reserveResult = testConfigWithBoundedRetry(
             reserve,
             testType = TEST_TYPE_RESERVE_COMPARISON,
             fixedThreshold = COMPARISON_THRESHOLD_KBPS
         )
 
-        if (reserveComparison.isCancelled) throw CancellationException(reserveComparison.reason)
-        if (isNetworkUnavailable(reserveComparison)) return true
-        persistLocalOutcome(reserveId, reserveComparison)
+        if (reserveResult.isCancelled) throw CancellationException(reserveResult.reason)
+        if (isNetworkUnavailable(reserveResult)) {
+            Log.w(TAG, "RESERVE_HEALTH_NETWORK_UNKNOWN keepReserve=true id=$reserveId")
+            return false
+        }
 
-        if (!isHealthy(reserveComparison)) {
+        persistLocalOutcome(reserveId, reserveResult)
+        if (!isHealthy(reserveResult)) {
             repository.setBootstrapRoles(activeId, null)
-            Log.w(TAG, "RESERVE_COMPARISON_CONFIRMED_BAD id=$reserveId status=${reserveComparison.status}")
+            Log.w(TAG, "RESERVE_CONFIRMED_UNHEALTHY id=$reserveId status=${reserveResult.status}")
             return discoverReserve(excludedIds = setOf(reserveId))
         }
 
         val networkAfterReserve = directNetworkFingerprint()
-        if (
-            comparisonNetworkBefore == null ||
-            networkAfterReserve == null ||
-            comparisonNetworkBefore != networkAfterReserve
-        ) {
-            Log.w(
-                TAG,
-                "RESERVE_PERFORMANCE_COMPARISON_INVALID afterReserveNetworkChangedOrUnknown=true " +
-                    "before=$comparisonNetworkBefore after=$networkAfterReserve"
-            )
+        if (networkAfterReserve == null || networkAfterReserve != comparisonNetworkBefore) {
+            Log.w(TAG, "RESERVE_COMPARISON_INVALID networkChangedOrUnknown=true id=$reserveId")
             return true
         }
 
@@ -616,28 +599,20 @@ class BootstrapManager(
         }
 
         val comparisonNetworkAfter = directNetworkFingerprint()
-        if (
-            comparisonNetworkBefore == null ||
-            comparisonNetworkAfter == null ||
-            comparisonNetworkBefore != comparisonNetworkAfter
-        ) {
-            Log.w(
-                TAG,
-                "RESERVE_PERFORMANCE_COMPARISON_INVALID networkChangedOrUnknown=true " +
-                    "before=$comparisonNetworkBefore after=$comparisonNetworkAfter"
-            )
+        if (comparisonNetworkAfter == null || comparisonNetworkAfter != comparisonNetworkBefore) {
+            Log.w(TAG, "RESERVE_COMPARISON_INVALID networkChangedOrUnknown=true afterActive=true")
             return true
         }
 
-        if (isMeaningfullyFaster(reserveComparison, activeResult)) {
-            val switched = switchAndVerify(
+        if (isMeaningfullyFaster(reserveResult, activeResult)) {
+            val outcome = switchAndVerify(
                 candidate = dao.getConfigById(reserveId) ?: reserve,
                 reserveAfterSwitch = currentActive,
                 fallbackActive = currentActive
             )
-            if (switched) {
+            if (outcome != SwitchOutcome.FAILED) {
                 repository.setBootstrapRoles(reserveId, activeId)
-                Log.i(TAG, "RESERVE_PROMOTED_FOR_PERFORMANCE active=$reserveId reserve=$activeId")
+                Log.i(TAG, "RESERVE_PROMOTED_FOR_PERFORMANCE active=$reserveId reserve=$activeId verification=$outcome")
                 return true
             }
         }
@@ -785,9 +760,9 @@ class BootstrapManager(
         val winner = ranked.first()
         val activeMeasurement = measured.first { it.config.id == activeId }
 
-        val promoteWinner =
-            winner.config.id != activeId &&
-                isMeaningfullyFaster(winner.result, activeMeasurement.result)
+        // The comparison already measured all three candidates with the same profile.
+        // Promote the actual rank-1 candidate; do not apply a second 10% hurdle.
+        val promoteWinner = winner.config.id != activeId
 
         if (!promoteWinner) {
             // Active stays in place unless the winner clears the explicit switch
@@ -817,23 +792,23 @@ class BootstrapManager(
             fallbackActive = fallback
         )
 
-        if (switched) {
+        if (switched != SwitchOutcome.FAILED) {
             repository.setBootstrapRoles(winner.config.id, second?.id)
             Log.i(
                 TAG,
                 "OPTIMIZATION_PROMOTION_SUCCESS active=${winner.config.id} reserve=${second?.id} formerActive=$activeId"
             )
         }
-        return switched
+        return switched != SwitchOutcome.FAILED
     }
 
     private suspend fun switchAndVerify(
         candidate: ConfigEntity,
         reserveAfterSwitch: ConfigEntity?,
         fallbackActive: ConfigEntity?
-    ): Boolean {
+    ): SwitchOutcome {
         val oldActiveId = service.activeConfigId
-        if (oldActiveId == candidate.id) return true
+        if (oldActiveId == candidate.id) return SwitchOutcome.VERIFIED
 
         val switched = service.switchActiveConfig(
             newConfig = candidate,
@@ -842,14 +817,14 @@ class BootstrapManager(
 
         if (!switched) {
             Log.e(TAG, "ACTIVE_SWITCH_FAILED candidate=${candidate.id}")
-            return false
+            return SwitchOutcome.FAILED
         }
 
         val ready = testClient.connectAndAwaitReady()
         if (!ready) {
             Log.w(TAG, "POST_SWITCH_VERIFY_INCONCLUSIVE serviceNotReady=true active=${candidate.id}")
             repository.setBootstrapRoles(candidate.id, reserveAfterSwitch?.id)
-            return true
+            return SwitchOutcome.UNVERIFIED
         }
 
         val verification = testClient.testActiveHealthDetailedAwait(
@@ -867,7 +842,7 @@ class BootstrapManager(
                     reserveAfterSwitch?.id
                 )
                 Log.i(TAG, "POST_SWITCH_VERIFIED active=${candidate.id} status=${verification.status}")
-                return true
+                return SwitchOutcome.VERIFIED
             }
 
             verification.isInconclusive && verification.directHealthy != true -> {
@@ -876,8 +851,8 @@ class BootstrapManager(
                     candidate.id,
                     reserveAfterSwitch?.id
                 )
-                Log.w(TAG, "POST_SWITCH_VERIFY_NETWORK_UNKNOWN active=${candidate.id}; keeping current core")
-                return true
+                Log.w(TAG, "POST_SWITCH_VERIFY_NETWORK_UNKNOWN active=${candidate.id}; keeping current core; verificationPending=true")
+                return SwitchOutcome.UNVERIFIED
             }
 
             else -> {
@@ -919,7 +894,7 @@ class BootstrapManager(
                         reserveConfigId = reserveAfterSwitch?.id
                     )
                 }
-                return false
+                return SwitchOutcome.FAILED
             }
         }
     }
@@ -965,8 +940,13 @@ class BootstrapManager(
                 localStatus != null &&
                 (generalTestedAt == null || localTestedAt >= generalTestedAt)
 
-            val status = if (localIsLatest) localStatus else generalStatus
-            val testedAt = if (localIsLatest) localTestedAt else generalTestedAt
+            val rawStatus = if (localIsLatest) localStatus else generalStatus
+            val rawTestedAt = if (localIsLatest) localTestedAt else generalTestedAt
+            val statusIsFresh = rawTestedAt != null &&
+                rawTestedAt >= now - SPEED_SAMPLE_MAX_AGE_MS &&
+                rawTestedAt <= now
+            val status = rawStatus.takeIf { statusIsFresh }
+            val testedAt = rawTestedAt.takeIf { statusIsFresh }
 
             val measuredSpeed = when {
                 status != "PASS" && status != "SLOW" -> null
@@ -1111,7 +1091,7 @@ class BootstrapManager(
 
         val candidateSpeed = candidate.downloadSpeedKbps ?: return false
         val activeSpeed = active.downloadSpeedKbps ?: return false
-        return candidateSpeed >= activeSpeed * SWITCH_ADVANTAGE
+        return candidateSpeed > activeSpeed
     }
 
     private suspend fun slowThreshold(config: ConfigEntity): Double {
@@ -1200,7 +1180,6 @@ class BootstrapManager(
         private const val SLOW_THRESHOLD_FACTOR = 0.5
         private const val BASE_SLOW_THRESHOLD_KBPS = 125.0
         private const val COMPARISON_THRESHOLD_KBPS = 125.0
-        private const val SWITCH_ADVANTAGE = 1.10
         private const val ACTIVE_HEALTH_TIMEOUT_MS = 120_000L
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
         private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L

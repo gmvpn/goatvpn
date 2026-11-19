@@ -212,6 +212,31 @@ class ConfigRepository(context: Context) {
                     val maintenanceState = dao.getMaintenanceState()
                         ?: MaintenanceStateEntity()
 
+                    val protectedRoleIds = setOfNotNull(
+                        roles.activeConfigId,
+                        roles.reserveConfigId
+                    )
+                    var hasEligibleEviction = false
+                    for (config in currentConfigs) {
+                        if (config.id in protectedRoleIds) continue
+                        if (
+                            config.consecutiveFailures >= MAX_GENERAL_FAILURES ||
+                            isLatestValidMeasurementBelowMinimum(config)
+                        ) {
+                            hasEligibleEviction = true
+                            break
+                        }
+                    }
+
+                    if (currentCount >= MAX_CONFIGS && !hasEligibleEviction) {
+                        Log.i(
+                            TAG,
+                            "API_SYNC_SKIPPED_POOL_FULL count=$currentCount max=$MAX_CONFIGS " +
+                                "reason=noEligibleEviction; cursorPreserved=true"
+                        )
+                        return@withContext Result.success(0)
+                    }
+
                     // Register a fresh installation before the first authenticated
                     // config request. The token is stored encrypted by DeviceManager.
                     if (DeviceManager.getToken(appContext).isNullOrBlank()) {

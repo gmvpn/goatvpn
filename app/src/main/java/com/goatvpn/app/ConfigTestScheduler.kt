@@ -43,8 +43,7 @@ class ConfigTestScheduler(
         private const val IPV6_INCONCLUSIVE_RETRY_MS = 3_600_000L
         private const val IPV6_TIMEOUT_MS = 90_000L
         private const val ACTIVE_HEALTH_COOLDOWN_MS = 60_000L
-        private const val IDLE_CHECK_INTERVAL_MS = 30_000L
-
+    
         private const val MIN_UPLOAD_BYTES = 16L * 1024L
         private const val MAX_DOWNLOAD_BYTES = 1L * 1024L
         private const val REQUIRED_SUSPICIOUS_WINDOWS = 2
@@ -454,14 +453,6 @@ class ConfigTestScheduler(
             evaluateTrafficWindow(activeId, now)
         }
 
-        if (
-            now - lastTrafficAt >= IDLE_CHECK_INTERVAL_MS &&
-            now - lastIdleCheckAt >= IDLE_CHECK_INTERVAL_MS
-        ) {
-            lastIdleCheckAt = now
-            Log.d(TAG, "ACTIVE_IDLE_CHECK active=$activeId idleFor=${now - lastTrafficAt}ms")
-            queueActiveHealth(activeId, "IDLE_CHECK")
-        }
     }
 
     private fun evaluateTrafficWindow(activeId: String, now: Long) {

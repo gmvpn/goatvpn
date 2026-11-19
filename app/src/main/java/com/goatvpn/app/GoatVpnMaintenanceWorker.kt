@@ -402,14 +402,9 @@ class GoatVpnMaintenanceWorker(
         val winnerSpeed = winner.second.downloadSpeedKbps
         val activeSpeed = activeMeasurement.second.downloadSpeedKbps
 
-        val winnerIsBetter = when {
-            winner.first.id == activeId -> false
-            winnerStatus == "PASS" && activeStatus == "SLOW" -> true
-            winnerStatus == "SLOW" && activeStatus == "PASS" -> false
-            winnerSpeed != null && activeSpeed != null ->
-                winnerSpeed >= activeSpeed * SWITCH_ADVANTAGE
-            else -> false
-        }
+        // All three candidates were measured with the same test profile.
+        // The rank-1 candidate becomes Active without an extra percentage hurdle.
+        val winnerIsBetter = winner.first.id != activeId
 
         if (!winnerIsBetter) {
             // Keep Active unless the measured winner clears the explicit switch
@@ -1052,8 +1047,13 @@ class GoatVpnMaintenanceWorker(
                 localStatus != null &&
                 (generalAt == null || localAt >= generalAt)
 
-            val status = if (localIsLatest) localStatus else generalStatus
-            val testedAt = if (localIsLatest) localAt else generalAt
+            val rawStatus = if (localIsLatest) localStatus else generalStatus
+            val rawTestedAt = if (localIsLatest) localAt else generalAt
+            val statusIsFresh = rawTestedAt != null &&
+                rawTestedAt >= now - SPEED_SAMPLE_MAX_AGE_MS &&
+                rawTestedAt <= now
+            val status = rawStatus.takeIf { statusIsFresh }
+            val testedAt = rawTestedAt.takeIf { statusIsFresh }
 
             val speed = when {
                 status != "PASS" && status != "SLOW" -> null
@@ -1122,7 +1122,7 @@ class GoatVpnMaintenanceWorker(
         if (currentStatus !in setOf("PASS", "SLOW") || currentSpeed == null) return true
         if (candidateStatus == "PASS" && currentStatus == "SLOW") return true
         if (candidateStatus == "SLOW" && currentStatus == "PASS") return false
-        return candidateSpeed >= currentSpeed * SWITCH_ADVANTAGE
+        return candidateSpeed > currentSpeed
     }
 
     companion object {
@@ -1140,7 +1140,6 @@ class GoatVpnMaintenanceWorker(
         private const val MINIMUM_SPEED_KBPS = 125.0
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
-        private const val SWITCH_ADVANTAGE = 1.10
         private const val WORKER_TIME_BUDGET_MS = 7 * 60 * 1_000L
         private const val MINIMUM_REMAINING_TEST_WINDOW_MS = 150_000L
     }
