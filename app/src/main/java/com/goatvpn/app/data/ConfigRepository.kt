@@ -256,35 +256,26 @@ class ConfigRepository(context: Context) {
                                     roles.activeConfigId,
                                     roles.reserveConfigId
                                 )
-                                val evictionCandidates = currentConfigs
-                                    .filter { it.id !in protectedIds }
-                                    .filter { config ->
-                                        val localSpeedIsValid =
-                                            config.lastOverallTestStatus in setOf("PASS", "SLOW") &&
-                                                config.downloadSpeedKbps != null &&
-                                                config.downloadSpeedKbps.isFinite()
+                                val evictionCandidates = mutableListOf<ConfigEntity>()
+                                for (config in currentConfigs) {
+                                    if (config.id in protectedIds) continue
 
-                                        val generalSpeedIsValid =
-                                            config.lastGeneralValidStatus in setOf("PASS", "SLOW") &&
-                                                config.lastGeneralDownloadSpeedKbps != null &&
-                                                config.lastGeneralDownloadSpeedKbps.isFinite()
+                                    val reachedFailureLimit =
+                                        config.consecutiveFailures >= MAX_GENERAL_FAILURES
+                                    val belowCurrentSpeedFloor =
+                                        isLatestValidMeasurementBelowMinimum(config)
 
-                                        config.consecutiveFailures >= MAX_GENERAL_FAILURES ||
-                                            (
-                                                localSpeedIsValid &&
-                                                    config.downloadSpeedKbps!! < CONFIG_EVICTION_SPEED_KBPS
-                                            ) ||
-                                            (
-                                                generalSpeedIsValid &&
-                                                    config.lastGeneralDownloadSpeedKbps!! < CONFIG_EVICTION_SPEED_KBPS
-                                            )
+                                    if (reachedFailureLimit || belowCurrentSpeedFloor) {
+                                        evictionCandidates.add(config)
                                     }
-                                    .sortedWith(
-                                        compareByDescending<ConfigEntity> { it.consecutiveFailures }
-                                            .thenBy { it.lastGeneralTestAt ?: 0L }
-                                            .thenBy { it.lastTestedAt ?: 0L }
-                                            .thenBy { it.addedAt }
-                                    )
+                                }
+
+                                evictionCandidates.sortWith(
+                                    compareByDescending<ConfigEntity> { it.consecutiveFailures }
+                                        .thenBy { it.lastGeneralTestAt ?: 0L }
+                                        .thenBy { it.lastTestedAt ?: 0L }
+                                        .thenBy { it.addedAt }
+                                )
 
                                 for (candidate in evictionCandidates) {
                                     if (availableSlots >= newConfigs.size) break
@@ -466,6 +457,52 @@ class ConfigRepository(context: Context) {
      * matches the latest Local result; General speed comes from the latest
      * valid General measurement.
      */
+    /**
+     * Returns the newest valid performance measurement across Local and
+     * General. A stale, older low result must never override a newer fast one.
+     */
+    private suspend fun isLatestValidMeasurementBelowMinimum(
+        config: ConfigEntity
+    ): Boolean {
+        var latestAt: Long? = null
+        var latestSpeed: Double? = null
+
+        val localHistory = dao.getLastThreeLocalTests(config.id).firstOrNull()
+        val localSpeed = config.downloadSpeedKbps
+        val localIsCurrentAndValid =
+            config.lastOverallTestStatus in setOf("PASS", "SLOW") &&
+                localSpeed != null &&
+                localSpeed.isFinite() &&
+                config.lastTestedAt != null &&
+                localHistory?.testedAt == config.lastTestedAt
+
+        if (localIsCurrentAndValid) {
+            latestAt = config.lastTestedAt
+            latestSpeed = localSpeed
+        }
+
+        val generalSpeed = config.lastGeneralDownloadSpeedKbps
+        val generalIsValid =
+            config.lastGeneralValidStatus in setOf("PASS", "SLOW") &&
+                generalSpeed != null &&
+                generalSpeed.isFinite() &&
+                config.lastGeneralValidAt != null
+
+        if (
+            generalIsValid &&
+            (latestAt == null || config.lastGeneralValidAt!! > latestAt!!)
+        ) {
+            latestAt = config.lastGeneralValidAt
+            latestSpeed = generalSpeed
+        }
+
+        if (latestAt == null || latestSpeed == null) {
+            return false
+        }
+
+        return latestSpeed < CONFIG_EVICTION_SPEED_KBPS
+    }
+
     private suspend fun purgeLowSpeedUnassignedConfigs(): Int {
         val roles = getBootstrapState()
         val protectedIds = setOfNotNull(
@@ -473,48 +510,16 @@ class ConfigRepository(context: Context) {
             roles.reserveConfigId
         )
 
-        val candidates = dao.getAllConfigs().filter { config ->
-            if (config.id in protectedIds) return@filter false
-
-            val localSpeed = config.downloadSpeedKbps
-            val localStatusValid =
-                config.lastOverallTestStatus in setOf("PASS", "SLOW") &&
-                    localSpeed != null &&
-                    localSpeed.isFinite() &&
-                    localSpeed < CONFIG_EVICTION_SPEED_KBPS
-
-            val generalSpeed = config.lastGeneralDownloadSpeedKbps
-            val generalStatusValid =
-                config.lastGeneralValidStatus in setOf("PASS", "SLOW") &&
-                    generalSpeed != null &&
-                    generalSpeed.isFinite() &&
-                    generalSpeed < CONFIG_EVICTION_SPEED_KBPS
-
-            localStatusValid || generalStatusValid
+        val candidates = mutableListOf<ConfigEntity>()
+        for (config in dao.getAllConfigs()) {
+            if (config.id in protectedIds) continue
+            if (isLatestValidMeasurementBelowMinimum(config)) {
+                candidates.add(config)
+            }
         }
 
         var deleted = 0
         for (config in candidates) {
-            val localLowSpeed = config.lastOverallTestStatus in setOf("PASS", "SLOW") &&
-                config.downloadSpeedKbps?.let {
-                    it.isFinite() && it < CONFIG_EVICTION_SPEED_KBPS
-                } == true
-
-            if (localLowSpeed) {
-                val latestLocalHistory = dao.getLastThreeLocalTests(config.id).firstOrNull()
-                if (
-                    latestLocalHistory == null ||
-                    config.lastTestedAt == null ||
-                    latestLocalHistory.testedAt != config.lastTestedAt
-                ) {
-                    Log.d(
-                        TAG,
-                        "LOW_SPEED_LOCAL_DELETE_SKIPPED_STALE id=${config.id}"
-                    )
-                    continue
-                }
-            }
-
             if (deleteConfigAndHistory(config.id)) {
                 deleted++
                 Log.w(
@@ -522,7 +527,8 @@ class ConfigRepository(context: Context) {
                     "CONFIG_DELETED_BELOW_MINIMUM_SPEED id=${config.id} " +
                         "localSpeed=${config.downloadSpeedKbps} " +
                         "generalSpeed=${config.lastGeneralDownloadSpeedKbps} " +
-                        "threshold=$CONFIG_EVICTION_SPEED_KBPS"
+                        "threshold=$CONFIG_EVICTION_SPEED_KBPS " +
+                        "reason=LATEST_VALID_MEASUREMENT"
                 )
             }
         }
