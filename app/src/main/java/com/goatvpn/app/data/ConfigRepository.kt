@@ -304,10 +304,12 @@ class ConfigRepository(context: Context) {
                             }
 
                             val nextCursor = when {
-                                response.has("next_cursor") && !response.isNull("next_cursor") ->
-                                    response.optString("next_cursor").takeIf { it.isNotBlank() }
-                                response.has("nextCursor") && !response.isNull("nextCursor") ->
-                                    response.optString("nextCursor").takeIf { it.isNotBlank() }
+                                response.has("next_cursor") ->
+                                    response.optString("next_cursor")
+                                        .takeIf { it.isNotBlank() && it != "null" }
+                                response.has("nextCursor") ->
+                                    response.optString("nextCursor")
+                                        .takeIf { it.isNotBlank() && it != "null" }
                                 else -> maintenanceState.apiCursor
                             }
 
