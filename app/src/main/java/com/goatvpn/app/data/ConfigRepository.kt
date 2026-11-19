@@ -475,14 +475,12 @@ class ConfigRepository(context: Context) {
         var latestAt: Long? = null
         var latestSpeed: Double? = null
 
-        val localHistory = dao.getLastThreeLocalTests(config.id).firstOrNull()
         val localSpeed = config.downloadSpeedKbps
         val localIsCurrentAndValid =
             config.lastOverallTestStatus in setOf("PASS", "SLOW") &&
                 localSpeed != null &&
                 localSpeed.isFinite() &&
-                config.lastTestedAt != null &&
-                localHistory?.testedAt == config.lastTestedAt
+                config.lastTestedAt != null
 
         if (localIsCurrentAndValid) {
             latestAt = config.lastTestedAt
