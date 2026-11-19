@@ -31,16 +31,16 @@ interface TestTrafficStatsDao {
                 CASE WHEN :testType = 'ACTIVE' AND :isRetry = 1 THEN 1 ELSE 0 END,
 
             standbyDirectBytes = standbyDirectBytes +
-                CASE WHEN :testType = 'STANDBY' THEN :directBytes ELSE 0 END,
+                CASE WHEN :testType IN ('STANDBY', 'RESERVE', 'RESERVE_RECOVERY', 'RESERVE_DISCOVERY', 'RESERVE_OFFLINE', 'RESERVE_DISCOVERY_OFFLINE') THEN :directBytes ELSE 0 END,
 
             standbyProxyBytes = standbyProxyBytes +
-                CASE WHEN :testType = 'STANDBY' THEN :proxyBytes ELSE 0 END,
+                CASE WHEN :testType IN ('STANDBY', 'RESERVE', 'RESERVE_RECOVERY', 'RESERVE_DISCOVERY', 'RESERVE_OFFLINE', 'RESERVE_DISCOVERY_OFFLINE') THEN :proxyBytes ELSE 0 END,
 
             standbyTestCount = standbyTestCount +
-                CASE WHEN :testType = 'STANDBY' AND :isRetry = 0 THEN 1 ELSE 0 END,
+                CASE WHEN :testType IN ('STANDBY', 'RESERVE', 'RESERVE_RECOVERY', 'RESERVE_DISCOVERY', 'RESERVE_OFFLINE', 'RESERVE_DISCOVERY_OFFLINE') AND :isRetry = 0 THEN 1 ELSE 0 END,
 
             standbyRetryCount = standbyRetryCount +
-                CASE WHEN :testType = 'STANDBY' AND :isRetry = 1 THEN 1 ELSE 0 END,
+                CASE WHEN :testType IN ('STANDBY', 'RESERVE', 'RESERVE_RECOVERY', 'RESERVE_DISCOVERY', 'RESERVE_OFFLINE', 'RESERVE_DISCOVERY_OFFLINE') AND :isRetry = 1 THEN 1 ELSE 0 END,
 
             generalDirectBytes = generalDirectBytes +
                 CASE WHEN :testType = 'GENERAL' THEN :directBytes ELSE 0 END,
