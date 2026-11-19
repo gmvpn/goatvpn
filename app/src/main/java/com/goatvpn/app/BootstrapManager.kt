@@ -662,15 +662,26 @@ class BootstrapManager(
                 persistLocalOutcome(candidate.id, verification)
                 Log.e(TAG, "POST_SWITCH_VERIFY_FAILED active=${candidate.id} status=${verification.status}")
 
+                var rollbackSucceeded = false
                 if (fallbackActive != null && fallbackActive.id != candidate.id) {
-                    val rollback = service.switchActiveConfig(
+                    rollbackSucceeded = service.switchActiveConfig(
                         newConfig = fallbackActive,
                         allowBootstrapSwitch = true
                     )
-                    if (rollback) {
+                    if (rollbackSucceeded) {
                         repository.setBootstrapRoles(fallbackActive.id, null)
                         Log.w(TAG, "POST_SWITCH_ROLLBACK_SUCCESS active=${fallbackActive.id}")
                     }
+                }
+
+                if (!rollbackSucceeded && service.activeConfigId == candidate.id) {
+                    service.clearActiveForRecovery(
+                        reason = "POST_SWITCH_VERIFICATION_FAILED_${verification.status}"
+                    )
+                    repository.setBootstrapRoles(
+                        activeConfigId = null,
+                        reserveConfigId = reserveAfterSwitch?.id
+                    )
                 }
                 return false
             }
