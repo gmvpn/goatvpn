@@ -365,6 +365,21 @@ class BootstrapManager(
             persistLocalOutcome(candidate.id, candidateResult)
             if (!isHealthy(candidateResult)) continue
 
+            val networkAfterCandidate = directNetworkFingerprint()
+            if (
+                comparisonNetworkBefore == null ||
+                networkAfterCandidate == null ||
+                comparisonNetworkBefore != networkAfterCandidate
+            ) {
+                repository.setBootstrapRoles(activeId, candidate.id)
+                Log.w(
+                    TAG,
+                    "RESERVE_COMPARISON_INVALID afterCandidateNetworkChangedOrUnknown=true " +
+                        "before=$comparisonNetworkBefore after=$networkAfterCandidate; reserveOnly=true"
+                )
+                return true
+            }
+
             val currentActive = dao.getConfigById(activeId) ?: return false
             val activeResult = testConfigWithBoundedRetry(
                 currentActive,
@@ -478,6 +493,20 @@ class BootstrapManager(
             return discoverReserve(excludedIds = setOf(reserveId))
         }
 
+        val networkAfterReserve = directNetworkFingerprint()
+        if (
+            comparisonNetworkBefore == null ||
+            networkAfterReserve == null ||
+            comparisonNetworkBefore != networkAfterReserve
+        ) {
+            Log.w(
+                TAG,
+                "RESERVE_PERFORMANCE_COMPARISON_INVALID afterReserveNetworkChangedOrUnknown=true " +
+                    "before=$comparisonNetworkBefore after=$networkAfterReserve"
+            )
+            return true
+        }
+
         val currentActive = dao.getConfigById(activeId) ?: return false
         val activeResult = testConfigWithBoundedRetry(
             currentActive,
@@ -587,6 +616,11 @@ class BootstrapManager(
         if (configs.size != 3) return false
 
         val networkBefore = directNetworkFingerprint()
+        if (networkBefore == null) {
+            Log.w(TAG, "OPTIMIZATION_SKIPPED directNetworkUnknown=true")
+            return false
+        }
+
         val measured = mutableListOf<RankedMeasurement>()
 
         for ((index, config) in configs.withIndex()) {
@@ -603,6 +637,20 @@ class BootstrapManager(
             }
 
             persistLocalOutcome(config.id, result)
+
+            val networkAfterCurrentTest = directNetworkFingerprint()
+            if (
+                networkAfterCurrentTest == null ||
+                networkAfterCurrentTest != networkBefore
+            ) {
+                Log.w(
+                    TAG,
+                    "OPTIMIZATION_INVALID networkChangedDuringSequence=true config=${config.id} " +
+                        "before=$networkBefore after=$networkAfterCurrentTest"
+                )
+                return false
+            }
+
             measured.add(RankedMeasurement(config, result))
 
             if (index == 0 && !isHealthy(result)) {
