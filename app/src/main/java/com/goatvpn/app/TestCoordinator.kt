@@ -1,0 +1,209 @@
+package com.goatvpn.app
+
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.PriorityQueue
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Single entry point for all config tests and comparisons.
+ *
+ * A comparison is submitted as one task, so General/IPv6 work cannot be
+ * interleaved between Active, Reserve and the General candidate.
+ * Active recovery may preempt any lower-priority task.
+ */
+class TestCoordinator(
+    parentScope: CoroutineScope
+) {
+    enum class Priority(val order: Int) {
+        ACTIVE_RECOVERY(0),
+        RESERVE_HEALTH(1),
+        RESERVE_DISCOVERY(2),
+        OPTIMIZATION(3),
+        GENERAL(4),
+        IPV6(5)
+    }
+
+    private data class Task(
+        val id: Long,
+        val name: String,
+        val priority: Priority,
+        val action: suspend () -> Any?,
+        val result: CompletableDeferred<Any?>
+    )
+
+    private val scope = CoroutineScope(
+        parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]) + Dispatchers.IO
+    )
+
+    private val lock = Any()
+    private val ids = AtomicLong(0L)
+    private val queue = PriorityQueue<Task>(
+        compareBy<Task> { it.priority.order }.thenBy { it.id }
+    )
+
+    private var drainJob: Job? = null
+    private var runningTask: Task? = null
+    private var runningAction: Job? = null
+
+    @Volatile
+    var comparisonRunning: Boolean = false
+        private set
+
+    @Volatile
+    var currentTaskName: String? = null
+        private set
+
+    suspend fun <T> execute(
+        name: String,
+        priority: Priority,
+        action: suspend () -> T
+    ): T {
+        val result = CompletableDeferred<Any?>()
+        val task = Task(
+            id = ids.incrementAndGet(),
+            name = name,
+            priority = priority,
+            action = { action() },
+            result = result
+        )
+
+        synchronized(lock) {
+            queue.add(task)
+
+            val current = runningTask
+            if (
+                priority == Priority.ACTIVE_RECOVERY &&
+                current != null &&
+                current.priority.order > priority.order
+            ) {
+                Log.w(
+                    TAG,
+                    "PREEMPT_REQUEST current=${current.name} incoming=$name"
+                )
+                runningAction?.cancel(
+                    CancellationException("Preempted by Active Recovery")
+                )
+            }
+
+            scheduleDrainLocked()
+        }
+
+        return try {
+            @Suppress("UNCHECKED_CAST")
+            (result.await() as T)
+        } catch (cancelled: CancellationException) {
+            synchronized(lock) {
+                queue.remove(task)
+                if (runningTask === task) {
+                    runningAction?.cancel(cancelled)
+                }
+            }
+            throw cancelled
+        }
+    }
+
+    fun cancelQueuedBelow(priority: Priority) {
+        synchronized(lock) {
+            val removed = queue.filter { it.priority.order > priority.order }
+            queue.removeAll(removed.toSet())
+            removed.forEach {
+                it.result.cancel(
+                    CancellationException("Discarded by higher-priority recovery")
+                )
+            }
+            Log.i(
+                TAG,
+                "QUEUED_TASKS_CANCELLED priority=$priority count=${removed.size}"
+            )
+        }
+    }
+
+    fun shutdown() {
+        synchronized(lock) {
+            queue.forEach {
+                it.result.cancel(CancellationException("Coordinator stopped"))
+            }
+            queue.clear()
+            runningAction?.cancel(CancellationException("Coordinator stopped"))
+            drainJob?.cancel()
+            drainJob = null
+            runningTask = null
+            runningAction = null
+            comparisonRunning = false
+            currentTaskName = null
+        }
+        scope.cancel()
+    }
+
+    private fun scheduleDrainLocked() {
+        if (drainJob?.isActive == true) return
+        drainJob = scope.launch {
+            drainQueue()
+        }
+    }
+
+    private suspend fun drainQueue() {
+        while (scope.isActive) {
+            val task = synchronized(lock) {
+                val next = queue.poll()
+                if (next == null) {
+                    drainJob = null
+                    return
+                }
+                runningTask = next
+                currentTaskName = next.name
+                comparisonRunning = next.priority == Priority.OPTIMIZATION
+                next
+            }
+
+            val actionJob = scope.launch {
+                try {
+                    val value = task.action()
+                    task.result.complete(value)
+                } catch (cancelled: CancellationException) {
+                    task.result.cancel(cancelled)
+                } catch (error: Exception) {
+                    task.result.completeExceptionally(error)
+                    Log.e(TAG, "TASK_FAILED name=${task.name}", error)
+                }
+            }
+
+            synchronized(lock) {
+                runningAction = actionJob
+                val waitingEmergency = queue.peek()
+                if (
+                    waitingEmergency != null &&
+                    waitingEmergency.priority.order < task.priority.order
+                ) {
+                    actionJob.cancel(
+                        CancellationException("Preempted by ${waitingEmergency.name}")
+                    )
+                }
+            }
+
+            actionJob.join()
+
+            synchronized(lock) {
+                if (runningTask === task) {
+                    runningTask = null
+                    runningAction = null
+                    currentTaskName = null
+                    comparisonRunning = false
+                }
+            }
+        }
+    }
+
+    companion object {
+        private const val TAG = "TestCoordinator"
+    }
+}
