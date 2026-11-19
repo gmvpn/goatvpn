@@ -1292,6 +1292,53 @@ class GoatVpnService : VpnService() {
         }
     }
 
+    /**
+     * Stops a failed Active core while keeping the established TUN alive.
+     * Bootstrap can then try the next candidate without routing traffic through
+     * a config that failed post-switch verification.
+     */
+    suspend fun clearActiveForRecovery(reason: String): Boolean =
+        configSwitchMutex.withLock {
+            if (!connectionStarted || tunInterface == null) {
+                Log.e("GoatVPN", "CLEAR_ACTIVE_REJECTED reason=VPN_NOT_READY detail=$reason")
+                return@withLock false
+            }
+
+            xrayStatsMutex.withLock {
+                val oldId = activeConfigId
+                try {
+                    if (isXrayRunning()) {
+                        stopXrayStrict()
+                    }
+                } catch (error: Exception) {
+                    Log.e("GoatVPN", "CLEAR_ACTIVE_CORE_STOP_ERROR old=$oldId", error)
+                    stopXraySafely()
+                }
+
+                activeConfig = null
+                activeConfigId = null
+                lastRxBytes = null
+                lastTxBytes = null
+                resetHealthTrafficCounters()
+                broadcastStats(0L, 0L)
+
+                try {
+                    val state = configDao.getBootstrapState()
+                    configDao.updateBootstrapRoles(
+                        activeId = null,
+                        reserveId = state?.reserveConfigId,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                } catch (error: Exception) {
+                    Log.e("GoatVPN", "CLEAR_ACTIVE_ROLE_PERSIST_FAILED", error)
+                }
+
+                broadcastStatus(STATUS_STARTING)
+                Log.w("GoatVPN", "ACTIVE_CORE_CLEARED_FOR_RECOVERY old=$oldId reason=$reason tunPreserved=true")
+                true
+            }
+        }
+
     // ---------------------------------------------------------
     // آمار ترافیک
     // ---------------------------------------------------------
