@@ -76,6 +76,10 @@ class TestCoordinator(
             result = result
         )
 
+        if (priority == Priority.ACTIVE_RECOVERY) {
+            ProcessTestGate.preemptBelow(priority.order)
+        }
+
         synchronized(lock) {
             queue.add(task)
 
@@ -167,7 +171,9 @@ class TestCoordinator(
 
             val actionJob = scope.launch {
                 try {
-                    val value = task.action()
+                    val value = ProcessTestGate.run(task.priority.order) {
+                        task.action()
+                    }
                     task.result.complete(value)
                 } catch (cancelled: CancellationException) {
                     task.result.cancel(cancelled)
