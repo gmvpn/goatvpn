@@ -35,6 +35,7 @@ class ConfigTestScheduler(
         private const val ACTIVE_HEALTH_INTERVAL_MS = 300_000L
         private const val RESERVE_INTERVAL_MS = 180_000L
         private const val RESERVE_DISCOVERY_RETRY_MS = 180_000L
+        private const val INITIAL_BOOTSTRAP_RETRY_MS = 180_000L
         private const val GENERAL_INTERVAL_MS = 3_600_000L
         private const val GENERAL_RETRY_DELAY_MS = 10_000L
         private const val IPV6_SCAN_INTERVAL_MS = 3_600_000L
@@ -73,6 +74,7 @@ class ConfigTestScheduler(
     @Volatile
     private var generalScanPending = false
 
+    private var nextInitialBootstrapAt = 0L
     private var nextActiveHealthAt = 0L
     private var nextReserveAt = 0L
     private var nextReserveDiscoveryAt = 0L
@@ -93,6 +95,7 @@ class ConfigTestScheduler(
         running = true
 
         val now = System.currentTimeMillis()
+        nextInitialBootstrapAt = now
         nextActiveHealthAt = now
         nextReserveAt = now + RESERVE_INTERVAL_MS
         nextReserveDiscoveryAt = now
@@ -129,6 +132,13 @@ class ConfigTestScheduler(
             Log.w(TAG, "INITIAL_BOOTSTRAP_REJECTED schedulerNotRunning=true")
             return
         }
+
+        val now = System.currentTimeMillis()
+        if (now < nextInitialBootstrapAt) {
+            Log.d(TAG, "INITIAL_BOOTSTRAP_BACKOFF remaining=${nextInitialBootstrapAt - now}ms reason=$reason")
+            return
+        }
+        nextInitialBootstrapAt = now + INITIAL_BOOTSTRAP_RETRY_MS
 
         submitTask(
             key = "INITIAL_BOOTSTRAP",
@@ -182,7 +192,7 @@ class ConfigTestScheduler(
                 val state = repository.getBootstrapState()
 
                 if (activeId.isNullOrBlank()) {
-                    if (!isScheduled("INITIAL_BOOTSTRAP")) {
+                    if (now >= nextInitialBootstrapAt && !isScheduled("INITIAL_BOOTSTRAP")) {
                         startBootstrapWithoutActive("NO_ACTIVE_CONFIG")
                     }
                 } else {
@@ -310,12 +320,23 @@ class ConfigTestScheduler(
     }
 
     private fun queueNextIpv6Test() {
-        val configId = ipv6Queue.removeFirstOrNull() ?: return
+        val configId = ipv6Queue.firstOrNull() ?: return
         submitTask(
             key = "IPV6_$configId",
             priority = TestCoordinator.Priority.IPV6
         ) {
-            runIpv6Test(configId)
+            if (ipv6Queue.firstOrNull() == configId) {
+                ipv6Queue.removeFirst()
+            }
+
+            try {
+                runIpv6Test(configId)
+            } catch (cancelled: CancellationException) {
+                if (running && configId !in ipv6Queue) {
+                    ipv6Queue.addFirst(configId)
+                }
+                throw cancelled
+            }
         }
     }
 
