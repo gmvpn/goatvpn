@@ -975,7 +975,8 @@ class GoatVpnService : VpnService() {
      */
     suspend fun switchActiveConfig(
         newConfig: ConfigEntity,
-        allowBootstrapSwitch: Boolean = false
+        allowBootstrapSwitch: Boolean = false,
+        allowPersistedCandidate: Boolean = false
     ): Boolean = configSwitchMutex.withLock {
 
         if (!connectionStarted || tunInterface == null) {
@@ -1004,6 +1005,11 @@ class GoatVpnService : VpnService() {
             return@withLock false
         }
 
+        val previousBootstrapState = configDao.getBootstrapState()
+        val isSavedActiveCandidate =
+            allowPersistedCandidate &&
+                previousBootstrapState?.activeConfigId == latestConfig.id
+
         val testStatus = latestConfig.lastOverallTestStatus
         val downloadSpeed = latestConfig.downloadSpeedKbps
 
@@ -1023,7 +1029,13 @@ class GoatVpnService : VpnService() {
                 eligibleStatus &&
                 validSpeed
 
-        if (!normalEligibility && !bootstrapEligibility) {
+        val persistedCandidateEligibility = isSavedActiveCandidate
+
+        if (
+            !normalEligibility &&
+            !bootstrapEligibility &&
+            !persistedCandidateEligibility
+        ) {
 
             Log.w(
                 "GoatVPN",
@@ -1032,6 +1044,7 @@ class GoatVpnService : VpnService() {
                     "status=$testStatus, " +
                     "download=$downloadSpeed, " +
                     "bootstrapAllowed=$allowBootstrapSwitch, " +
+                    "persistedCandidate=$isSavedActiveCandidate, " +
                     "normalEligible=$normalEligibility, " +
                     "bootstrapEligible=$bootstrapEligibility"
             )
@@ -1039,12 +1052,11 @@ class GoatVpnService : VpnService() {
             return@withLock false
         }
 
-        val switchMode =
-            if (allowBootstrapSwitch) {
-                "BOOTSTRAP"
-            } else {
-                "NORMAL"
-            }
+        val switchMode = when {
+            isSavedActiveCandidate -> "PERSISTED_ACTIVE_RESTORE"
+            allowBootstrapSwitch -> "BOOTSTRAP"
+            else -> "NORMAL"
+        }
 
         val ping = latestConfig.probeLatencyMs
 
@@ -1059,7 +1071,6 @@ class GoatVpnService : VpnService() {
         )
 
         val oldConfig = activeConfig
-        val previousBootstrapState = configDao.getBootstrapState()
 
         if (oldConfig?.id == latestConfig.id) {
             Log.d(
@@ -1483,8 +1494,34 @@ class GoatVpnService : VpnService() {
                     xrayTestClient = testClient
 
                     // ساخت TUN بدون انتخاب یا فعال‌سازی کانفیگ اولیه.
-                    // اولین Active فقط از مسیر Bootstrap انتخاب می‌شود.
+                    // پس از آن Active ذخیره‌شده فقط به‌عنوان کاندید بازیابی می‌شود.
                     establishTunForBootstrap()
+
+                    val persistedState = repository.getBootstrapState()
+                    val persistedActiveId = persistedState.activeConfigId
+                    val persistedActive = repository.getActiveConfig()
+
+                    if (persistedActive != null) {
+                        val restored = switchActiveConfig(
+                            newConfig = persistedActive,
+                            allowPersistedCandidate = true
+                        )
+
+                        Log.i(
+                            "GoatVPN",
+                            "PERSISTED_ACTIVE_RESTORE_RESULT " +
+                                "id=${persistedActive.id} restored=$restored"
+                        )
+                    } else if (!persistedActiveId.isNullOrBlank()) {
+                        Log.w(
+                            "GoatVPN",
+                            "PERSISTED_ACTIVE_MISSING_FROM_POOL id=$persistedActiveId"
+                        )
+                        repository.setBootstrapRoles(
+                            activeConfigId = null,
+                            reserveConfigId = persistedState.reserveConfigId
+                        )
+                    }
 
                     broadcastStatus(STATUS_STARTING)
 
@@ -1514,15 +1551,23 @@ class GoatVpnService : VpnService() {
                         "CONFIG_TEST_SCHEDULER_STARTED"
                     )
 
-                    // Bootstrap از همان شروع اتصال، بدون Active قبلی آغاز می‌شود.
-                    scheduler.startBootstrapWithoutActive(
-                        reason = "APP_STARTUP_BOOTSTRAP"
-                    )
+                    // اگر Active ذخیره‌شده بازیابی نشده باشد، Bootstrap اولیه اجرا می‌شود.
+                    // در صورت بازیابی، Active Health اولیه آن را بلافاصله اعتبارسنجی می‌کند.
+                    if (activeConfigId == null) {
+                        scheduler.startBootstrapWithoutActive(
+                            reason = "APP_STARTUP_BOOTSTRAP"
+                        )
 
-                    Log.i(
-                        "GoatVPN",
-                        "INITIAL_BOOTSTRAP_WITHOUT_ACTIVE_REQUESTED"
-                    )
+                        Log.i(
+                            "GoatVPN",
+                            "INITIAL_BOOTSTRAP_WITHOUT_ACTIVE_REQUESTED"
+                        )
+                    } else {
+                        Log.i(
+                            "GoatVPN",
+                            "PERSISTED_ACTIVE_RESTORED_PENDING_HEALTH_CHECK active=$activeConfigId"
+                        )
+                    }
 
                     val runningNotificationBuilder =
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
