@@ -212,31 +212,6 @@ class ConfigRepository(context: Context) {
                     val maintenanceState = dao.getMaintenanceState()
                         ?: MaintenanceStateEntity()
 
-                    val protectedRoleIds = setOfNotNull(
-                        roles.activeConfigId,
-                        roles.reserveConfigId
-                    )
-                    var hasEligibleEviction = false
-                    for (config in currentConfigs) {
-                        if (config.id in protectedRoleIds) continue
-                        if (
-                            config.consecutiveFailures >= MAX_GENERAL_FAILURES ||
-                            isLatestValidMeasurementBelowMinimum(config)
-                        ) {
-                            hasEligibleEviction = true
-                            break
-                        }
-                    }
-
-                    if (currentCount >= MAX_CONFIGS && !hasEligibleEviction) {
-                        Log.i(
-                            TAG,
-                            "API_SYNC_SKIPPED_POOL_FULL count=$currentCount max=$MAX_CONFIGS " +
-                                "reason=noEligibleEviction; cursorPreserved=true"
-                        )
-                        return@withContext Result.success(0)
-                    }
-
                     // Register a fresh installation before the first authenticated
                     // config request. The token is stored encrypted by DeviceManager.
                     if (DeviceManager.getToken(appContext).isNullOrBlank()) {
@@ -264,9 +239,34 @@ class ConfigRepository(context: Context) {
                         }
                     }
 
-                    // Always ask the backend, including when the local pool is full.
-                    // exclude_ids/cursor are forward-compatible API parameters; the
-                    // backend must implement them to guarantee discovery beyond its top page.
+                    val protectedRoleIds = setOfNotNull(
+                        roles.activeConfigId,
+                        roles.reserveConfigId
+                    )
+                    var hasEligibleEviction = false
+                    for (config in currentConfigs) {
+                        if (config.id in protectedRoleIds) continue
+                        if (
+                            config.consecutiveFailures >= MAX_GENERAL_FAILURES ||
+                            isLatestValidMeasurementBelowMinimum(config)
+                        ) {
+                            hasEligibleEviction = true
+                            break
+                        }
+                    }
+
+                    if (currentCount >= MAX_CONFIGS && !hasEligibleEviction) {
+                        Log.i(
+                            TAG,
+                            "API_SYNC_SKIPPED_POOL_FULL count=$currentCount max=$MAX_CONFIGS " +
+                                "reason=noEligibleEviction; cursorPreserved=true"
+                        )
+                        return@withContext Result.success(0)
+                    }
+
+
+                    // Request the next page only when the local pool has room or
+                    // contains a config eligible for replacement.
                     when (
                         val result = ApiClient.fetchBestConfigs(
                             context = appContext,

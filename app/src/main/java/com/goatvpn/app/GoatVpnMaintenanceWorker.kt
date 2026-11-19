@@ -395,20 +395,15 @@ class GoatVpnMaintenanceWorker(
             }
         )
 
-        val activeMeasurement = measured.first { it.first.id == activeId }
         val winner = ranked.first()
-        val winnerStatus = winner.second.status
-        val activeStatus = activeMeasurement.second.status
-        val winnerSpeed = winner.second.downloadSpeedKbps
-        val activeSpeed = activeMeasurement.second.downloadSpeedKbps
 
         // All three candidates were measured with the same test profile.
         // The rank-1 candidate becomes Active without an extra percentage hurdle.
         val winnerIsBetter = winner.first.id != activeId
 
         if (!winnerIsBetter) {
-            // Keep Active unless the measured winner clears the explicit switch
-            // advantage. Still promote the best non-Active measurement to Reserve.
+            // Active is already rank 1. Assign the best remaining healthy
+            // candidate to Reserve without changing the Active role.
             val bestReserve = ranked.firstOrNull { it.first.id != activeId }?.first
             if (!setBootstrapRolesWhileVpnOff(
                     repository = repository,
@@ -422,7 +417,7 @@ class GoatVpnMaintenanceWorker(
                 TAG,
                 "OFFLINE_OPTIMIZATION_ACTIVE_RETAINED active=$activeId " +
                     "reserve=${bestReserve?.id} comparisonWinner=${winner.first.id} " +
-                    "promotionThresholdReached=false"
+                    "activeRank=1"
             )
             return@run true
         }

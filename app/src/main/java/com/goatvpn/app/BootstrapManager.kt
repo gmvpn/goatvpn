@@ -30,7 +30,7 @@ class BootstrapManager(
     private enum class SwitchOutcome { FAILED, VERIFIED, UNVERIFIED }
 
     private data class CandidateResult(
-          val config: ConfigEntity,
+        val config: ConfigEntity,
         val result: XrayTestResult
     )
 
@@ -758,16 +758,13 @@ class BootstrapManager(
         if (ranked.isEmpty()) return false
 
         val winner = ranked.first()
-        val activeMeasurement = measured.first { it.config.id == activeId }
-
         // The comparison already measured all three candidates with the same profile.
         // Promote the actual rank-1 candidate; do not apply a second 10% hurdle.
         val promoteWinner = winner.config.id != activeId
 
         if (!promoteWinner) {
-            // Active stays in place unless the winner clears the explicit switch
-            // advantage. Reserve is still re-ranked from the other fresh result
-            // so a better General candidate can replace the previous Reserve.
+            // Active is already rank 1. Assign the best remaining healthy
+            // candidate to Reserve without changing the Active role.
             val bestReserve = ranked.firstOrNull {
                 it.config.id != activeId
             }?.config
@@ -777,7 +774,7 @@ class BootstrapManager(
                 TAG,
                 "OPTIMIZATION_ACTIVE_RETAINED active=$activeId " +
                     "reserve=${bestReserve?.id} comparisonWinner=${winner.config.id} " +
-                    "promotionThresholdReached=false"
+                    "activeRank=1"
             )
             return true
         }
