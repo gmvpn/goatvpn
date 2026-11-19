@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import android.content.Context
 import org.json.JSONObject
 
@@ -112,7 +113,9 @@ object ApiClient {
 
             suspend fun fetchBestConfigs(
                 context: Context,
-                limit: Int = 50
+                limit: Int = 50,
+                excludeIds: List<String> = emptyList(),
+                cursor: String? = null
             ): ConfigFetchResult =
                 withContext(Dispatchers.IO) {
                     val token = DeviceManager.getToken(context)
@@ -121,7 +124,24 @@ object ApiClient {
                     var connection: HttpURLConnection? = null
 
                     try {
-                        connection = URL("$BASE_URL/api/v1/configs/best?limit=$limit")
+                        val query = buildString {
+                            append("limit=$limit")
+                            if (excludeIds.isNotEmpty()) {
+                                append("&exclude_ids=")
+                                append(
+                                    URLEncoder.encode(
+                                        excludeIds.distinct().joinToString(","),
+                                        Charsets.UTF_8.name()
+                                    )
+                                )
+                            }
+                            if (!cursor.isNullOrBlank()) {
+                                append("&cursor=")
+                                append(URLEncoder.encode(cursor, Charsets.UTF_8.name()))
+                            }
+                        }
+
+                        connection = URL("$BASE_URL/api/v1/configs/best?$query")
                             .openConnection() as HttpURLConnection
 
                         connection.requestMethod = "GET"
