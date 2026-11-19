@@ -118,9 +118,9 @@ class BootstrapManager(
                     reserveConfigId = null
                 )
                 excludedIds.add(savedReserveId)
-                Log.w(TAG, "INITIAL_RESERVE_MISSING id=\${savedReserveId}; roleCleared=true")
+                Log.w(TAG, "INITIAL_RESERVE_MISSING id=${savedReserveId}; roleCleared=true")
             } else {
-                Log.i(TAG, "INITIAL_RESERVE_RECOVERY_START id=\${savedReserveId}")
+                Log.i(TAG, "INITIAL_RESERVE_RECOVERY_START id=${savedReserveId}")
 
                 val reserveResult = testConfigWithBoundedRetry(
                     savedReserve,
@@ -136,7 +136,7 @@ class BootstrapManager(
                     Log.w(
                         TAG,
                         "INITIAL_RESERVE_RECOVERY_PAUSED_NETWORK_UNAVAILABLE " +
-                            "id=\${savedReserveId} reason=\${reserveResult.reason}"
+                            "id=${savedReserveId} reason=${reserveResult.reason}"
                     )
                     return false
                 }
@@ -155,7 +155,7 @@ class BootstrapManager(
                             activeConfigId = savedReserveId,
                             reserveConfigId = null
                         )
-                        Log.i(TAG, "INITIAL_SAVED_RESERVE_PROMOTED active=\${savedReserveId}")
+                        Log.i(TAG, "INITIAL_SAVED_RESERVE_PROMOTED active=${savedReserveId}")
                         return true
                     }
 
@@ -168,7 +168,7 @@ class BootstrapManager(
                             reserveConfigId = null
                         )
                     }
-                    Log.w(TAG, "INITIAL_RESERVE_REJECTED id=\${savedReserveId}; tryingGeneralPool=true")
+                    Log.w(TAG, "INITIAL_RESERVE_REJECTED id=${savedReserveId}; tryingGeneralPool=true")
                 } else {
                     repository.setBootstrapRoles(
                         activeConfigId = null,
@@ -177,8 +177,8 @@ class BootstrapManager(
                     excludedIds.add(savedReserveId)
                     Log.w(
                         TAG,
-                        "INITIAL_RESERVE_UNHEALTHY id=\${savedReserveId} " +
-                            "status=\${reserveResult.status}; tryingGeneralPool=true"
+                        "INITIAL_RESERVE_UNHEALTHY id=${savedReserveId} " +
+                            "status=${reserveResult.status}; tryingGeneralPool=true"
                     )
                 }
             }
@@ -191,7 +191,7 @@ class BootstrapManager(
 
         for (candidate in candidates) {
             if (service.activeConfigId == candidate.id) {
-                Log.w(TAG, "INITIAL_BOOTSTRAP_SKIP_ALREADY_ACTIVE id=\${candidate.id}")
+                Log.w(TAG, "INITIAL_BOOTSTRAP_SKIP_ALREADY_ACTIVE id=${candidate.id}")
                 continue
             }
 
@@ -206,7 +206,7 @@ class BootstrapManager(
                 Log.w(
                     TAG,
                     "INITIAL_BOOTSTRAP_PAUSED_NETWORK_UNAVAILABLE " +
-                        "id=\${candidate.id} reason=\${test.reason}"
+                        "id=${candidate.id} reason=${test.reason}"
                 )
                 return false
             }
@@ -216,7 +216,7 @@ class BootstrapManager(
                 Log.w(
                     TAG,
                     "INITIAL_BOOTSTRAP_CANDIDATE_REJECTED " +
-                        "id=\${candidate.id} status=\${test.status}"
+                        "id=${candidate.id} status=${test.status}"
                 )
                 continue
             }
@@ -228,7 +228,7 @@ class BootstrapManager(
             )
 
             if (switched) {
-                Log.i(TAG, "INITIAL_ACTIVE_SELECTED id=\${candidate.id}")
+                Log.i(TAG, "INITIAL_ACTIVE_SELECTED id=${candidate.id}")
                 repository.setBootstrapRoles(candidate.id, null)
                 return true
             }
