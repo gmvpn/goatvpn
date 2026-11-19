@@ -275,6 +275,14 @@ class ConfigTestScheduler(
             if (service.activeConfigId == activeId) {
                 bootstrapManager.checkActiveHealth(reason)
             }
+            if (service.activeConfigId.isNullOrBlank()) {
+                nextInitialBootstrapAt =
+                    System.currentTimeMillis() + INITIAL_BOOTSTRAP_RETRY_MS
+                Log.w(
+                    TAG,
+                    "INITIAL_BOOTSTRAP_BACKOFF_AFTER_RECOVERY retryAt=$nextInitialBootstrapAt"
+                )
+            }
         }
     }
 
