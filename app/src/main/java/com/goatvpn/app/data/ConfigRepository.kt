@@ -22,6 +22,8 @@ class ConfigRepository(context: Context) {
     companion object {
         private const val MAX_CONFIGS = 50
         private const val MAX_GENERAL_FAILURES = 3
+        private const val MINIMUM_LOCAL_HISTORY_SPEED = 40.0
+        private const val CONFIG_EVICTION_SPEED_KBPS = 125.0
         private const val TAG = "GoatVPN"
     }
 
@@ -256,11 +258,24 @@ class ConfigRepository(context: Context) {
                                 val evictionCandidates = currentConfigs
                                     .filter { it.id !in protectedIds }
                                     .filter { config ->
-                                        config.lastOverallTestStatus == "FAIL" ||
+                                        val localSpeedIsValid =
+                                            config.lastOverallTestStatus in setOf("PASS", "SLOW") &&
+                                                config.downloadSpeedKbps != null &&
+                                                config.downloadSpeedKbps.isFinite()
+
+                                        val generalSpeedIsValid =
+                                            config.lastGeneralValidStatus in setOf("PASS", "SLOW") &&
+                                                config.lastGeneralDownloadSpeedKbps != null &&
+                                                config.lastGeneralDownloadSpeedKbps.isFinite()
+
+                                        config.consecutiveFailures >= MAX_GENERAL_FAILURES ||
                                             (
-                                                config.lastGeneralTestStatus == "FAIL" &&
-                                                    config.consecutiveFailures >= 2 &&
-                                                    config.lastOverallTestStatus !in setOf("PASS", "SLOW")
+                                                localSpeedIsValid &&
+                                                    config.downloadSpeedKbps!! < CONFIG_EVICTION_SPEED_KBPS
+                                            ) ||
+                                            (
+                                                generalSpeedIsValid &&
+                                                    config.lastGeneralDownloadSpeedKbps!! < CONFIG_EVICTION_SPEED_KBPS
                                             )
                                     }
                                     .sortedWith(
