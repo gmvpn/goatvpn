@@ -406,12 +406,32 @@ class GoatVpnMaintenanceWorker(
             else -> false
         }
 
+        val second = ranked.getOrNull(1)?.first
+
+        if (winner.first.id == activeId) {
+            // Keep Active in place, but still assign the best remaining
+            // measured config as Reserve. A General candidate can therefore
+            // replace a slower old Reserve without forcing an Active switch.
+            if (!setBootstrapRolesWhileVpnOff(
+                    repository = repository,
+                    activeId = activeId,
+                    reserveId = second?.id,
+                    priority = TestCoordinator.Priority.OPTIMIZATION.order
+                )
+            ) return@run false
+
+            Log.i(
+                TAG,
+                "OFFLINE_OPTIMIZATION_ACTIVE_RETAINED active=$activeId reserve=${second?.id}"
+            )
+            return@run true
+        }
+
         if (!winnerIsBetter) {
             Log.i(TAG, "OFFLINE_OPTIMIZATION_NO_GAIN active=$activeId winner=${winner.first.id}")
             return@run false
         }
 
-        val second = ranked.getOrNull(1)?.first
         if (!setBootstrapRolesWhileVpnOff(
                 repository = repository,
                 activeId = winner.first.id,
