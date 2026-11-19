@@ -188,6 +188,7 @@ class GoatVpnMaintenanceWorker(
         var active = state.activeConfigId?.let { dao.getConfigById(it) }
         var reserve = state.reserveConfigId?.let { dao.getConfigById(it) }
         var failedActiveId: String? = null
+        var rejectedReserveId: String? = null
 
         if (state.activeConfigId != null && active == null) {
             repository.setBootstrapRoles(null, reserve?.id)
@@ -283,6 +284,7 @@ class GoatVpnMaintenanceWorker(
                 reserve = dao.getConfigById(state.activeConfigId ?: "")
             }
         } else if (reserve != null && !reserveHealthy) {
+            rejectedReserveId = reserve.id
             repository.setBootstrapRoles(active?.id, null)
             Log.w(TAG, "MAINTENANCE_RESERVE_CLEARED id=${reserve.id}")
             reserve = null
@@ -293,7 +295,7 @@ class GoatVpnMaintenanceWorker(
         if (active == null) {
             val candidates = orderedCandidates(
                 dao,
-                setOfNotNull(failedActiveId, reserve?.id)
+                setOfNotNull(failedActiveId, rejectedReserveId, reserve?.id)
             )
             for (candidate in candidates) {
                 val result = testRoleConfig(
