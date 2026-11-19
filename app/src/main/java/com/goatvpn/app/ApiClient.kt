@@ -6,37 +6,91 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import org.json.JSONObject
+import java.io.IOException
 
 object ApiClient {
 
     private const val BASE_URL = "http://10.238.177.9:8000"
+
+    /**
+     * API/control-plane traffic must not be sent through GoatVPN's active
+     * tunnel. Bind the HTTP socket to a physical non-VPN Android Network.
+     * Wi-Fi is preferred because the configured backend address is private
+     * and is expected to be reachable on the user's local network.
+     */
+    private fun openDirectConnection(
+        context: Context,
+        url: String
+    ): HttpURLConnection {
+        val connectivityManager = context.applicationContext
+            .getSystemService(ConnectivityManager::class.java)
+            ?: throw IOException("ConnectivityManager is unavailable")
+
+        val network = connectivityManager.allNetworks
+            .mapNotNull { candidate ->
+                val capabilities =
+                    connectivityManager.getNetworkCapabilities(candidate)
+                        ?: return@mapNotNull null
+
+                if (!capabilities.hasCapability(
+                        NetworkCapabilities.NET_CAPABILITY_NOT_VPN
+                    )
+                ) {
+                    return@mapNotNull null
+                }
+
+                val priority = when {
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 0
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 1
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 2
+                    else -> 3
+                }
+
+                candidate to priority
+            }
+            .sortedBy { it.second }
+            .firstOrNull()
+            ?.first
+            ?: throw IOException("No physical non-VPN network is available")
+
+        android.util.Log.d(
+            "GoatVPN",
+            "API_DIRECT_NETWORK_SELECTED network=$network url=$url"
+        )
+
+        return network.openConnection(URL(url)) as HttpURLConnection
+    }
     sealed class RegistrationResult {
         data object Success : RegistrationResult()
         data object AlreadyRegistered : RegistrationResult()
         data class Error(val message: String) : RegistrationResult()
     }
 
-    suspend fun checkHealth(): Boolean = withContext(Dispatchers.IO) {
-        try {
-            val connection = URL("$BASE_URL/health")
-                .openConnection() as HttpURLConnection
+    suspend fun checkHealth(context: Context): Boolean =
+        withContext(Dispatchers.IO) {
+            var connection: HttpURLConnection? = null
+            try {
+                connection = openDirectConnection(
+                    context,
+                    "$BASE_URL/health"
+                )
 
-            connection.requestMethod = "GET"
-            connection.connectTimeout = 10000
-            connection.readTimeout = 10000
+                connection.requestMethod = "GET"
+                connection.connectTimeout = 10000
+                connection.readTimeout = 10000
 
-            val success = connection.responseCode == 200
+                connection.responseCode == 200
 
-            connection.disconnect()
-
-            success
-
-        } catch (e: Exception) {
-            android.util.Log.e("GoatVPN", "Health check failed", e)
-            false
+            } catch (e: Exception) {
+                android.util.Log.e("GoatVPN", "Health check failed", e)
+                false
+            } finally {
+                connection?.disconnect()
+            }
         }
-    }
     suspend fun registerDevice(context: Context): RegistrationResult =
         withContext(Dispatchers.IO) {
             try {
@@ -47,8 +101,10 @@ object ApiClient {
 
                 val deviceId = DeviceManager.getDeviceId(context)
 
-                val connection = URL("$BASE_URL/api/v1/devices/register")
-                    .openConnection() as HttpURLConnection
+                val connection = openDirectConnection(
+                    context,
+                    "$BASE_URL/api/v1/devices/register"
+                )
 
                 connection.requestMethod = "POST"
                 connection.connectTimeout = 15000
@@ -141,8 +197,10 @@ object ApiClient {
                             }
                         }
 
-                        connection = URL("$BASE_URL/api/v1/configs/best?$query")
-                            .openConnection() as HttpURLConnection
+                        connection = openDirectConnection(
+                            context,
+                            "$BASE_URL/api/v1/configs/best?$query"
+                        )
 
                         connection.requestMethod = "GET"
                         connection.connectTimeout = 15000
