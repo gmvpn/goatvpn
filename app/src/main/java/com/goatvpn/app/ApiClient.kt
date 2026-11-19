@@ -101,7 +101,8 @@ object ApiClient {
 
                 val deviceId = DeviceManager.getDeviceId(context)
 
-                val connection = openDirectConnection(
+                var connection: HttpURLConnection? = null
+                connection = openDirectConnection(
                     context,
                     "$BASE_URL/api/v1/devices/register"
                 )
@@ -152,13 +153,13 @@ object ApiClient {
                             "HTTP $statusCode: $errorBody"
                         )
                     }
-                }.also {
-                    connection.disconnect()
                 }
 
             } catch (e: Exception) {
                 android.util.Log.e("GoatVPN", "Device registration failed", e)
                 RegistrationResult.Error(e.message ?: "Unknown error")
+            } finally {
+                connection?.disconnect()
             }
         }
             sealed class ConfigFetchResult {
