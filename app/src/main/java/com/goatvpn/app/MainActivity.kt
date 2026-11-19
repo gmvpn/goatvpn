@@ -169,6 +169,12 @@ fun GoatVPNApp() {
         )
     }
 
+    var showBackgroundMaintenanceInfo by remember {
+        mutableStateOf(
+            !preferences.getBoolean("background_maintenance_info_dismissed", false)
+        )
+    }
+
     var selectedPackages by remember {
         mutableStateOf(
             preferences.getStringSet("selected_apps", emptySet())
@@ -394,6 +400,54 @@ fun GoatVPNApp() {
                                     message = "Connection preparation failed: ${error.message}"
                                 }
                             }
+                        }
+                    }
+                )
+            }
+
+            if (showBackgroundMaintenanceInfo) {
+                AlertDialog(
+                    onDismissRequest = {
+                        preferences.edit()
+                            .putBoolean("background_maintenance_info_dismissed", true)
+                            .apply()
+                        showBackgroundMaintenanceInfo = false
+                    },
+                    title = {
+                        Text("Background maintenance")
+                    },
+                    text = {
+                        Text(
+                            "GoatVPN schedules hourly config updates and health checks even when the app screen is closed. " +
+                                "For better reliability, allow background activity and set GoatVPN battery use to " +
+                                "Unrestricted / No restrictions in your phone settings. On Xiaomi/MIUI, also enable " +
+                                "Autostart for GoatVPN if that option is available.\n\n" +
+                                "These settings are optional. Skipping this message does not block VPN connection. " +
+                                "Android may still delay background work, and Force Stop pauses it until you open GoatVPN again."
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                preferences.edit()
+                                    .putBoolean("background_maintenance_info_dismissed", true)
+                                    .apply()
+                                showBackgroundMaintenanceInfo = false
+                            }
+                        ) {
+                            Text("Got it")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(
+                            onClick = {
+                                preferences.edit()
+                                    .putBoolean("background_maintenance_info_dismissed", true)
+                                    .apply()
+                                showBackgroundMaintenanceInfo = false
+                            }
+                        ) {
+                            Text("Not now")
                         }
                     }
                 )
