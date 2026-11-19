@@ -1517,9 +1517,15 @@ class GoatVpnService : VpnService() {
                             "GoatVPN",
                             "PERSISTED_ACTIVE_MISSING_FROM_POOL id=$persistedActiveId"
                         )
-                        repository.setBootstrapRoles(
-                            activeConfigId = null,
-                            reserveConfigId = persistedState.reserveConfigId
+                        val survivingReserveId =
+                            persistedState.reserveConfigId?.takeIf {
+                                configDao.getConfigById(it) != null
+                            }
+
+                        configDao.updateBootstrapRoles(
+                            activeId = null,
+                            reserveId = survivingReserveId,
+                            updatedAt = System.currentTimeMillis()
                         )
                     }
 
