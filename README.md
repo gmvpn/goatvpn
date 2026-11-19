@@ -1,2 +1,88 @@
-# goatvpn
-Android VPN application - Kotlin
+# GoatVPN
+
+Android VPN application written in Kotlin.
+
+## Bootstrap Manager
+
+Bootstrap is the only component responsible for selecting, validating, promoting, and replacing the two persistent config roles.
+
+- **Active** is the only config used by the live VPN core.
+- **Reserve** is the single validated fallback candidate.
+- All remaining configs belong to the General Pool. There is no multi-entry Standby queue.
+
+The role IDs are persisted in Room (`bootstrap_state`). Config test history is retained independently of role changes.
+
+### Foreground test coordination
+
+All foreground config tests are submitted through `TestCoordinator` and the process-wide `ProcessTestGate`.
+
+Priority order:
+
+1. Active Health / Active recovery
+2. Reserve health and failover
+3. Reserve discovery
+4. Three-way optimization
+5. General scan
+6. IPv6 maintenance
+
+A three-way optimization (Active, Reserve, General candidate) is submitted as one sequential task. Lower-priority tests cannot run between its measurements. An Active recovery may preempt it. The direct network fingerprint is checked during comparison; a network change invalidates the performance comparison.
+
+### Active Health and result classification
+
+Active Health tests the active tunnel in this order:
+
+1. Cloudflare download through the Active proxy
+2. CacheFly download through the same Active proxy if Cloudflare did not pass
+3. Direct download over a validated physical non-VPN network if neither proxy target passed
+
+The client timeout allows the complete three-stage health sequence to finish.
+
+- PASS outranks SLOW.
+- FAIL, or INCONCLUSIVE with `directHealthy=true`, is evidence against the tested config.
+- INCONCLUSIVE with an unhealthy or unknown direct connection is a network/infrastructure uncertainty. It must not increment config failure counters, evict the config, or clear a role.
+
+A valid Active or Reserve must meet the 125 KB/s minimum eligibility floor. General configs are evicted after three consecutive General failures or when their newest valid measured speed is below 125 KB/s. Active and Reserve are protected from pool eviction.
+
+### Initial connection and reconnect
+
+On first connection, or when a previously saved Active cannot be restored:
+
+1. A saved Reserve is validated first and promoted if healthy.
+2. If it is unavailable or fails, General candidates are considered using their latest Local/General outcomes and Backend rank.
+3. The first healthy candidate becomes Active immediately.
+4. Reserve discovery continues separately after Active is established.
+
+On reconnect, persisted history is retained. A saved Active is restored only as a candidate and receives an immediate Active Health check. A saved Reserve receives an early validation check. Speed samples older than one hour are not treated as fresh performance measurements for ranking or adaptive thresholds.
+
+### Background maintenance
+
+WorkManager schedules:
+
+- an immediate, unique maintenance run on app launch;
+- a periodic one-hour maintenance run (subject to Android scheduling, Doze, battery restrictions, and force-stop behavior).
+
+A Room-backed maintenance queue and cursor preserve unfinished work between worker executions. A process-wide mutex serializes Worker runs. The process-wide test gate also coordinates VPN-off maintenance with foreground VPN startup; a foreground VPN request preempts background testing.
+
+API/control-plane HTTP requests are explicitly bound to a physical non-VPN Android network, so config synchronization does not depend on routing through the active tunnel.
+
+### Backend API contract expected by the Android client
+
+The app currently calls:
+
+- `GET /health`
+- `POST /api/v1/devices/register`
+- `GET /api/v1/configs/best?limit=...&exclude_ids=...&cursor=...`
+
+The config endpoint is expected to return an `items` array and, when pagination is available, a `next_cursor` (or `nextCursor`) value. Each config item should include `id`, `config`, `protocol`, and preferably `rank`, `probe_latency_ms`, `download_speed_kbps`, and `test_duration_ms`.
+
+**Backend compatibility is not yet verified from source.** The Android client sends `exclude_ids` and `cursor`, but the server must implement and return those fields for complete paging beyond the first page. The configured base URL is currently a private-LAN HTTP endpoint; do not expose the Bearer token over an untrusted network. HTTPS should be used when the Backend is reachable outside a trusted LAN.
+
+## Build
+
+The GitHub Actions workflow builds the debug APK with:
+
+```bash
+./gradlew --no-daemon :app:assembleDebug
+```
+
+The current Bootstrap work is isolated on `feature/bootstrap-manager`. Merge it into `main` only after the Android build, backend contract, and device-level recovery/optimization flows have been verified.
