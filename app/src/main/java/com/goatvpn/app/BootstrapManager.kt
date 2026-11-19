@@ -564,7 +564,9 @@ class BootstrapManager(
         val cutoff = System.currentTimeMillis() - GENERAL_RETEST_INTERVAL_MS
 
         val candidate = dao.getGeneralTestCandidates(cutoff)
-            .firstOrNull { it.id !in excluded }
+            .firstOrNull {
+                it.id !in excluded && repository.isSupportedConfig(it.config)
+            }
 
         if (candidate == null) {
             return GeneralScanResult()
@@ -805,7 +807,9 @@ class BootstrapManager(
         excludedIds: Set<String>,
         includeFailed: Boolean
     ): List<ConfigEntity> {
-        val all = dao.getAllConfigs().filter { it.id !in excludedIds }
+        val all = dao.getAllConfigs().filter {
+            it.id !in excludedIds && repository.isSupportedConfig(it.config)
+        }
         val metadata = all.map { config ->
             val latest = dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()
             val latestValidSpeed = dao.getLastThreeLocalTests(config.id)
