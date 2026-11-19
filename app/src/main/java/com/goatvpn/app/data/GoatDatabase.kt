@@ -11,9 +11,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ConfigTestHistoryEntity::class,
         TestTrafficStatsEntity::class,
         ActiveSpeedHistoryEntity::class,
-        ConfigTestOutcomeEntity::class
+        ConfigTestOutcomeEntity::class,
+        BootstrapStateEntity::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 abstract class GoatDatabase : RoomDatabase() {
@@ -229,6 +230,36 @@ abstract class GoatDatabase : RoomDatabase() {
         }
 
         // اضافه شدن اطلاعات مستقل پشتیبانی IPv6 برای هر کانفیگ
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    ALTER TABLE configs
+                    ADD COLUMN backendRank INTEGER DEFAULT NULL
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS bootstrap_state (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        activeConfigId TEXT,
+                        reserveConfigId TEXT,
+                        updatedAt INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL(
+                    """
+                    INSERT OR IGNORE INTO bootstrap_state
+                    (id, activeConfigId, reserveConfigId, updatedAt)
+                    VALUES (1, NULL, NULL, ${System.currentTimeMillis()})
+                    """.trimIndent()
+                )
+            }
+        }
+
         val MIGRATION_11_12 = object : Migration(11, 12) {
             override fun migrate(db: SupportSQLiteDatabase) {
 
