@@ -57,9 +57,16 @@ object DeviceManager {
     }
     fun getToken(context: Context): String? {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val encryptedToken = prefs.getString("access_token", null)
+        val encodedIv = prefs.getString("token_iv", null)
 
-        val encryptedToken = prefs.getString("access_token", null) ?: return null
-        val encodedIv = prefs.getString("token_iv", null) ?: return null
+        if (encryptedToken == null && encodedIv == null) return null
+
+        if (encryptedToken.isNullOrBlank() || encodedIv.isNullOrBlank()) {
+            android.util.Log.w("GoatVPN", "Incomplete saved device token; resetting registration")
+            resetRegistration(context)
+            return null
+        }
 
         return try {
             val encryptedBytes = Base64.decode(encryptedToken, Base64.NO_WRAP)
@@ -72,9 +79,24 @@ object DeviceManager {
 
             String(cipher.doFinal(encryptedBytes), Charsets.UTF_8)
         } catch (e: Exception) {
-            android.util.Log.e("GoatVPN", "Token decryption failed", e)
+            android.util.Log.e("GoatVPN", "Token decryption failed; resetting device registration", e)
+            resetRegistration(context)
             null
         }
+    }
+
+    /**
+     * Clears only local registration material. The next registration uses a
+     * fresh installation UUID because the backend stores only a one-way token
+     * hash and cannot recover a lost access token.
+     */
+    fun resetRegistration(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove("access_token")
+            .remove("token_iv")
+            .remove("device_id")
+            .apply()
     }
 
     fun getDeviceId(context: Context): String {
