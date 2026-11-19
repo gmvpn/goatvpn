@@ -1059,6 +1059,7 @@ class GoatVpnService : VpnService() {
         )
 
         val oldConfig = activeConfig
+        val previousBootstrapState = configDao.getBootstrapState()
 
         if (oldConfig?.id == latestConfig.id) {
             Log.d(
@@ -1118,6 +1119,40 @@ class GoatVpnService : VpnService() {
                 activeConfig = latestConfig
                 activeConfigId = latestConfig.id
 
+                /*
+                 * Persist the new Active only after Xray has actually started.
+                 * If the selected config was the previous Reserve, the former
+                 * Active becomes Reserve. Otherwise the existing Reserve is
+                 * retained; an unvalidated former Active is never promoted.
+                 */
+                try {
+                    val nextReserveId =
+                        if (previousBootstrapState?.reserveConfigId == latestConfig.id) {
+                            oldConfig?.id
+                        } else {
+                            previousBootstrapState?.reserveConfigId
+                                ?.takeUnless { it == latestConfig.id }
+                        }
+
+                    configDao.updateBootstrapRoles(
+                        activeId = latestConfig.id,
+                        reserveId = nextReserveId,
+                        updatedAt = System.currentTimeMillis()
+                    )
+
+                    Log.i(
+                        "GoatVPN",
+                        "BOOTSTRAP_ROLE_PERSISTED active=${latestConfig.id} " +
+                            "reserve=$nextReserveId"
+                    )
+                } catch (roleError: Exception) {
+                    Log.e(
+                        "GoatVPN",
+                        "BOOTSTRAP_ROLE_PERSIST_FAILED active=${latestConfig.id}",
+                        roleError
+                    )
+                }
+
                 broadcastStatus(STATUS_CORE_RUNNING)
 
                 Log.i(
@@ -1160,6 +1195,28 @@ class GoatVpnService : VpnService() {
                         activeConfig = oldConfig
                         activeConfigId = oldConfig.id
 
+                        try {
+                            if (previousBootstrapState != null) {
+                                configDao.saveBootstrapState(
+                                    previousBootstrapState.copy(
+                                        updatedAt = System.currentTimeMillis()
+                                    )
+                                )
+                            } else {
+                                configDao.updateBootstrapRoles(
+                                    activeId = oldConfig.id,
+                                    reserveId = null,
+                                    updatedAt = System.currentTimeMillis()
+                                )
+                            }
+                        } catch (roleError: Exception) {
+                            Log.e(
+                                "GoatVPN",
+                                "BOOTSTRAP_ROLE_ROLLBACK_PERSIST_FAILED active=${oldConfig.id}",
+                                roleError
+                            )
+                        }
+
                         Log.i(
                             "GoatVPN",
                             "ROLLBACK_SUCCESS id=${oldConfig.id}"
@@ -1175,11 +1232,39 @@ class GoatVpnService : VpnService() {
                         activeConfig = null
                         activeConfigId = null
 
+                        try {
+                            configDao.updateBootstrapRoles(
+                                activeId = null,
+                                reserveId = previousBootstrapState?.reserveConfigId,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        } catch (roleError: Exception) {
+                            Log.e(
+                                "GoatVPN",
+                                "BOOTSTRAP_ROLE_CLEAR_FAILED",
+                                roleError
+                            )
+                        }
+
                         broadcastStatus(STATUS_FAILED)
                     }
                 } else {
                     activeConfig = null
                     activeConfigId = null
+
+                    try {
+                        configDao.updateBootstrapRoles(
+                            activeId = null,
+                            reserveId = previousBootstrapState?.reserveConfigId,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    } catch (roleError: Exception) {
+                        Log.e(
+                            "GoatVPN",
+                            "BOOTSTRAP_ROLE_CLEAR_FAILED",
+                            roleError
+                        )
+                    }
 
                     Log.w(
                         "GoatVPN",
