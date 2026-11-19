@@ -440,6 +440,7 @@ class ConfigRepository(context: Context) {
         dao.clearLocalTestHistory(configId)
         dao.clearLocalTestOutcomes(configId)
         dao.clearActiveSpeedHistory(configId)
+        dao.removeAllMaintenanceTasks(configId)
         dao.deleteConfig(id = configId)
         return true
     }
