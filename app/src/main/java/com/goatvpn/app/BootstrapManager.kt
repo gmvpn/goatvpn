@@ -829,7 +829,14 @@ class BootstrapManager(
                         else -> 3
                     }
                 }
-                    .thenByDescending { it.third ?: 0.0 }
+                    .thenBy {
+                        val status = it.second?.status?.uppercase()
+                        if (status == "PASS" || status == "SLOW") {
+                            -(it.third ?: 0.0)
+                        } else {
+                            0.0
+                        }
+                    }
                     .thenBy { it.first.backendRank ?: Int.MAX_VALUE }
                     .thenBy { it.first.addedAt }
                     .thenBy { it.first.id }
