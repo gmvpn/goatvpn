@@ -55,6 +55,15 @@ object ProcessTestGate {
         }
     }
 
+    /**
+     * A foreground VPN start supersedes any VPN-off maintenance test,
+     * including an Active-health test of the same nominal priority.
+     */
+    fun preemptAll(reason: String) {
+        val job = synchronized(stateLock) { ownerJob }
+        job?.cancel(CancellationException(reason))
+    }
+
     fun preemptBelow(priority: Int) {
         val job = synchronized(stateLock) {
             if (ownerPriority > priority) ownerJob else null
