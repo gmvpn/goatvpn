@@ -337,14 +337,26 @@ class GoatVpnMaintenanceWorker(
             measured.add(config to result)
 
             if (index == 0 && !isHealthy(result)) {
-                repository.setBootstrapRoles(null, reserveId)
+                if (!setBootstrapRolesWhileVpnOff(
+                        repository = repository,
+                        activeId = null,
+                        reserveId = reserveId,
+                        priority = TestCoordinator.Priority.ACTIVE_RECOVERY.order
+                    )
+                ) return@run false
                 activeFailed = true
                 Log.w(TAG, "OFFLINE_OPTIMIZATION_ACTIVE_FAILED id=$activeId")
                 return@run false
             }
 
             if (index == 1 && !isHealthy(result)) {
-                repository.setBootstrapRoles(activeId, null)
+                if (!setBootstrapRolesWhileVpnOff(
+                        repository = repository,
+                        activeId = activeId,
+                        reserveId = null,
+                        priority = TestCoordinator.Priority.RESERVE_DISCOVERY.order
+                    )
+                ) return@run false
                 reserveFailed = true
                 Log.w(TAG, "OFFLINE_OPTIMIZATION_RESERVE_FAILED id=$reserveId")
                 return@run false
@@ -400,10 +412,13 @@ class GoatVpnMaintenanceWorker(
         }
 
         val second = ranked.getOrNull(1)?.first
-        repository.setBootstrapRoles(
-            activeConfigId = winner.first.id,
-            reserveConfigId = second?.id
-        )
+        if (!setBootstrapRolesWhileVpnOff(
+                repository = repository,
+                activeId = winner.first.id,
+                reserveId = second?.id,
+                priority = TestCoordinator.Priority.OPTIMIZATION.order
+            )
+        ) return@run false
 
         Log.i(
             TAG,
@@ -718,7 +733,13 @@ class GoatVpnMaintenanceWorker(
             repository.recordTestResult(activeId, activeResult, isGeneralTest = false)
 
             if (!isHealthy(activeResult)) {
-                repository.setBootstrapRoles(null, null)
+                if (!setBootstrapRolesWhileVpnOff(
+                        repository = repository,
+                        activeId = null,
+                        reserveId = null,
+                        priority = TestCoordinator.Priority.ACTIVE_RECOVERY.order
+                    )
+                ) return@run false
                 activeFailed = true
                 Log.w(TAG, "OFFLINE_RESERVE_DISCOVERY_ACTIVE_FAILED id=$activeId")
                 return@run false
@@ -785,13 +806,25 @@ class GoatVpnMaintenanceWorker(
                 )
 
                 if (candidateIsBetter) {
-                    repository.setBootstrapRoles(candidate.id, activeId)
+                    if (!setBootstrapRolesWhileVpnOff(
+                            repository = repository,
+                            activeId = candidate.id,
+                            reserveId = activeId,
+                            priority = TestCoordinator.Priority.RESERVE_DISCOVERY.order
+                        )
+                    ) return@run true
                     Log.i(
                         TAG,
                         "OFFLINE_BETTER_CANDIDATE_PROMOTED active=${candidate.id} reserve=$activeId"
                     )
                 } else {
-                    repository.setBootstrapRoles(activeId, candidate.id)
+                    if (!setBootstrapRolesWhileVpnOff(
+                            repository = repository,
+                            activeId = activeId,
+                            reserveId = candidate.id,
+                            priority = TestCoordinator.Priority.RESERVE_DISCOVERY.order
+                        )
+                    ) return@run true
                     Log.i(
                         TAG,
                         "OFFLINE_RESERVE_DISCOVERED active=$activeId reserve=${candidate.id} " +
@@ -827,7 +860,13 @@ class GoatVpnMaintenanceWorker(
                     repository.recordTestResult(candidate.id, result, isGeneralTest = false)
 
                     if (isHealthy(result)) {
-                        repository.setBootstrapRoles(candidate.id, null)
+                        if (!setBootstrapRolesWhileVpnOff(
+                                repository = repository,
+                                activeId = candidate.id,
+                                reserveId = null,
+                                priority = TestCoordinator.Priority.ACTIVE_RECOVERY.order
+                            )
+                        ) return@run
                         activeRecovered = true
                         Log.i(TAG, "OFFLINE_ACTIVE_RECOVERY_SUCCESS active=${candidate.id}")
                         break
