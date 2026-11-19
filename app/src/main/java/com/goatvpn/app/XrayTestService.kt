@@ -3482,10 +3482,9 @@ class XrayTestService : VpnService() {
                                 activeTestType?.uppercase()
 
                             if (
-                                currentType != "STANDBY" &&
-                                currentType != "GENERAL" &&
-                                currentType != "ACTIVE_SPEED" &&
-                                currentType != "IPV6"
+                                currentType == null ||
+                                currentType == "ACTIVE" ||
+                                currentType == "ACTIVE_HEALTH"
                             ) {
                                 Log.w(
                                     TAG,
