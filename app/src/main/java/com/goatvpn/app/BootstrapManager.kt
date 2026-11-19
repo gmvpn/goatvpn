@@ -1103,7 +1103,7 @@ class BootstrapManager(
         private const val BASE_SLOW_THRESHOLD_KBPS = 125.0
         private const val COMPARISON_THRESHOLD_KBPS = 125.0
         private const val SWITCH_ADVANTAGE = 1.10
-        private const val ACTIVE_HEALTH_TIMEOUT_MS = 75_000L
+        private const val ACTIVE_HEALTH_TIMEOUT_MS = 120_000L
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
         private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
         private const val RETRY_DELAY_MS = 5_000L
