@@ -33,6 +33,10 @@ data class ConfigEntity(
     // زمان آخرین تلاش برای تست IPv6
     val lastIpv6TestAt: Long? = null,
 
+    // رتبه اصلی دریافتی از Backend؛ برای Bootstrap اولیه حفظ می‌شود.
+    // null یعنی کانفیگ هنوز از Backend رتبه‌ای دریافت نکرده است.
+    val backendRank: Int? = null,
+
     // تعداد شکست‌های متوالی در تست عمومی
     // فقط FAIL این شمارنده را افزایش می‌دهد.
     // PASS و SLOW آن را صفر می‌کنند.
