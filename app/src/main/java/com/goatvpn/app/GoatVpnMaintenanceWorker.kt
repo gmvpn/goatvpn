@@ -813,6 +813,17 @@ class GoatVpnMaintenanceWorker(
         ensureTimeForTest()
 
         val testAction: suspend () -> XrayTestResult = {
+            // The worker may have waited for the process-wide gate while a
+            // foreground VPN connection was starting. Re-check after acquiring
+            // the gate, immediately before issuing a VPN-off test.
+            if (GoatVpnService.isVpnServiceActive()) {
+                throw CancellationException(
+                    "Foreground VPN became active before offline test execution"
+                )
+            }
+
+            ensureTimeForTest()
+
             testClient.testConfigDetailedAwait(
                 shareLink = config.config,
                 testType = type,
