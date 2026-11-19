@@ -234,6 +234,14 @@ class ConfigRepository(context: Context) {
                                 val shareLink = item.optString("config")
                                 if (id.isBlank() || shareLink.isBlank() || id in existingIds) continue
 
+                                if (!isSupportedConfig(shareLink)) {
+                                    Log.w(
+                                        TAG,
+                                        "API_CONFIG_SKIPPED_UNSUPPORTED_PROTOCOL id=$id protocol=${item.optString("protocol")}"
+                                    )
+                                    continue
+                                }
+
                                 parsed.add(
                                     ConfigEntity(
                                         id = id,
