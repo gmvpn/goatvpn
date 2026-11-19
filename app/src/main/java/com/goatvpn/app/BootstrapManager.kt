@@ -829,7 +829,7 @@ class BootstrapManager(
             slowThresholdKbps = slowThreshold(candidate)
         )
 
-        if (service.activeConfigId != candidate.id) return false
+        if (service.activeConfigId != candidate.id) return SwitchOutcome.FAILED
 
         when {
             isHealthy(verification) -> {
