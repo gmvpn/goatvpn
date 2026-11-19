@@ -93,75 +93,87 @@ object ApiClient {
         }
     suspend fun registerDevice(context: Context): RegistrationResult =
         withContext(Dispatchers.IO) {
-            var connection: HttpURLConnection? = null
-            try {
-                // Reuse the saved token if this device is already registered.
-                if (DeviceManager.getToken(context) != null) {
-                    return@withContext RegistrationResult.Success
-                }
+            if (DeviceManager.getToken(context) != null) {
+                return@withContext RegistrationResult.Success
+            }
 
-                val deviceId = DeviceManager.getDeviceId(context)
+            // A lost/decryption-failed token cannot be recovered from the backend:
+            // it stores only the token hash. If the old installation UUID is still
+            // registered, rotate the local UUID once and register a fresh identity.
+            for (attempt in 0..1) {
+                var connection: HttpURLConnection? = null
+                try {
+                    val deviceId = DeviceManager.getDeviceId(context)
+                    connection = openDirectConnection(
+                        context,
+                        "$BASE_URL/api/v1/devices/register"
+                    )
 
-                connection = openDirectConnection(
-                    context,
-                    "$BASE_URL/api/v1/devices/register"
-                )
+                    connection.requestMethod = "POST"
+                    connection.connectTimeout = 15000
+                    connection.readTimeout = 15000
+                    connection.doOutput = true
+                    connection.setRequestProperty(
+                        "Content-Type",
+                        "application/json; charset=UTF-8"
+                    )
 
-                connection.requestMethod = "POST"
-                connection.connectTimeout = 15000
-                connection.readTimeout = 15000
-                connection.doOutput = true
-                connection.setRequestProperty(
-                    "Content-Type",
-                    "application/json; charset=UTF-8"
-                )
+                    val requestBody = JSONObject().apply {
+                        put("device_id", deviceId)
+                        put("app_version", "1.0.0")
+                        put("platform", "android")
+                    }.toString()
 
-                val requestBody = JSONObject().apply {
-                    put("device_id", deviceId)
-                    put("app_version", "1.0.0")
-                    put("platform", "android")
-                }.toString()
+                    connection.outputStream.use { output ->
+                        output.write(requestBody.toByteArray(Charsets.UTF_8))
+                    }
 
-                connection.outputStream.use { output ->
-                    output.write(requestBody.toByteArray(Charsets.UTF_8))
-                }
-
-                val statusCode = connection.responseCode
-
-                when (statusCode) {
-                    201 -> {
-                        val response = connection.inputStream.bufferedReader().use {
-                            it.readText()
+                    val statusCode = connection.responseCode
+                    when (statusCode) {
+                        201 -> {
+                            val response = connection.inputStream.bufferedReader().use {
+                                it.readText()
+                            }
+                            val accessToken = JSONObject(response).getString("access_token")
+                            DeviceManager.saveToken(context, accessToken)
+                            return@withContext RegistrationResult.Success
                         }
 
-                        val accessToken = JSONObject(response)
-                            .getString("access_token")
+                        409 -> {
+                            if (attempt == 0) {
+                                android.util.Log.w(
+                                    "GoatVPN",
+                                    "DEVICE_REGISTRATION_CONFLICT; rotating local device identity"
+                                )
+                                DeviceManager.resetRegistration(context)
+                                continue
+                            }
+                            return@withContext RegistrationResult.AlreadyRegistered
+                        }
 
-                        DeviceManager.saveToken(context, accessToken)
-                        RegistrationResult.Success
+                        else -> {
+                            val errorBody = connection.errorStream
+                                ?.bufferedReader()
+                                ?.use { it.readText() }
+                                .orEmpty()
+                            return@withContext RegistrationResult.Error(
+                                "HTTP $statusCode: $errorBody"
+                            )
+                        }
                     }
-
-                    409 -> RegistrationResult.AlreadyRegistered
-
-                    else -> {
-                        val errorBody = connection.errorStream
-                            ?.bufferedReader()
-                            ?.use { it.readText() }
-                            .orEmpty()
-
-                        RegistrationResult.Error(
-                            "HTTP $statusCode: $errorBody"
-                        )
-                    }
+                } catch (e: Exception) {
+                    android.util.Log.e("GoatVPN", "Device registration failed", e)
+                    return@withContext RegistrationResult.Error(
+                        e.message ?: "Unknown error"
+                    )
+                } finally {
+                    connection?.disconnect()
                 }
-
-            } catch (e: Exception) {
-                android.util.Log.e("GoatVPN", "Device registration failed", e)
-                RegistrationResult.Error(e.message ?: "Unknown error")
-            } finally {
-                connection?.disconnect()
             }
+
+            RegistrationResult.Error("Device registration could not be completed")
         }
+
             sealed class ConfigFetchResult {
                 data class Success(val json: String) : ConfigFetchResult()
                 data object MissingToken : ConfigFetchResult()
