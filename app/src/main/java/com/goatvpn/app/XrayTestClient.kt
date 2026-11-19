@@ -1151,12 +1151,9 @@ class XrayTestClient(
 
             if (
                 testCallback != null &&
-                (
-                    activeTestType == "STANDBY" ||
-                    activeTestType == "GENERAL" ||
-                    activeTestType == "ACTIVE_SPEED" ||
-                    activeTestType == "IPV6"
-                )
+                    activeTestType != null &&
+                    activeTestType != "ACTIVE" &&
+                    activeTestType != "ACTIVE_HEALTH"
             ) {
                 activeTestType
             } else {
@@ -1304,6 +1301,10 @@ class XrayTestClient(
 
             suspendCancellableCoroutine<XrayTestResult> { continuation ->
 
+                continuation.invokeOnCancellation {
+                    cancelServiceTest(requestId, "CONFIG_TEST_CALLER_CANCELLED")
+                }
+
                 startTestWithReservedSlot(
                     requestId = requestId,
                     shareLink = shareLink,
@@ -1433,6 +1434,10 @@ class XrayTestClient(
         val result = withTimeoutOrNull(timeoutMs) {
 
             suspendCancellableCoroutine<XrayTestResult> { continuation ->
+
+                continuation.invokeOnCancellation {
+                    cancelServiceTest(requestId, "IPV6_TEST_CALLER_CANCELLED")
+                }
 
                 startIpv6TestWithReservedSlot(
                     requestId = requestId,
@@ -1647,6 +1652,10 @@ class XrayTestClient(
 
             suspendCancellableCoroutine<XrayTestResult> { continuation ->
 
+                continuation.invokeOnCancellation {
+                    cancelServiceTest(requestId, "ACTIVE_SPEED_CALLER_CANCELLED")
+                }
+
                 startActiveSpeedWithReservedSlot(
                     requestId = requestId,
                     slowThresholdKbps = slowThresholdKbps
@@ -1683,6 +1692,41 @@ class XrayTestClient(
     // ---------------------------------------------------------
     // Request registration and recovery
     // ---------------------------------------------------------
+
+    /**
+     * Asks the remote Xray worker to stop only the request that still owns
+     * this client's test slot. The slot is released by the real completion
+     * reply or service-disconnect callback, never optimistically here.
+     */
+    private fun cancelServiceTest(
+        requestId: Long,
+        reason: String
+    ) {
+        val messenger = synchronized(stateLock) {
+            if (
+                activeSlotRequestId != requestId ||
+                activeRequestId != requestId ||
+                activeTestType == "ACTIVE_HEALTH" ||
+                activeTestType == "ACTIVE"
+            ) {
+                null
+            } else {
+                serviceMessenger
+            }
+        } ?: return
+
+        try {
+            messenger.send(
+                Message.obtain(
+                    null,
+                    XrayTestService.MSG_CANCEL_TEST
+                )
+            )
+            Log.w(TAG, "REMOTE_TEST_CANCEL_REQUESTED requestId=$requestId reason=$reason")
+        } catch (error: Exception) {
+            Log.e(TAG, "REMOTE_TEST_CANCEL_FAILED requestId=$requestId reason=$reason", error)
+        }
+    }
 
     private fun registerPendingTest(
         requestId: Long,
@@ -2013,6 +2057,13 @@ class XrayTestClient(
     // ---------------------------------------------------------
 
     fun disconnect() {
+
+        val pendingRequestId = synchronized(stateLock) {
+            activeSlotRequestId
+        }
+        pendingRequestId?.let {
+            cancelServiceTest(it, "CLIENT_DISCONNECT")
+        }
 
         val shouldUnbind = synchronized(stateLock) {
 
