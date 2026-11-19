@@ -71,6 +71,8 @@ class ConfigRepository(context: Context) {
             TAG,
             "BOOTSTRAP_ROLES_UPDATED active=$activeConfigId reserve=$reserveConfigId"
         )
+
+        purgeLowSpeedUnassignedConfigs()
     }
 
     suspend fun clearBootstrapRole(configId: String) =
@@ -458,6 +460,76 @@ class ConfigRepository(context: Context) {
         return true
     }
 
+    /**
+     * Enforces the pool quality floor without ever deleting the two managed
+     * roles. Local speed is considered only when its history timestamp still
+     * matches the latest Local result; General speed comes from the latest
+     * valid General measurement.
+     */
+    private suspend fun purgeLowSpeedUnassignedConfigs(): Int {
+        val roles = getBootstrapState()
+        val protectedIds = setOfNotNull(
+            roles.activeConfigId,
+            roles.reserveConfigId
+        )
+
+        val candidates = dao.getAllConfigs().filter { config ->
+            if (config.id in protectedIds) return@filter false
+
+            val localSpeed = config.downloadSpeedKbps
+            val localStatusValid =
+                config.lastOverallTestStatus in setOf("PASS", "SLOW") &&
+                    localSpeed != null &&
+                    localSpeed.isFinite() &&
+                    localSpeed < CONFIG_EVICTION_SPEED_KBPS
+
+            val generalSpeed = config.lastGeneralDownloadSpeedKbps
+            val generalStatusValid =
+                config.lastGeneralValidStatus in setOf("PASS", "SLOW") &&
+                    generalSpeed != null &&
+                    generalSpeed.isFinite() &&
+                    generalSpeed < CONFIG_EVICTION_SPEED_KBPS
+
+            localStatusValid || generalStatusValid
+        }
+
+        var deleted = 0
+        for (config in candidates) {
+            val localLowSpeed = config.lastOverallTestStatus in setOf("PASS", "SLOW") &&
+                config.downloadSpeedKbps?.let {
+                    it.isFinite() && it < CONFIG_EVICTION_SPEED_KBPS
+                } == true
+
+            if (localLowSpeed) {
+                val latestLocalHistory = dao.getLastThreeLocalTests(config.id).firstOrNull()
+                if (
+                    latestLocalHistory == null ||
+                    config.lastTestedAt == null ||
+                    latestLocalHistory.testedAt != config.lastTestedAt
+                ) {
+                    Log.d(
+                        TAG,
+                        "LOW_SPEED_LOCAL_DELETE_SKIPPED_STALE id=${config.id}"
+                    )
+                    continue
+                }
+            }
+
+            if (deleteConfigAndHistory(config.id)) {
+                deleted++
+                Log.w(
+                    TAG,
+                    "CONFIG_DELETED_BELOW_MINIMUM_SPEED id=${config.id} " +
+                        "localSpeed=${config.downloadSpeedKbps} " +
+                        "generalSpeed=${config.lastGeneralDownloadSpeedKbps} " +
+                        "threshold=$CONFIG_EVICTION_SPEED_KBPS"
+                )
+            }
+        }
+
+        return deleted
+    }
+
     // --------------------------------------------------
     // ثبت نتیجه تست اولیه General
     // --------------------------------------------------
@@ -534,7 +606,21 @@ class ConfigRepository(context: Context) {
 
             val updatedConfig = dao.getConfigById(configId)
 
-            if (
+            val lowSpeed = result.downloadSpeedKbps?.let {
+                it.isFinite() && it < CONFIG_EVICTION_SPEED_KBPS
+            } == true && successful
+
+            if (lowSpeed) {
+                val deleted = deleteConfigAndHistory(configId)
+                Log.w(
+                    TAG,
+                    if (deleted) {
+                        "INITIAL_CONFIG_DELETED_BELOW_MINIMUM_SPEED id=$configId"
+                    } else {
+                        "INITIAL_CONFIG_LOW_SPEED_ROLE_PROTECTED id=$configId"
+                    }
+                )
+            } else if (
                 status == "FAIL" &&
                 updatedConfig != null &&
                 updatedConfig.consecutiveFailures >= MAX_GENERAL_FAILURES
@@ -551,6 +637,8 @@ class ConfigRepository(context: Context) {
                     }
                 )
             }
+
+            purgeLowSpeedUnassignedConfigs()
 
             Log.i(
                 TAG,
@@ -689,7 +777,21 @@ class ConfigRepository(context: Context) {
 
                 val updatedConfig = dao.getConfigById(configId)
 
-                if (
+                val lowSpeed = result.downloadSpeedKbps?.let {
+                    it.isFinite() && it < CONFIG_EVICTION_SPEED_KBPS
+                } == true && successful
+
+                if (lowSpeed) {
+                    val deleted = deleteConfigAndHistory(configId)
+                    Log.w(
+                        TAG,
+                        if (deleted) {
+                            "CONFIG_DELETED_BELOW_MINIMUM_SPEED id=$configId"
+                        } else {
+                            "CONFIG_LOW_SPEED_ROLE_PROTECTED id=$configId"
+                        }
+                    )
+                } else if (
                     status == "FAIL" &&
                     updatedConfig != null &&
                     updatedConfig.consecutiveFailures >=
@@ -741,6 +843,8 @@ class ConfigRepository(context: Context) {
                     )
                 }
             }
+
+            purgeLowSpeedUnassignedConfigs()
 
             Log.d(
                 TAG,
