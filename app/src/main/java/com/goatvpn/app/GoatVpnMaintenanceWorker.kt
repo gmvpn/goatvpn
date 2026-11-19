@@ -172,7 +172,9 @@ class GoatVpnMaintenanceWorker(
             Log.e(TAG, "MAINTENANCE_WORKER_FAILED", error)
             return Result.retry()
         } finally {
-            testClient.disconnect()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                testClient.disconnectAndAwaitIdle()
+            }
         }
     }
 
