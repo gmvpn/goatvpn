@@ -93,6 +93,7 @@ object ApiClient {
         }
     suspend fun registerDevice(context: Context): RegistrationResult =
         withContext(Dispatchers.IO) {
+            var connection: HttpURLConnection? = null
             try {
                 // Reuse the saved token if this device is already registered.
                 if (DeviceManager.getToken(context) != null) {
@@ -101,7 +102,6 @@ object ApiClient {
 
                 val deviceId = DeviceManager.getDeviceId(context)
 
-                var connection: HttpURLConnection? = null
                 connection = openDirectConnection(
                     context,
                     "$BASE_URL/api/v1/devices/register"
