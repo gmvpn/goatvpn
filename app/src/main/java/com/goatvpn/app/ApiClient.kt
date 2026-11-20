@@ -163,6 +163,21 @@ object ApiClient {
                         "durationMs=$probeDuration " +
                         "error=${error.javaClass.simpleName}: ${error.message}"
                 )
+
+                // If Android already marks this physical network as the process
+                // default, retry through the normal URLConnection route. This
+                // matches the route used by browser traffic and avoids forcing
+                // an explicit Network socket binding when the default route is
+                // already the intended non-VPN path. Never use this fallback
+                // when a VPN is the default network.
+                if (candidate.isDefault) {
+                    android.util.Log.w(
+                        "GoatVPN",
+                        "API_DEFAULT_NETWORK_FALLBACK_SELECTED " +
+                            "network=${candidate.network} url=$url"
+                    )
+                    return endpoint.openConnection() as HttpURLConnection
+                }
             }
         }
 
