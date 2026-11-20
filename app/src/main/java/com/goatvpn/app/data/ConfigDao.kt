@@ -100,9 +100,10 @@ interface ConfigDao {
                 (
                     lastGeneralValidStatus IN ('PASS', 'SLOW')
                     AND lastGeneralDownloadSpeedKbps IS NOT NULL
-                    AND lastGeneralDownloadSpeedKbps >= 40
+                    AND lastGeneralDownloadSpeedKbps >= 125
                 )
             )
+            AND consecutiveGeneralFailures < 3
             AND (
                 lastOverallTestStatus IS NULL
                 OR lastOverallTestStatus != 'FAIL'
@@ -119,6 +120,26 @@ interface ConfigDao {
 
     @Query("SELECT COUNT(*) FROM configs")
     suspend fun getConfigCount(): Int
+
+    @Query("""
+        UPDATE configs
+        SET backendRank = :backendRank,
+            backendTestStatus = :backendStatus,
+            backendLastTestedAt = :backendTestedAt,
+            probeLatencyMs = CASE WHEN lastTestedAt IS NULL THEN :probeLatencyMs ELSE probeLatencyMs END,
+            downloadSpeedKbps = CASE WHEN lastTestedAt IS NULL THEN :downloadSpeedKbps ELSE downloadSpeedKbps END,
+            testDurationMs = CASE WHEN lastTestedAt IS NULL THEN :testDurationMs ELSE testDurationMs END
+        WHERE id = :id
+    """)
+    suspend fun updateBackendRankingMetadata(
+        id: String,
+        backendRank: Int,
+        backendStatus: String?,
+        backendTestedAt: Long?,
+        probeLatencyMs: Long?,
+        downloadSpeedKbps: Double?,
+        testDurationMs: Long?
+    )
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertConfigs(configs: List<ConfigEntity>)
@@ -222,11 +243,26 @@ interface ConfigDao {
 
     @Query("""
         UPDATE configs
-        SET lastGeneralPingMs = :ping,
-            lastGeneralDownloadSpeedKbps = :downloadSpeed,
-            lastGeneralTestDurationMs = :duration,
-            lastGeneralValidAt = :testedAt,
-            lastGeneralValidStatus = :status
+        SET lastGeneralPingMs = CASE
+                WHEN :status IN ('PASS', 'SLOW') THEN :ping
+                ELSE lastGeneralPingMs
+            END,
+            lastGeneralDownloadSpeedKbps = CASE
+                WHEN :status IN ('PASS', 'SLOW') THEN :downloadSpeed
+                ELSE lastGeneralDownloadSpeedKbps
+            END,
+            lastGeneralTestDurationMs = CASE
+                WHEN :status IN ('PASS', 'SLOW') THEN :duration
+                ELSE lastGeneralTestDurationMs
+            END,
+            lastGeneralValidAt = CASE
+                WHEN :status IN ('PASS', 'SLOW') THEN :testedAt
+                ELSE lastGeneralValidAt
+            END,
+            lastGeneralValidStatus = CASE
+                WHEN :status IN ('PASS', 'SLOW') THEN :status
+                ELSE lastGeneralValidStatus
+            END
         WHERE id = :id
     """)
     suspend fun updateGeneralPerformanceResult(
@@ -246,15 +282,14 @@ interface ConfigDao {
         UPDATE configs
         SET lastGeneralTestAt = :testedAt,
 
-            consecutiveFailures = CASE
+            consecutiveGeneralFailures = CASE
                 WHEN :passed = 1 THEN 0
-                WHEN :inconclusive = 1 THEN consecutiveFailures
-                ELSE consecutiveFailures + 1
+                ELSE consecutiveGeneralFailures + 1
             END,
 
             consecutiveGeneralInconclusive = CASE
                 WHEN :inconclusive = 1
-                    THEN consecutiveGeneralInconclusive
+                    THEN consecutiveGeneralInconclusive + 1
                 ELSE 0
             END
 
@@ -264,6 +299,23 @@ interface ConfigDao {
         id: String,
         testedAt: Long,
         passed: Boolean,
+        inconclusive: Boolean
+    )
+
+    // Bootstrap probes update timing but never affect Local-General deletion streak.
+    @Query("""
+        UPDATE configs
+        SET lastGeneralTestAt = :testedAt,
+            consecutiveGeneralInconclusive = CASE
+                WHEN :inconclusive = 1
+                    THEN consecutiveGeneralInconclusive + 1
+                ELSE 0
+            END
+        WHERE id = :id
+    """)
+    suspend fun updateBootstrapGeneralTestResult(
+        id: String,
+        testedAt: Long,
         inconclusive: Boolean
     )
 

@@ -1,6 +1,7 @@
 package com.goatvpn.app.data
 
 import android.content.Context
+import android.util.Log
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -30,12 +31,15 @@ object DatabaseProvider {
                     GoatDatabase.MIGRATION_10_11,
                     GoatDatabase.MIGRATION_11_12,
                     GoatDatabase.MIGRATION_12_13,
-                    GoatDatabase.MIGRATION_13_14
+                    GoatDatabase.MIGRATION_13_14,
+                    GoatDatabase.MIGRATION_14_15,
+                    GoatDatabase.MIGRATION_15_16
                 )
                 .addCallback(
                     object : RoomDatabase.Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)
+                            Log.i("GoatVPN_DB", "DATABASE_CREATED name=goatvpn_database")
 
                             db.execSQL(
                                 """
@@ -58,6 +62,17 @@ object DatabaseProvider {
                                 (id, apiCursor, lastApiSyncAt, lastGeneralScanAt, updatedAt)
                                 VALUES (1, NULL, NULL, NULL, ${System.currentTimeMillis()})
                                 """.trimIndent()
+                            )
+                        }
+
+                        override fun onOpen(db: SupportSQLiteDatabase) {
+                            super.onOpen(db)
+                            val count = db.query("SELECT COUNT(*) FROM configs").use { cursor ->
+                                if (cursor.moveToFirst()) cursor.getInt(0) else -1
+                            }
+                            Log.i(
+                                "GoatVPN_DB",
+                                "DATABASE_OPENED name=goatvpn_database configCount=$count"
                             )
                         }
                     }

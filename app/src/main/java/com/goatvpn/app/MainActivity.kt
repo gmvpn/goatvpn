@@ -6,6 +6,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.drawable.Drawable
 import android.net.VpnService
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.ImageView
@@ -87,7 +89,7 @@ fun GoatVPNApp() {
     var showPerApp by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var vpnStatus by remember {
-        mutableStateOf(GoatVpnService.STATUS_DISCONNECTED)
+        mutableStateOf(GoatVpnService.getCurrentStatus())
     }
 
     var downloadSpeed by remember { mutableLongStateOf(0L) }
@@ -157,6 +159,7 @@ fun GoatVPNApp() {
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             val serviceIntent = Intent(context, GoatVpnService::class.java)
             ContextCompat.startForegroundService(context, serviceIntent)
+            vpnStatus = GoatVpnService.STATUS_STARTING
             message = "Starting VPN..."
         } else {
             message = "VPN permission denied"
@@ -282,6 +285,7 @@ fun GoatVPNApp() {
                                                 context,
                                                 serviceIntent
                                             )
+                                            vpnStatus = GoatVpnService.STATUS_STARTING
 
                                             message = "Starting VPN with saved configs..."
 
@@ -353,6 +357,7 @@ fun GoatVPNApp() {
                                         )
                                     }
 
+                                    val syncError = result.exceptionOrNull()
                                     val newCount = configRepository.getConfigCount()
 
                                     Log.i(
@@ -361,7 +366,39 @@ fun GoatVPNApp() {
                                     )
 
                                     if (newCount <= 0) {
-                                        message = "No configs available. Server unavailable."
+                                        val connectivityManager =
+                                            context.getSystemService(
+                                                Context.CONNECTIVITY_SERVICE
+                                            ) as? ConnectivityManager
+
+                                        val anotherVpnActive =
+                                            connectivityManager?.allNetworks?.any { network ->
+                                                connectivityManager.getNetworkCapabilities(network)
+                                                    ?.hasTransport(
+                                                        NetworkCapabilities.TRANSPORT_VPN
+                                                    ) == true
+                                            } == true
+
+                                        vpnStatus = GoatVpnService.STATUS_DISCONNECTED
+                                        message = when {
+                                            anotherVpnActive -> {
+                                                "Another VPN is active. Turn it off, check your internet connection, and try again."
+                                            }
+
+                                            syncError != null -> {
+                                                "Connection failed. Check your internet connection and try again."
+                                            }
+
+                                            else -> {
+                                                "No configs are currently available. Please try again later."
+                                            }
+                                        }
+
+                                        Log.w(
+                                            "GoatVPN",
+                                            "CONNECT_ABORTED_NO_CONFIGS anotherVpnActive=$anotherVpnActive " +
+                                                "syncFailed=${syncError != null}"
+                                        )
                                         return@launch
                                     }
 
@@ -378,6 +415,7 @@ fun GoatVPNApp() {
                                             context,
                                             serviceIntent
                                         )
+                                        vpnStatus = GoatVpnService.STATUS_STARTING
 
                                         message = "Starting VPN..."
 

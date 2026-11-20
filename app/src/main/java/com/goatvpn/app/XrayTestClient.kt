@@ -1541,6 +1541,14 @@ class XrayTestClient(
 
             suspendCancellableCoroutine<XrayTestResult> { continuation ->
 
+                continuation.invokeOnCancellation {
+                    cancelServiceTest(
+                        requestId,
+                        "ACTIVE_HEALTH_CALLER_CANCELLED",
+                        allowActiveHealth = true
+                    )
+                }
+
                 startActiveHealthWithReservedSlot(
                     requestId = requestId,
                     slowThresholdKbps = slowThresholdKbps
@@ -1700,14 +1708,17 @@ class XrayTestClient(
      */
     private fun cancelServiceTest(
         requestId: Long,
-        reason: String
+        reason: String,
+        allowActiveHealth: Boolean = false
     ) {
         val messenger = synchronized(stateLock) {
             if (
                 activeSlotRequestId != requestId ||
                 activeRequestId != requestId ||
-                activeTestType == "ACTIVE_HEALTH" ||
-                activeTestType == "ACTIVE"
+                (
+                    !allowActiveHealth &&
+                        (activeTestType == "ACTIVE_HEALTH" || activeTestType == "ACTIVE")
+                    )
             ) {
                 null
             } else {
@@ -1716,13 +1727,21 @@ class XrayTestClient(
         } ?: return
 
         try {
-            messenger.send(
-                Message.obtain(
-                    null,
-                    XrayTestService.MSG_CANCEL_TEST
-                )
+            val message = Message.obtain(
+                null,
+                XrayTestService.MSG_CANCEL_TEST
             )
-            Log.w(TAG, "REMOTE_TEST_CANCEL_REQUESTED requestId=$requestId reason=$reason")
+            if (allowActiveHealth) {
+                message.data = Bundle().apply {
+                    putBoolean(XrayTestService.EXTRA_FORCE_CANCEL_ACTIVE, true)
+                }
+            }
+            messenger.send(message)
+            Log.w(
+                TAG,
+                "REMOTE_TEST_CANCEL_REQUESTED requestId=$requestId " +
+                    "reason=$reason forceActive=$allowActiveHealth"
+            )
         } catch (error: Exception) {
             Log.e(TAG, "REMOTE_TEST_CANCEL_FAILED requestId=$requestId reason=$reason", error)
         }
@@ -2063,7 +2082,9 @@ class XrayTestClient(
      */
     suspend fun disconnectAndAwaitIdle(timeoutMs: Long = 10_000L) {
         val requestId = synchronized(stateLock) { activeSlotRequestId }
-        requestId?.let { cancelServiceTest(it, "DISCONNECT_AND_WAIT") }
+        requestId?.let {
+            cancelServiceTest(it, "DISCONNECT_AND_WAIT", allowActiveHealth = true)
+        }
 
         val deadline = System.currentTimeMillis() + timeoutMs
         while (
@@ -2085,7 +2106,7 @@ class XrayTestClient(
             activeSlotRequestId
         }
         pendingRequestId?.let {
-            cancelServiceTest(it, "CLIENT_DISCONNECT")
+            cancelServiceTest(it, "CLIENT_DISCONNECT", allowActiveHealth = true)
         }
 
         val shouldUnbind = synchronized(stateLock) {

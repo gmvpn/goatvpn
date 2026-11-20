@@ -983,26 +983,9 @@ class GoatVpnMaintenanceWorker(
         config: com.goatvpn.app.data.ConfigEntity,
         dao: ConfigDao
     ): Double {
-        val now = System.currentTimeMillis()
-        val freshnessCutoff = now - SPEED_SAMPLE_MAX_AGE_MS
-        val history = dao.getLastThreeLocalTests(config.id)
-        val currentHistory = history.takeIf {
-            it.isNotEmpty() && it.first().testedAt == config.lastTestedAt
-        }.orEmpty()
-
-        val speeds = currentHistory
-            .filter { it.testedAt >= freshnessCutoff && it.testedAt <= now }
-            .map { it.downloadSpeedKbps }
-            .filter { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
-
-        if (speeds.size < REQUIRED_COMPARISON_SAMPLES) {
-            return DEFAULT_SLOW_THRESHOLD_KBPS
-        }
-
-        return maxOf(
-            DEFAULT_SLOW_THRESHOLD_KBPS,
-            speeds.take(REQUIRED_COMPARISON_SAMPLES).average() * SLOW_THRESHOLD_FACTOR
-        )
+        // Keep VPN-off tests on exactly the same health threshold as foreground.
+        Log.d(TAG, "FIXED_SLOW_THRESHOLD_OFFLINE id=${config.id} threshold=$DEFAULT_SLOW_THRESHOLD_KBPS")
+        return DEFAULT_SLOW_THRESHOLD_KBPS
     }
 
     private suspend fun orderedCandidates(

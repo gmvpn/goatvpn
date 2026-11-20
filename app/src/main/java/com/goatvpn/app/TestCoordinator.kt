@@ -37,7 +37,8 @@ class TestCoordinator(
         val name: String,
         val priority: Priority,
         val action: suspend () -> Any?,
-        val result: CompletableDeferred<Any?>
+        val result: CompletableDeferred<Any?>,
+        var cancelRequested: Boolean = false
     )
 
     private val scope = CoroutineScope(
@@ -107,6 +108,7 @@ class TestCoordinator(
             synchronized(lock) {
                 queue.remove(task)
                 if (runningTask === task) {
+                    task.cancelRequested = true
                     runningAction?.cancel(cancelled)
                 }
             }
@@ -184,6 +186,11 @@ class TestCoordinator(
 
             synchronized(lock) {
                 runningAction = actionJob
+                if (task.cancelRequested || task.result.isCancelled) {
+                    actionJob.cancel(
+                        CancellationException("Caller no longer owns task: ${task.name}")
+                    )
+                }
                 val waitingEmergency = queue.peek()
                 if (
                     waitingEmergency != null &&
