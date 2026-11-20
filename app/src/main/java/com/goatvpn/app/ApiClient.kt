@@ -15,11 +15,29 @@ object ApiClient {
 
     private const val BASE_URL = "http://10.238.177.9:8000"
 
+    private const val TCP_PROBE_TIMEOUT_MS = 3500
+
+    private data class NetworkCandidate(
+        val network: android.net.Network,
+        val transport: String,
+        val transportPriority: Int,
+        val hasInternet: Boolean,
+        val validated: Boolean,
+        val isDefault: Boolean
+    )
+
     /**
-     * API/control-plane traffic must not be sent through GoatVPN's active
-     * tunnel. Bind the HTTP socket to a physical non-VPN Android Network.
-     * Wi-Fi is preferred because the configured backend address is private
-     * and is expected to be reachable on the user's local network.
+     * API/control-plane traffic must bypass GoatVPN's VPN network.
+     *
+     * Do not select the first non-VPN network by transport alone: Android can
+     * keep Wi-Fi connected while it has no route to the backend, even when
+     * cellular data is working. Rank physical networks using Android's
+     * validation/default-network signals, then verify the actual backend TCP
+     * route over each candidate before creating the HTTP connection.
+     *
+     * The TCP probe is deliberately made to the API host and port (not to a
+     * generic public health-check host), because private backend routing can
+     * differ between Wi-Fi and cellular networks.
      */
     private fun openDirectConnection(
         context: Context,
@@ -29,40 +47,131 @@ object ApiClient {
             .getSystemService(ConnectivityManager::class.java)
             ?: throw IOException("ConnectivityManager is unavailable")
 
-        val network = connectivityManager.allNetworks
-            .mapNotNull { candidate ->
-                val capabilities =
-                    connectivityManager.getNetworkCapabilities(candidate)
-                        ?: return@mapNotNull null
+        val endpoint = URL(url)
+        val port = if (endpoint.port >= 0) endpoint.port else endpoint.defaultPort
+        val defaultNetwork = connectivityManager.activeNetwork
 
-                if (!capabilities.hasCapability(
-                        NetworkCapabilities.NET_CAPABILITY_NOT_VPN
-                    )
-                ) {
-                    return@mapNotNull null
-                }
+        val candidates = connectivityManager.allNetworks.mapNotNull { candidate ->
+            val capabilities =
+                connectivityManager.getNetworkCapabilities(candidate)
+                    ?: return@mapNotNull null
 
-                val priority = when {
-                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 0
-                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> 1
-                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 2
-                    else -> 3
-                }
-
-                candidate to priority
+            // A VPN network does not advertise NOT_VPN. Never send API traffic
+            // through the GoatVPN tunnel itself.
+            if (!capabilities.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_NOT_VPN
+                )
+            ) {
+                return@mapNotNull null
             }
-            .sortedBy { it.second }
-            .firstOrNull()
-            ?.first
-            ?: throw IOException("No physical non-VPN network is available")
 
-        android.util.Log.d(
-            "GoatVPN",
-            "API_DIRECT_NETWORK_SELECTED network=$network url=$url"
+            val (transport, transportPriority) = when {
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
+                    "WIFI" to 0
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
+                    "ETHERNET" to 1
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
+                    "CELLULAR" to 2
+                else -> "OTHER" to 3
+            }
+
+            NetworkCandidate(
+                network = candidate,
+                transport = transport,
+                transportPriority = transportPriority,
+                hasInternet = capabilities.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_INTERNET
+                ),
+                validated = capabilities.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_VALIDATED
+                ),
+                isDefault = candidate == defaultNetwork
+            )
+        }.sortedWith(
+            compareByDescending<NetworkCandidate> { it.validated }
+                .thenByDescending { it.isDefault }
+                .thenByDescending { it.hasInternet }
+                .thenBy { it.transportPriority }
         )
 
-        return network.openConnection(URL(url)) as HttpURLConnection
+        if (candidates.isEmpty()) {
+            throw IOException("No physical non-VPN network is available")
+        }
+
+        for ((index, candidate) in candidates.withIndex()) {
+            android.util.Log.d(
+                "GoatVPN",
+                "API_NETWORK_CANDIDATE index=$index " +
+                    "network=${candidate.network} " +
+                    "transport=${candidate.transport} " +
+                    "internet=${candidate.hasInternet} " +
+                    "validated=${candidate.validated} " +
+                    "default=${candidate.isDefault} " +
+                    "target=${endpoint.host}:$port"
+            )
+
+            val probeStartedAt = android.os.SystemClock.elapsedRealtime()
+            try {
+                // Resolve through this Network as well. This matters for
+                // hostnames whose DNS answers differ between networks.
+                val address = candidate.network.getAllByName(endpoint.host)
+                    .firstOrNull()
+                    ?: throw IOException("DNS returned no address for ${endpoint.host}")
+
+                candidate.network.socketFactory.createSocket().use { socket ->
+                    socket.tcpNoDelay = true
+                    socket.connect(
+                        java.net.InetSocketAddress(address, port),
+                        TCP_PROBE_TIMEOUT_MS
+                    )
+                }
+
+                val probeDuration =
+                    android.os.SystemClock.elapsedRealtime() - probeStartedAt
+
+                android.util.Log.i(
+                    "GoatVPN",
+                    "API_NETWORK_PROBE_SUCCESS network=${candidate.network} " +
+                        "transport=${candidate.transport} " +
+                        "validated=${candidate.validated} " +
+                        "default=${candidate.isDefault} " +
+                        "remote=${address.hostAddress}:$port " +
+                        "durationMs=$probeDuration"
+                )
+
+                android.util.Log.i(
+                    "GoatVPN",
+                    "API_DIRECT_NETWORK_SELECTED network=${candidate.network} " +
+                        "transport=${candidate.transport} " +
+                        "validated=${candidate.validated} " +
+                        "default=${candidate.isDefault} url=$url"
+                )
+
+                // Network.openConnection creates a URLConnection whose sockets
+                // are bound to this exact Android Network.
+                return candidate.network.openConnection(endpoint) as HttpURLConnection
+            } catch (error: Exception) {
+                val probeDuration =
+                    android.os.SystemClock.elapsedRealtime() - probeStartedAt
+
+                android.util.Log.w(
+                    "GoatVPN",
+                    "API_NETWORK_PROBE_FAILED network=${candidate.network} " +
+                        "transport=${candidate.transport} " +
+                        "validated=${candidate.validated} " +
+                        "default=${candidate.isDefault} " +
+                        "durationMs=$probeDuration " +
+                        "error=${error.javaClass.simpleName}: ${error.message}"
+                )
+            }
+        }
+
+        throw IOException(
+            "Backend is unreachable through all physical networks " +
+                "(${candidates.size} candidates tested): ${endpoint.host}:$port"
+        )
     }
+
     sealed class RegistrationResult {
         data object Success : RegistrationResult()
         data object AlreadyRegistered : RegistrationResult()
