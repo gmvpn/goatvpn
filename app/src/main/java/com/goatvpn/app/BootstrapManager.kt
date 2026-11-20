@@ -339,7 +339,10 @@ class BootstrapManager(
                     Log.w(TAG, "ACTIVE_HEALTH_SLOW comparingReserveImmediately=true id=$activeId speed=${result.downloadSpeedKbps}")
                 }
                 // Reuse this Active sample in Reserve comparison to avoid a duplicate test.
-                validateReserve(\n                    activeHealthResult = result,\n                    comparisonThresholdKbps = activeComparisonThreshold\n                )
+                validateReserve(
+                    activeHealthResult = result,
+                    comparisonThresholdKbps = activeComparisonThreshold
+                )
             }
 
             (result.isPassed || result.isSlow) && !isHealthy(result) -> {
