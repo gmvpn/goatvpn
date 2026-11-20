@@ -205,9 +205,7 @@ class BootstrapManager(
         }
         if (
             !hasPriorLocalTesting &&
-            poolSnapshot.any {
-                it.backendTestStatus.isNullOrBlank() || it.backendLastTestedAt == null
-            }
+            poolSnapshot.any { it.backendTestStatus.isNullOrBlank() }
         ) {
             repository.refreshBackendRankingMetadata()
         }
