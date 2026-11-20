@@ -120,6 +120,26 @@ interface ConfigDao {
     @Query("SELECT COUNT(*) FROM configs")
     suspend fun getConfigCount(): Int
 
+    @Query("""
+        UPDATE configs
+        SET backendRank = :backendRank,
+            backendTestStatus = :backendStatus,
+            backendLastTestedAt = :backendTestedAt,
+            probeLatencyMs = CASE WHEN lastTestedAt IS NULL THEN :probeLatencyMs ELSE probeLatencyMs END,
+            downloadSpeedKbps = CASE WHEN lastTestedAt IS NULL THEN :downloadSpeedKbps ELSE downloadSpeedKbps END,
+            testDurationMs = CASE WHEN lastTestedAt IS NULL THEN :testDurationMs ELSE testDurationMs END
+        WHERE id = :id
+    """)
+    suspend fun updateBackendRankingMetadata(
+        id: String,
+        backendRank: Int,
+        backendStatus: String?,
+        backendTestedAt: Long?,
+        probeLatencyMs: Long?,
+        downloadSpeedKbps: Double?,
+        testDurationMs: Long?
+    )
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertConfigs(configs: List<ConfigEntity>)
 
