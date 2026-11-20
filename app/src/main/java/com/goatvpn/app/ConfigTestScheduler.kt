@@ -33,8 +33,7 @@ class ConfigTestScheduler(
         private const val TRAFFIC_MONITOR_INTERVAL_MS = 5_000L
         private const val TRAFFIC_WINDOW_MS = 5_000L
         private const val ACTIVE_HEALTH_INTERVAL_MS = 180_000L
-        private const val RESERVE_INTERVAL_MS = 180_000L
-        private const val RESERVE_DISCOVERY_RETRY_MS = 180_000L
+                private const val RESERVE_DISCOVERY_RETRY_MS = 180_000L
         private const val INITIAL_BOOTSTRAP_RETRY_MS = 180_000L
         private const val GENERAL_INTERVAL_MS = 3_600_000L
         private const val GENERAL_RETRY_DELAY_MS = 10_000L
@@ -110,7 +109,7 @@ class ConfigTestScheduler(
             TAG,
             "Scheduler started model=ACTIVE_RESERVE " +
                 "activeHealthInterval=${ACTIVE_HEALTH_INTERVAL_MS}ms " +
-                "reserveInterval=${RESERVE_INTERVAL_MS}ms " +
+                "reserveValidation=withActiveHealth " +
                 "generalInterval=${GENERAL_INTERVAL_MS}ms " +
                 "ipv6ScanInterval=${IPV6_SCAN_INTERVAL_MS}ms active=${service.activeConfigId}"
         )
