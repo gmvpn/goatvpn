@@ -538,8 +538,9 @@ class ConfigRepository(context: Context) {
 
     /**
      * Delete only after three consecutive config-specific FAIL/INCONCLUSIVE
-     * outcomes from Local General. Called exclusively by recordTestResult
-     * when isGeneralTest is true; Bootstrap and Local quick tests never delete.
+     * outcomes from the hourly General scan. Active and Reserve are members
+     * of General too, but must never be deleted while holding either role.
+     * Bootstrap and Local quick tests never delete.
      */
     private suspend fun deleteAfterLocalGeneralFailureStreak(
         configId: String,
@@ -547,6 +548,17 @@ class ConfigRepository(context: Context) {
     ) {
         val config = dao.getConfigById(configId) ?: return
         if (config.consecutiveGeneralFailures < MAX_GENERAL_FAILURES) return
+
+        val roles = dao.getBootstrapState()
+        if (roles?.activeConfigId == configId || roles?.reserveConfigId == configId) {
+            Log.w(
+                TAG,
+                "GENERAL_CONFIG_DELETE_DEFERRED_BOOTSTRAP_ROLE id=$configId " +
+                    "outcome=$outcome streak=${config.consecutiveGeneralFailures} " +
+                    "active=${roles.activeConfigId == configId} reserve=${roles.reserveConfigId == configId}"
+            )
+            return
+        }
 
         val deleted = deleteConfigAndHistory(configId)
         Log.w(

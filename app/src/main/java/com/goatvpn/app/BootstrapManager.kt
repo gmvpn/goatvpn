@@ -754,14 +754,14 @@ class BootstrapManager(
      * as a separate, higher-priority operation when a healthy candidate is found.
      */
     suspend fun testNextGeneralCandidate(): GeneralScanResult {
-        val state = repository.getBootstrapState()
-        val activeId = service.activeConfigId
-        val excluded = setOfNotNull(activeId, state.reserveConfigId)
         val cutoff = System.currentTimeMillis() - GENERAL_RETEST_INTERVAL_MS
 
+        // General is the complete config inventory, including the current
+        // Active and Reserve roles. Their dedicated three-minute checks remain
+        // separate; this hourly scan must not exclude either role.
         val candidate = dao.getGeneralTestCandidates(cutoff)
             .firstOrNull {
-                it.id !in excluded && repository.isSupportedConfig(it.config)
+                repository.isSupportedConfig(it.config)
             }
 
         if (candidate == null) {
