@@ -1014,16 +1014,17 @@ class GoatVpnMaintenanceWorker(
             val config: com.goatvpn.app.data.ConfigEntity,
             val statusRank: Int,
             val testedAt: Long?,
-            val freshSpeedKbps: Double?
+            val weightedScore: Double
         )
 
         val now = System.currentTimeMillis()
-        val speedFreshnessCutoff = now - SPEED_SAMPLE_MAX_AGE_MS
         val all = dao.getAllConfigs().filter {
             it.id !in excluded && repository.isSupportedConfig(it.config)
         }
 
-        val scored = all.map { config ->
+        // Match foreground Bootstrap: retain all historical observations and
+        // decay freshness relative to the newest result instead of expiring at 1h.
+        val observations = all.map { config ->
             val latestLocal = dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()
             val localStatus = latestLocal?.status?.uppercase()
                 ?: config.lastOverallTestStatus?.uppercase()
@@ -1042,13 +1043,8 @@ class GoatVpnMaintenanceWorker(
                 localStatus != null &&
                 (generalAt == null || localAt >= generalAt)
 
-            val rawStatus = if (localIsLatest) localStatus else generalStatus
-            val rawTestedAt = if (localIsLatest) localAt else generalAt
-            val statusIsFresh = rawTestedAt != null &&
-                rawTestedAt >= now - SPEED_SAMPLE_MAX_AGE_MS &&
-                rawTestedAt <= now
-            val status = rawStatus.takeIf { statusIsFresh }
-            val testedAt = rawTestedAt.takeIf { statusIsFresh }
+            val status = if (localIsLatest) localStatus else generalStatus
+            val testedAt = if (localIsLatest) localAt else generalAt
 
             val speed = when {
                 status != "PASS" && status != "SLOW" -> null
@@ -1063,10 +1059,40 @@ class GoatVpnMaintenanceWorker(
                 else -> null
             }?.takeIf {
                 testedAt != null &&
-                    testedAt >= speedFreshnessCutoff &&
                     testedAt <= now &&
                     it.isFinite() &&
                     it >= MINIMUM_SPEED_KBPS
+            }
+
+            Triple(config, status, testedAt) to speed
+        }
+
+        val newestTestedAt = observations.mapNotNull { it.first.third }.maxOrNull()
+        val fastestSpeed = observations.mapNotNull { it.second }.maxOrNull() ?: 0.0
+
+        val scored = observations.map { (observation, speed) ->
+            val (config, status, testedAt) = observation
+
+            val freshnessScore = if (testedAt != null && newestTestedAt != null) {
+                val ageBehindNewest = (newestTestedAt - testedAt)
+                    .coerceAtLeast(0L)
+                    .toDouble()
+                40.0 * Math.pow(
+                    0.5,
+                    ageBehindNewest / RECENCY_HALF_LIFE_MS.toDouble()
+                )
+            } else {
+                0.0
+            }
+
+            val speedScore = if (
+                speed != null &&
+                fastestSpeed.isFinite() &&
+                fastestSpeed > 0.0
+            ) {
+                60.0 * (speed / fastestSpeed).coerceIn(0.0, 1.0)
+            } else {
+                0.0
             }
 
             val statusRank = when (status) {
@@ -1077,19 +1103,26 @@ class GoatVpnMaintenanceWorker(
                 else -> 3
             }
 
-            CandidateScore(config, statusRank, testedAt, speed)
+            CandidateScore(
+                config = config,
+                statusRank = statusRank,
+                testedAt = testedAt,
+                weightedScore = freshnessScore + speedScore
+            )
         }
 
         return scored.sortedWith(
             compareBy<CandidateScore> { it.statusRank }
-                .thenByDescending { it.freshSpeedKbps ?: Double.NEGATIVE_INFINITY }
                 .thenByDescending {
-                    if (it.statusRank <= 1) it.testedAt ?: 0L else 0L
+                    if (it.statusRank <= 2) {
+                        it.weightedScore
+                    } else {
+                        Double.NEGATIVE_INFINITY
+                    }
                 }
                 .thenBy {
-                    // Rotate through failures oldest-first so never-tested candidates
-                    // and older failures are eventually reached instead of retrying
-                    // the same failed candidates at the front of every bounded batch.
+                    // Rotate failures oldest-first so one recent failure
+                    // cannot monopolize the bounded background discovery batch.
                     if (it.statusRank == 3) it.testedAt ?: Long.MIN_VALUE else 0L
                 }
                 .thenBy { it.config.backendRank ?: Int.MAX_VALUE }
@@ -1131,6 +1164,7 @@ class GoatVpnMaintenanceWorker(
         private const val MAX_DISCOVERY_BATCH = 3
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
         private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
+        private const val RECENCY_HALF_LIFE_MS = 24L * 60L * 60L * 1_000L
         private const val DEFAULT_SLOW_THRESHOLD_KBPS = 125.0
         private const val MINIMUM_SPEED_KBPS = 125.0
         private const val REQUIRED_COMPARISON_SAMPLES = 3
