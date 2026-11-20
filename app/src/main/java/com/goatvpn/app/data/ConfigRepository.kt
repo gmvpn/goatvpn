@@ -10,7 +10,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.time.Instant
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 class ConfigRepository(context: Context) {
 
@@ -305,11 +306,9 @@ class ConfigRepository(context: Context) {
                                         backendTestStatus = item.optString("last_test_status")
                                             .takeIf { it.isNotBlank() && it != "null" }
                                             ?.uppercase(),
-                                        backendLastTestedAt = item.optString("last_tested_at")
-                                            .takeIf { it.isNotBlank() && it != "null" }
-                                            ?.let { value ->
-                                                runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
-                                            },
+                                        backendLastTestedAt = parseBackendTimestamp(
+                                            item.optString("last_tested_at")
+                                        ),
                                         probeLatencyMs = if (item.isNull("probe_latency_ms")) null else item.optLong("probe_latency_ms"),
                                         downloadSpeedKbps = if (item.isNull("download_speed_kbps")) null else item.optDouble("download_speed_kbps"),
                                         testDurationMs = if (item.isNull("test_duration_ms")) null else item.optLong("test_duration_ms")
@@ -423,6 +422,24 @@ class ConfigRepository(context: Context) {
                 }
             }
         }
+
+    private fun parseBackendTimestamp(value: String): Long? {
+        if (value.isBlank() || value == "null") return null
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ssXXX"
+        )
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                SimpleDateFormat(pattern, Locale.US).apply {
+                    isLenient = false
+                }.parse(value)
+            }.getOrNull()
+            if (parsed != null) return parsed.time
+        }
+        Log.w(TAG, "BACKEND_TEST_TIMESTAMP_PARSE_FAILED value=$value")
+        return null
+    }
 
     // --------------------------------------------------
     // ذخیره تاریخچه سرعت Local
