@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.time.Instant
 
 class ConfigRepository(context: Context) {
 
@@ -301,6 +302,14 @@ class ConfigRepository(context: Context) {
                                         config = shareLink,
                                         protocol = item.optString("protocol"),
                                         backendRank = item.optInt("rank", i),
+                                        backendTestStatus = item.optString("last_test_status")
+                                            .takeIf { it.isNotBlank() && it != "null" }
+                                            ?.uppercase(),
+                                        backendLastTestedAt = item.optString("last_tested_at")
+                                            .takeIf { it.isNotBlank() && it != "null" }
+                                            ?.let { value ->
+                                                runCatching { Instant.parse(value).toEpochMilli() }.getOrNull()
+                                            },
                                         probeLatencyMs = if (item.isNull("probe_latency_ms")) null else item.optLong("probe_latency_ms"),
                                         downloadSpeedKbps = if (item.isNull("download_speed_kbps")) null else item.optDouble("download_speed_kbps"),
                                         testDurationMs = if (item.isNull("test_duration_ms")) null else item.optLong("test_duration_ms")
