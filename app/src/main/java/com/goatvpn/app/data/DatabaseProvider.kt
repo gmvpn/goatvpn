@@ -30,7 +30,8 @@ object DatabaseProvider {
                     GoatDatabase.MIGRATION_10_11,
                     GoatDatabase.MIGRATION_11_12,
                     GoatDatabase.MIGRATION_12_13,
-                    GoatDatabase.MIGRATION_13_14
+                    GoatDatabase.MIGRATION_13_14,
+                    GoatDatabase.MIGRATION_14_15
                 )
                 .addCallback(
                     object : RoomDatabase.Callback() {
