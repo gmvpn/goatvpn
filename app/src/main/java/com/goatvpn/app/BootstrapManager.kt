@@ -316,9 +316,10 @@ class BootstrapManager(
             )
         }
 
+        val activeComparisonThreshold = slowThreshold(active)
         val result = testClient.testActiveHealthDetailedAwait(
             timeoutMs = ACTIVE_HEALTH_TIMEOUT_MS,
-            slowThresholdKbps = slowThreshold(active)
+            slowThresholdKbps = activeComparisonThreshold
         )
 
         if (service.activeConfigId != activeId) {
@@ -338,7 +339,7 @@ class BootstrapManager(
                     Log.w(TAG, "ACTIVE_HEALTH_SLOW comparingReserveImmediately=true id=$activeId speed=${result.downloadSpeedKbps}")
                 }
                 // Reuse this Active sample in Reserve comparison to avoid a duplicate test.
-                validateReserve(activeHealthResult = result)
+                validateReserve(\n                    activeHealthResult = result,\n                    comparisonThresholdKbps = activeComparisonThreshold\n                )
             }
 
             (result.isPassed || result.isSlow) && !isHealthy(result) -> {
@@ -621,7 +622,8 @@ class BootstrapManager(
      * role and immediately starts discovery; network uncertainty preserves it.
      */
     suspend fun validateReserve(
-        activeHealthResult: XrayTestResult? = null
+        activeHealthResult: XrayTestResult? = null,
+        comparisonThresholdKbps: Double = COMPARISON_THRESHOLD_KBPS
     ): Boolean {
         val state = repository.getBootstrapState()
         val activeId = service.activeConfigId ?: return false
@@ -645,7 +647,7 @@ class BootstrapManager(
         val reserveResult = testConfigWithBoundedRetry(
             reserve,
             testType = TEST_TYPE_RESERVE_COMPARISON,
-            fixedThreshold = COMPARISON_THRESHOLD_KBPS
+            fixedThreshold = comparisonThresholdKbps
         )
 
         if (reserveResult.isCancelled) throw CancellationException(reserveResult.reason)
