@@ -1123,6 +1123,13 @@ class GoatVpnService : VpnService() {
             broadcastStats(0L, 0L)
 
             try {
+                // Prepare/convert the replacement before stopping the working core.
+                // This moves config construction out of the network outage window.
+                val newXrayJson = buildXrayConfig(
+                    fd = fd,
+                    shareLink = latestConfig.config
+                )
+
                 if (oldConfig != null) {
                     stopXrayStrict()
                 } else {
@@ -1131,11 +1138,6 @@ class GoatVpnService : VpnService() {
                         "INITIAL_BOOTSTRAP_SWITCH_NO_EXISTING_CORE_TO_STOP"
                     )
                 }
-
-                val newXrayJson = buildXrayConfig(
-                    fd = fd,
-                    shareLink = latestConfig.config
-                )
 
                 startXray(newXrayJson)
 
