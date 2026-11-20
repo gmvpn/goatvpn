@@ -194,11 +194,20 @@ class BootstrapManager(
             }
         }
 
-        val poolSnapshot = dao.getAllConfigs()
+        var poolSnapshot = dao.getAllConfigs()
         val hasPriorLocalTesting = poolSnapshot.any {
             it.lastTestedAt != null ||
                 it.lastGeneralTestAt != null ||
                 it.lastGeneralValidAt != null
+        }
+        if (
+            !hasPriorLocalTesting &&
+            poolSnapshot.any {
+                it.backendTestStatus.isNullOrBlank() || it.backendLastTestedAt == null
+            }
+        ) {
+            repository.refreshBackendRankingMetadata()
+            poolSnapshot = dao.getAllConfigs()
         }
         val candidates = if (hasPriorLocalTesting) {
             rankedCandidates(excludedIds = excludedIds, includeFailed = true)
