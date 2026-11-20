@@ -194,9 +194,21 @@ class BootstrapManager(
             }
         }
 
-        val candidates = rankedCandidates(
-            excludedIds = excludedIds,
-            includeFailed = true
+        val poolSnapshot = dao.getAllConfigs()
+        val hasPriorLocalTesting = poolSnapshot.any {
+            it.lastTestedAt != null ||
+                it.lastGeneralTestAt != null ||
+                it.lastGeneralValidAt != null
+        }
+        val candidates = if (hasPriorLocalTesting) {
+            rankedCandidates(excludedIds = excludedIds, includeFailed = true)
+        } else {
+            rankedInitialBackendCandidates(excludedIds)
+        }
+        Log.i(
+            TAG,
+            "INITIAL_CANDIDATE_RANKING_SOURCE source=${if (hasPriorLocalTesting) "LOCAL" else "BACKEND"} " +
+                "count=${candidates.size}"
         )
 
         for ((index, candidate) in candidates.withIndex()) {
@@ -314,8 +326,10 @@ class BootstrapManager(
             isHealthy(result) -> {
                 persistLocalOutcome(activeId, result)
                 if (result.isSlow) {
-                    Log.w(TAG, "ACTIVE_HEALTH_SLOW retained=true id=$activeId speed=${result.downloadSpeedKbps}")
+                    Log.w(TAG, "ACTIVE_HEALTH_SLOW comparingReserveImmediately=true id=$activeId speed=${result.downloadSpeedKbps}")
                 }
+                // Reuse this Active sample in Reserve comparison to avoid a duplicate test.
+                validateReserve(activeHealthResult = result)
             }
 
             (result.isPassed || result.isSlow) && !isHealthy(result) -> {
@@ -597,7 +611,9 @@ class BootstrapManager(
      * Periodically retests Reserve. A confirmed Reserve failure clears that
      * role and immediately starts discovery; network uncertainty preserves it.
      */
-    suspend fun validateReserve(): Boolean {
+    suspend fun validateReserve(
+        activeHealthResult: XrayTestResult? = null
+    ): Boolean {
         val state = repository.getBootstrapState()
         val activeId = service.activeConfigId ?: return false
         val reserveId = state.reserveConfigId ?: return discoverReserve()
@@ -643,7 +659,7 @@ class BootstrapManager(
         }
 
         val currentActive = dao.getConfigById(activeId) ?: return false
-        val activeResult = testConfigWithBoundedRetry(
+        val activeResult = activeHealthResult ?: testConfigWithBoundedRetry(
             currentActive,
             testType = TEST_TYPE_ACTIVE_COMPARISON,
             fixedThreshold = COMPARISON_THRESHOLD_KBPS
@@ -652,7 +668,9 @@ class BootstrapManager(
         if (activeResult.isCancelled) throw CancellationException(activeResult.reason)
         if (isNetworkUnavailable(activeResult)) return true
 
-        persistLocalOutcome(activeId, activeResult)
+        if (activeHealthResult == null) {
+            persistLocalOutcome(activeId, activeResult)
+        }
         if (!isHealthy(activeResult)) {
             recoverActive(activeId, "ACTIVE_FAILED_DURING_RESERVE_CHECK")
             return false
@@ -673,8 +691,27 @@ class BootstrapManager(
             if (outcome != SwitchOutcome.FAILED) {
                 repository.setBootstrapRoles(reserveId, activeId)
                 Log.i(TAG, "RESERVE_PROMOTED_FOR_PERFORMANCE active=$reserveId reserve=$activeId verification=$outcome")
-                return true
             }
+        }
+
+        // Compare both measured roles with the strongest recent General result.
+        // A promising General candidate is re-tested in one indivisible 3-way cycle.
+        val currentRoles = repository.getBootstrapState()
+        val bestGeneral = findBestRecentlyTestedGeneral(
+            excludedIds = setOfNotNull(currentRoles.activeConfigId, currentRoles.reserveConfigId)
+        )
+        if (
+            bestGeneral != null &&
+            (isGeneralBetterThanResult(bestGeneral, activeResult) ||
+                isGeneralBetterThanResult(bestGeneral, reserveResult))
+        ) {
+            Log.i(
+                TAG,
+                "GENERAL_OUTRANKS_BOOTSTRAP_ROLE candidate=${bestGeneral.id} " +
+                    "speed=${bestGeneral.lastGeneralDownloadSpeedKbps} " +
+                    "testedAt=${bestGeneral.lastGeneralValidAt}; startingThreeWayComparison=true"
+            )
+            optimizeThreeWay(bestGeneral.id)
         }
 
         return true
@@ -954,6 +991,132 @@ class BootstrapManager(
                 return SwitchOutcome.FAILED
             }
         }
+    }
+
+    /**
+     * First-ever connection ranking: Backend's latest PASS measurement.
+     * Speed contributes 60 points and recency contributes 40 points (24h half-life).
+     */
+    private suspend fun rankedInitialBackendCandidates(
+        excludedIds: Set<String>
+    ): List<ConfigEntity> {
+        data class BackendScore(
+            val config: ConfigEntity,
+            val statusRank: Int,
+            val speed: Double,
+            val testedAt: Long?,
+            val freshness: Double,
+            val speedPoints: Double,
+            val total: Double
+        )
+
+        val candidates = dao.getAllConfigs().filter {
+            it.id !in excludedIds && repository.isSupportedConfig(it.config)
+        }
+        val newestTestAt = candidates.mapNotNull { it.backendLastTestedAt }.maxOrNull()
+        val fastestSpeed = candidates.mapNotNull { config ->
+            config.downloadSpeedKbps?.takeIf { it.isFinite() && it > 0.0 }
+        }.maxOrNull() ?: 0.0
+        val now = System.currentTimeMillis()
+
+        val ranked = candidates.map { config ->
+            val status = config.backendTestStatus?.uppercase()
+            val speed = config.downloadSpeedKbps
+                ?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
+            val testedAt = config.backendLastTestedAt?.takeIf { it <= now }
+            val freshness = if (testedAt != null && newestTestAt != null) {
+                val ageBehindNewest = (newestTestAt - testedAt).coerceAtLeast(0L)
+                40.0 * Math.pow(
+                    0.5,
+                    ageBehindNewest.toDouble() / RECENCY_HALF_LIFE_MS.toDouble()
+                )
+            } else {
+                0.0
+            }
+            val speedPoints = if (fastestSpeed > 0.0) {
+                60.0 * (speed / fastestSpeed).coerceIn(0.0, 1.0)
+            } else {
+                0.0
+            }
+            BackendScore(
+                config = config,
+                statusRank = if (status == "PASS") 0 else 1,
+                speed = speed,
+                testedAt = testedAt,
+                freshness = freshness,
+                speedPoints = speedPoints,
+                total = freshness + speedPoints
+            )
+        }.sortedWith(
+            compareBy<BackendScore> { it.statusRank }
+                .thenByDescending { it.total }
+                .thenByDescending { it.speed }
+                .thenByDescending { it.testedAt ?: Long.MIN_VALUE }
+                .thenBy { it.config.backendRank ?: Int.MAX_VALUE }
+                .thenBy { it.config.id }
+        )
+
+        ranked.take(10).forEachIndexed { index, score ->
+            Log.i(
+                TAG,
+                "INITIAL_BACKEND_CANDIDATE_SCORE rank=\${index + 1} " +
+                    "id=\${score.config.id} status=\${score.config.backendTestStatus} " +
+                    "speed=\${score.speed} testedAt=\${score.testedAt} " +
+                    "speedPoints=\${score.speedPoints} freshnessPoints=\${score.freshness} " +
+                    "total=\${score.total}"
+            )
+        }
+        return ranked.map { it.config }
+    }
+
+    private suspend fun findBestRecentlyTestedGeneral(
+        excludedIds: Set<String>
+    ): ConfigEntity? {
+        val cutoff = System.currentTimeMillis() - GENERAL_RETEST_INTERVAL_MS
+        return dao.getAllConfigs()
+            .asSequence()
+            .filter { it.id !in excludedIds }
+            .filter { it.lastGeneralValidAt != null && it.lastGeneralValidAt >= cutoff }
+            .filter { it.lastGeneralValidStatus in setOf("PASS", "SLOW") }
+            .filter {
+                it.lastGeneralDownloadSpeedKbps?.let { speed ->
+                    speed.isFinite() && speed >= MINIMUM_SPEED_KBPS
+                } == true
+            }
+            .sortedWith(
+                compareBy<ConfigEntity> {
+                    when (it.lastGeneralValidStatus) {
+                        "PASS" -> 0
+                        "SLOW" -> 1
+                        else -> 2
+                    }
+                }.thenByDescending { it.lastGeneralDownloadSpeedKbps ?: 0.0 }
+                    .thenByDescending { it.lastGeneralValidAt ?: 0L }
+            )
+            .firstOrNull()
+    }
+
+    private fun isGeneralBetterThanResult(
+        general: ConfigEntity,
+        measured: XrayTestResult
+    ): Boolean {
+        val generalStatusRank = when (general.lastGeneralValidStatus) {
+            "PASS" -> 0
+            "SLOW" -> 1
+            else -> 2
+        }
+        val measuredStatusRank = when {
+            measured.isPassed -> 0
+            measured.isSlow -> 1
+            else -> 2
+        }
+        if (generalStatusRank != measuredStatusRank) {
+            return generalStatusRank < measuredStatusRank
+        }
+        val generalSpeed = general.lastGeneralDownloadSpeedKbps ?: return false
+        val measuredSpeed = measured.downloadSpeedKbps ?: return false
+        return generalSpeed.isFinite() && measuredSpeed.isFinite() &&
+            generalSpeed > measuredSpeed
     }
 
     private suspend fun rankedCandidates(
