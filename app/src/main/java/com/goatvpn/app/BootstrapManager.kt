@@ -1024,7 +1024,7 @@ class BootstrapManager(
             .sortedWith(
                 compareBy<CandidateScore> { it.statusRank }
                     .thenByDescending {
-                        if (it.statusRank <= 2) {
+                        if (it.statusRank <= 1) {
                             it.weightedScore
                         } else {
                             Double.NEGATIVE_INFINITY
