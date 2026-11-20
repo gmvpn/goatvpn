@@ -31,3 +31,10 @@ google-services.json
 
 # Android Profiling
 *.hprof
+
+# Runtime Room databases must never be committed.
+goatvpn_database
+goatvpn_database.db
+goatvpn_database-shm
+goatvpn_database-wal
+goatvpn_database-journal

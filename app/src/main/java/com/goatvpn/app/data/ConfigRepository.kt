@@ -159,11 +159,11 @@ class ConfigRepository(context: Context) {
             }
 
             val nearDeletion = configs.count {
-                it.consecutiveFailures == 2
+                it.consecutiveGeneralFailures == 2
             }
 
             val threeFailures = configs.count {
-                it.consecutiveFailures >= MAX_GENERAL_FAILURES
+                it.consecutiveGeneralFailures >= MAX_GENERAL_FAILURES
             }
 
             Log.i(
@@ -178,8 +178,8 @@ class ConfigRepository(context: Context) {
                 SLOW               : $slow
                 FAILED             : $failed
                 UNTESTED           : $untested
-                2 FAILURES         : $nearDeletion
-                3+ FAILURES        : $threeFailures
+                2 GENERAL FAILURES : $nearDeletion
+                3+ GENERAL FAILURES: $threeFailures
                 ==============================
                 """.trimIndent()
             )
@@ -249,7 +249,7 @@ class ConfigRepository(context: Context) {
                     for (config in currentConfigs) {
                         if (config.id in protectedRoleIds) continue
                         if (
-                            config.consecutiveFailures >= MAX_GENERAL_FAILURES ||
+                            config.consecutiveGeneralFailures >= MAX_GENERAL_FAILURES ||
                             isLatestValidMeasurementBelowMinimum(config)
                         ) {
                             hasEligibleEviction = true
@@ -330,7 +330,7 @@ class ConfigRepository(context: Context) {
                                     if (config.id in protectedIds) continue
 
                                     val reachedFailureLimit =
-                                        config.consecutiveFailures >= MAX_GENERAL_FAILURES
+                                        config.consecutiveGeneralFailures >= MAX_GENERAL_FAILURES
                                     val belowCurrentSpeedFloor =
                                         isLatestValidMeasurementBelowMinimum(config)
 
@@ -340,7 +340,7 @@ class ConfigRepository(context: Context) {
                                 }
 
                                 evictionCandidates.sortWith(
-                                    compareByDescending<ConfigEntity> { it.consecutiveFailures }
+                                    compareByDescending<ConfigEntity> { it.consecutiveGeneralFailures }
                                         .thenBy { it.lastGeneralTestAt ?: 0L }
                                         .thenBy { it.lastTestedAt ?: 0L }
                                         .thenBy { it.addedAt }
@@ -663,7 +663,7 @@ class ConfigRepository(context: Context) {
             if (config.id in protectedIds) continue
 
             val failureLimitReached =
-                config.consecutiveFailures >= MAX_GENERAL_FAILURES
+                config.consecutiveGeneralFailures >= MAX_GENERAL_FAILURES
             val belowMinimumSpeed =
                 isLatestValidMeasurementBelowMinimum(config)
 
@@ -682,7 +682,7 @@ class ConfigRepository(context: Context) {
                 Log.w(
                     TAG,
                     "CONFIG_DELETED_FROM_POOL id=${config.id} " +
-                        "consecutiveFailures=${config.consecutiveFailures} " +
+                        "consecutiveGeneralFailures=${config.consecutiveGeneralFailures} " +
                         "localSpeed=${config.downloadSpeedKbps} " +
                         "generalSpeed=${config.lastGeneralDownloadSpeedKbps} " +
                         "threshold=$CONFIG_EVICTION_SPEED_KBPS reason=$reason"
@@ -738,12 +738,20 @@ class ConfigRepository(context: Context) {
                     )
                 }
 
-                dao.updateGeneralTestResult(
-                    id = configId,
-                    testedAt = testedAt,
-                    passed = false,
-                    inconclusive = true
-                )
+                if (result.directHealthy == true) {
+                    dao.updateGeneralTestResult(
+                        id = configId,
+                        testedAt = testedAt,
+                        passed = false,
+                        inconclusive = true
+                    )
+                } else {
+                    Log.d(
+                        TAG,
+                        "INITIAL_TEST_NETWORK_UNKNOWN_RETRY_ELIGIBLE id=$configId " +
+                            "lastGeneralTestAtPreserved=true"
+                    )
+                }
 
                 Log.d(
                     TAG,
@@ -799,7 +807,7 @@ class ConfigRepository(context: Context) {
             } else if (
                 status == "FAIL" &&
                 updatedConfig != null &&
-                updatedConfig.consecutiveFailures >= MAX_GENERAL_FAILURES
+                updatedConfig.consecutiveGeneralFailures >= MAX_GENERAL_FAILURES
             ) {
 
                 val deleted = deleteConfigAndHistory(configId)
@@ -865,14 +873,17 @@ class ConfigRepository(context: Context) {
                         )
                     }
 
-                    // Always record the attempt and inconclusive count, but
-                    // never increment the consecutive config-failure counter.
-                    dao.updateGeneralTestResult(
-                        id = configId,
-                        testedAt = testedAt,
-                        passed = false,
-                        inconclusive = true
-                    )
+                    // A config-specific inconclusive result is recorded only when
+                    // direct internet is independently healthy. A network-level
+                    // inconclusive must remain immediately eligible for retry.
+                    if (result.directHealthy == true) {
+                        dao.updateGeneralTestResult(
+                            id = configId,
+                            testedAt = testedAt,
+                            passed = false,
+                            inconclusive = true
+                        )
+                    }
 
                     Log.d(
                         TAG,
@@ -987,7 +998,7 @@ class ConfigRepository(context: Context) {
                 } else if (
                     status == "FAIL" &&
                     updatedConfig != null &&
-                    updatedConfig.consecutiveFailures >=
+                    updatedConfig.consecutiveGeneralFailures >=
                     MAX_GENERAL_FAILURES
                 ) {
 

@@ -335,6 +335,24 @@ class BootstrapManager(
         when {
             isHealthy(result) -> {
                 persistLocalOutcome(activeId, result)
+
+                // The test service validates the share link independently of
+                // the main VPN Core. A passing probe alone does not prove that
+                // the user's TUN/Core is still running.
+                if (service.isMainCoreRunning() == false) {
+                    val latestActive = dao.getConfigById(activeId) ?: active
+                    val restarted = service.switchActiveConfig(
+                        newConfig = latestActive,
+                        allowBootstrapSwitch = true
+                    )
+                    if (!restarted) {
+                        Log.e(TAG, "ACTIVE_CORE_RESTART_FAILED id=$activeId; startingRecovery=true")
+                        recoverActive(activeId, "ACTIVE_CORE_STOPPED_RESTART_FAILED")
+                        return result
+                    }
+                    Log.i(TAG, "ACTIVE_CORE_RESTARTED_AFTER_HEALTH_PROBE id=$activeId")
+                }
+
                 if (result.isSlow) {
                     Log.w(TAG, "ACTIVE_HEALTH_SLOW comparingReserveImmediately=true id=$activeId speed=${result.downloadSpeedKbps}")
                 }
@@ -1413,37 +1431,13 @@ class BootstrapManager(
     }
 
     private suspend fun slowThreshold(config: ConfigEntity): Double {
-        val now = System.currentTimeMillis()
-        val freshnessCutoff = now - SPEED_SAMPLE_MAX_AGE_MS
-        val history = dao.getLastThreeLocalTests(config.id)
-        val currentHistory = history.takeIf {
-            it.isNotEmpty() && it.first().testedAt == config.lastTestedAt
-        }.orEmpty()
-
-        val validSamples = currentHistory
-            .filter { it.testedAt >= freshnessCutoff && it.testedAt <= now }
-            .map { it.downloadSpeedKbps }
-            .filter { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
-
-        if (validSamples.size < REQUIRED_COMPARISON_SAMPLES) {
-            Log.d(
-                TAG,
-                "SLOW_THRESHOLD_DEFAULT id=${config.id} samples=${validSamples.size} threshold=$BASE_SLOW_THRESHOLD_KBPS"
-            )
-            return BASE_SLOW_THRESHOLD_KBPS
-        }
-
-        val localAverage = validSamples.take(REQUIRED_COMPARISON_SAMPLES).average()
-        val threshold = maxOf(
-            BASE_SLOW_THRESHOLD_KBPS,
-            localAverage * SLOW_THRESHOLD_FACTOR
-        )
-
+        // Health classification uses the fixed acceptance floor. Historical
+        // speed affects candidate ranking only, never the PASS/SLOW boundary.
         Log.d(
             TAG,
-            "DYNAMIC_SLOW_THRESHOLD id=${config.id} samples=${validSamples.size} localAverage=$localAverage threshold=$threshold"
+            "FIXED_SLOW_THRESHOLD id=${config.id} threshold=$BASE_SLOW_THRESHOLD_KBPS"
         )
-        return threshold
+        return BASE_SLOW_THRESHOLD_KBPS
     }
 
     private fun directNetworkFingerprint(): String? {

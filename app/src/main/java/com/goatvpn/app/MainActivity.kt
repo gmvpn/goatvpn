@@ -89,7 +89,7 @@ fun GoatVPNApp() {
     var showPerApp by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var vpnStatus by remember {
-        mutableStateOf(GoatVpnService.STATUS_DISCONNECTED)
+        mutableStateOf(GoatVpnService.getCurrentStatus())
     }
 
     var downloadSpeed by remember { mutableLongStateOf(0L) }
@@ -159,6 +159,7 @@ fun GoatVPNApp() {
         if (result.resultCode == android.app.Activity.RESULT_OK) {
             val serviceIntent = Intent(context, GoatVpnService::class.java)
             ContextCompat.startForegroundService(context, serviceIntent)
+            vpnStatus = GoatVpnService.STATUS_STARTING
             message = "Starting VPN..."
         } else {
             message = "VPN permission denied"
@@ -284,6 +285,7 @@ fun GoatVPNApp() {
                                                 context,
                                                 serviceIntent
                                             )
+                                            vpnStatus = GoatVpnService.STATUS_STARTING
 
                                             message = "Starting VPN with saved configs..."
 
@@ -377,6 +379,7 @@ fun GoatVPNApp() {
                                                     ) == true
                                             } == true
 
+                                        vpnStatus = GoatVpnService.STATUS_DISCONNECTED
                                         message = when {
                                             anotherVpnActive -> {
                                                 "Another VPN is active. Turn it off, check your internet connection, and try again."
@@ -412,6 +415,7 @@ fun GoatVPNApp() {
                                             context,
                                             serviceIntent
                                         )
+                                        vpnStatus = GoatVpnService.STATUS_STARTING
 
                                         message = "Starting VPN..."
 

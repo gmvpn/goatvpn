@@ -100,9 +100,10 @@ interface ConfigDao {
                 (
                     lastGeneralValidStatus IN ('PASS', 'SLOW')
                     AND lastGeneralDownloadSpeedKbps IS NOT NULL
-                    AND lastGeneralDownloadSpeedKbps >= 40
+                    AND lastGeneralDownloadSpeedKbps >= 125
                 )
             )
+            AND consecutiveGeneralFailures < 3
             AND (
                 lastOverallTestStatus IS NULL
                 OR lastOverallTestStatus != 'FAIL'
@@ -266,15 +267,15 @@ interface ConfigDao {
         UPDATE configs
         SET lastGeneralTestAt = :testedAt,
 
-            consecutiveFailures = CASE
+            consecutiveGeneralFailures = CASE
                 WHEN :passed = 1 THEN 0
-                WHEN :inconclusive = 1 THEN consecutiveFailures
-                ELSE consecutiveFailures + 1
+                WHEN :inconclusive = 1 THEN consecutiveGeneralFailures
+                ELSE consecutiveGeneralFailures + 1
             END,
 
             consecutiveGeneralInconclusive = CASE
                 WHEN :inconclusive = 1
-                    THEN consecutiveGeneralInconclusive
+                    THEN consecutiveGeneralInconclusive + 1
                 ELSE 0
             END
 

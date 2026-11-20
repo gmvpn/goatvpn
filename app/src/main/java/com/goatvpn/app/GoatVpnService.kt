@@ -53,6 +53,11 @@ class GoatVpnService : VpnService() {
 
         private const val MINIMUM_SWITCH_SPEED_KBPS = 125.0
 
+        @Volatile
+        private var currentStatus: String = STATUS_DISCONNECTED
+
+        fun getCurrentStatus(): String = currentStatus
+
         /*
          * DNS endpoint used by the Android TUN configuration.
          *
@@ -283,6 +288,7 @@ class GoatVpnService : VpnService() {
     }
 
     private fun broadcastStatus(status: String) {
+        currentStatus = status
         val intent = Intent(ACTION_VPN_STATUS)
             .setPackage(packageName)
             .putExtra(EXTRA_STATUS, status)
@@ -326,8 +332,9 @@ class GoatVpnService : VpnService() {
                     "ping=${config.probeLatencyMs}, " +
                     "download=${config.downloadSpeedKbps}, " +
                     "lastTestPassed=${config.lastTestPassed}, " +
-                    "failures=${config.consecutiveFailures}, " +
-                    "inconclusive=${config.consecutiveGeneralInconclusive}"
+                    "localFailures=${config.consecutiveFailures}, " +
+                    "generalFailures=${config.consecutiveGeneralFailures}, " +
+                    "generalInconclusive=${config.consecutiveGeneralInconclusive}"
             )
         }
 
@@ -472,6 +479,23 @@ class GoatVpnService : VpnService() {
             )
 
         return data.optBoolean("running", false)
+    }
+
+    /**
+     * Returns true/false when the main Core state is known, or null when
+     * LibXray cannot report it. Unknown must never be treated as a confirmed
+     * Core stop because that could trigger an unnecessary switch.
+     */
+    suspend fun isMainCoreRunning(): Boolean? = xrayStatsMutex.withLock {
+        if (!connectionStarted || tunInterface == null) {
+            return@withLock false
+        }
+
+        runCatching {
+            isXrayRunning()
+        }.onFailure { error ->
+            Log.w("GoatVPN", "MAIN_XRAY_STATE_UNKNOWN", error)
+        }.getOrNull()
     }
 
     private fun stopXrayStrict() {
@@ -899,15 +923,18 @@ class GoatVpnService : VpnService() {
                 "Missing conversion data"
             )
 
-        Log.d(
-            "GoatVPN",
-            "CONVERTED_OUTBOUNDS=${data.optJSONArray("outbounds")}"
-        )
-
-        return data.optJSONArray("outbounds")
+        val outbounds = data.optJSONArray("outbounds")
             ?: throw IllegalStateException(
                 "No valid outbounds returned"
             )
+
+        // Do not log outbound JSON: it can contain UUIDs, passwords and tokens.
+        Log.d(
+            "GoatVPN",
+            "OUTBOUND_CONVERSION_SUCCESS count=${outbounds.length()}"
+        )
+
+        return outbounds
     }
 
     private fun buildXrayConfig(
@@ -1090,10 +1117,31 @@ class GoatVpnService : VpnService() {
 
         val oldConfig = activeConfig
 
-        if (oldConfig?.id == latestConfig.id) {
+        // Query the old Core state under the same mutex used by traffic stats.
+        // A confirmed stopped Core must not make stopXrayStrict() abort the
+        // replacement before the new Core even gets a chance to start.
+        val oldCoreState: Boolean? = if (oldConfig != null) {
+            xrayStatsMutex.withLock {
+                runCatching { isXrayRunning() }
+                    .onFailure { error ->
+                        Log.e("GoatVPN", "OLD_XRAY_STATE_UNKNOWN id=${oldConfig.id}", error)
+                    }
+                    .getOrNull()
+            }
+        } else {
+            false
+        }
+
+        if (oldCoreState == null) {
+            Log.e("GoatVPN", "SWITCH_ABORTED_OLD_CORE_STATE_UNKNOWN old=${oldConfig?.id}")
+            return@withLock false
+        }
+        val oldCoreRunning = oldCoreState
+
+        if (oldConfig?.id == latestConfig.id && oldCoreRunning) {
             Log.d(
                 "GoatVPN",
-                "Replacement config is already active"
+                "Replacement config is already active and Core is running"
             )
             return@withLock true
         }
@@ -1120,6 +1168,25 @@ class GoatVpnService : VpnService() {
             return@withLock false
         }
 
+        // Prepare rollback before stopping the current Core. The previous
+        // config was already working, but rebuilding it after shutdown could
+        // fail and leave the VPN with no Active at all.
+        val rollbackXrayJson = try {
+            oldConfig?.let {
+                buildXrayConfig(
+                    fd = fd,
+                    shareLink = it.config
+                )
+            }
+        } catch (error: Exception) {
+            Log.e(
+                "GoatVPN",
+                "ROLLBACK_CONFIG_PREPARATION_FAILED id=${oldConfig?.id}; keepingCurrentCore=true",
+                error
+            )
+            return@withLock false
+        }
+
         Log.i(
             "GoatVPN",
             "SWITCH_START mode=$switchMode " +
@@ -1135,8 +1202,13 @@ class GoatVpnService : VpnService() {
             broadcastStats(0L, 0L)
 
             try {
-                if (oldConfig != null) {
+                if (oldConfig != null && oldCoreRunning) {
                     stopXrayStrict()
+                } else if (oldConfig != null) {
+                    Log.w(
+                        "GoatVPN",
+                        "SWITCH_OLD_CORE_ALREADY_STOPPED old=${oldConfig.id}; startingReplacement=true"
+                    )
                 } else {
                     Log.i(
                         "GoatVPN",
@@ -1215,10 +1287,8 @@ class GoatVpnService : VpnService() {
                             "ROLLBACK_START id=${oldConfig.id}"
                         )
 
-                        val oldXrayJson = buildXrayConfig(
-                            fd = fd,
-                            shareLink = oldConfig.config
-                        )
+                        val oldXrayJson = rollbackXrayJson
+                            ?: throw IllegalStateException("Rollback config was not prepared")
 
                         startXray(oldXrayJson)
 
@@ -1501,19 +1571,30 @@ class GoatVpnService : VpnService() {
             .setOngoing(true)
             .build()
 
-        // A foreground VPN connection has higher priority than any VPN-off
-        // WorkManager maintenance test. Cancel it before this service starts
-        // routing user traffic; the durable queue will be retried later.
-        ProcessTestGate.preemptAll("FOREGROUND_VPN_START_REQUESTED")
+        // Only a new service initialization preempts VPN-off maintenance.
+        // Repeated start commands for an already-running VPN must not cancel
+        // an in-flight Active/Reserve health cycle.
+        if (!connectionStarted) {
+            ProcessTestGate.preemptAll("FOREGROUND_VPN_START_REQUESTED")
+        }
 
         startForeground(
             NOTIFICATION_ID,
             notification
         )
 
-        // The Activity queues an immediate maintenance run on each app launch.
-        // Keep this service path limited to VPN lifecycle and test priorities.
-        broadcastStatus(STATUS_STARTING)
+        // Restore the actual service state on repeated start commands. A stale
+        // Activity must not downgrade a working tunnel to STARTING.
+        val reportedStatus = if (
+            connectionStarted &&
+            !activeConfigId.isNullOrBlank() &&
+            isXrayRunning()
+        ) {
+            STATUS_CORE_RUNNING
+        } else {
+            STATUS_STARTING
+        }
+        broadcastStatus(reportedStatus)
 
         if (!connectionStarted) {
             connectionStarted = true

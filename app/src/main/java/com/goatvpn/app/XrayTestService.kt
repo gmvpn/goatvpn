@@ -105,6 +105,7 @@ class XrayTestService : VpnService() {
         const val EXTRA_TEST_TYPE = "test_type"
         const val EXTRA_IS_RETRY = "is_retry"
         const val EXTRA_CANCELLED = "cancelled"
+        const val EXTRA_FORCE_CANCEL_ACTIVE = "force_cancel_active"
 
         const val EXTRA_MINIMUM_ACCEPTABLE_SPEED_KBPS =
             "minimum_acceptable_speed_kbps"
@@ -126,7 +127,7 @@ class XrayTestService : VpnService() {
         private const val PROXY_DOWNLOAD_SIZE_BYTES = 512L * 1024L
         private const val DIRECT_DOWNLOAD_SIZE_BYTES = 128L * 1024L
 
-        private const val MINIMUM_DIRECT_SPEED_KBPS = 40.0
+        private const val MINIMUM_DIRECT_SPEED_KBPS = 125.0
         private const val DEFAULT_SLOW_THRESHOLD_KBPS = 125.0
 
         private const val DOWNLOAD_CONNECT_TIMEOUT = 10_000
@@ -3268,7 +3269,7 @@ class XrayTestService : VpnService() {
 
             val outcome = when {
 
-                proxyEvaluation.status == "SLOW" -> {
+                proxyEvaluation.status == "SLOW" && directHealthy -> {
 
                     TestOutcome(
                         status = "SLOW",
@@ -3525,6 +3526,11 @@ class XrayTestService : VpnService() {
 
                 MSG_CANCEL_TEST -> {
 
+                    val forceCancelActive = msg.data.getBoolean(
+                        EXTRA_FORCE_CANCEL_ACTIVE,
+                        false
+                    )
+
                     val workerToCancel: Thread? =
                         synchronized(testStateLock) {
 
@@ -3541,8 +3547,10 @@ class XrayTestService : VpnService() {
 
                             if (
                                 currentType == null ||
-                                currentType == "ACTIVE" ||
-                                currentType == "ACTIVE_HEALTH"
+                                (
+                                    !forceCancelActive &&
+                                        (currentType == "ACTIVE" || currentType == "ACTIVE_HEALTH")
+                                    )
                             ) {
                                 Log.w(
                                     TAG,
@@ -3764,9 +3772,9 @@ class XrayTestService : VpnService() {
                             "TEST_FINAL_RESULT=${finalOutcome.toJson()}"
                         )
 
-                        sendTestResult(replyTo, finalOutcome)
-
                         releaseTestSlot(Thread.currentThread())
+
+                        sendTestResult(replyTo, finalOutcome)
                     }
 
                     worker.name = "GoatVPN-ConfigTest"
@@ -3872,9 +3880,9 @@ class XrayTestService : VpnService() {
                                 finalOutcome.toJson()
                         )
 
-                        sendTestResult(replyTo, finalOutcome)
-
                         releaseTestSlot(Thread.currentThread())
+
+                        sendTestResult(replyTo, finalOutcome)
                     }
 
                     worker.name = "GoatVPN-ActiveHealth"
@@ -3981,9 +3989,9 @@ class XrayTestService : VpnService() {
                                 finalOutcome.toJson()
                         )
 
-                        sendTestResult(replyTo, finalOutcome)
-
                         releaseTestSlot(Thread.currentThread())
+
+                        sendTestResult(replyTo, finalOutcome)
                     }
 
                     worker.name = "GoatVPN-ActiveSpeed"
@@ -4099,9 +4107,9 @@ class XrayTestService : VpnService() {
                                 finalOutcome.toJson()
                         )
 
-                        sendTestResult(replyTo, finalOutcome)
-
                         releaseTestSlot(Thread.currentThread())
+
+                        sendTestResult(replyTo, finalOutcome)
                     }
 
                     worker.name = "GoatVPN-IPv6Test"

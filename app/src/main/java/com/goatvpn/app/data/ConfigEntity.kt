@@ -41,9 +41,8 @@ data class ConfigEntity(
     val backendTestStatus: String? = null,
     val backendLastTestedAt: Long? = null,
 
-    // تعداد شکست‌های متوالی در تست عمومی
-    // فقط FAIL این شمارنده را افزایش می‌دهد.
-    // PASS و SLOW آن را صفر می‌کنند.
+    // تعداد شکست‌های متوالی تست Local؛ در حذف مبتنی بر General دخالت ندارد.
+    // فقط FAIL این شمارنده را افزایش می‌دهد؛ PASS و SLOW آن را صفر می‌کنند.
     // INCONCLUSIVE تغییری در آن ایجاد نمی‌کند.
     val consecutiveFailures: Int = 0,
 
@@ -91,5 +90,10 @@ data class ConfigEntity(
     @ColumnInfo(defaultValue = "0")
     val isStandby: Boolean = false,
 
-    val addedAt: Long = System.currentTimeMillis()
+    val addedAt: Long = System.currentTimeMillis(),
+
+    // Consecutive failures from General/public tests only.
+    // Local diagnostics have their own legacy consecutiveFailures counter.
+    @ColumnInfo(defaultValue = "0")
+    val consecutiveGeneralFailures: Int = 0
 )
