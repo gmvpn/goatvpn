@@ -43,7 +43,7 @@ class ConfigTestScheduler(
         private const val IPV6_TIMEOUT_MS = 90_000L
         private const val ACTIVE_HEALTH_COOLDOWN_MS = 60_000L
     
-        private const val MIN_UPLOAD_BYTES = 8L * 1024L
+        private const val MIN_UPLOAD_BYTES = 16L * 1024L
         // 125 KB/s over one five-second observation window.
         private const val MIN_DOWNLOAD_BYTES_FOR_HEALTH = 125L * 1024L * TRAFFIC_WINDOW_MS / 1_000L
         private const val REQUIRED_SUSPICIOUS_WINDOWS = 2
