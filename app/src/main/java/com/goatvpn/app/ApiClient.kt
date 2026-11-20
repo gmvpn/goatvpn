@@ -104,12 +104,18 @@ object ApiClient {
             try {
                 // Protect before connect(), otherwise the initial SYN can enter
                 // the VPN TUN and the request can loop or take the wrong route.
-                val descriptor = ParcelFileDescriptor.fromSocket(rawSocket)
-                val detachedFd = descriptor.detachFd()
+                val descriptor = if (android.os.Build.VERSION.SDK_INT < 29) {
+                    // Before API 29 fromSocket() may reference the Socket's
+                    // original FileDescriptor instead of duplicating it.
+                    // dup() gives protect() an independently closable descriptor.
+                    ParcelFileDescriptor.fromSocket(rawSocket).dup()
+                } else {
+                    ParcelFileDescriptor.fromSocket(rawSocket)
+                }
                 val protected = try {
-                    GoatVpnService.protectSocket(detachedFd)
+                    GoatVpnService.protectSocket(descriptor.fd)
                 } finally {
-                    ParcelFileDescriptor.adoptFd(detachedFd).close()
+                    descriptor.close()
                 }
                 if (!protected) {
                     throw IOException("VpnService.protect failed for API socket")
