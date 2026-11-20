@@ -24,6 +24,7 @@ class ConfigRepository(context: Context) {
         private val FILL_MUTEX = Mutex()
         private const val MAX_CONFIGS = 50
         private const val MAX_GENERAL_FAILURES = 3
+        private const val MINIMUM_LOCAL_HISTORY_SPEED = 40.0
         private const val TAG = "GoatVPN"
     }
 
