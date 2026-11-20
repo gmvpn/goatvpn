@@ -1108,6 +1108,18 @@ class GoatVpnService : VpnService() {
             return@withLock false
         }
 
+        // Build and validate the replacement config while the current core is
+        // still serving traffic. Only the actual Xray stop/start remains offline.
+        val newXrayJson = try {
+            buildXrayConfig(
+                fd = fd,
+                shareLink = latestConfig.config
+            )
+        } catch (error: Exception) {
+            Log.e("GoatVPN", "SWITCH_CONFIG_PREPARATION_FAILED id=${latestConfig.id}", error)
+            return@withLock false
+        }
+
         Log.i(
             "GoatVPN",
             "SWITCH_START mode=$switchMode " +
@@ -1123,13 +1135,6 @@ class GoatVpnService : VpnService() {
             broadcastStats(0L, 0L)
 
             try {
-                // Prepare/convert the replacement before stopping the working core.
-                // This moves config construction out of the network outage window.
-                val newXrayJson = buildXrayConfig(
-                    fd = fd,
-                    shareLink = latestConfig.config
-                )
-
                 if (oldConfig != null) {
                     stopXrayStrict()
                 } else {
