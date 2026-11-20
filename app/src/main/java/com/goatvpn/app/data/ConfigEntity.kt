@@ -37,6 +37,10 @@ data class ConfigEntity(
     // null یعنی کانفیگ هنوز از Backend رتبه‌ای دریافت نکرده است.
     val backendRank: Int? = null,
 
+    // نتیجه و زمان آخرین تست PASS ثبت‌شده در Backend؛ فقط برای اولین Bootstrap.
+    val backendTestStatus: String? = null,
+    val backendLastTestedAt: Long? = null,
+
     // تعداد شکست‌های متوالی در تست عمومی
     // فقط FAIL این شمارنده را افزایش می‌دهد.
     // PASS و SLOW آن را صفر می‌کنند.
