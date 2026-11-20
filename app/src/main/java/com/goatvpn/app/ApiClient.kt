@@ -1,191 +1,280 @@
 package com.goatvpn.app
 
+import android.os.ParcelFileDescriptor
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
 import java.net.URLEncoder
-import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
-import org.json.JSONObject
-import java.io.IOException
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 object ApiClient {
 
     private const val BASE_URL = "http://10.238.177.9:8000"
-
-    private const val TCP_PROBE_TIMEOUT_MS = 3500
-
-    private data class NetworkCandidate(
-        val network: android.net.Network,
-        val transport: String,
-        val transportPriority: Int,
-        val hasInternet: Boolean,
-        val validated: Boolean,
-        val isDefault: Boolean
-    )
+    private const val TAG = "GoatVPN"
 
     /**
-     * API/control-plane traffic must bypass GoatVPN's VPN network.
+     * HTTP client for control-plane traffic.
      *
-     * Do not select the first non-VPN network by transport alone: Android can
-     * keep Wi-Fi connected while it has no route to the backend, even when
-     * cellular data is working. Rank physical networks using Android's
-     * validation/default-network signals, then verify the actual backend TCP
-     * route over each candidate before creating the HTTP connection.
+     * Do not bind this socket to ConnectivityManager.Network. On tethered
+     * topologies Android can expose only the cellular Network even though the
+     * API host is reachable through a local tether route. A Network-bound
+     * socket then uses the cellular route and cannot reach that local host.
      *
-     * The TCP probe is deliberately made to the API host and port (not to a
-     * generic public health-check host), because private backend routing can
-     * differ between Wi-Fi and cellular networks.
+     * A regular Socket follows the system routing table. Protecting its file
+     * descriptor before connect() excludes it from GoatVPN's TUN while
+     * preserving Android's route selection, including local tether routes.
      */
-    private fun openDirectConnection(
-        context: Context,
-        url: String
-    ): HttpURLConnection {
-        val connectivityManager = context.applicationContext
-            .getSystemService(ConnectivityManager::class.java)
-            ?: throw IOException("ConnectivityManager is unavailable")
+    private class ProtectedHttpConnection(private val url: URL) {
+        var requestMethod: String = "GET"
+        var connectTimeout: Int = 15000
+        var readTimeout: Int = 15000
+        var doOutput: Boolean = false
 
-        val endpoint = URL(url)
-        val port = if (endpoint.port >= 0) endpoint.port else endpoint.defaultPort
-        val defaultNetwork = connectivityManager.activeNetwork
+        private val requestHeaders = linkedMapOf<String, String>()
+        private val requestBody = ByteArrayOutputStream()
+        private var executed = false
+        private var status = -1
+        private var responseBytes = ByteArray(0)
+        private var socket: Socket? = null
 
-        val candidates = connectivityManager.allNetworks.mapNotNull { candidate ->
-            val capabilities =
-                connectivityManager.getNetworkCapabilities(candidate)
-                    ?: return@mapNotNull null
-
-            // A VPN network does not advertise NOT_VPN. Never send API traffic
-            // through the GoatVPN tunnel itself.
-            if (!capabilities.hasCapability(
-                    NetworkCapabilities.NET_CAPABILITY_NOT_VPN
-                )
-            ) {
-                return@mapNotNull null
+        val outputStream: OutputStream
+            get() {
+                if (executed) throw IOException("Request has already been sent")
+                return requestBody
             }
 
-            val (transport, transportPriority) = when {
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ->
-                    "WIFI" to 0
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
-                    "ETHERNET" to 1
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
-                    "CELLULAR" to 2
-                else -> "OTHER" to 3
+        val responseCode: Int
+            get() {
+                execute()
+                return status
             }
 
-            NetworkCandidate(
-                network = candidate,
-                transport = transport,
-                transportPriority = transportPriority,
-                hasInternet = capabilities.hasCapability(
-                    NetworkCapabilities.NET_CAPABILITY_INTERNET
-                ),
-                validated = capabilities.hasCapability(
-                    NetworkCapabilities.NET_CAPABILITY_VALIDATED
-                ),
-                isDefault = candidate == defaultNetwork
-            )
-        }.sortedWith(
-            compareByDescending<NetworkCandidate> { it.validated }
-                .thenByDescending { it.isDefault }
-                .thenByDescending { it.hasInternet }
-                .thenBy { it.transportPriority }
-        )
+        val inputStream: InputStream
+            get() {
+                execute()
+                if (status >= 400) throw IOException("HTTP $status")
+                return ByteArrayInputStream(responseBytes)
+            }
 
-        if (candidates.isEmpty()) {
-            throw IOException("No physical non-VPN network is available")
+        val errorStream: InputStream?
+            get() {
+                execute()
+                return if (status >= 400) ByteArrayInputStream(responseBytes) else null
+            }
+
+        fun setRequestProperty(name: String, value: String) {
+            if (executed) throw IOException("Request has already been sent")
+            requestHeaders[name] = value
         }
 
-        for ((index, candidate) in candidates.withIndex()) {
-            android.util.Log.d(
-                "GoatVPN",
-                "API_NETWORK_CANDIDATE index=$index " +
-                    "network=${candidate.network} " +
-                    "transport=${candidate.transport} " +
-                    "internet=${candidate.hasInternet} " +
-                    "validated=${candidate.validated} " +
-                    "default=${candidate.isDefault} " +
-                    "target=${endpoint.host}:$port"
-            )
-
-            val probeStartedAt = android.os.SystemClock.elapsedRealtime()
+        fun disconnect() {
             try {
-                // Resolve through this Network as well. This matters for
-                // hostnames whose DNS answers differ between networks.
-                val address = candidate.network.getAllByName(endpoint.host)
-                    .firstOrNull()
-                    ?: throw IOException("DNS returned no address for ${endpoint.host}")
+                socket?.close()
+            } catch (_: Exception) {
+            }
+            socket = null
+        }
 
-                candidate.network.socketFactory.createSocket().use { socket ->
-                    socket.tcpNoDelay = true
-                    socket.connect(
-                        java.net.InetSocketAddress(address, port),
-                        TCP_PROBE_TIMEOUT_MS
-                    )
+        private fun execute() {
+            if (executed) return
+            executed = true
+
+            if (url.protocol != "http" && url.protocol != "https") {
+                throw IOException("Unsupported API URL scheme: ${url.protocol}")
+            }
+
+            val port = if (url.port >= 0) url.port
+                else if (url.protocol == "https") 443 else 80
+
+            val rawSocket = Socket()
+            socket = rawSocket
+
+            try {
+                // Protect before connect(), otherwise the initial SYN can enter
+                // the VPN TUN and the request can loop or take the wrong route.
+                val descriptor = ParcelFileDescriptor.fromSocket(rawSocket)
+                val detachedFd = descriptor.detachFd()
+                val protected = try {
+                    GoatVpnService.protectSocket(detachedFd)
+                } finally {
+                    ParcelFileDescriptor.adoptFd(detachedFd).close()
+                }
+                if (!protected) {
+                    throw IOException("VpnService.protect failed for API socket")
                 }
 
-                val probeDuration =
-                    android.os.SystemClock.elapsedRealtime() - probeStartedAt
+                Log.d(TAG, "API_PROTECTED_SOCKET_READY host=${url.host} port=$port")
 
-                android.util.Log.i(
-                    "GoatVPN",
-                    "API_NETWORK_PROBE_SUCCESS network=${candidate.network} " +
-                        "transport=${candidate.transport} " +
-                        "validated=${candidate.validated} " +
-                        "default=${candidate.isDefault} " +
-                        "remote=${address.hostAddress}:$port " +
-                        "durationMs=$probeDuration"
+                rawSocket.tcpNoDelay = true
+                rawSocket.connect(
+                    InetSocketAddress(url.host, port),
+                    connectTimeout.coerceAtLeast(1)
                 )
+                rawSocket.soTimeout = readTimeout.coerceAtLeast(1)
 
-                android.util.Log.i(
-                    "GoatVPN",
-                    "API_DIRECT_NETWORK_SELECTED network=${candidate.network} " +
-                        "transport=${candidate.transport} " +
-                        "validated=${candidate.validated} " +
-                        "default=${candidate.isDefault} url=$url"
+                val activeSocket: Socket = if (url.protocol == "https") {
+                    val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                        .createSocket(rawSocket, url.host, port, true) as SSLSocket
+                    ssl.startHandshake()
+                    ssl
+                } else {
+                    rawSocket
+                }
+
+                val output = BufferedOutputStream(activeSocket.getOutputStream())
+                val body = requestBody.toByteArray()
+                val path = url.file.ifEmpty { "/" }
+                val host = if (url.host.contains(":")) "[${url.host}]" else url.host
+                val defaultPort = (url.protocol == "https" && port == 443) ||
+                    (url.protocol == "http" && port == 80)
+                val hostValue = if (defaultPort) host else "$host:$port"
+
+                val headers = linkedMapOf<String, String>()
+                headers["Host"] = hostValue
+                headers["Connection"] = "close"
+                headers.putAll(requestHeaders)
+                if (doOutput || body.isNotEmpty()) {
+                    if (headers.keys.none { it.equals("Content-Length", true) }) {
+                        headers["Content-Length"] = body.size.toString()
+                    }
+                }
+
+                val request = StringBuilder()
+                request.append(requestMethod).append(' ').append(path)
+                    .append(" HTTP/1.1\\r\\n")
+                for ((name, value) in headers) {
+                    request.append(name).append(": ").append(value).append("\\r\\n")
+                }
+                request.append("\\r\\n")
+                output.write(request.toString().toByteArray(Charsets.ISO_8859_1))
+                if (body.isNotEmpty()) output.write(body)
+                output.flush()
+
+                val input = BufferedInputStream(activeSocket.getInputStream())
+                var parsedStatus: Int
+                var parsedHeaders: Map<String, String>
+
+                do {
+                    val statusLine = readAsciiLine(input)
+                        ?: throw IOException("API returned an empty HTTP response")
+                    val parts = statusLine.split(" ", limit = 3)
+                    if (parts.size < 2 || !parts[0].startsWith("HTTP/")) {
+                        throw IOException("Invalid HTTP status line: $statusLine")
+                    }
+                    parsedStatus = parts[1].toIntOrNull()
+                        ?: throw IOException("Invalid HTTP status code: $statusLine")
+
+                    val responseHeaders = linkedMapOf<String, String>()
+                    while (true) {
+                        val line = readAsciiLine(input)
+                            ?: throw IOException("Unexpected EOF in HTTP headers")
+                        if (line.isEmpty()) break
+                        val separator = line.indexOf(':')
+                        if (separator > 0) {
+                            val name = line.substring(0, separator).trim().lowercase()
+                            val value = line.substring(separator + 1).trim()
+                            responseHeaders[name] = listOfNotNull(
+                                responseHeaders[name], value
+                            ).joinToString(", ")
+                        }
+                    }
+                    parsedHeaders = responseHeaders
+                } while (parsedStatus == 100)
+
+                status = parsedStatus
+                responseBytes = when {
+                    requestMethod.equals("HEAD", true) ||
+                        status == 204 || status == 304 -> ByteArray(0)
+                    parsedHeaders["transfer-encoding"]
+                        ?.contains("chunked", ignoreCase = true) == true ->
+                        readChunkedBody(input)
+                    parsedHeaders["content-length"]?.toLongOrNull() != null ->
+                        readExactly(input, parsedHeaders.getValue("content-length").toLong())
+                    else -> input.readBytes()
+                }
+
+                Log.d(
+                    TAG,
+                    "API_PROTECTED_HTTP_RESPONSE status=$status bytes=${responseBytes.size} " +
+                        "host=${url.host}"
                 )
-
-                // Network.openConnection creates a URLConnection whose sockets
-                // are bound to this exact Android Network.
-                return candidate.network.openConnection(endpoint) as HttpURLConnection
             } catch (error: Exception) {
-                val probeDuration =
-                    android.os.SystemClock.elapsedRealtime() - probeStartedAt
-
-                android.util.Log.w(
-                    "GoatVPN",
-                    "API_NETWORK_PROBE_FAILED network=${candidate.network} " +
-                        "transport=${candidate.transport} " +
-                        "validated=${candidate.validated} " +
-                        "default=${candidate.isDefault} " +
-                        "durationMs=$probeDuration " +
-                        "error=${error.javaClass.simpleName}: ${error.message}"
-                )
-
-                // If Android already marks this physical network as the process
-                // default, retry through the normal URLConnection route. This
-                // matches the route used by browser traffic and avoids forcing
-                // an explicit Network socket binding when the default route is
-                // already the intended non-VPN path. Never use this fallback
-                // when a VPN is the default network.
-                if (candidate.isDefault) {
-                    android.util.Log.w(
-                        "GoatVPN",
-                        "API_DEFAULT_NETWORK_FALLBACK_SELECTED " +
-                            "network=${candidate.network} url=$url"
-                    )
-                    return endpoint.openConnection() as HttpURLConnection
-                }
+                Log.e(TAG, "Protected API request failed: ${url.host}", error)
+                disconnect()
+                throw error
+            } finally {
+                // The response is fully buffered before this connection closes.
+                disconnect()
             }
         }
 
-        throw IOException(
-            "Backend is unreachable through all physical networks " +
-                "(${candidates.size} candidates tested): ${endpoint.host}:$port"
-        )
+        private fun readAsciiLine(input: InputStream): String? {
+            val bytes = ByteArrayOutputStream()
+            while (true) {
+                val value = input.read()
+                if (value == -1) {
+                    if (bytes.size() == 0) return null
+                    break
+                }
+                if (value == 10) break
+                if (value != 13) bytes.write(value)
+                if (bytes.size() > 65536) throw IOException("HTTP line exceeds 64 KiB")
+            }
+            return bytes.toString(Charsets.ISO_8859_1.name())
+        }
+
+        private fun readExactly(input: InputStream, length: Long): ByteArray {
+            if (length < 0 || length > Int.MAX_VALUE) {
+                throw IOException("Invalid HTTP Content-Length: $length")
+            }
+            val result = ByteArray(length.toInt())
+            var offset = 0
+            while (offset < result.size) {
+                val count = input.read(result, offset, result.size - offset)
+                if (count < 0) throw IOException("Unexpected EOF in HTTP response body")
+                offset += count
+            }
+            return result
+        }
+
+        private fun readChunkedBody(input: InputStream): ByteArray {
+            val result = ByteArrayOutputStream()
+            while (true) {
+                val sizeLine = readAsciiLine(input)
+                    ?: throw IOException("Unexpected EOF in chunk header")
+                val chunkSize = sizeLine.substringBefore(';').trim().toLongOrNull(16)
+                    ?: throw IOException("Invalid HTTP chunk size: $sizeLine")
+                if (chunkSize == 0L) {
+                    while (true) {
+                        val trailer = readAsciiLine(input)
+                            ?: throw IOException("Unexpected EOF in HTTP trailers")
+                        if (trailer.isEmpty()) break
+                    }
+                    break
+                }
+                result.write(readExactly(input, chunkSize))
+                if (input.read() != 13 || input.read() != 10) {
+                    throw IOException("Malformed HTTP chunk terminator")
+                }
+            }
+            return result.toByteArray()
+        }
     }
+
+    private fun openDirectConnection(url: String): ProtectedHttpConnection =
+        ProtectedHttpConnection(URL(url))
 
     sealed class RegistrationResult {
         data object Success : RegistrationResult()
@@ -193,46 +282,38 @@ object ApiClient {
         data class Error(val message: String) : RegistrationResult()
     }
 
-    suspend fun checkHealth(context: Context): Boolean =
+    suspend fun checkHealth(context: android.content.Context): Boolean =
         withContext(Dispatchers.IO) {
-            var connection: HttpURLConnection? = null
+            var connection: ProtectedHttpConnection? = null
             try {
-                connection = openDirectConnection(
-                    context,
-                    "$BASE_URL/health"
-                )
-
+                connection = openDirectConnection("$BASE_URL/health")
                 connection.requestMethod = "GET"
                 connection.connectTimeout = 10000
                 connection.readTimeout = 10000
-
                 connection.responseCode == 200
-
             } catch (e: Exception) {
-                android.util.Log.e("GoatVPN", "Health check failed", e)
+                Log.e(TAG, "Health check failed", e)
                 false
             } finally {
                 connection?.disconnect()
             }
         }
-    suspend fun registerDevice(context: Context): RegistrationResult =
+
+    suspend fun registerDevice(context: android.content.Context): RegistrationResult =
         withContext(Dispatchers.IO) {
             if (DeviceManager.getToken(context) != null) {
                 return@withContext RegistrationResult.Success
             }
 
-            // A lost/decryption-failed token cannot be recovered from the backend:
-            // it stores only the token hash. If the old installation UUID is still
-            // registered, rotate the local UUID once and register a fresh identity.
+            // The backend stores only the token hash. If the local token was
+            // lost and the installation UUID is registered, rotate it once.
             for (attempt in 0..1) {
-                var connection: HttpURLConnection? = null
+                var connection: ProtectedHttpConnection? = null
                 try {
                     val deviceId = DeviceManager.getDeviceId(context)
                     connection = openDirectConnection(
-                        context,
                         "$BASE_URL/api/v1/devices/register"
                     )
-
                     connection.requestMethod = "POST"
                     connection.connectTimeout = 15000
                     connection.readTimeout = 15000
@@ -247,147 +328,107 @@ object ApiClient {
                         put("app_version", "1.0.0")
                         put("platform", "android")
                     }.toString()
+                    connection.outputStream.use { it.write(requestBody.toByteArray(Charsets.UTF_8)) }
 
-                    connection.outputStream.use { output ->
-                        output.write(requestBody.toByteArray(Charsets.UTF_8))
-                    }
-
-                    val statusCode = connection.responseCode
-                    when (statusCode) {
+                    when (val statusCode = connection.responseCode) {
                         201 -> {
                             val response = connection.inputStream.bufferedReader().use {
                                 it.readText()
                             }
-                            val accessToken = JSONObject(response).getString("access_token")
-                            DeviceManager.saveToken(context, accessToken)
+                            val token = JSONObject(response).getString("access_token")
+                            DeviceManager.saveToken(context, token)
                             return@withContext RegistrationResult.Success
                         }
-
                         409 -> {
                             if (attempt == 0) {
-                                android.util.Log.w(
-                                    "GoatVPN",
-                                    "DEVICE_REGISTRATION_CONFLICT; rotating local device identity"
-                                )
+                                Log.w(TAG, "DEVICE_REGISTRATION_CONFLICT; rotating local device identity")
                                 DeviceManager.resetRegistration(context)
                                 continue
                             }
                             return@withContext RegistrationResult.AlreadyRegistered
                         }
-
                         else -> {
-                            val errorBody = connection.errorStream
-                                ?.bufferedReader()
-                                ?.use { it.readText() }
-                                .orEmpty()
+                            val errorBody = connection.errorStream?.bufferedReader()
+                                ?.use { it.readText() }.orEmpty()
                             return@withContext RegistrationResult.Error(
                                 "HTTP $statusCode: $errorBody"
                             )
                         }
                     }
                 } catch (e: Exception) {
-                    android.util.Log.e("GoatVPN", "Device registration failed", e)
-                    return@withContext RegistrationResult.Error(
-                        e.message ?: "Unknown error"
-                    )
+                    Log.e(TAG, "Device registration failed", e)
+                    return@withContext RegistrationResult.Error(e.message ?: "Unknown error")
                 } finally {
                     connection?.disconnect()
                 }
             }
-
             RegistrationResult.Error("Device registration could not be completed")
         }
 
-            sealed class ConfigFetchResult {
-                data class Success(val json: String) : ConfigFetchResult()
-                data object MissingToken : ConfigFetchResult()
-                data class Error(val message: String) : ConfigFetchResult()
-            }
+    sealed class ConfigFetchResult {
+        data class Success(val json: String) : ConfigFetchResult()
+        data object MissingToken : ConfigFetchResult()
+        data class Error(val message: String) : ConfigFetchResult()
+    }
 
-            suspend fun fetchBestConfigs(
-                context: Context,
-                limit: Int = 50,
-                excludeIds: List<String> = emptyList(),
-                cursor: String? = null
-            ): ConfigFetchResult =
-                withContext(Dispatchers.IO) {
-                    val token = DeviceManager.getToken(context)
-                        ?: return@withContext ConfigFetchResult.MissingToken
+    suspend fun fetchBestConfigs(
+        context: android.content.Context,
+        limit: Int = 50,
+        excludeIds: List<String> = emptyList(),
+        cursor: String? = null
+    ): ConfigFetchResult =
+        withContext(Dispatchers.IO) {
+            val token = DeviceManager.getToken(context)
+                ?: return@withContext ConfigFetchResult.MissingToken
+            var connection: ProtectedHttpConnection? = null
 
-                    var connection: HttpURLConnection? = null
-
-                    try {
-                        val query = buildString {
-                            append("limit=$limit")
-                            if (excludeIds.isNotEmpty()) {
-                                append("&exclude_ids=")
-                                append(
-                                    URLEncoder.encode(
-                                        excludeIds.distinct().joinToString(","),
-                                        Charsets.UTF_8.name()
-                                    )
-                                )
-                            }
-                            if (!cursor.isNullOrBlank()) {
-                                append("&cursor=")
-                                append(URLEncoder.encode(cursor, Charsets.UTF_8.name()))
-                            }
-                        }
-
-                        connection = openDirectConnection(
-                            context,
-                            "$BASE_URL/api/v1/configs/best?$query"
-                        )
-
-                        connection.requestMethod = "GET"
-                        connection.connectTimeout = 15000
-                        connection.readTimeout = 15000
-
-                        connection.setRequestProperty(
-                            "Authorization",
-                            "Bearer $token"
-                        )
-
-                        val statusCode = connection.responseCode
-
-                        when (statusCode) {
-                            200 -> {
-                                val response = connection.inputStream
-                                    .bufferedReader()
-                                    .use { it.readText() }
-
-                                ConfigFetchResult.Success(response)
-                            }
-
-                            401 -> ConfigFetchResult.Error(
-                                "Unauthorized: token is invalid or expired"
+            try {
+                val query = buildString {
+                    append("limit=$limit")
+                    if (excludeIds.isNotEmpty()) {
+                        append("&exclude_ids=")
+                        append(
+                            URLEncoder.encode(
+                                excludeIds.distinct().joinToString(","),
+                                Charsets.UTF_8.name()
                             )
-
-                            else -> {
-                                val errorBody = connection.errorStream
-                                    ?.bufferedReader()
-                                    ?.use { it.readText() }
-                                    .orEmpty()
-
-                                ConfigFetchResult.Error(
-                                    "HTTP $statusCode: $errorBody"
-                                )
-                            }
-                        }
-
-                    } catch (e: Exception) {
-                        android.util.Log.e(
-                            "GoatVPN",
-                            "Fetching configs failed",
-                            e
                         )
-
-                        ConfigFetchResult.Error(
-                            e.message ?: "Unknown error"
-                        )
-
-                    } finally {
-                        connection?.disconnect()
+                    }
+                    if (!cursor.isNullOrBlank()) {
+                        append("&cursor=")
+                        append(URLEncoder.encode(cursor, Charsets.UTF_8.name()))
                     }
                 }
+
+                connection = openDirectConnection(
+                    "$BASE_URL/api/v1/configs/best?$query"
+                )
+                connection.requestMethod = "GET"
+                connection.connectTimeout = 15000
+                connection.readTimeout = 15000
+                connection.setRequestProperty("Authorization", "Bearer $token")
+
+                when (val statusCode = connection.responseCode) {
+                    200 -> {
+                        val response = connection.inputStream.bufferedReader().use {
+                            it.readText()
+                        }
+                        ConfigFetchResult.Success(response)
+                    }
+                    401 -> ConfigFetchResult.Error(
+                        "Unauthorized: token is invalid or expired"
+                    )
+                    else -> {
+                        val errorBody = connection.errorStream?.bufferedReader()
+                            ?.use { it.readText() }.orEmpty()
+                        ConfigFetchResult.Error("HTTP $statusCode: $errorBody")
+                    }
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Fetching configs failed", e)
+                ConfigFetchResult.Error(e.message ?: "Unknown error")
+            } finally {
+                connection?.disconnect()
+            }
+        }
 }
