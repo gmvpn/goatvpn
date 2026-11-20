@@ -194,7 +194,7 @@ class BootstrapManager(
             }
         }
 
-        var poolSnapshot = dao.getAllConfigs()
+        val poolSnapshot = dao.getAllConfigs()
         val hasPriorLocalTesting = poolSnapshot.any {
             it.lastTestedAt != null ||
                 it.lastGeneralTestAt != null ||
@@ -207,7 +207,6 @@ class BootstrapManager(
             }
         ) {
             repository.refreshBackendRankingMetadata()
-            poolSnapshot = dao.getAllConfigs()
         }
         val candidates = if (hasPriorLocalTesting) {
             rankedCandidates(excludedIds = excludedIds, includeFailed = true)
@@ -1027,11 +1026,13 @@ class BootstrapManager(
         val candidates = dao.getAllConfigs().filter {
             it.id !in excludedIds && repository.isSupportedConfig(it.config)
         }
-        val newestTestAt = candidates.mapNotNull { it.backendLastTestedAt }.maxOrNull()
+        val now = System.currentTimeMillis()
+        val newestTestAt = candidates.mapNotNull { it.backendLastTestedAt }
+            .filter { it <= now }
+            .maxOrNull()
         val fastestSpeed = candidates.mapNotNull { config ->
             config.downloadSpeedKbps?.takeIf { it.isFinite() && it > 0.0 }
         }.maxOrNull() ?: 0.0
-        val now = System.currentTimeMillis()
 
         val ranked = candidates.map { config ->
             val status = config.backendTestStatus?.uppercase()
