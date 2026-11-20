@@ -464,7 +464,7 @@ class ConfigRepository(context: Context) {
                             )
                             updated++
                         }
-                        Log.i(TAG, "BACKEND_RANKING_METADATA_REFRESHED updated=\${existing.size} existingPool=\${existing.size}")
+                        Log.i(TAG, "BACKEND_RANKING_METADATA_REFRESHED updated=$updated existingPool=${existing.size}")
                         Result.success(updated)
                     }
 
@@ -482,6 +482,12 @@ class ConfigRepository(context: Context) {
 
     private fun parseBackendTimestamp(value: String): Long? {
         if (value.isBlank() || value == "null") return null
+        // PostgreSQL ISO timestamps may carry six fractional digits; Android's
+        // SimpleDateFormat millisecond parser expects at most three.
+        val normalized = value.replace(
+            Regex("""(\.\d{3})\d+(?=([+-]\d{2}:\d{2}|Z)$)"""),
+            "$1"
+        )
         val patterns = listOf(
             "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
             "yyyy-MM-dd'T'HH:mm:ssXXX"
@@ -490,7 +496,7 @@ class ConfigRepository(context: Context) {
             val parsed = runCatching {
                 SimpleDateFormat(pattern, Locale.US).apply {
                     isLenient = false
-                }.parse(value)
+                }.parse(normalized)
             }.getOrNull()
             if (parsed != null) return parsed.time
         }
