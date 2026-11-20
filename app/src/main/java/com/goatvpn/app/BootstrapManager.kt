@@ -1068,11 +1068,11 @@ class BootstrapManager(
         ranked.take(10).forEachIndexed { index, score ->
             Log.i(
                 TAG,
-                "INITIAL_BACKEND_CANDIDATE_SCORE rank=\${index + 1} " +
-                    "id=\${score.config.id} status=\${score.config.backendTestStatus} " +
-                    "speed=\${score.speed} testedAt=\${score.testedAt} " +
-                    "speedPoints=\${score.speedPoints} freshnessPoints=\${score.freshness} " +
-                    "total=\${score.total}"
+                "INITIAL_BACKEND_CANDIDATE_SCORE rank=${index + 1} " +
+                    "id=${score.config.id} status=${score.config.backendTestStatus} " +
+                    "speed=${score.speed} testedAt=${score.testedAt} " +
+                    "speedPoints=${score.speedPoints} freshnessPoints=${score.freshness} " +
+                    "total=${score.total}"
             )
         }
         return ranked.map { it.config }
