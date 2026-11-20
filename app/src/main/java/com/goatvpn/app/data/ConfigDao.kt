@@ -243,11 +243,26 @@ interface ConfigDao {
 
     @Query("""
         UPDATE configs
-        SET lastGeneralPingMs = :ping,
-            lastGeneralDownloadSpeedKbps = :downloadSpeed,
-            lastGeneralTestDurationMs = :duration,
-            lastGeneralValidAt = :testedAt,
-            lastGeneralValidStatus = :status
+        SET lastGeneralPingMs = CASE
+                WHEN :status IN ('PASS', 'SLOW') THEN :ping
+                ELSE lastGeneralPingMs
+            END,
+            lastGeneralDownloadSpeedKbps = CASE
+                WHEN :status IN ('PASS', 'SLOW') THEN :downloadSpeed
+                ELSE lastGeneralDownloadSpeedKbps
+            END,
+            lastGeneralTestDurationMs = CASE
+                WHEN :status IN ('PASS', 'SLOW') THEN :duration
+                ELSE lastGeneralTestDurationMs
+            END,
+            lastGeneralValidAt = CASE
+                WHEN :status IN ('PASS', 'SLOW') THEN :testedAt
+                ELSE lastGeneralValidAt
+            END,
+            lastGeneralValidStatus = CASE
+                WHEN :status IN ('PASS', 'SLOW') THEN :status
+                ELSE lastGeneralValidStatus
+            END
         WHERE id = :id
     """)
     suspend fun updateGeneralPerformanceResult(

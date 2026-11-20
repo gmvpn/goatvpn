@@ -71,8 +71,8 @@ data class ConfigEntity(
     // زمان آخرین نتیجه معتبر General
     val lastGeneralValidAt: Long? = null,
 
-    // وضعیت آخرین نتیجه معتبر General
-    // مقادیر معتبر: PASS / SLOW / FAIL
+    // آخرین نتیجه معتبر General؛ FAIL و INCONCLUSIVE مقدار قبلی را overwrite نمی‌کنند.
+    // مقادیر معتبر: PASS / SLOW
     val lastGeneralValidStatus: String? = null,
 
     // وضعیت آخرین تست Local

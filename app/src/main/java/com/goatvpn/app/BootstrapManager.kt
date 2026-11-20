@@ -1112,6 +1112,13 @@ class BootstrapManager(
             .filter { it.id !in excludedIds }
             .filter { it.lastGeneralValidAt != null && it.lastGeneralValidAt >= cutoff }
             .filter { it.lastGeneralValidStatus in setOf("PASS", "SLOW") }
+            // A retained previous PASS/SLOW sample is not a healthy General
+            // candidate after a more recent config-specific FAIL/INCONCLUSIVE.
+            .filter {
+                it.lastGeneralTestStatus in setOf("PASS", "SLOW") &&
+                    it.lastGeneralTestAt != null &&
+                    it.lastGeneralTestAt == it.lastGeneralValidAt
+            }
             .filter {
                 it.lastGeneralDownloadSpeedKbps?.let { speed ->
                     speed.isFinite() && speed >= MINIMUM_SPEED_KBPS

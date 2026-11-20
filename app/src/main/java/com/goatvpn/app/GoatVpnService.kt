@@ -1587,10 +1587,16 @@ class GoatVpnService : VpnService() {
         // Activity must not downgrade a working tunnel to STARTING.
         val reportedStatus = if (
             connectionStarted &&
-            !activeConfigId.isNullOrBlank() &&
-            isXrayRunning()
+            !activeConfigId.isNullOrBlank()
         ) {
-            STATUS_CORE_RUNNING
+            runCatching { isXrayRunning() }
+                .onFailure { error ->
+                    Log.w("GoatVPN", "REPEATED_START_CORE_STATE_UNKNOWN", error)
+                }
+                .getOrDefault(currentStatus == STATUS_CORE_RUNNING)
+                .let { running ->
+                    if (running) STATUS_CORE_RUNNING else STATUS_STARTING
+                }
         } else {
             STATUS_STARTING
         }

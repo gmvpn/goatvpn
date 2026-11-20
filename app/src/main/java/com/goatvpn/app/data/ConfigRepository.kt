@@ -24,7 +24,7 @@ class ConfigRepository(context: Context) {
         private val FILL_MUTEX = Mutex()
         private const val MAX_CONFIGS = 50
         private const val MAX_GENERAL_FAILURES = 3
-        private const val MINIMUM_LOCAL_HISTORY_SPEED = 40.0
+        private const val MINIMUM_LOCAL_HISTORY_SPEED = 0.0
         private const val CONFIG_EVICTION_SPEED_KBPS = 125.0
         private const val TAG = "GoatVPN"
     }
@@ -505,8 +505,8 @@ class ConfigRepository(context: Context) {
     }
 
     // --------------------------------------------------
-    // ذخیره تاریخچه سرعت Local
-    // فقط PASS و SLOW با سرعت حداقل 40
+    // ذخیره هر سرعت معتبر Local از PASS/SLOW؛ حتی کمتر از حد پذیرش.
+    // این تاریخچه لازم است تا یک تست FAIL بعدی اندازه‌گیری پایین قبلی را پنهان نکند.
     // --------------------------------------------------
 
     private suspend fun saveLocalTestHistory(
@@ -616,17 +616,40 @@ class ConfigRepository(context: Context) {
     ): Boolean {
         var latestAt: Long? = null
         var latestSpeed: Double? = null
+        val now = System.currentTimeMillis()
 
-        val localSpeed = config.downloadSpeedKbps
-        val localIsCurrentAndValid =
+        // Use the newest retained successful Local measurement rather than
+        // only configs.downloadSpeedKbps. A later FAIL overwrites that column
+        // but must not erase the last valid PASS/SLOW measurement.
+        val localHistory = dao.getLastThreeLocalTests(config.id)
+            .firstOrNull {
+                it.testedAt <= now &&
+                    it.downloadSpeedKbps.isFinite() &&
+                    it.downloadSpeedKbps >= 0.0
+            }
+
+        if (localHistory != null) {
+            latestAt = localHistory.testedAt
+            latestSpeed = localHistory.downloadSpeedKbps
+        }
+
+        // Backward-compatible fallback for older rows that do not yet have
+        // a history entry (or for a current valid result newer than the row).
+        val currentLocalSpeed = config.downloadSpeedKbps
+        val currentLocalIsValid =
             config.lastOverallTestStatus in setOf("PASS", "SLOW") &&
-                localSpeed != null &&
-                localSpeed.isFinite() &&
-                config.lastTestedAt != null
+                currentLocalSpeed != null &&
+                currentLocalSpeed.isFinite() &&
+                currentLocalSpeed >= 0.0 &&
+                config.lastTestedAt != null &&
+                config.lastTestedAt <= now
 
-        if (localIsCurrentAndValid) {
+        if (
+            currentLocalIsValid &&
+            (latestAt == null || config.lastTestedAt!! > latestAt!!)
+        ) {
             latestAt = config.lastTestedAt
-            latestSpeed = localSpeed
+            latestSpeed = currentLocalSpeed
         }
 
         val generalSpeed = config.lastGeneralDownloadSpeedKbps
@@ -634,7 +657,9 @@ class ConfigRepository(context: Context) {
             config.lastGeneralValidStatus in setOf("PASS", "SLOW") &&
                 generalSpeed != null &&
                 generalSpeed.isFinite() &&
-                config.lastGeneralValidAt != null
+                generalSpeed >= 0.0 &&
+                config.lastGeneralValidAt != null &&
+                config.lastGeneralValidAt <= now
 
         if (
             generalIsValid &&
