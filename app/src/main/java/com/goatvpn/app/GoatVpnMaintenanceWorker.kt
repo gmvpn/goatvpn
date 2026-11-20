@@ -1012,8 +1012,11 @@ class GoatVpnMaintenanceWorker(
     ): List<com.goatvpn.app.data.ConfigEntity> {
         data class CandidateScore(
             val config: com.goatvpn.app.data.ConfigEntity,
+            val status: String?,
             val statusRank: Int,
             val testedAt: Long?,
+            val freshnessScore: Double,
+            val speedScore: Double,
             val weightedScore: Double
         )
 
@@ -1096,22 +1099,24 @@ class GoatVpnMaintenanceWorker(
             }
 
             val statusRank = when (status) {
-                "PASS" -> 0
-                "SLOW" -> 1
-                null -> 2
-                "INCONCLUSIVE", "FAIL" -> 3
-                else -> 3
+                "PASS", "SLOW" -> 0
+                null -> 1
+                "INCONCLUSIVE", "FAIL" -> 2
+                else -> 2
             }
 
             CandidateScore(
                 config = config,
+                status = status,
                 statusRank = statusRank,
                 testedAt = testedAt,
+                freshnessScore = freshnessScore,
+                speedScore = speedScore,
                 weightedScore = freshnessScore + speedScore
             )
         }
 
-        return scored.sortedWith(
+        val ordered = scored.sortedWith(
             compareBy<CandidateScore> { it.statusRank }
                 .thenByDescending {
                     if (it.statusRank <= 2) {
@@ -1128,7 +1133,23 @@ class GoatVpnMaintenanceWorker(
                 .thenBy { it.config.backendRank ?: Int.MAX_VALUE }
                 .thenBy { it.config.addedAt }
                 .thenBy { it.config.id }
-        ).map { it.config }
+        )
+
+        ordered.take(10).forEachIndexed { index, candidate ->
+            Log.d(
+                TAG,
+                "OFFLINE_BOOTSTRAP_CANDIDATE_SCORE " +
+                    "rank=${index + 1} id=${candidate.config.id} " +
+                    "status=${candidate.status} " +
+                    "freshnessPoints=${candidate.freshnessScore} " +
+                    "speedPoints=${candidate.speedScore} " +
+                    "total=${candidate.weightedScore} " +
+                    "testedAt=${candidate.testedAt} " +
+                    "backendRank=${candidate.config.backendRank}"
+            )
+        }
+
+        return ordered.map { it.config }
     }
 
     private fun isHealthy(result: XrayTestResult): Boolean =

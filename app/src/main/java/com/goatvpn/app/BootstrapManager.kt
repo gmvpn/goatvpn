@@ -908,6 +908,8 @@ class BootstrapManager(
             val status: String?,
             val testedAt: Long?,
             val statusRank: Int,
+            val freshnessScore: Double,
+            val speedScore: Double,
             val weightedScore: Double
         )
 
@@ -997,11 +999,10 @@ class BootstrapManager(
             }
 
             val statusRank = when (status) {
-                "PASS" -> 0
-                "SLOW" -> 1
-                null -> 2
-                "INCONCLUSIVE", "FAIL" -> 3
-                else -> 3
+                "PASS", "SLOW" -> 0
+                null -> 1
+                "INCONCLUSIVE", "FAIL" -> 2
+                else -> 2
             }
 
             CandidateScore(
@@ -1009,11 +1010,13 @@ class BootstrapManager(
                 status = status,
                 testedAt = testedAt,
                 statusRank = statusRank,
+                freshnessScore = freshnessScore,
+                speedScore = speedScore,
                 weightedScore = freshnessScore + speedScore
             )
         }
 
-        return scored
+        val ordered = scored
             .filter {
                 includeFailed ||
                     (it.status != "FAIL" && it.status != "INCONCLUSIVE")
@@ -1040,7 +1043,23 @@ class BootstrapManager(
                     .thenBy { it.config.addedAt }
                     .thenBy { it.config.id }
             )
-            .map { it.config }
+            
+
+        ordered.take(10).forEachIndexed { index, candidate ->
+            Log.d(
+                TAG,
+                "BOOTSTRAP_CANDIDATE_SCORE " +
+                    "rank=${index + 1} id=${candidate.config.id} " +
+                    "status=${candidate.status} " +
+                    "freshnessPoints=${candidate.freshnessScore} " +
+                    "speedPoints=${candidate.speedScore} " +
+                    "total=${candidate.weightedScore} " +
+                    "testedAt=${candidate.testedAt} " +
+                    "backendRank=${candidate.config.backendRank}"
+            )
+        }
+
+        return ordered.map { it.config }
     }
 
     private suspend fun testConfigWithBoundedRetry(
