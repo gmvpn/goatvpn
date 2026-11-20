@@ -423,6 +423,63 @@ class ConfigRepository(context: Context) {
             }
         }
 
+    /**
+     * Refresh Backend ranking metadata for an existing first-install pool.
+     * Local measurements are never overwritten by this metadata-only sync.
+     */
+    suspend fun refreshBackendRankingMetadata(): Result<Int> =
+        withContext(Dispatchers.IO) {
+            try {
+                val existing = dao.getAllConfigs().associateBy { it.id }
+                if (existing.isEmpty()) return@withContext Result.success(0)
+
+                when (
+                    val response = ApiClient.fetchBestConfigs(
+                        context = appContext,
+                        limit = MAX_CONFIGS,
+                        excludeIds = emptyList(),
+                        cursor = null
+                    )
+                ) {
+                    is ApiClient.ConfigFetchResult.Success -> {
+                        val items = JSONObject(response.json).optJSONArray("items")
+                            ?: throw IllegalStateException("Backend response has no items array")
+                        var updated = 0
+                        for (index in 0 until items.length()) {
+                            val item = items.optJSONObject(index) ?: continue
+                            val id = item.optString("id")
+                            if (id !in existing) continue
+                            val status = item.optString("last_test_status")
+                                .takeIf { it.isNotBlank() && it != "null" }
+                                ?.uppercase()
+                            val testedAt = parseBackendTimestamp(item.optString("last_tested_at"))
+                            dao.updateBackendRankingMetadata(
+                                id = id,
+                                backendRank = index,
+                                backendStatus = status,
+                                backendTestedAt = testedAt,
+                                probeLatencyMs = if (item.isNull("probe_latency_ms")) null else item.optLong("probe_latency_ms"),
+                                downloadSpeedKbps = if (item.isNull("download_speed_kbps")) null else item.optDouble("download_speed_kbps"),
+                                testDurationMs = if (item.isNull("test_duration_ms")) null else item.optLong("test_duration_ms")
+                            )
+                            updated++
+                        }
+                        Log.i(TAG, "BACKEND_RANKING_METADATA_REFRESHED updated=\${existing.size} existingPool=\${existing.size}")
+                        Result.success(updated)
+                    }
+
+                    is ApiClient.ConfigFetchResult.MissingToken ->
+                        Result.failure(Exception("Device token is missing"))
+
+                    is ApiClient.ConfigFetchResult.Error ->
+                        Result.failure(Exception(response.message))
+                }
+            } catch (error: Exception) {
+                Log.w(TAG, "BACKEND_RANKING_METADATA_REFRESH_FAILED", error)
+                Result.failure(error)
+            }
+        }
+
     private fun parseBackendTimestamp(value: String): Long? {
         if (value.isBlank() || value == "null") return null
         val patterns = listOf(
