@@ -331,6 +331,7 @@ class BootstrapManager(
 
         val currentState = repository.getBootstrapState()
         val reserve = currentState.reserveConfigId?.let { dao.getConfigById(it) }
+        val rejectedReserveIds = mutableSetOf<String>()
 
         if (reserve != null) {
             val reserveResult = testConfigWithBoundedRetry(
@@ -340,6 +341,7 @@ class BootstrapManager(
             )
 
             if (reserveResult.isCancelled) throw CancellationException(reserveResult.reason)
+            rejectedReserveIds.add(reserve.id)
             if (isNetworkUnavailable(reserveResult)) {
                 Log.w(TAG, "ACTIVE_RECOVERY_PAUSED reserveNetworkUnknown=true reserve=${reserve.id}")
                 return false
@@ -388,6 +390,7 @@ class BootstrapManager(
 
         val exclusions = buildSet {
             if (!failedActiveId.isNullOrBlank()) add(failedActiveId)
+            addAll(rejectedReserveIds)
         }
 
         for (candidate in rankedCandidates(exclusions, includeFailed = true)) {
@@ -904,22 +907,21 @@ class BootstrapManager(
             val config: ConfigEntity,
             val status: String?,
             val testedAt: Long?,
-            val freshSpeedKbps: Double?
+            val statusRank: Int,
+            val weightedScore: Double
         )
 
         val now = System.currentTimeMillis()
-        val speedFreshnessCutoff = now - SPEED_SAMPLE_MAX_AGE_MS
-
         val all = dao.getAllConfigs().filter {
             it.id !in excludedIds && repository.isSupportedConfig(it.config)
         }
 
-        val scored = all.map { config ->
+        // Results never expire from ranking after one hour. Their freshness
+        // score is relative to the newest observation in this candidate pool.
+        val observations = all.map { config ->
             val latestLocalOutcome =
                 dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()
 
-            // Databases created before Local outcome history was introduced may
-            // have a valid lastOverallTestStatus without a matching outcome row.
             val localStatus = latestLocalOutcome?.status?.uppercase()
                 ?: config.lastOverallTestStatus?.uppercase()
             val localTestedAt = latestLocalOutcome?.testedAt ?: config.lastTestedAt
@@ -937,13 +939,8 @@ class BootstrapManager(
                 localStatus != null &&
                 (generalTestedAt == null || localTestedAt >= generalTestedAt)
 
-            val rawStatus = if (localIsLatest) localStatus else generalStatus
-            val rawTestedAt = if (localIsLatest) localTestedAt else generalTestedAt
-            val statusIsFresh = rawTestedAt != null &&
-                rawTestedAt >= now - SPEED_SAMPLE_MAX_AGE_MS &&
-                rawTestedAt <= now
-            val status = rawStatus.takeIf { statusIsFresh }
-            val testedAt = rawTestedAt.takeIf { statusIsFresh }
+            val status = if (localIsLatest) localStatus else generalStatus
+            val testedAt = if (localIsLatest) localTestedAt else generalTestedAt
 
             val measuredSpeed = when {
                 status != "PASS" && status != "SLOW" -> null
@@ -961,17 +958,58 @@ class BootstrapManager(
                 else -> null
             }?.takeIf {
                 testedAt != null &&
-                    testedAt >= speedFreshnessCutoff &&
                     testedAt <= now &&
                     it.isFinite() &&
                     it >= MINIMUM_SPEED_KBPS
+            }
+
+            Triple(config, status, testedAt) to measuredSpeed
+        }
+
+        val newestTestedAt = observations.mapNotNull { it.first.third }.maxOrNull()
+        val fastestSpeed = observations.mapNotNull { it.second }.maxOrNull() ?: 0.0
+
+        val scored = observations.map { (observation, speed) ->
+            val (config, status, testedAt) = observation
+
+            val freshnessScore = if (testedAt != null && newestTestedAt != null) {
+                val ageBehindNewest = (newestTestedAt - testedAt)
+                    .coerceAtLeast(0L)
+                    .toDouble()
+                // 24-hour half-life: latest gets 40 points. Older observations
+                // lose freshness gradually, but remain eligible indefinitely.
+                40.0 * Math.pow(
+                    0.5,
+                    ageBehindNewest / RECENCY_HALF_LIFE_MS.toDouble()
+                )
+            } else {
+                0.0
+            }
+
+            val speedScore = if (
+                speed != null &&
+                fastestSpeed.isFinite() &&
+                fastestSpeed > 0.0
+            ) {
+                60.0 * (speed / fastestSpeed).coerceIn(0.0, 1.0)
+            } else {
+                0.0
+            }
+
+            val statusRank = when (status) {
+                "PASS" -> 0
+                "SLOW" -> 1
+                null -> 2
+                "INCONCLUSIVE", "FAIL" -> 3
+                else -> 3
             }
 
             CandidateScore(
                 config = config,
                 status = status,
                 testedAt = testedAt,
-                freshSpeedKbps = measuredSpeed
+                statusRank = statusRank,
+                weightedScore = freshnessScore + speedScore
             )
         }
 
@@ -981,29 +1019,18 @@ class BootstrapManager(
                     (it.status != "FAIL" && it.status != "INCONCLUSIVE")
             }
             .sortedWith(
-                compareBy<CandidateScore> {
-                    when (it.status) {
-                        "PASS" -> 0
-                        "SLOW" -> 1
-                        null -> 2
-                        "INCONCLUSIVE", "FAIL" -> 3
-                        else -> 3
-                    }
-                }
-                    // A speed sample older than one maintenance interval is not
-                    // treated as a current performance measurement.
+                compareBy<CandidateScore> { it.statusRank }
                     .thenByDescending {
-                        it.freshSpeedKbps ?: Double.NEGATIVE_INFINITY
-                    }
-                    .thenByDescending {
-                        if (it.status == "PASS" || it.status == "SLOW") {
-                            it.testedAt ?: 0L
+                        if (it.statusRank <= 2) {
+                            it.weightedScore
                         } else {
-                            0L
+                            Double.NEGATIVE_INFINITY
                         }
                     }
+                    // Rotate failures oldest-first; do not repeatedly retry
+                    // one just-failed config ahead of untouched candidates.
                     .thenBy {
-                        if (it.status == "FAIL" || it.status == "INCONCLUSIVE") {
+                        if (it.statusRank == 3) {
                             it.testedAt ?: Long.MIN_VALUE
                         } else {
                             0L
@@ -1037,11 +1064,21 @@ class BootstrapManager(
             slowThresholdKbps = threshold
         )
 
-        if (first.isPassed || first.isSlow || first.isCancelled) return first
-        if (isNetworkUnavailable(first)) return first
-        if (!first.isFailed && !first.isInconclusive) return first
+        if (
+            first.isPassed ||
+            first.isSlow ||
+            first.isCancelled ||
+            isNetworkUnavailable(first) ||
+            !isRetryableTransportFailure(first)
+        ) {
+            return first
+        }
 
-        Log.w(TAG, "CONFIG_TEST_RETRY id=${config.id} type=$testType first=${first.status}")
+        Log.w(
+            TAG,
+            "CONFIG_TEST_RETRY id=${config.id} type=$testType " +
+                "first=${first.status} reason=${first.reason}"
+        )
         delay(RETRY_DELAY_MS)
 
         return testClient.testConfigDetailedAwait(
@@ -1050,6 +1087,35 @@ class BootstrapManager(
             isRetry = true,
             slowThresholdKbps = threshold
         )
+    }
+
+    /**
+     * Retry only transport failures that can plausibly be transient.
+     * Config conversion and HTTP policy errors are not needlessly repeated.
+     */
+    private fun isRetryableTransportFailure(result: XrayTestResult): Boolean {
+        if (
+            (!result.isFailed && !result.isInconclusive) ||
+            result.directHealthy != true
+        ) return false
+
+        val reason = result.reason?.lowercase() ?: return false
+        val transientMarkers = listOf(
+            "sockettimeoutexception",
+            "sslhandshakeexception",
+            "sslexception",
+            "unexpected end of stream",
+            "connection reset",
+            "connectexception",
+            "eofexception",
+            "broken pipe",
+            "proxy response timeout",
+            "read timed out",
+            "download ended before receiving",
+            "unknownhostexception",
+            "no route to host"
+        )
+        return transientMarkers.any(reason::contains)
     }
 
     private suspend fun persistLocalOutcome(
@@ -1180,6 +1246,7 @@ class BootstrapManager(
         private const val ACTIVE_HEALTH_TIMEOUT_MS = 120_000L
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
         private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
-        private const val RETRY_DELAY_MS = 5_000L
+        private const val RECENCY_HALF_LIFE_MS = 24L * 60L * 60L * 1_000L
+        private const val RETRY_DELAY_MS = 1_000L
     }
 }

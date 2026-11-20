@@ -132,6 +132,9 @@ class XrayTestService : VpnService() {
         private const val DOWNLOAD_CONNECT_TIMEOUT = 10_000
         private const val DOWNLOAD_READ_TIMEOUT = 15_000
 
+        // Hard cap for TCP/TLS establishment and receipt of proxy HTTP headers.
+        private const val PROXY_RESPONSE_TIMEOUT_MS = 8_000L
+
         // مهلت انتقال بدنه برای دانلودهای 512KB
         private const val PROXY_TRANSFER_TIMEOUT_MS = 5_000L
 
@@ -749,6 +752,8 @@ class XrayTestService : VpnService() {
         var transferFinishedAtNs = 0L
 
         val transferTimeoutReached = AtomicBoolean(false)
+        val responseTimeoutReached = AtomicBoolean(false)
+        val responseHeadersSignal = CountDownLatch(1)
         val transferFinishedSignal = CountDownLatch(1)
 
         fun elapsedMs(): Long {
@@ -844,8 +849,46 @@ class XrayTestService : VpnService() {
                 TAG,
                 "DOWNLOAD_START url=$urlString targetBytes=$targetBytes " +
                     "path=${if (network != null) "DIRECT" else if (proxy != null) "PROXY" else "DEFAULT"} " +
+                    "responseTimeout=${if (hasProxyTransferLimit) PROXY_RESPONSE_TIMEOUT_MS else "NONE"}ms " +
                     "transferTimeout=${if (hasProxyTransferLimit) PROXY_TRANSFER_TIMEOUT_MS else "NONE"}ms"
             )
+
+            if (hasProxyTransferLimit) {
+                val timeoutConnection = connection
+                    ?: throw IllegalStateException("Download connection is unavailable")
+                Thread(
+                    {
+                        try {
+                            val headersReceived = responseHeadersSignal.await(
+                                PROXY_RESPONSE_TIMEOUT_MS,
+                                TimeUnit.MILLISECONDS
+                            )
+                            if (
+                                !headersReceived &&
+                                responseTimeoutReached.compareAndSet(false, true)
+                            ) {
+                                Log.w(
+                                    TAG,
+                                    "DOWNLOAD_RESPONSE_TIMEOUT " +
+                                        "url=$urlString limit=${PROXY_RESPONSE_TIMEOUT_MS}ms " +
+                                        "stage=CONNECT_TLS_OR_HEADERS"
+                                )
+                                try {
+                                    timeoutConnection.disconnect()
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "Response timeout disconnect failed", e)
+                                }
+                            }
+                        } catch (e: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                        }
+                    },
+                    "GoatVPN-Download-ResponseTimeout"
+                ).apply {
+                    isDaemon = true
+                    start()
+                }
+            }
 
             connection.connect()
 
@@ -853,6 +896,12 @@ class XrayTestService : VpnService() {
 
             val responseCode = connection.responseCode
             responseHeadersTimeNs = System.nanoTime()
+            responseHeadersSignal.countDown()
+            if (responseTimeoutReached.get()) {
+                throw java.net.SocketTimeoutException(
+                    "Proxy response timeout before HTTP headers"
+                )
+            }
 
             val measuredTtfbMs = ttfbMs()
 
@@ -1083,11 +1132,17 @@ class XrayTestService : VpnService() {
             val measuredTtfbMs = ttfbMs()
             val measuredTransferElapsedMs = transferElapsedMs()
 
-            val reason = if (transferTimeoutReached.get()) {
-                "Transfer timeout after ${PROXY_TRANSFER_TIMEOUT_MS}ms; " +
-                    "received $totalBytes/$targetBytes bytes"
-            } else {
-                "${e.javaClass.simpleName}: ${e.message ?: "Unknown download error"}"
+            val reason = when {
+                responseTimeoutReached.get() ->
+                    "Proxy response timeout before HTTP headers after " +
+                        "${PROXY_RESPONSE_TIMEOUT_MS}ms (DNS/TCP/TLS/HTTP response)"
+
+                transferTimeoutReached.get() ->
+                    "Transfer timeout after ${PROXY_TRANSFER_TIMEOUT_MS}ms; " +
+                        "received $totalBytes/$targetBytes bytes"
+
+                else ->
+                    "${e.javaClass.simpleName}: ${e.message ?: "Unknown download error"}"
             }
 
             Log.e(
@@ -1100,6 +1155,7 @@ class XrayTestService : VpnService() {
                     "transferElapsed=${measuredTransferElapsedMs}ms " +
                     "speed=${speed}KB/s " +
                     "transferTimedOut=${transferTimeoutReached.get()} " +
+                    "responseTimedOut=${responseTimeoutReached.get()} " +
                     "reason=$reason",
                 e
             )
@@ -1117,6 +1173,7 @@ class XrayTestService : VpnService() {
 
         } finally {
 
+            responseHeadersSignal.countDown()
             transferFinishedSignal.countDown()
 
             connection?.disconnect()
@@ -1341,6 +1398,7 @@ class XrayTestService : VpnService() {
             successfulTarget = null,
             reason =
                 "Both proxy download targets were incomplete. " +
+                    "Cloudflare=${target1.reason}; CacheFly=${target2.reason}. " +
                     "Direct internet test is required.",
             totalBytesRead = target1.bytesRead + target2.bytesRead,
             target1TtfbMs = target1.ttfbMs,

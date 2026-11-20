@@ -137,15 +137,32 @@ class ConfigTestScheduler(
             Log.d(TAG, "INITIAL_BOOTSTRAP_BACKOFF remaining=${nextInitialBootstrapAt - now}ms reason=$reason")
             return
         }
-        nextInitialBootstrapAt = now + INITIAL_BOOTSTRAP_RETRY_MS
-
         submitTask(
             key = "INITIAL_BOOTSTRAP",
             priority = TestCoordinator.Priority.ACTIVE_RECOVERY
         ) {
-            bootstrapManager.initializeRoles()
-            Log.i(TAG, "INITIAL_BOOTSTRAP_REQUESTED reason=$reason")
-            bootstrapManager.bootstrapInitialConnection()
+            var bootstrapSucceeded = false
+            try {
+                bootstrapManager.initializeRoles()
+                Log.i(TAG, "INITIAL_BOOTSTRAP_REQUESTED reason=$reason")
+                bootstrapSucceeded = bootstrapManager.bootstrapInitialConnection()
+            } finally {
+                // Start the retry interval after the failed search finishes,
+                // not when a potentially long search begins.
+                if (
+                    !bootstrapSucceeded &&
+                    running &&
+                    service.activeConfigId.isNullOrBlank()
+                ) {
+                    nextInitialBootstrapAt =
+                        System.currentTimeMillis() + INITIAL_BOOTSTRAP_RETRY_MS
+                    Log.w(
+                        TAG,
+                        "INITIAL_BOOTSTRAP_BACKOFF_AFTER_SEARCH " +
+                            "retryAt=$nextInitialBootstrapAt"
+                    )
+                }
+            }
         }
     }
 
