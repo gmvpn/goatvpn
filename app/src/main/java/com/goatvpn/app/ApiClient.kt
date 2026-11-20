@@ -153,11 +153,11 @@ object ApiClient {
 
                 val request = StringBuilder()
                 request.append(requestMethod).append(' ').append(path)
-                    .append(" HTTP/1.1\\r\\n")
+                    .append(" HTTP/1.1\r\n")
                 for ((name, value) in headers) {
-                    request.append(name).append(": ").append(value).append("\\r\\n")
+                    request.append(name).append(": ").append(value).append("\r\n")
                 }
-                request.append("\\r\\n")
+                request.append("\r\n")
                 output.write(request.toString().toByteArray(Charsets.ISO_8859_1))
                 if (body.isNotEmpty()) output.write(body)
                 output.flush()
