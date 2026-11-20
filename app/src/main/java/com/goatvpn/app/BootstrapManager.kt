@@ -195,7 +195,10 @@ class BootstrapManager(
         }
 
         val poolSnapshot = dao.getAllConfigs()
-        val hasPriorLocalTesting = poolSnapshot.any {
+        val hasLocalOutcomeHistory = poolSnapshot.any { config ->
+            dao.getLastTwoLocalTestOutcomes(config.id).isNotEmpty()
+        }
+        val hasPriorLocalTesting = hasLocalOutcomeHistory || poolSnapshot.any {
             it.lastTestedAt != null ||
                 it.lastGeneralTestAt != null ||
                 it.lastGeneralValidAt != null
