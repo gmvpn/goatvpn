@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MaintenanceStateEntity::class,
         MaintenanceQueueEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = false
 )
 abstract class GoatDatabase : RoomDatabase() {
@@ -258,6 +258,17 @@ abstract class GoatDatabase : RoomDatabase() {
                     (id, activeConfigId, reserveConfigId, updatedAt)
                     VALUES (1, NULL, NULL, ${System.currentTimeMillis()})
                     """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE configs ADD COLUMN backendTestStatus TEXT DEFAULT NULL"
+                )
+                db.execSQL(
+                    "ALTER TABLE configs ADD COLUMN backendLastTestedAt INTEGER DEFAULT NULL"
                 )
             }
         }
