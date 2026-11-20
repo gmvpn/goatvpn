@@ -32,7 +32,7 @@ class ConfigTestScheduler(
         private const val LOOP_DELAY_MS = 500L
         private const val TRAFFIC_MONITOR_INTERVAL_MS = 5_000L
         private const val TRAFFIC_WINDOW_MS = 5_000L
-        private const val ACTIVE_HEALTH_INTERVAL_MS = 300_000L
+        private const val ACTIVE_HEALTH_INTERVAL_MS = 180_000L
         private const val RESERVE_INTERVAL_MS = 180_000L
         private const val RESERVE_DISCOVERY_RETRY_MS = 180_000L
         private const val INITIAL_BOOTSTRAP_RETRY_MS = 180_000L
@@ -44,8 +44,9 @@ class ConfigTestScheduler(
         private const val IPV6_TIMEOUT_MS = 90_000L
         private const val ACTIVE_HEALTH_COOLDOWN_MS = 60_000L
     
-        private const val MIN_UPLOAD_BYTES = 16L * 1024L
-        private const val MAX_DOWNLOAD_BYTES = 1L * 1024L
+        private const val MIN_UPLOAD_BYTES = 8L * 1024L
+        // 125 KB/s over one five-second observation window.
+        private const val MIN_DOWNLOAD_BYTES_FOR_HEALTH = 125L * 1024L * TRAFFIC_WINDOW_MS / 1_000L
         private const val REQUIRED_SUSPICIOUS_WINDOWS = 2
 
         private const val MINIMUM_SPEED_KBPS = 40.0
@@ -75,7 +76,6 @@ class ConfigTestScheduler(
 
     private var nextInitialBootstrapAt = 0L
     private var nextActiveHealthAt = 0L
-    private var nextReserveAt = 0L
     private var nextReserveDiscoveryAt = 0L
     private var nextGeneralAt = 0L
     private var nextIpv6ScanAt = 0L
@@ -96,7 +96,6 @@ class ConfigTestScheduler(
         val now = System.currentTimeMillis()
         nextInitialBootstrapAt = now
         nextActiveHealthAt = now
-        nextReserveAt = now
         nextReserveDiscoveryAt = now
         nextGeneralAt = now
         nextIpv6ScanAt = now
@@ -227,14 +226,6 @@ class ConfigTestScheduler(
                                 bootstrapManager.discoverReserve()
                             }
                         }
-                    } else if (now >= nextReserveAt) {
-                        nextReserveAt = now + RESERVE_INTERVAL_MS
-                        submitTask(
-                            key = "RESERVE_HEALTH",
-                            priority = TestCoordinator.Priority.RESERVE_HEALTH
-                        ) {
-                            bootstrapManager.validateReserve()
-                        }
                     }
                 }
 
@@ -322,38 +313,13 @@ class ConfigTestScheduler(
                 }
 
                 else -> {
-                    val candidateId = result.configId
-                    if (result.healthyCandidate) {
-                        val roles = repository.getBootstrapState()
-                        if (!roles.reserveConfigId.isNullOrBlank()) {
-                            submitTask(
-                                key = "OPTIMIZATION_$candidateId",
-                                priority = TestCoordinator.Priority.OPTIMIZATION
-                            ) {
-                                try {
-                                    bootstrapManager.optimizeThreeWay(candidateId)
-                                } catch (cancelled: CancellationException) {
-                                    // Keep a discovered candidate eligible for a fresh,
-                                    // non-interleaved comparison after higher-priority recovery.
-                                    if (running) {
-                                        scope.launch {
-                                            delay(RESERVE_INTERVAL_MS)
-                                            submitTask(
-                                                key = "OPTIMIZATION_$candidateId",
-                                                priority = TestCoordinator.Priority.OPTIMIZATION
-                                            ) {
-                                                bootstrapManager.optimizeThreeWay(candidateId)
-                                            }
-                                        }
-                                    }
-                                    throw cancelled
-                                }
-                            }
-                        }
-                    }
-
-                    // Continue the due General batch; Coordinator will run
-                    // queued Optimization before the next General item.
+                    Log.i(
+                        TAG,
+                        "GENERAL_RESULT_STORED config=${result.configId} healthy=${result.healthyCandidate}; " +
+                            "willCompareOnNextActiveReserveCycle=true"
+                    )
+                    // General results are compared with freshly tested Active/Reserve
+                    // at the next three-minute health cycle. No speculative test burst.
                     generalScanPending = true
                 }
             }
@@ -477,12 +443,13 @@ class ConfigTestScheduler(
         val upload = trafficWindowUploadBytes
         val suspicious =
             upload >= MIN_UPLOAD_BYTES &&
-                download < MAX_DOWNLOAD_BYTES
+                download < MIN_DOWNLOAD_BYTES_FOR_HEALTH
 
         Log.d(
             TAG,
             "ACTIVE_TRAFFIC_WINDOW active=$activeId upload=${upload / 1024}KB " +
-                "download=${download / 1024}KB suspicious=$suspicious"
+                "download=${download / 1024}KB minDownload=${MIN_DOWNLOAD_BYTES_FOR_HEALTH / 1024}KB " +
+                "suspicious=$suspicious"
         )
 
         if (suspicious) {
@@ -496,7 +463,7 @@ class ConfigTestScheduler(
         trafficWindowUploadBytes = 0L
 
         if (suspiciousWindowCount >= REQUIRED_SUSPICIOUS_WINDOWS) {
-            Log.w(TAG, "ACTIVE_TRAFFIC_TWO_SUSPICIOUS_WINDOWS active=$activeId")
+            Log.w(TAG, "ACTIVE_TRAFFIC_LOW_THROUGHPUT_CONFIRMED active=$activeId windows=$REQUIRED_SUSPICIOUS_WINDOWS")
             suspiciousWindowCount = 0
             queueActiveHealth(activeId, "TWO_SUSPICIOUS_WINDOWS")
         }
