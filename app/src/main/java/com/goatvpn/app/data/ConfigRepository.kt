@@ -206,6 +206,7 @@ class ConfigRepository(context: Context) {
                 try {
                     val currentConfigs = dao.getAllConfigs()
                     val currentCount = currentConfigs.size
+                    val requestedSlots = (MAX_CONFIGS - currentCount).coerceAtLeast(0)
                     val existingIds = currentConfigs.map { it.id }.toSet()
                     val maintenanceState = dao.getMaintenanceState()
                         ?: MaintenanceStateEntity()
@@ -237,7 +238,7 @@ class ConfigRepository(context: Context) {
                         }
                     }
 
-                    if (currentCount >= MAX_CONFIGS) {
+                    if (requestedSlots == 0) {
                         Log.i(
                             TAG,
                             "API_SYNC_SKIPPED_POOL_FULL count=$currentCount max=$MAX_CONFIGS " +
@@ -251,7 +252,7 @@ class ConfigRepository(context: Context) {
                     when (
                         val result = ApiClient.fetchBestConfigs(
                             context = appContext,
-                            limit = MAX_CONFIGS,
+                            limit = requestedSlots,
                             excludeIds = existingIds.toList(),
                             cursor = maintenanceState.apiCursor
                         )
