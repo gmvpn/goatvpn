@@ -24,8 +24,6 @@ class ConfigRepository(context: Context) {
         private val FILL_MUTEX = Mutex()
         private const val MAX_CONFIGS = 50
         private const val MAX_GENERAL_FAILURES = 3
-        private const val MINIMUM_LOCAL_HISTORY_SPEED = 0.0
-        private const val CONFIG_EVICTION_SPEED_KBPS = 125.0
         private const val TAG = "GoatVPN"
     }
 
@@ -74,8 +72,6 @@ class ConfigRepository(context: Context) {
             TAG,
             "BOOTSTRAP_ROLES_UPDATED active=$activeConfigId reserve=$reserveConfigId"
         )
-
-        purgeLowSpeedUnassignedConfigs()
     }
 
     suspend fun clearBootstrapRole(configId: String) =
@@ -210,7 +206,6 @@ class ConfigRepository(context: Context) {
                     val currentConfigs = dao.getAllConfigs()
                     val currentCount = currentConfigs.size
                     val existingIds = currentConfigs.map { it.id }.toSet()
-                    val roles = getBootstrapState()
                     val maintenanceState = dao.getMaintenanceState()
                         ?: MaintenanceStateEntity()
 
@@ -241,34 +236,17 @@ class ConfigRepository(context: Context) {
                         }
                     }
 
-                    val protectedRoleIds = setOfNotNull(
-                        roles.activeConfigId,
-                        roles.reserveConfigId
-                    )
-                    var hasEligibleEviction = false
-                    for (config in currentConfigs) {
-                        if (config.id in protectedRoleIds) continue
-                        if (
-                            config.consecutiveGeneralFailures >= MAX_GENERAL_FAILURES ||
-                            isLatestValidMeasurementBelowMinimum(config)
-                        ) {
-                            hasEligibleEviction = true
-                            break
-                        }
-                    }
-
-                    if (currentCount >= MAX_CONFIGS && !hasEligibleEviction) {
+                    if (currentCount >= MAX_CONFIGS) {
                         Log.i(
                             TAG,
                             "API_SYNC_SKIPPED_POOL_FULL count=$currentCount max=$MAX_CONFIGS " +
-                                "reason=noEligibleEviction; cursorPreserved=true"
+                                "reason=preserve_existing_configs; cursorPreserved=true"
                         )
                         return@withContext Result.success(0)
                     }
 
-
-                    // Request the next page only when the local pool has room or
-                    // contains a config eligible for replacement.
+                    // Request the next page only when the local pool has room.
+                    // Existing configs are never evicted during API synchronization.
                     when (
                         val result = ApiClient.fetchBestConfigs(
                             context = appContext,
@@ -318,48 +296,6 @@ class ConfigRepository(context: Context) {
 
                             val newConfigs = parsed.distinctBy { it.id }
                             var availableSlots = (MAX_CONFIGS - dao.getConfigCount()).coerceAtLeast(0)
-                            var evicted = 0
-
-                            if (availableSlots < newConfigs.size) {
-                                val protectedIds = setOfNotNull(
-                                    roles.activeConfigId,
-                                    roles.reserveConfigId
-                                )
-                                val evictionCandidates = mutableListOf<ConfigEntity>()
-                                for (config in currentConfigs) {
-                                    if (config.id in protectedIds) continue
-
-                                    val reachedFailureLimit =
-                                        config.consecutiveGeneralFailures >= MAX_GENERAL_FAILURES
-                                    val belowCurrentSpeedFloor =
-                                        isLatestValidMeasurementBelowMinimum(config)
-
-                                    if (reachedFailureLimit || belowCurrentSpeedFloor) {
-                                        evictionCandidates.add(config)
-                                    }
-                                }
-
-                                evictionCandidates.sortWith(
-                                    compareByDescending<ConfigEntity> { it.consecutiveGeneralFailures }
-                                        .thenBy { it.lastGeneralTestAt ?: 0L }
-                                        .thenBy { it.lastTestedAt ?: 0L }
-                                        .thenBy { it.addedAt }
-                                )
-
-                                for (candidate in evictionCandidates) {
-                                    if (availableSlots >= newConfigs.size) break
-                                    val removed = deleteConfigAndHistory(candidate.id)
-                                    if (removed) {
-                                        evicted++
-                                        availableSlots++
-                                        Log.w(
-                                            TAG,
-                                            "POOL_CONFIG_EVICTED id=${candidate.id} reason=LOW_QUALITY_REPLACEMENT"
-                                        )
-                                    }
-                                }
-                            }
-
                             val configsToInsert = newConfigs.take(availableSlots)
                             if (configsToInsert.isNotEmpty()) {
                                 dao.insertConfigs(configsToInsert)
@@ -375,10 +311,9 @@ class ConfigRepository(context: Context) {
                                 else -> maintenanceState.apiCursor
                             }
 
-                            // Do not move past an API page if some of its new
-                            // configs could not be inserted because the protected
-                            // pool had no evictable capacity. With exclude_ids,
-                            // the next sync can request the uninserted remainder.
+                            // Do not move past an API page if some returned configs
+                            // could not fit in the remaining pool capacity. With
+                            // exclude_ids, the next sync can request the remainder.
                             val pageFullyAccepted =
                                 configsToInsert.size == newConfigs.size
                             val nextCursor = if (pageFullyAccepted) {
@@ -397,12 +332,12 @@ class ConfigRepository(context: Context) {
                             )
 
                             val afterCount = dao.getConfigCount()
-                            val inserted = (afterCount - (currentCount - evicted)).coerceAtLeast(0)
+                            val inserted = (afterCount - currentCount).coerceAtLeast(0)
 
                             Log.i(
                                 TAG,
                                 "API_SYNC_COMPLETED current=$currentCount returned=${items.length()} " +
-                                    "uniqueNew=${newConfigs.size} inserted=$inserted evicted=$evicted " +
+                                    "uniqueNew=${newConfigs.size} inserted=$inserted " +
                                     "after=$afterCount cursorPresent=${!nextCursor.isNullOrBlank()}"
                             )
 
@@ -602,120 +537,23 @@ class ConfigRepository(context: Context) {
     }
 
     /**
-     * Enforces the pool quality floor without ever deleting the two managed
-     * roles. Local speed is considered only when its history timestamp still
-     * matches the latest Local result; General speed comes from the latest
-     * valid General measurement.
+     * Delete only after three consecutive config-specific FAIL/INCONCLUSIVE
+     * outcomes from Local General. Called exclusively by recordTestResult
+     * when isGeneralTest is true; Bootstrap and Local quick tests never delete.
      */
-    /**
-     * Returns the newest valid performance measurement across Local and
-     * General. A stale, older low result must never override a newer fast one.
-     */
-    private suspend fun isLatestValidMeasurementBelowMinimum(
-        config: ConfigEntity
-    ): Boolean {
-        var latestAt: Long? = null
-        var latestSpeed: Double? = null
-        val now = System.currentTimeMillis()
+    private suspend fun deleteAfterLocalGeneralFailureStreak(
+        configId: String,
+        outcome: String
+    ) {
+        val config = dao.getConfigById(configId) ?: return
+        if (config.consecutiveGeneralFailures < MAX_GENERAL_FAILURES) return
 
-        // Use the newest retained successful Local measurement rather than
-        // only configs.downloadSpeedKbps. A later FAIL overwrites that column
-        // but must not erase the last valid PASS/SLOW measurement.
-        val localHistory = dao.getLastThreeLocalTests(config.id)
-            .firstOrNull {
-                it.testedAt <= now &&
-                    it.downloadSpeedKbps.isFinite() &&
-                    it.downloadSpeedKbps >= 0.0
-            }
-
-        if (localHistory != null) {
-            latestAt = localHistory.testedAt
-            latestSpeed = localHistory.downloadSpeedKbps
-        }
-
-        // Backward-compatible fallback for older rows that do not yet have
-        // a history entry (or for a current valid result newer than the row).
-        val currentLocalSpeed = config.downloadSpeedKbps
-        val currentLocalIsValid =
-            config.lastOverallTestStatus in setOf("PASS", "SLOW") &&
-                currentLocalSpeed != null &&
-                currentLocalSpeed.isFinite() &&
-                currentLocalSpeed >= 0.0 &&
-                config.lastTestedAt != null &&
-                config.lastTestedAt <= now
-
-        if (
-            currentLocalIsValid &&
-            (latestAt == null || config.lastTestedAt!! > latestAt!!)
-        ) {
-            latestAt = config.lastTestedAt
-            latestSpeed = currentLocalSpeed
-        }
-
-        val generalSpeed = config.lastGeneralDownloadSpeedKbps
-        val generalIsValid =
-            config.lastGeneralValidStatus in setOf("PASS", "SLOW") &&
-                generalSpeed != null &&
-                generalSpeed.isFinite() &&
-                generalSpeed >= 0.0 &&
-                config.lastGeneralValidAt != null &&
-                config.lastGeneralValidAt <= now
-
-        if (
-            generalIsValid &&
-            (latestAt == null || config.lastGeneralValidAt!! > latestAt!!)
-        ) {
-            latestAt = config.lastGeneralValidAt
-            latestSpeed = generalSpeed
-        }
-
-        if (latestAt == null || latestSpeed == null) {
-            return false
-        }
-
-        return latestSpeed < CONFIG_EVICTION_SPEED_KBPS
-    }
-
-    private suspend fun purgeLowSpeedUnassignedConfigs(): Int {
-        val roles = getBootstrapState()
-        val protectedIds = setOfNotNull(
-            roles.activeConfigId,
-            roles.reserveConfigId
+        val deleted = deleteConfigAndHistory(configId)
+        Log.w(
+            TAG,
+            "LOCAL_GENERAL_CONFIG_DELETE id=$configId " +
+                "outcome=$outcome streak=${config.consecutiveGeneralFailures} deleted=$deleted"
         )
-
-        val candidates = mutableListOf<Pair<ConfigEntity, String>>()
-        for (config in dao.getAllConfigs()) {
-            if (config.id in protectedIds) continue
-
-            val failureLimitReached =
-                config.consecutiveGeneralFailures >= MAX_GENERAL_FAILURES
-            val belowMinimumSpeed =
-                isLatestValidMeasurementBelowMinimum(config)
-
-            when {
-                failureLimitReached ->
-                    candidates.add(config to "THREE_CONSECUTIVE_FAILURES")
-                belowMinimumSpeed ->
-                    candidates.add(config to "LATEST_VALID_MEASUREMENT_BELOW_MINIMUM")
-            }
-        }
-
-        var deleted = 0
-        for ((config, reason) in candidates) {
-            if (deleteConfigAndHistory(config.id)) {
-                deleted++
-                Log.w(
-                    TAG,
-                    "CONFIG_DELETED_FROM_POOL id=${config.id} " +
-                        "consecutiveGeneralFailures=${config.consecutiveGeneralFailures} " +
-                        "localSpeed=${config.downloadSpeedKbps} " +
-                        "generalSpeed=${config.lastGeneralDownloadSpeedKbps} " +
-                        "threshold=$CONFIG_EVICTION_SPEED_KBPS reason=$reason"
-                )
-            }
-        }
-
-        return deleted
     }
 
     // --------------------------------------------------
@@ -764,10 +602,9 @@ class ConfigRepository(context: Context) {
                 }
 
                 if (result.directHealthy == true) {
-                    dao.updateGeneralTestResult(
+                    dao.updateBootstrapGeneralTestResult(
                         id = configId,
                         testedAt = testedAt,
-                        passed = false,
                         inconclusive = true
                     )
                 } else {
@@ -806,48 +643,11 @@ class ConfigRepository(context: Context) {
                 status = status
             )
 
-            dao.updateGeneralTestResult(
+            dao.updateBootstrapGeneralTestResult(
                 id = configId,
                 testedAt = testedAt,
-                passed = successful,
                 inconclusive = false
             )
-
-            val updatedConfig = dao.getConfigById(configId)
-
-            val lowSpeed = result.downloadSpeedKbps?.let {
-                it.isFinite() && it < CONFIG_EVICTION_SPEED_KBPS
-            } == true && successful
-
-            if (lowSpeed) {
-                val deleted = deleteConfigAndHistory(configId)
-                Log.w(
-                    TAG,
-                    if (deleted) {
-                        "INITIAL_CONFIG_DELETED_BELOW_MINIMUM_SPEED id=$configId"
-                    } else {
-                        "INITIAL_CONFIG_LOW_SPEED_ROLE_PROTECTED id=$configId"
-                    }
-                )
-            } else if (
-                status == "FAIL" &&
-                updatedConfig != null &&
-                updatedConfig.consecutiveGeneralFailures >= MAX_GENERAL_FAILURES
-            ) {
-
-                val deleted = deleteConfigAndHistory(configId)
-
-                Log.w(
-                    TAG,
-                    if (deleted) {
-                        "INITIAL_CONFIG_DELETED_AFTER_GENERAL_FAILURES id=$configId"
-                    } else {
-                        "INITIAL_CONFIG_DELETE_PROTECTED_ROLE id=$configId"
-                    }
-                )
-            }
-
-            purgeLowSpeedUnassignedConfigs()
 
             Log.i(
                 TAG,
@@ -908,13 +708,17 @@ class ConfigRepository(context: Context) {
                             passed = false,
                             inconclusive = true
                         )
+                        deleteAfterLocalGeneralFailureStreak(
+                            configId = configId,
+                            outcome = "INCONCLUSIVE"
+                        )
                     }
 
                     Log.d(
                         TAG,
                         if (result.directHealthy == true) {
                             "GENERAL_INCONCLUSIVE_CONFIG_SUSPECT id=$configId " +
-                                "failureCountUnchanged=true"
+                                "generalFailureStreakUpdated=true"
                         } else {
                             "GENERAL_NETWORK_UNKNOWN_RANKING_PRESERVED id=$configId " +
                                 "directHealthy=${result.directHealthy} failureCountUnchanged=true"
@@ -1004,40 +808,10 @@ class ConfigRepository(context: Context) {
                     inconclusive = false
                 )
 
-                val updatedConfig = dao.getConfigById(configId)
-
-                val lowSpeed = result.downloadSpeedKbps?.let {
-                    it.isFinite() && it < CONFIG_EVICTION_SPEED_KBPS
-                } == true && successful
-
-                if (lowSpeed) {
-                    val deleted = deleteConfigAndHistory(configId)
-                    Log.w(
-                        TAG,
-                        if (deleted) {
-                            "CONFIG_DELETED_BELOW_MINIMUM_SPEED id=$configId"
-                        } else {
-                            "CONFIG_LOW_SPEED_ROLE_PROTECTED id=$configId"
-                        }
-                    )
-                } else if (
-                    status == "FAIL" &&
-                    updatedConfig != null &&
-                    updatedConfig.consecutiveGeneralFailures >=
-                    MAX_GENERAL_FAILURES
-                ) {
-
-                    val deleted = deleteConfigAndHistory(configId)
-
-                    Log.w(
-                        TAG,
-                        if (deleted) {
-                            "CONFIG_DELETED_AFTER_GENERAL_FAILURES id=$configId"
-                        } else {
-                            "CONFIG_DELETE_PROTECTED_ROLE id=$configId"
-                        }
-                    )
-                }
+                deleteAfterLocalGeneralFailureStreak(
+                    configId = configId,
+                    outcome = status
+                )
 
             } else {
 
@@ -1072,8 +846,6 @@ class ConfigRepository(context: Context) {
                     )
                 }
             }
-
-            purgeLowSpeedUnassignedConfigs()
 
             Log.d(
                 TAG,

@@ -284,7 +284,6 @@ interface ConfigDao {
 
             consecutiveGeneralFailures = CASE
                 WHEN :passed = 1 THEN 0
-                WHEN :inconclusive = 1 THEN consecutiveGeneralFailures
                 ELSE consecutiveGeneralFailures + 1
             END,
 
@@ -300,6 +299,23 @@ interface ConfigDao {
         id: String,
         testedAt: Long,
         passed: Boolean,
+        inconclusive: Boolean
+    )
+
+    // Bootstrap probes update timing but never affect Local-General deletion streak.
+    @Query("""
+        UPDATE configs
+        SET lastGeneralTestAt = :testedAt,
+            consecutiveGeneralInconclusive = CASE
+                WHEN :inconclusive = 1
+                    THEN consecutiveGeneralInconclusive + 1
+                ELSE 0
+            END
+        WHERE id = :id
+    """)
+    suspend fun updateBootstrapGeneralTestResult(
+        id: String,
+        testedAt: Long,
         inconclusive: Boolean
     )
 
