@@ -632,8 +632,6 @@ class ConfigRepository(context: Context) {
                 status = status
             )
 
-            val successful = status == "PASS" || status == "SLOW"
-
             dao.updateGeneralPerformanceResult(
                 id = configId,
                 ping = result.pingMs,
