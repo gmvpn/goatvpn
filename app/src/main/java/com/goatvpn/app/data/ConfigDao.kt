@@ -199,7 +199,12 @@ interface ConfigDao {
                 WHEN :status = 'FAIL' THEN 0
                 ELSE lastTestPassed
             END,
-            lastOverallTestStatus = :status
+            lastOverallTestStatus = :status,
+            consecutiveFailures = CASE
+                WHEN :status IN ('PASS', 'SLOW') THEN 0
+                WHEN :status = 'FAIL' THEN consecutiveFailures + 1
+                ELSE consecutiveFailures
+            END
         WHERE id = :id
     """)
     suspend fun updateTestResult(

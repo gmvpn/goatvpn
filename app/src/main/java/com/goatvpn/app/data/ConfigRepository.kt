@@ -569,25 +569,34 @@ class ConfigRepository(context: Context) {
             roles.reserveConfigId
         )
 
-        val candidates = mutableListOf<ConfigEntity>()
+        val candidates = mutableListOf<Pair<ConfigEntity, String>>()
         for (config in dao.getAllConfigs()) {
             if (config.id in protectedIds) continue
-            if (isLatestValidMeasurementBelowMinimum(config)) {
-                candidates.add(config)
+
+            val failureLimitReached =
+                config.consecutiveFailures >= MAX_GENERAL_FAILURES
+            val belowMinimumSpeed =
+                isLatestValidMeasurementBelowMinimum(config)
+
+            when {
+                failureLimitReached ->
+                    candidates.add(config to "THREE_CONSECUTIVE_FAILURES")
+                belowMinimumSpeed ->
+                    candidates.add(config to "LATEST_VALID_MEASUREMENT_BELOW_MINIMUM")
             }
         }
 
         var deleted = 0
-        for (config in candidates) {
+        for ((config, reason) in candidates) {
             if (deleteConfigAndHistory(config.id)) {
                 deleted++
                 Log.w(
                     TAG,
-                    "CONFIG_DELETED_BELOW_MINIMUM_SPEED id=${config.id} " +
+                    "CONFIG_DELETED_FROM_POOL id=${config.id} " +
+                        "consecutiveFailures=${config.consecutiveFailures} " +
                         "localSpeed=${config.downloadSpeedKbps} " +
                         "generalSpeed=${config.lastGeneralDownloadSpeedKbps} " +
-                        "threshold=$CONFIG_EVICTION_SPEED_KBPS " +
-                        "reason=LATEST_VALID_MEASUREMENT"
+                        "threshold=$CONFIG_EVICTION_SPEED_KBPS reason=$reason"
                 )
             }
         }
