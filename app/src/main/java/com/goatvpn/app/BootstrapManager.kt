@@ -104,6 +104,14 @@ class BootstrapManager(
     suspend fun bootstrapInitialConnection(): Boolean {
         if (!service.activeConfigId.isNullOrBlank()) return true
 
+        DiagnosticLogger.record(
+            category = "BOOTSTRAP", event = "INITIAL_BOOTSTRAP_STARTED",
+            module = "BootstrapManager", fields = mapOf(
+                "poolCount" to dao.getConfigCount(),
+                "savedActiveId" to repository.getBootstrapState().activeConfigId,
+                "savedReserveId" to repository.getBootstrapState().reserveConfigId
+            )
+        )
         Log.i(TAG, "INITIAL_BOOTSTRAP_STARTED")
 
         // A persisted Reserve is the first recovery candidate when no Active
@@ -238,6 +246,20 @@ class BootstrapManager(
                 testType = TEST_TYPE_BOOTSTRAP,
                 fixedThreshold = null
             )
+            DiagnosticLogger.record(
+                category = "BOOTSTRAP", event = "BOOTSTRAP_CANDIDATE_RESULT",
+                level = if (test.isFailed || test.isInconclusive) "WARN" else "INFO",
+                module = "BootstrapManager", message = test.reason.orEmpty(),
+                fields = mapOf(
+                    "candidateId" to candidate.id,
+                    "position" to index + 1,
+                    "status" to test.status,
+                    "speedKbps" to test.downloadSpeedKbps,
+                    "directHealthy" to test.directHealthy,
+                    "healthy" to isHealthy(test),
+                    "cancelled" to test.isCancelled
+                )
+            )
 
             if (test.isCancelled) throw CancellationException(test.reason)
             if (isNetworkUnavailable(test)) {
@@ -280,6 +302,11 @@ class BootstrapManager(
 
             if (switched != SwitchOutcome.FAILED) {
                 Log.i(TAG, "INITIAL_ACTIVE_SELECTED id=${candidate.id}")
+                DiagnosticLogger.record(
+                    category = "BOOTSTRAP", event = "INITIAL_ACTIVE_SELECTED",
+                    module = "BootstrapManager",
+                    fields = mapOf("activeId" to candidate.id, "reserveId" to preservedReserve?.id)
+                )
                 repository.setBootstrapRoles(candidate.id, preservedReserve?.id)
                 return true
             }
@@ -295,6 +322,11 @@ class BootstrapManager(
 
     suspend fun checkActiveHealth(reason: String): XrayTestResult? {
         val activeId = service.activeConfigId
+        DiagnosticLogger.record(
+            category = "ACTIVE", event = "ACTIVE_HEALTH_STARTED",
+            module = "BootstrapManager",
+            fields = mapOf("activeId" to activeId, "reason" to reason)
+        )
         if (activeId.isNullOrBlank()) {
             bootstrapInitialConnection()
             return null
@@ -330,6 +362,20 @@ class BootstrapManager(
         Log.i(
             TAG,
             "ACTIVE_HEALTH_RESULT id=$activeId reason=$reason status=${result.status} directHealthy=${result.directHealthy} vpnSpeed=${result.downloadSpeedKbps}"
+        )
+        DiagnosticLogger.record(
+            category = "ACTIVE", event = "ACTIVE_HEALTH_RESULT",
+            level = if (result.isFailed) "ERROR" else if (result.isInconclusive || result.isSlow) "WARN" else "INFO",
+            module = "BootstrapManager", message = result.reason.orEmpty(),
+            fields = mapOf(
+                "activeId" to activeId,
+                "trigger" to reason,
+                "status" to result.status,
+                "directHealthy" to result.directHealthy,
+                "directSpeedKbps" to result.directSpeedKbps,
+                "proxySpeedKbps" to result.downloadSpeedKbps,
+                "thresholdKbps" to result.slowThresholdKbps
+            )
         )
 
         when {
@@ -400,6 +446,11 @@ class BootstrapManager(
         Log.e(
             TAG,
             "ACTIVE_RECOVERY_STARTED failedActive=$failedActiveId reason=$reason"
+        )
+        DiagnosticLogger.record(
+            category = "ACTIVE", event = "ACTIVE_RECOVERY_STARTED",
+            level = "WARN", module = "BootstrapManager",
+            fields = mapOf("failedActiveId" to failedActiveId, "reason" to reason)
         )
 
         val currentState = repository.getBootstrapState()
@@ -537,6 +588,11 @@ class BootstrapManager(
         excludedIds: Set<String> = emptySet()
     ): Boolean {
         val activeId = service.activeConfigId
+        DiagnosticLogger.record(
+            category = "RESERVE", event = "RESERVE_DISCOVERY_STARTED",
+            module = "BootstrapManager",
+            fields = mapOf("activeId" to activeId, "excludedCount" to excludedIds.size)
+        )
         if (activeId.isNullOrBlank()) return false
 
         val state = repository.getBootstrapState()
@@ -562,6 +618,18 @@ class BootstrapManager(
             }
 
             persistLocalOutcome(candidate.id, candidateResult)
+            DiagnosticLogger.record(
+                category = "RESERVE", event = "RESERVE_CANDIDATE_RESULT",
+                level = if (isHealthy(candidateResult)) "INFO" else "WARN",
+                module = "BootstrapManager", message = candidateResult.reason.orEmpty(),
+                fields = mapOf(
+                    "candidateId" to candidate.id,
+                    "status" to candidateResult.status,
+                    "speedKbps" to candidateResult.downloadSpeedKbps,
+                    "healthy" to isHealthy(candidateResult),
+                    "directHealthy" to candidateResult.directHealthy
+                )
+            )
             if (!isHealthy(candidateResult)) continue
 
             val networkAfterCandidate = directNetworkFingerprint()
@@ -647,6 +715,16 @@ class BootstrapManager(
         comparisonThresholdKbps: Double = COMPARISON_THRESHOLD_KBPS
     ): Boolean {
         val state = repository.getBootstrapState()
+        DiagnosticLogger.record(
+            category = "RESERVE", event = "RESERVE_VALIDATION_STARTED",
+            module = "BootstrapManager",
+            fields = mapOf(
+                "activeId" to service.activeConfigId,
+                "reserveId" to state.reserveConfigId,
+                "activeHealthReused" to (activeHealthResult != null),
+                "comparisonThresholdKbps" to comparisonThresholdKbps
+            )
+        )
         val activeId = service.activeConfigId ?: return false
         val reserveId = state.reserveConfigId ?: return discoverReserve()
         val reserve = dao.getConfigById(reserveId)
@@ -672,6 +750,19 @@ class BootstrapManager(
         )
 
         if (reserveResult.isCancelled) throw CancellationException(reserveResult.reason)
+        DiagnosticLogger.record(
+            category = "RESERVE", event = "RESERVE_HEALTH_RESULT",
+            level = if (isHealthy(reserveResult)) "INFO" else "WARN",
+            module = "BootstrapManager", message = reserveResult.reason.orEmpty(),
+            fields = mapOf(
+                "reserveId" to reserveId,
+                "status" to reserveResult.status,
+                "speedKbps" to reserveResult.downloadSpeedKbps,
+                "directHealthy" to reserveResult.directHealthy,
+                "healthy" to isHealthy(reserveResult),
+                "thresholdKbps" to comparisonThresholdKbps
+            )
+        )
         if (isNetworkUnavailable(reserveResult)) {
             Log.w(TAG, "RESERVE_HEALTH_NETWORK_UNKNOWN keepReserve=true id=$reserveId")
             return false
@@ -698,6 +789,18 @@ class BootstrapManager(
         )
 
         if (activeResult.isCancelled) throw CancellationException(activeResult.reason)
+        DiagnosticLogger.record(
+            category = "ACTIVE", event = "ACTIVE_COMPARISON_RESULT",
+            level = if (isHealthy(activeResult)) "INFO" else "WARN",
+            module = "BootstrapManager", message = activeResult.reason.orEmpty(),
+            fields = mapOf(
+                "activeId" to activeId,
+                "status" to activeResult.status,
+                "speedKbps" to activeResult.downloadSpeedKbps,
+                "directHealthy" to activeResult.directHealthy,
+                "healthReused" to (activeHealthResult != null)
+            )
+        )
         if (isNetworkUnavailable(activeResult)) return true
 
         if (activeHealthResult == null) {
@@ -723,6 +826,15 @@ class BootstrapManager(
             if (outcome != SwitchOutcome.FAILED) {
                 repository.setBootstrapRoles(reserveId, activeId)
                 Log.i(TAG, "RESERVE_PROMOTED_FOR_PERFORMANCE active=$reserveId reserve=$activeId verification=$outcome")
+                DiagnosticLogger.record(
+                    category = "RESERVE", event = "RESERVE_PROMOTED_FOR_PERFORMANCE",
+                    module = "BootstrapManager",
+                    fields = mapOf(
+                        "newActiveId" to reserveId,
+                        "newReserveId" to activeId,
+                        "verification" to outcome.name
+                    )
+                )
             }
         }
 
@@ -754,6 +866,11 @@ class BootstrapManager(
      * as a separate, higher-priority operation when a healthy candidate is found.
      */
     suspend fun testNextGeneralCandidate(): GeneralScanResult {
+        DiagnosticLogger.record(
+            category = "GENERAL", event = "GENERAL_CANDIDATE_SCAN_STARTED",
+            module = "BootstrapManager",
+            fields = mapOf("retestIntervalMs" to GENERAL_RETEST_INTERVAL_MS)
+        )
         val cutoff = System.currentTimeMillis() - GENERAL_RETEST_INTERVAL_MS
 
         // General is the complete config inventory, including the current
@@ -792,6 +909,18 @@ class BootstrapManager(
 
         val healthy = isHealthy(result)
         Log.i(TAG, "GENERAL_SCAN_RESULT id=${candidate.id} status=${result.status} healthy=$healthy")
+        DiagnosticLogger.record(
+            category = "GENERAL", event = "GENERAL_SCAN_RESULT",
+            level = if (healthy) "INFO" else "WARN",
+            module = "BootstrapManager", message = result.reason.orEmpty(),
+            fields = mapOf(
+                "configId" to candidate.id,
+                "status" to result.status,
+                "speedKbps" to result.downloadSpeedKbps,
+                "directHealthy" to result.directHealthy,
+                "healthy" to healthy
+            )
+        )
         return GeneralScanResult(candidate.id, healthy)
     }
 
@@ -802,6 +931,15 @@ class BootstrapManager(
      */
     suspend fun optimizeThreeWay(generalCandidateId: String): Boolean {
         val state = repository.getBootstrapState()
+        DiagnosticLogger.record(
+            category = "OPTIMIZATION", event = "THREE_WAY_OPTIMIZATION_STARTED",
+            module = "BootstrapManager",
+            fields = mapOf(
+                "activeId" to service.activeConfigId,
+                "reserveId" to state.reserveConfigId,
+                "generalCandidateId" to generalCandidateId
+            )
+        )
         val activeId = service.activeConfigId ?: return false
         val reserveId = state.reserveConfigId ?: return false
         if (
@@ -854,6 +992,20 @@ class BootstrapManager(
                 return false
             }
 
+            DiagnosticLogger.record(
+                category = "OPTIMIZATION", event = "THREE_WAY_MEASUREMENT",
+                level = if (isHealthy(result)) "INFO" else "WARN",
+                module = "BootstrapManager", message = result.reason.orEmpty(),
+                fields = mapOf(
+                    "configId" to config.id,
+                    "position" to index + 1,
+                    "role" to listOf("ACTIVE", "RESERVE", "GENERAL")[index],
+                    "status" to result.status,
+                    "speedKbps" to result.downloadSpeedKbps,
+                    "directHealthy" to result.directHealthy,
+                    "healthy" to isHealthy(result)
+                )
+            )
             measured.add(RankedMeasurement(config, result))
 
             if (index == 0 && !isHealthy(result)) {
@@ -887,6 +1039,18 @@ class BootstrapManager(
         if (ranked.isEmpty()) return false
 
         val winner = ranked.first()
+        DiagnosticLogger.record(
+            category = "OPTIMIZATION", event = "THREE_WAY_RANKING_COMPLETED",
+            module = "BootstrapManager",
+            fields = mapOf(
+                "winnerId" to winner.config.id,
+                "winnerStatus" to winner.result.status,
+                "winnerSpeedKbps" to winner.result.downloadSpeedKbps,
+                "rankedCandidates" to ranked.map {
+                    mapOf("configId" to it.config.id, "status" to it.result.status, "speedKbps" to it.result.downloadSpeedKbps)
+                }
+            )
+        )
         // The comparison already measured all three candidates with the same profile.
         // Promote the actual rank-1 candidate; do not apply a second 10% hurdle.
         val promoteWinner = winner.config.id != activeId
@@ -934,6 +1098,16 @@ class BootstrapManager(
         fallbackActive: ConfigEntity?
     ): SwitchOutcome {
         val oldActiveId = service.activeConfigId
+        DiagnosticLogger.record(
+            category = "SWITCH", event = "ACTIVE_SWITCH_VERIFICATION_STARTED",
+            module = "BootstrapManager",
+            fields = mapOf(
+                "oldActiveId" to oldActiveId,
+                "candidateId" to candidate.id,
+                "reserveAfterSwitchId" to reserveAfterSwitch?.id,
+                "fallbackActiveId" to fallbackActive?.id
+            )
+        )
         if (oldActiveId == candidate.id) return SwitchOutcome.VERIFIED
 
         val switched = service.switchActiveConfig(
@@ -968,6 +1142,11 @@ class BootstrapManager(
                     reserveAfterSwitch?.id
                 )
                 Log.i(TAG, "POST_SWITCH_VERIFIED active=${candidate.id} status=${verification.status}")
+                DiagnosticLogger.record(
+                    category = "SWITCH", event = "ACTIVE_SWITCH_POST_VERIFY_PASSED",
+                    module = "BootstrapManager",
+                    fields = mapOf("activeId" to candidate.id, "status" to verification.status, "speedKbps" to verification.downloadSpeedKbps)
+                )
                 return SwitchOutcome.VERIFIED
             }
 

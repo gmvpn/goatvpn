@@ -68,6 +68,12 @@ class TestCoordinator(
         priority: Priority,
         action: suspend () -> T
     ): T {
+        DiagnosticLogger.record(
+            category = "SCHEDULER",
+            event = "TEST_TASK_SUBMITTED",
+            module = "TestCoordinator",
+            fields = mapOf("taskName" to name, "priority" to priority.name, "priorityOrder" to priority.order)
+        )
         val result = CompletableDeferred<Any?>()
         val task = Task(
             id = ids.incrementAndGet(),
@@ -92,6 +98,16 @@ class TestCoordinator(
                 Log.w(
                     TAG,
                     "PREEMPT_REQUEST current=${current.name} incoming=$name"
+                )
+                DiagnosticLogger.record(
+                    category = "SCHEDULER", event = "TEST_TASK_PREEMPT_REQUESTED",
+                    level = "WARN", module = "TestCoordinator",
+                    fields = mapOf(
+                        "currentTask" to current.name,
+                        "currentPriority" to current.priority.name,
+                        "incomingTask" to name,
+                        "incomingPriority" to priority.name
+                    )
                 )
                 runningAction?.cancel(
                     CancellationException("Preempted by Active Recovery")
@@ -128,6 +144,11 @@ class TestCoordinator(
             Log.i(
                 TAG,
                 "QUEUED_TASKS_CANCELLED priority=$priority count=${removed.size}"
+            )
+            DiagnosticLogger.record(
+                category = "SCHEDULER", event = "LOWER_PRIORITY_QUEUE_CLEARED",
+                level = "WARN", module = "TestCoordinator",
+                fields = mapOf("priority" to priority.name, "removedCount" to removed.size)
             )
         }
     }
@@ -167,6 +188,16 @@ class TestCoordinator(
                 runningTask = next
                 currentTaskName = next.name
                 comparisonRunning = next.priority == Priority.OPTIMIZATION
+                DiagnosticLogger.record(
+                    category = "SCHEDULER", event = "TEST_TASK_STARTED",
+                    module = "TestCoordinator",
+                    fields = mapOf(
+                        "taskId" to next.id,
+                        "taskName" to next.name,
+                        "priority" to next.priority.name,
+                        "queueRemaining" to queue.size
+                    )
+                )
                 next
             }
 
@@ -176,11 +207,26 @@ class TestCoordinator(
                         task.action()
                     }
                     task.result.complete(value)
+                    DiagnosticLogger.record(
+                        category = "SCHEDULER", event = "TEST_TASK_ACTION_COMPLETED",
+                        module = "TestCoordinator", fields = mapOf("taskId" to task.id, "taskName" to task.name)
+                    )
                 } catch (cancelled: CancellationException) {
                     task.result.cancel(cancelled)
+                    DiagnosticLogger.record(
+                        category = "SCHEDULER", event = "TEST_TASK_ACTION_CANCELLED",
+                        level = "WARN", module = "TestCoordinator",
+                        message = cancelled.message.orEmpty(),
+                        fields = mapOf("taskId" to task.id, "taskName" to task.name)
+                    )
                 } catch (error: Exception) {
                     task.result.completeExceptionally(error)
                     Log.e(TAG, "TASK_FAILED name=${task.name}", error)
+                    DiagnosticLogger.error(
+                        category = "SCHEDULER", event = "TEST_TASK_ACTION_FAILED",
+                        module = "TestCoordinator", error = error,
+                        fields = mapOf("taskId" to task.id, "taskName" to task.name)
+                    )
                 }
             }
 
@@ -212,6 +258,17 @@ class TestCoordinator(
                 )
             }
 
+            DiagnosticLogger.record(
+                category = "SCHEDULER", event = "TEST_TASK_FINISHED",
+                level = if (task.result.isCancelled) "WARN" else "INFO",
+                module = "TestCoordinator",
+                fields = mapOf(
+                    "taskId" to task.id,
+                    "taskName" to task.name,
+                    "cancelled" to task.result.isCancelled,
+                    "completed" to task.result.isCompleted
+                )
+            )
             synchronized(lock) {
                 if (runningTask === task) {
                     runningTask = null

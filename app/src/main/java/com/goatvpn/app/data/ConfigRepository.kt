@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.goatvpn.app.ApiClient
 import com.goatvpn.app.DeviceManager
+import com.goatvpn.app.DiagnosticLogger
 import com.goatvpn.app.XrayTestResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -49,6 +50,17 @@ class ConfigRepository(context: Context) {
         activeConfigId: String?,
         reserveConfigId: String?
     ) = withContext(Dispatchers.IO) {
+        val previousRoles = dao.getBootstrapState()
+        DiagnosticLogger.record(
+            category = "BOOTSTRAP", event = "BOOTSTRAP_ROLE_UPDATE_REQUESTED",
+            module = "ConfigRepository",
+            fields = mapOf(
+                "previousActiveId" to previousRoles?.activeConfigId,
+                "previousReserveId" to previousRoles?.reserveConfigId,
+                "requestedActiveId" to activeConfigId,
+                "requestedReserveId" to reserveConfigId
+            )
+        )
         require(activeConfigId == null || activeConfigId != reserveConfigId) {
             "Active and Reserve must refer to different configs"
         }
@@ -72,6 +84,11 @@ class ConfigRepository(context: Context) {
         Log.i(
             TAG,
             "BOOTSTRAP_ROLES_UPDATED active=$activeConfigId reserve=$reserveConfigId"
+        )
+        DiagnosticLogger.record(
+            category = "BOOTSTRAP", event = "BOOTSTRAP_ROLES_UPDATED",
+            module = "ConfigRepository",
+            fields = mapOf("activeId" to activeConfigId, "reserveId" to reserveConfigId)
         )
     }
 
@@ -200,14 +217,35 @@ class ConfigRepository(context: Context) {
     // پر کردن مخزن کانفیگ
     // --------------------------------------------------
 
-    suspend fun fillConfigPool(): Result<Int> =
-        FILL_MUTEX.withLock {
+    suspend fun fillConfigPool(): Result<Int> {
+        DiagnosticLogger.initialize(appContext)
+        val syncRequestedAt = System.currentTimeMillis()
+        DiagnosticLogger.record(
+            category = "API", event = "CONFIG_POOL_SYNC_REQUESTED",
+            module = "ConfigRepository"
+        )
+        return FILL_MUTEX.withLock {
+            DiagnosticLogger.record(
+                category = "API", event = "CONFIG_POOL_SYNC_LOCK_ACQUIRED",
+                module = "ConfigRepository",
+                fields = mapOf("mutexWaitMs" to (System.currentTimeMillis() - syncRequestedAt))
+            )
             withContext(Dispatchers.IO) {
                 try {
                     val currentConfigs = dao.getAllConfigs()
                     val currentCount = currentConfigs.size
                     val requestedSlots = (MAX_CONFIGS - currentCount).coerceAtLeast(0)
                     val existingIds = currentConfigs.map { it.id }.toSet()
+                    DiagnosticLogger.record(
+                        category = "API", event = "CONFIG_POOL_CAPACITY_CHECK",
+                        module = "ConfigRepository",
+                        fields = mapOf(
+                            "currentCount" to currentCount,
+                            "maxConfigs" to MAX_CONFIGS,
+                            "requestedSlots" to requestedSlots,
+                            "existingIdCount" to existingIds.size
+                        )
+                    )
                     val maintenanceState = dao.getMaintenanceState()
                         ?: MaintenanceStateEntity()
 
@@ -244,11 +282,25 @@ class ConfigRepository(context: Context) {
                             "API_SYNC_SKIPPED_POOL_FULL count=$currentCount max=$MAX_CONFIGS " +
                                 "reason=preserve_existing_configs; cursorPreserved=true"
                         )
+                        DiagnosticLogger.record(
+                            category = "API", event = "CONFIG_POOL_SYNC_SKIPPED_FULL",
+                            module = "ConfigRepository",
+                            fields = mapOf("currentCount" to currentCount, "maxConfigs" to MAX_CONFIGS)
+                        )
                         return@withContext Result.success(0)
                     }
 
                     // Request the next page only when the local pool has room.
                     // Existing configs are never evicted during API synchronization.
+                    DiagnosticLogger.record(
+                        category = "API", event = "CONFIG_API_FETCH_STARTED",
+                        module = "ConfigRepository",
+                        fields = mapOf(
+                            "limit" to requestedSlots,
+                            "excludeIdCount" to existingIds.size,
+                            "cursorPresent" to !maintenanceState.apiCursor.isNullOrBlank()
+                        )
+                    )
                     when (
                         val result = ApiClient.fetchBestConfigs(
                             context = appContext,
@@ -342,23 +394,53 @@ class ConfigRepository(context: Context) {
                                     "uniqueNew=${newConfigs.size} inserted=$inserted " +
                                     "after=$afterCount cursorPresent=${!nextCursor.isNullOrBlank()}"
                             )
+                            DiagnosticLogger.record(
+                                category = "API", event = "CONFIG_POOL_SYNC_COMPLETED",
+                                module = "ConfigRepository",
+                                fields = mapOf(
+                                    "currentCount" to currentCount,
+                                    "returnedItems" to items.length(),
+                                    "uniqueNew" to newConfigs.size,
+                                    "inserted" to inserted,
+                                    "afterCount" to afterCount,
+                                    "maxConfigs" to MAX_CONFIGS,
+                                    "cursorPresent" to !nextCursor.isNullOrBlank(),
+                                    "durationMs" to (System.currentTimeMillis() - syncRequestedAt)
+                                )
+                            )
 
                             logConfigPoolStatus()
                             Result.success(inserted)
                         }
 
-                        is ApiClient.ConfigFetchResult.MissingToken ->
+                        is ApiClient.ConfigFetchResult.MissingToken -> {
+                            DiagnosticLogger.record(
+                                category = "API", event = "CONFIG_API_MISSING_DEVICE_TOKEN",
+                                level = "ERROR", module = "ConfigRepository"
+                            )
                             Result.failure(Exception("Device token is missing"))
+                        }
 
-                        is ApiClient.ConfigFetchResult.Error ->
+                        is ApiClient.ConfigFetchResult.Error -> {
+                            DiagnosticLogger.record(
+                                category = "API", event = "CONFIG_API_FETCH_FAILED",
+                                level = "ERROR", module = "ConfigRepository",
+                                message = result.message
+                            )
                             Result.failure(Exception(result.message))
+                        }
                     }
                 } catch (error: Exception) {
                     Log.e(TAG, "Config API synchronization failed", error)
+                    DiagnosticLogger.error(
+                        category = "API", event = "CONFIG_POOL_SYNC_EXCEPTION",
+                        module = "ConfigRepository", error = error
+                    )
                     Result.failure(error)
                 }
             }
         }
+    }
 
     /**
      * Refresh Backend ranking metadata for an existing first-install pool.
@@ -549,6 +631,17 @@ class ConfigRepository(context: Context) {
         outcome: String
     ) {
         val config = dao.getConfigById(configId) ?: return
+        DiagnosticLogger.record(
+            category = "GENERAL", event = "GENERAL_DELETE_POLICY_EVALUATED",
+            module = "ConfigRepository",
+            fields = mapOf(
+                "configId" to configId,
+                "outcome" to outcome,
+                "failureStreak" to config.consecutiveGeneralFailures,
+                "failureLimit" to MAX_GENERAL_FAILURES,
+                "downloadSpeedKbps" to config.lastGeneralDownloadSpeedKbps
+            )
+        )
         if (config.consecutiveGeneralFailures < MAX_GENERAL_FAILURES) return
 
         val roles = dao.getBootstrapState()
@@ -567,6 +660,14 @@ class ConfigRepository(context: Context) {
             TAG,
             "LOCAL_GENERAL_CONFIG_DELETE id=$configId " +
                 "outcome=$outcome streak=${config.consecutiveGeneralFailures} deleted=$deleted"
+        )
+        DiagnosticLogger.record(
+            category = "GENERAL", event = "GENERAL_CONFIG_DELETE_RESULT",
+            level = "WARN", module = "ConfigRepository",
+            fields = mapOf(
+                "configId" to configId, "outcome" to outcome,
+                "failureStreak" to config.consecutiveGeneralFailures, "deleted" to deleted
+            )
         )
     }
 
@@ -686,6 +787,18 @@ class ConfigRepository(context: Context) {
         withContext(Dispatchers.IO) {
 
             val testedAt = System.currentTimeMillis()
+            DiagnosticLogger.record(
+                category = if (isGeneralTest) "GENERAL" else "TEST",
+                event = "TEST_OUTCOME_PERSISTENCE_REQUESTED",
+                module = "ConfigRepository",
+                fields = mapOf(
+                    "configId" to configId,
+                    "status" to result.status,
+                    "general" to isGeneralTest,
+                    "speedKbps" to result.downloadSpeedKbps,
+                    "directHealthy" to result.directHealthy
+                )
+            )
 
             // ------------------------------------------
             // INCONCLUSIVE
@@ -762,6 +875,19 @@ class ConfigRepository(context: Context) {
                     }
                 }
 
+                DiagnosticLogger.record(
+                    category = if (isGeneralTest) "GENERAL" else "TEST",
+                    event = "TEST_OUTCOME_INCONCLUSIVE_HANDLED",
+                    level = if (result.directHealthy == true) "WARN" else "INFO",
+                    module = "ConfigRepository", message = result.reason.orEmpty(),
+                    fields = mapOf(
+                        "configId" to configId,
+                        "general" to isGeneralTest,
+                        "directHealthy" to result.directHealthy,
+                        "failureCounterChanged" to (isGeneralTest && result.directHealthy == true),
+                        "outcomeStored" to (!isGeneralTest && result.directHealthy == true)
+                    )
+                )
                 if (isGeneralTest) {
                     logGeneralTestStatistics()
                 }
@@ -866,6 +992,19 @@ class ConfigRepository(context: Context) {
                     "general=$isGeneralTest " +
                     "ping=${result.pingMs} " +
                     "download=${result.downloadSpeedKbps}"
+            )
+            DiagnosticLogger.record(
+                category = if (isGeneralTest) "GENERAL" else "TEST",
+                event = "TEST_OUTCOME_PERSISTED",
+                module = "ConfigRepository",
+                fields = mapOf(
+                    "configId" to configId,
+                    "status" to status,
+                    "general" to isGeneralTest,
+                    "speedKbps" to result.downloadSpeedKbps,
+                    "historyEligible" to successful,
+                    "directHealthy" to result.directHealthy
+                )
             )
 
             if (isGeneralTest) {

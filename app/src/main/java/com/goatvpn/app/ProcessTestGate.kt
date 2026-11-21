@@ -21,6 +21,12 @@ object ProcessTestGate {
         priority: Int,
         block: suspend () -> T
     ): T {
+        DiagnosticLogger.record(
+            category = "SCHEDULER",
+            event = "TEST_GATE_REQUESTED",
+            module = "ProcessTestGate",
+            fields = mapOf("priority" to priority)
+        )
         val callerJob = currentCoroutineContext()[Job]
         val alreadyOwnsGate = callerJob != null &&
             synchronized(stateLock) {
@@ -35,12 +41,22 @@ object ProcessTestGate {
 
         preemptBelow(priority)
 
+        val requestedAt = System.currentTimeMillis()
         return mutex.withLock {
             val currentJob = currentCoroutineContext()[Job]
             synchronized(stateLock) {
                 ownerJob = currentJob
                 ownerPriority = priority
             }
+            DiagnosticLogger.record(
+                category = "SCHEDULER",
+                event = "TEST_GATE_ACQUIRED",
+                module = "ProcessTestGate",
+                fields = mapOf(
+                    "priority" to priority,
+                    "waitMs" to (System.currentTimeMillis() - requestedAt)
+                )
+            )
 
             try {
                 block()
@@ -51,6 +67,15 @@ object ProcessTestGate {
                         ownerPriority = Int.MAX_VALUE
                     }
                 }
+                DiagnosticLogger.record(
+                    category = "SCHEDULER",
+                    event = "TEST_GATE_RELEASED",
+                    module = "ProcessTestGate",
+                    fields = mapOf(
+                        "priority" to priority,
+                        "heldMs" to (System.currentTimeMillis() - requestedAt)
+                    )
+                )
             }
         }
     }
@@ -60,11 +85,19 @@ object ProcessTestGate {
      * including an Active-health test of the same nominal priority.
      */
     fun preemptAll(reason: String) {
+        DiagnosticLogger.record(
+            category = "SCHEDULER", event = "TEST_GATE_PREEMPT_ALL",
+            level = "WARN", module = "ProcessTestGate", fields = mapOf("reason" to reason)
+        )
         val job = synchronized(stateLock) { ownerJob }
         job?.cancel(CancellationException(reason))
     }
 
     fun preemptBelow(priority: Int) {
+        DiagnosticLogger.record(
+            category = "SCHEDULER", event = "TEST_GATE_PREEMPT_BELOW",
+            module = "ProcessTestGate", fields = mapOf("incomingPriority" to priority)
+        )
         val job = synchronized(stateLock) {
             if (ownerPriority > priority) ownerJob else null
         }

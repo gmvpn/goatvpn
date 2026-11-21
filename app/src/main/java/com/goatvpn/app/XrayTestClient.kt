@@ -639,10 +639,20 @@ class XrayTestClient(
                 TAG,
                 "Test service connection timeout after ${timeoutMs}ms"
             )
+            DiagnosticLogger.record(
+                category = "TEST", event = "TEST_SERVICE_READY_TIMEOUT",
+                level = "ERROR", module = "XrayTestClient",
+                fields = mapOf("timeoutMs" to timeoutMs)
+            )
 
             return false
         }
 
+        DiagnosticLogger.record(
+            category = "TEST", event = "TEST_SERVICE_READINESS_RESULT",
+            level = if (ready) "INFO" else "ERROR", module = "XrayTestClient",
+            fields = mapOf("ready" to ready, "timeoutMs" to timeoutMs)
+        )
         return ready
     }
 
@@ -1742,6 +1752,11 @@ class XrayTestClient(
                 "REMOTE_TEST_CANCEL_REQUESTED requestId=$requestId " +
                     "reason=$reason forceActive=$allowActiveHealth"
             )
+            DiagnosticLogger.record(
+                category = "SCHEDULER", event = "REMOTE_TEST_CANCEL_REQUESTED",
+                level = "WARN", module = "XrayTestClient", message = reason,
+                fields = mapOf("requestId" to requestId, "forceActive" to allowActiveHealth)
+            )
         } catch (error: Exception) {
             Log.e(TAG, "REMOTE_TEST_CANCEL_FAILED requestId=$requestId reason=$reason", error)
         }
@@ -1780,6 +1795,11 @@ class XrayTestClient(
                     TAG,
                     "TEST_REQUEST_REGISTERED " +
                         "requestId=$requestId type=$testType"
+                )
+                DiagnosticLogger.record(
+                    category = "TEST", event = "TEST_CLIENT_REQUEST_REGISTERED",
+                    module = "XrayTestClient",
+                    fields = mapOf("requestId" to requestId, "testType" to testType)
                 )
 
                 true
@@ -1907,6 +1927,25 @@ class XrayTestClient(
             "Test result accepted requestId=$requestId " +
                 "status=${result.status}"
         )
+        DiagnosticLogger.record(
+            category = "TEST", event = "TEST_CLIENT_RESULT_ACCEPTED",
+            level = when (result.status) {
+                "FAIL" -> "ERROR"
+                "SLOW", "INCONCLUSIVE", "CANCELLED" -> "WARN"
+                else -> "INFO"
+            },
+            module = "XrayTestClient", message = result.reason.orEmpty(),
+            fields = mapOf(
+                "requestId" to requestId,
+                "status" to result.status,
+                "downloadSpeedKbps" to result.downloadSpeedKbps,
+                "directSpeedKbps" to result.directSpeedKbps,
+                "directHealthy" to result.directHealthy,
+                "target1SpeedKbps" to result.target1SpeedKbps,
+                "target2SpeedKbps" to result.target2SpeedKbps,
+                "thresholdKbps" to result.slowThresholdKbps
+            )
+        )
 
         invokeResultCallback(callback, result)
     }
@@ -1940,6 +1979,11 @@ class XrayTestClient(
             TAG,
             "TEST_ABORTED_SERVICE_LOSS " +
                 "requestId=$requestId reason=$reason"
+        )
+        DiagnosticLogger.record(
+            category = "TEST", event = "TEST_ABORTED_SERVICE_LOSS",
+            level = "ERROR", module = "XrayTestClient", message = reason,
+            fields = mapOf("requestId" to requestId)
         )
 
         if (callback != null) {

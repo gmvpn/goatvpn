@@ -149,6 +149,12 @@ object ApiClient {
                     TAG,
                     "API_SOCKET_PROTECT_RESULT host=${url.host} protected=$protected"
                 )
+                DiagnosticLogger.record(
+                    category = "API", event = "API_SOCKET_PROTECT_RESULT",
+                    level = if (protected) "INFO" else "ERROR",
+                    module = "ApiClient",
+                    fields = mapOf("host" to url.host, "protected" to protected, "sdk" to android.os.Build.VERSION.SDK_INT)
+                )
 
                 if (!protected) {
                     throw IOException("VpnService.protect failed for API socket")
@@ -413,6 +419,10 @@ object ApiClient {
         withContext(Dispatchers.IO) {
 
             if (DeviceManager.getToken(context) != null) {
+                DiagnosticLogger.record(
+                    category = "API", event = "DEVICE_REGISTRATION_SKIPPED_TOKEN_PRESENT",
+                    module = "ApiClient"
+                )
                 return@withContext RegistrationResult.Success
             }
 
@@ -451,6 +461,10 @@ object ApiClient {
                     when (val statusCode = connection.responseCode) {
 
                         201 -> {
+                            DiagnosticLogger.record(
+                                category = "API", event = "DEVICE_REGISTRATION_HTTP_RESULT",
+                                module = "ApiClient", fields = mapOf("httpStatus" to statusCode, "attempt" to attempt + 1)
+                            )
                             val response = connection.inputStream.bufferedReader().use {
                                 it.readText()
                             }
@@ -463,6 +477,11 @@ object ApiClient {
                         }
 
                         409 -> {
+                            DiagnosticLogger.record(
+                                category = "API", event = "DEVICE_REGISTRATION_CONFLICT",
+                                level = "WARN", module = "ApiClient",
+                                fields = mapOf("httpStatus" to statusCode, "attempt" to attempt + 1)
+                            )
                             if (attempt == 0) {
                                 Log.w(
                                     TAG,
@@ -477,6 +496,11 @@ object ApiClient {
                         }
 
                         else -> {
+                            DiagnosticLogger.record(
+                                category = "API", event = "DEVICE_REGISTRATION_HTTP_FAILED",
+                                level = "ERROR", module = "ApiClient",
+                                fields = mapOf("httpStatus" to statusCode, "attempt" to attempt + 1)
+                            )
                             val errorBody = connection.errorStream?.bufferedReader()
                                 ?.use { it.readText() }.orEmpty()
 
@@ -488,6 +512,10 @@ object ApiClient {
 
                 } catch (e: Exception) {
                     Log.e(TAG, "Device registration failed", e)
+                    DiagnosticLogger.error(
+                        category = "API", event = "DEVICE_REGISTRATION_EXCEPTION",
+                        module = "ApiClient", error = e
+                    )
 
                     return@withContext RegistrationResult.Error(
                         e.message ?: "Unknown error"
@@ -562,6 +590,11 @@ object ApiClient {
                 when (val statusCode = connection.responseCode) {
 
                     200 -> {
+                        DiagnosticLogger.record(
+                            category = "API", event = "CONFIG_ENDPOINT_HTTP_RESPONSE",
+                            module = "ApiClient",
+                            fields = mapOf("httpStatus" to statusCode, "limit" to limit, "excludeCount" to excludeIds.size, "cursorPresent" to !cursor.isNullOrBlank())
+                        )
                         val response = connection.inputStream.bufferedReader().use {
                             it.readText()
                         }
@@ -570,12 +603,20 @@ object ApiClient {
                     }
 
                     401 -> {
+                        DiagnosticLogger.record(
+                            category = "API", event = "CONFIG_ENDPOINT_UNAUTHORIZED",
+                            level = "ERROR", module = "ApiClient", fields = mapOf("httpStatus" to statusCode)
+                        )
                         ConfigFetchResult.Error(
                             "Unauthorized: token is invalid or expired"
                         )
                     }
 
                     else -> {
+                        DiagnosticLogger.record(
+                            category = "API", event = "CONFIG_ENDPOINT_HTTP_FAILED",
+                            level = "ERROR", module = "ApiClient", fields = mapOf("httpStatus" to statusCode)
+                        )
                         val errorBody = connection.errorStream?.bufferedReader()
                             ?.use { it.readText() }.orEmpty()
 
@@ -587,6 +628,10 @@ object ApiClient {
 
             } catch (e: Exception) {
                 Log.e(TAG, "Fetching configs failed", e)
+                DiagnosticLogger.error(
+                    category = "API", event = "CONFIG_ENDPOINT_EXCEPTION",
+                    module = "ApiClient", error = e
+                )
 
                 ConfigFetchResult.Error(
                     e.message ?: "Unknown error"
