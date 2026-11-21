@@ -1388,7 +1388,7 @@ class BootstrapManager(
                     category = "OPTIMIZATION", event = "GENERAL_CANDIDATE_INVALIDATED_BY_LOCAL_TEST",
                     level = "WARN",
                     module = "BootstrapManager",
-                    fields = mapOf("configId" to bestGeneral.id, "nextCandidateAttempt=true")
+                    fields = mapOf("configId" to bestGeneral.id, "nextCandidateAttempt" to true)
                 )
                 return@repeat
             }
