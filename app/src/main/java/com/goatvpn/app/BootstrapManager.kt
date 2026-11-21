@@ -1589,21 +1589,16 @@ class BootstrapManager(
             }
             .sortedWith(
                 compareBy<CandidateScore> { it.statusRank }
+                    // Among known healthy candidates, measured throughput is
+                    // the primary selector. Freshness breaks ties, not speed.
                     .thenByDescending {
-                        if (it.statusRank <= 1) {
-                            it.weightedScore
-                        } else {
-                            Double.NEGATIVE_INFINITY
-                        }
+                        if (it.statusRank == 0) it.speedScore else Double.NEGATIVE_INFINITY
                     }
-                    // Rotate failures oldest-first; do not repeatedly retry
-                    // one just-failed config ahead of untouched candidates.
+                    .thenByDescending { it.freshnessScore }
+                    // Rotate FAIL/INCONCLUSIVE candidates oldest-first so the
+                    // same recently-failed config is not retried repeatedly.
                     .thenBy {
-                        if (it.statusRank == 3) {
-                            it.testedAt ?: Long.MIN_VALUE
-                        } else {
-                            0L
-                        }
+                        if (it.statusRank == 2) it.testedAt ?: Long.MIN_VALUE else 0L
                     }
                     .thenBy { it.config.backendRank ?: Int.MAX_VALUE }
                     .thenBy { it.config.addedAt }
