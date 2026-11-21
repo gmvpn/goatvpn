@@ -1168,8 +1168,14 @@ class BootstrapManager(
                     allowRollbackSwitch = true
                 )
                 if (rolledBack) {
-                    repository.setBootstrapRoles(fallbackActive.id, reserveAfterSwitch?.id)
-                    Log.w(TAG, "POST_SWITCH_READINESS_ROLLBACK_SUCCESS active=${fallbackActive.id}")
+                    val rollbackReserveId = reserveAfterSwitch?.id
+                        ?.takeUnless { it == fallbackActive.id }
+                    repository.setBootstrapRoles(fallbackActive.id, rollbackReserveId)
+                    Log.w(
+                        TAG,
+                        "POST_SWITCH_READINESS_ROLLBACK_SUCCESS active=${fallbackActive.id} " +
+                            "reserve=$rollbackReserveId"
+                    )
                     return SwitchOutcome.FAILED
                 }
             }
