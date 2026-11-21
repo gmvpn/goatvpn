@@ -1351,22 +1351,48 @@ class BootstrapManager(
     }
 
     suspend fun optimizeBestGeneralCandidate(): Boolean {
-        val activeId = service.activeConfigId ?: return false
-        val state = repository.getBootstrapState()
-        val bestGeneral = findBestRecentlyTestedGeneral(
-            excludedIds = setOfNotNull(activeId, state.reserveConfigId)
-        ) ?: return false
-        DiagnosticLogger.record(
-            category = "OPTIMIZATION", event = "BEST_GENERAL_COMPARISON_QUEUED",
-            module = "BootstrapManager",
-            fields = mapOf(
-                "activeId" to activeId, "reserveId" to state.reserveConfigId,
-                "generalCandidateId" to bestGeneral.id,
-                "generalSpeedKbps" to bestGeneral.lastGeneralDownloadSpeedKbps,
-                "generalTestedAt" to bestGeneral.lastGeneralValidAt
+        val attemptedCandidates = mutableSetOf<String>()
+        var lastComparisonResult = false
+
+        repeat(MAX_GENERAL_COMPARISON_CANDIDATES_PER_CYCLE) {
+            val activeId = service.activeConfigId ?: return lastComparisonResult
+            val state = repository.getBootstrapState()
+            val bestGeneral = findBestRecentlyTestedGeneral(
+                excludedIds = setOfNotNull(activeId, state.reserveConfigId) + attemptedCandidates
+            ) ?: return lastComparisonResult
+
+            DiagnosticLogger.record(
+                category = "OPTIMIZATION", event = "BEST_GENERAL_COMPARISON_QUEUED",
+                module = "BootstrapManager",
+                fields = mapOf(
+                    "activeId" to activeId,
+                    "reserveId" to state.reserveConfigId,
+                    "generalCandidateId" to bestGeneral.id,
+                    "generalSpeedKbps" to latestGeneralCandidateSpeed(bestGeneral),
+                    "generalTestedAt" to bestGeneral.lastGeneralValidAt,
+                    "attempt" to (attemptedCandidates.size + 1)
+                )
             )
-        )
-        return optimizeThreeWay(bestGeneral.id)
+
+            lastComparisonResult = optimizeThreeWay(bestGeneral.id)
+
+            // If the live comparison produced a newer local FAIL/INCONCLUSIVE
+            // or sub-threshold result, skip this stale General sample and try
+            // the next-best valid General candidate in the same priority task.
+            if (latestGeneralCandidateSpeed(bestGeneral) == null) {
+                attemptedCandidates.add(bestGeneral.id)
+                DiagnosticLogger.record(
+                    category = "OPTIMIZATION", event = "GENERAL_CANDIDATE_INVALIDATED_BY_LOCAL_TEST",
+                    level = "WARN",
+                    module = "BootstrapManager",
+                    fields = mapOf("configId" to bestGeneral.id, "nextCandidateAttempt=true")
+                )
+                return@repeat
+            }
+
+            return lastComparisonResult
+        }
+        return lastComparisonResult
     }
 
     private suspend fun findBestRecentlyTestedGeneral(
@@ -1773,6 +1799,7 @@ class BootstrapManager(
 
         private const val MINIMUM_SPEED_KBPS = 125.0
         private const val MINIMUM_PROMOTION_FACTOR = 1.10
+        private const val MAX_GENERAL_COMPARISON_CANDIDATES_PER_CYCLE = 5
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
         private const val BASE_SLOW_THRESHOLD_KBPS = 125.0
