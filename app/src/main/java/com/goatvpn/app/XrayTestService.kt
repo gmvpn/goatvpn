@@ -231,7 +231,8 @@ class XrayTestService : VpnService() {
         outcome: TestOutcome,
         slowThresholdKbps: Double
     ): TestOutcome {
-        return synchronized(testStateLock) {
+        val testType = synchronized(testStateLock) { activeTestType ?: "UNKNOWN" }
+        val finalOutcome = synchronized(testStateLock) {
             testFinishing.set(true)
 
             if (
@@ -243,6 +244,43 @@ class XrayTestService : VpnService() {
                 outcome
             }
         }
+        DiagnosticLogger.record(
+            category = when {
+                testType.contains("IPV6") -> "IPV6"
+                testType.contains("ACTIVE") -> "ACTIVE"
+                testType.contains("RESERVE") -> "RESERVE"
+                testType.contains("GENERAL") -> "GENERAL"
+                testType.contains("OPTIMIZATION") -> "OPTIMIZATION"
+                else -> "TEST"
+            },
+            event = "XRAY_TEST_FINALIZED",
+            level = when (finalOutcome.status) {
+                "FAIL" -> "ERROR"
+                "SLOW", "INCONCLUSIVE", "CANCELLED", "UNSUPPORTED" -> "WARN"
+                else -> "INFO"
+            },
+            module = "XrayTestService",
+            message = finalOutcome.reason.orEmpty(),
+            fields = mapOf(
+                "testType" to testType,
+                "status" to finalOutcome.status,
+                "downloadSpeedKbps" to finalOutcome.downloadSpeedKbps,
+                "directSpeedKbps" to finalOutcome.directSpeedKbps,
+                "directHealthy" to finalOutcome.directHealthy,
+                "target1SpeedKbps" to finalOutcome.target1SpeedKbps,
+                "target2SpeedKbps" to finalOutcome.target2SpeedKbps,
+                "successfulTarget" to finalOutcome.successfulDownloadTarget,
+                "thresholdKbps" to finalOutcome.slowThresholdKbps,
+                "pingMs" to finalOutcome.pingMs,
+                "target1TtfbMs" to finalOutcome.target1TtfbMs,
+                "target2TtfbMs" to finalOutcome.target2TtfbMs,
+                "directTtfbMs" to finalOutcome.directTtfbMs,
+                "target1TransferMs" to finalOutcome.target1TransferElapsedMs,
+                "target2TransferMs" to finalOutcome.target2TransferElapsedMs,
+                "directTransferMs" to finalOutcome.directTransferElapsedMs
+            )
+        )
+        return finalOutcome
     }
 
     private fun releaseTestSlot(worker: Thread) {
@@ -431,6 +469,11 @@ class XrayTestService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        DiagnosticLogger.initialize(applicationContext)
+        DiagnosticLogger.record(
+            category = "TEST", event = "XRAY_TEST_SERVICE_CREATED",
+            module = "XrayTestService", fields = mapOf("pid" to android.os.Process.myPid())
+        )
 
         Log.d(
             TAG,
@@ -2973,6 +3016,14 @@ class XrayTestService : VpnService() {
                 "TEST[$testId] STAGE_TIME=$name " +
                     "result=$result elapsed=${elapsed}ms"
             )
+            DiagnosticLogger.record(
+                category = "TEST", event = "XRAY_TEST_STAGE_FINISHED",
+                module = "XrayTestService",
+                fields = mapOf(
+                    "testId" to testId, "testType" to testType,
+                    "stage" to name, "result" to result, "durationMs" to elapsed
+                )
+            )
 
             stageFinished = true
         }
@@ -2991,6 +3042,11 @@ class XrayTestService : VpnService() {
             stageFinished = false
 
             Log.i(TAG, "TEST[$testId] >>> STAGE: $name")
+            DiagnosticLogger.record(
+                category = "TEST", event = "XRAY_TEST_STAGE_STARTED",
+                module = "XrayTestService",
+                fields = mapOf("testId" to testId, "testType" to testType, "stage" to name)
+            )
         }
 
         fun stageSuccess(name: String, startTime: Long) {
@@ -3001,6 +3057,14 @@ class XrayTestService : VpnService() {
             Log.i(
                 TAG,
                 "TEST[$testId] <<< SUCCESS: $name (${elapsed}ms)"
+            )
+            DiagnosticLogger.record(
+                category = "TEST", event = "XRAY_TEST_STAGE_SUCCEEDED",
+                module = "XrayTestService",
+                fields = mapOf(
+                    "testId" to testId, "testType" to testType,
+                    "stage" to name, "durationMs" to elapsed
+                )
             )
 
             stageFinished = true
@@ -3587,6 +3651,11 @@ class XrayTestService : VpnService() {
                                     "type=$currentType " +
                                     "worker=${activeWorker.get()?.name}"
                             )
+                            DiagnosticLogger.record(
+                                category = "SCHEDULER", event = "XRAY_TEST_CANCELLATION_ACCEPTED",
+                                level = "WARN", module = "XrayTestService",
+                                fields = mapOf("testType" to currentType, "worker" to activeWorker.get()?.name)
+                            )
 
                             activeWorker.get()
                         }
@@ -4164,10 +4233,21 @@ class XrayTestService : VpnService() {
             }
         }
 
+        DiagnosticLogger.record(
+            category = "TEST", event = "XRAY_TEST_RESULT_DELIVERY",
+            level = if (outcome.status == "FAIL") "ERROR" else if (outcome.status == "INCONCLUSIVE" || outcome.status == "CANCELLED") "WARN" else "INFO",
+            module = "XrayTestService",
+            fields = mapOf("status" to outcome.status, "cancelled" to (outcome.status == "CANCELLED"))
+        )
         try {
             replyTo?.send(response)
         } catch (e: Exception) {
             Log.e(TAG, "Test result delivery failed", e)
+            DiagnosticLogger.error(
+                category = "TEST", event = "XRAY_TEST_RESULT_DELIVERY_FAILED",
+                module = "XrayTestService", error = e,
+                fields = mapOf("status" to outcome.status)
+            )
         }
     }
 
