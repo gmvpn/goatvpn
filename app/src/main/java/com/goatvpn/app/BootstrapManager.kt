@@ -1015,7 +1015,10 @@ class BootstrapManager(
             ?.takeIf { it != activeId && it != generalCandidateId }
             ?.let { dao.getConfigById(it) }
         val generalConfig = dao.getConfigById(generalCandidateId) ?: return false
-        if (generalConfig.id == activeId) return false
+        if (
+            generalConfig.id == activeId ||
+            !repository.isSupportedConfig(generalConfig.config)
+        ) return false
 
         val configs = buildList {
             add("ACTIVE" to activeConfig)
@@ -1404,7 +1407,7 @@ class BootstrapManager(
         var bestTestedAt = Long.MIN_VALUE
 
         for (config in configs) {
-            if (config.id in excludedIds) continue
+            if (config.id in excludedIds || !repository.isSupportedConfig(config.config)) continue
             val validAt = config.lastGeneralValidAt ?: continue
             if (config.lastGeneralValidStatus !in setOf("PASS", "SLOW")) continue
 
