@@ -247,6 +247,7 @@ class XrayTestService : VpnService() {
         DiagnosticLogger.record(
             category = when {
                 testType.contains("IPV6") -> "IPV6"
+                testType.contains("BOOTSTRAP") -> "BOOTSTRAP"
                 testType.contains("ACTIVE") -> "ACTIVE"
                 testType.contains("RESERVE") -> "RESERVE"
                 testType.contains("GENERAL") -> "GENERAL"
@@ -2476,6 +2477,15 @@ class XrayTestService : VpnService() {
                         "latency=${latencyMs}ms " +
                         "transportVerified=true"
                 )
+                DiagnosticLogger.record(
+                    category = "IPV6", event = "IPV6_ADDRESS_FAMILY_PROBE_SUCCEEDED",
+                    module = "XrayTestService",
+                    fields = mapOf(
+                        "family" to expectedFamily, "host" to host,
+                        "httpStatus" to statusCode, "latencyMs" to latencyMs,
+                        "transportVerified" to true
+                    )
+                )
 
                 return AddressFamilyProbeResult(
                     success = true,
@@ -2521,6 +2531,14 @@ class XrayTestService : VpnService() {
                     "host=$host " +
                     "kind=$failureKind " +
                     "reason=$detail"
+            )
+            DiagnosticLogger.record(
+                category = "IPV6", event = "IPV6_ADDRESS_FAMILY_PROBE_FAILED",
+                level = "WARN", module = "XrayTestService", message = detail,
+                fields = mapOf(
+                    "family" to expectedFamily, "host" to host,
+                    "failureKind" to failureKind
+                )
             )
 
             return AddressFamilyProbeResult(
