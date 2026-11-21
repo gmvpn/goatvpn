@@ -125,6 +125,9 @@ class XrayTestClient(
     @Volatile
     private var activeHealthPending = false
 
+    /** Read-only signal used to keep lower-priority maintenance out of Active Health. */
+    fun isActiveHealthPending(): Boolean = activeHealthPending
+
     /**
      * مشخص می‌کند درخواست Active واقعاً جایگاه تست را گرفته است.
      */
