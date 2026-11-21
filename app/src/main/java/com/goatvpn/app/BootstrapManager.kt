@@ -489,9 +489,20 @@ class BootstrapManager(
                         fallbackActive = fallbackActive
                     )
                     if (switched != SwitchOutcome.FAILED) {
-                        repository.setBootstrapRoles(reserve.id, null)
-                        Log.i(TAG, "RESERVE_PROMOTED_TO_ACTIVE id=${reserve.id}")
-                        discoverReserve(excludedIds = setOfNotNull(failedActiveId))
+                        val retainedReserveId = if (switched == SwitchOutcome.UNVERIFIED) {
+                            fallbackActive?.id
+                        } else {
+                            null
+                        }
+                        repository.setBootstrapRoles(reserve.id, retainedReserveId)
+                        Log.i(
+                            TAG,
+                            "RESERVE_PROMOTED_TO_ACTIVE id=${reserve.id} " +
+                                "verification=$switched reserve=$retainedReserveId"
+                        )
+                        if (switched == SwitchOutcome.VERIFIED) {
+                            discoverReserve(excludedIds = setOfNotNull(failedActiveId))
+                        }
                         return true
                     }
 
