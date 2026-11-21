@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/bootstrap-manager
+      - feature/diagnostic-logs
   pull_request:
     branches:
       - feature/bootstrap-manager
