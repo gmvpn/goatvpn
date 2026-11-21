@@ -723,7 +723,8 @@ class BootstrapManager(
                 "comparisonThresholdKbps" to comparisonThresholdKbps
             )
         )
-        var activeId = service.activeConfigId ?: return false
+        val activeIdAtStart = service.activeConfigId ?: return false
+        var activeId = activeIdAtStart
         var reserveId = state.reserveConfigId
         if (reserveId.isNullOrBlank()) {
             val discovered = discoverReserve()
@@ -732,7 +733,7 @@ class BootstrapManager(
             if (reserveId.isNullOrBlank()) {
                 compareBestGeneralAgainstActive(
                     activeId = activeId,
-                    activeHealthResult = activeHealthResult.takeIf { service.activeConfigId == activeId },
+                    activeHealthResult = activeHealthResult.takeIf { activeIdAtStart == activeId },
                     reason = "NO_RESERVE_AVAILABLE"
                 )
                 return discovered
@@ -749,7 +750,7 @@ class BootstrapManager(
             if (reserve == null) {
                 compareBestGeneralAgainstActive(
                     activeId = activeId,
-                    activeHealthResult = activeHealthResult.takeIf { service.activeConfigId == activeId },
+                    activeHealthResult = activeHealthResult.takeIf { activeIdAtStart == activeId },
                     reason = "RESERVE_RECORD_MISSING"
                 )
                 return discovered
