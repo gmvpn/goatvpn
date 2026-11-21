@@ -260,7 +260,7 @@ class TestCoordinator(
 
             DiagnosticLogger.record(
                 category = "SCHEDULER", event = "TEST_TASK_FINISHED",
-                level = if (task.result.isCancelled || task.result.isCompletedExceptionally) "WARN" else "INFO",
+                level = if (task.result.isCancelled) "WARN" else "INFO",
                 module = "TestCoordinator",
                 fields = mapOf(
                     "taskId" to task.id,
