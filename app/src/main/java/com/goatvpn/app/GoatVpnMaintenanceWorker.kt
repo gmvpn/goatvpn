@@ -542,6 +542,7 @@ class GoatVpnMaintenanceWorker(
         var reserve = state.reserveConfigId?.let { dao.getConfigById(it) }
         var failedActiveId: String? = null
         var rejectedReserveId: String? = null
+        val roleComparisonNetworkBefore = directNetworkFingerprint()
 
         if (state.activeConfigId != null && active == null) {
             if (!setBootstrapRolesWhileVpnOff(
@@ -616,6 +617,11 @@ class GoatVpnMaintenanceWorker(
             reserve = dao.getConfigById(reserve.id) ?: reserve
         }
 
+        val roleComparisonNetworkAfter = directNetworkFingerprint()
+        val roleComparisonStable = roleComparisonNetworkBefore != null &&
+            roleComparisonNetworkAfter != null &&
+            roleComparisonNetworkBefore == roleComparisonNetworkAfter
+
         var activeResultNow = active?.let { config ->
             dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()?.status
         }
@@ -649,6 +655,7 @@ class GoatVpnMaintenanceWorker(
         } else if (
             activeHealthy && reserveHealthy &&
             active != null && reserve != null &&
+            roleComparisonStable &&
             isBetter(
                 candidateStatus = reserveResult?.status,
                 candidateSpeed = reserveSpeed,
@@ -680,7 +687,7 @@ class GoatVpnMaintenanceWorker(
             Log.i(
                 TAG,
                 "MAINTENANCE_ROLES_HEALTHY active=${active?.id} reserve=${reserve.id} " +
-                    "reservePromotionSkipped=lessThan10Percent"
+                    "reservePromotionSkipped=true comparisonStable=$roleComparisonStable minimumImprovementPercent=10"
             )
         } else if (reserve != null && !reserveHealthy) {
             rejectedReserveId = reserve.id
