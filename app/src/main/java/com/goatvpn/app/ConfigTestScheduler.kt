@@ -350,13 +350,27 @@ class ConfigTestScheduler(
                     Log.i(
                         TAG,
                         "GENERAL_RESULT_STORED config=${result.configId} healthy=${result.healthyCandidate}; " +
-                            "willCompareOnNextActiveReserveCycle=true"
+                            "checkingBestStoredGeneralImmediately=true"
                     )
-                    // One General candidate per hourly scan. Comparison with the
-                    // freshly checked Active/Reserve remains a separate operation.
                     generalScanPending = false
                     nextGeneralAt = System.currentTimeMillis() + GENERAL_INTERVAL_MS
                 }
+            }
+
+            if (result.configId != null && !result.networkUnavailable) {
+                // OPTIMIZATION (priority 3) runs ahead of ordinary General (priority 4)
+                // and IPv6 (priority 5), while Active/Reserve health retains precedence.
+                val comparisonAccepted = submitTask(
+                    key = "GENERAL_COMPARISON",
+                    priority = TestCoordinator.Priority.OPTIMIZATION
+                ) {
+                    bootstrapManager.optimizeBestGeneralCandidate()
+                }
+                Log.i(
+                    TAG,
+                    "GENERAL_COMPARISON_SUBMITTED accepted=$comparisonAccepted " +
+                        "triggerConfig=${result.configId} priority=OPTIMIZATION"
+                )
             }
         }
         if (accepted) {
