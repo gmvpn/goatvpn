@@ -1036,7 +1036,8 @@ class GoatVpnService : VpnService() {
     suspend fun switchActiveConfig(
         newConfig: ConfigEntity,
         allowBootstrapSwitch: Boolean = false,
-        allowPersistedCandidate: Boolean = false
+        allowPersistedCandidate: Boolean = false,
+        allowRollbackSwitch: Boolean = false
     ): Boolean = configSwitchMutex.withLock {
         val switchStartedAt = System.currentTimeMillis()
         DiagnosticLogger.record(
@@ -1047,6 +1048,7 @@ class GoatVpnService : VpnService() {
                 "candidateId" to newConfig.id,
                 "allowBootstrapSwitch" to allowBootstrapSwitch,
                 "allowPersistedCandidate" to allowPersistedCandidate,
+                "allowRollbackSwitch" to allowRollbackSwitch,
                 "vpnReady" to connectionStarted,
                 "tunAvailable" to (tunInterface != null)
             )
@@ -1103,11 +1105,17 @@ class GoatVpnService : VpnService() {
                 validSpeed
 
         val persistedCandidateEligibility = isSavedActiveCandidate
+        // Explicit rollback is allowed to restore the config that was serving
+        // traffic immediately before a candidate switch, even if its latest
+        // health probe just recorded FAIL. This flag is only used by the
+        // BootstrapManager rollback path.
+        val rollbackEligibility = allowRollbackSwitch
 
         if (
             !normalEligibility &&
             !bootstrapEligibility &&
-            !persistedCandidateEligibility
+            !persistedCandidateEligibility &&
+            !rollbackEligibility
         ) {
 
             Log.w(
@@ -1126,6 +1134,7 @@ class GoatVpnService : VpnService() {
         }
 
         val switchMode = when {
+            rollbackEligibility -> "ROLLBACK"
             isSavedActiveCandidate -> "PERSISTED_ACTIVE_RESTORE"
             allowBootstrapSwitch -> "BOOTSTRAP"
             else -> "NORMAL"
