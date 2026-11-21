@@ -38,6 +38,12 @@ class BridgeService : Service() {
                 )
             }
 
+            DiagnosticLogger.initialize(applicationContext)
+            DiagnosticLogger.record(
+                category = "BRIDGE", event = "SOCKET_PROTECT_REQUESTED",
+                module = "BridgeService",
+                fields = mapOf("messageId" to msg.arg1, "fdPresent" to (pfd != null))
+            )
             val result = try {
                 if (pfd == null) {
                     false
@@ -60,6 +66,12 @@ class BridgeService : Service() {
                 }
             }
 
+            DiagnosticLogger.record(
+                category = "BRIDGE", event = "SOCKET_PROTECT_RESULT",
+                level = if (result) "INFO" else "ERROR",
+                module = "BridgeService",
+                fields = mapOf("messageId" to msg.arg1, "protected" to result, "fdPresent" to (pfd != null))
+            )
             val response = Message.obtain(
                 null,
                 MSG_PROTECT_RESULT
@@ -72,11 +84,20 @@ class BridgeService : Service() {
                 msg.replyTo?.send(response)
             } catch (e: Exception) {
                 Log.e(TAG, "Response delivery failed", e)
+                DiagnosticLogger.error(
+                    category = "BRIDGE", event = "PROTECT_RESULT_DELIVERY_FAILED",
+                    module = "BridgeService", error = e
+                )
             }
         }
     }
 
     override fun onBind(intent: Intent?): IBinder {
+        DiagnosticLogger.initialize(applicationContext)
+        DiagnosticLogger.record(
+            category = "BRIDGE", event = "BRIDGE_SERVICE_BOUND",
+            module = "BridgeService"
+        )
         return messenger.binder
     }
 
