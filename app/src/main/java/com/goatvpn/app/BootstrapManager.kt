@@ -1372,41 +1372,52 @@ class BootstrapManager(
     private suspend fun findBestRecentlyTestedGeneral(
         excludedIds: Set<String>
     ): ConfigEntity? {
-        return dao.getAllConfigs()
-            .asSequence()
-            .filter { it.id !in excludedIds }
-            // A valid historical General sample remains a comparison candidate.
-            // The comparison path re-tests it live before any promotion, so age
-            // alone must not hide a better config already stored in Room.
-            .filter { it.lastGeneralValidAt != null }
-            .filter { it.lastGeneralValidStatus in setOf("PASS", "SLOW") }
-            // A retained previous PASS/SLOW sample is not a healthy General
-            // candidate after a more recent config-specific FAIL/INCONCLUSIVE.
-            .filter {
-                it.lastGeneralTestStatus in setOf("PASS", "SLOW") &&
-                    it.lastGeneralTestAt != null &&
-                    it.lastGeneralTestAt == it.lastGeneralValidAt
+        val configs = dao.getAllConfigs()
+        var bestConfig: ConfigEntity? = null
+        var bestSpeed = Double.NEGATIVE_INFINITY
+        var bestTestedAt = Long.MIN_VALUE
+
+        for (config in configs) {
+            if (config.id in excludedIds) continue
+            val validAt = config.lastGeneralValidAt ?: continue
+            if (config.lastGeneralValidStatus !in setOf("PASS", "SLOW")) continue
+
+            // A later General FAIL/INCONCLUSIVE invalidates the previous valid
+            // General sample. Network-level inconclusive outcomes are not stored.
+            if (
+                config.lastGeneralTestStatus !in setOf("PASS", "SLOW") ||
+                config.lastGeneralTestAt == null ||
+                config.lastGeneralTestAt != validAt
+            ) continue
+
+            val speed = latestGeneralCandidateSpeed(config) ?: continue
+            if (
+                speed > bestSpeed ||
+                (speed == bestSpeed && validAt > bestTestedAt)
+            ) {
+                bestConfig = config
+                bestSpeed = speed
+                bestTestedAt = validAt
             }
-            .filter { latestGeneralCandidateSpeed(it) != null }
-            // PASS and SLOW are both valid for promotion. Once the minimum
-            // health floor is met, the newest valid local/general measurement
-            // determines throughput; status labels must not outrank speed.
-            .sortedWith(
-                compareByDescending<ConfigEntity> { latestGeneralCandidateSpeed(it) ?: 0.0 }
-                    .thenByDescending { it.lastGeneralValidAt ?: 0L }
-            )
-            .firstOrNull()
+        }
+        return bestConfig
     }
 
-    private fun latestGeneralCandidateSpeed(config: ConfigEntity): Double? {
+    private suspend fun latestGeneralCandidateSpeed(config: ConfigEntity): Double? {
         val generalAt = config.lastGeneralValidAt ?: return null
-        val localAt = config.lastTestedAt
-        val useLocal = localAt != null && localAt > generalAt
+        val latestLocalOutcome = dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()
 
-        val status = if (useLocal) config.lastOverallTestStatus else config.lastGeneralValidStatus
-        if (status !in setOf("PASS", "SLOW")) return null
+        val useLocalOutcome = latestLocalOutcome != null &&
+            latestLocalOutcome.testedAt > generalAt
 
-        val speed = if (useLocal) {
+        val speed = if (useLocalOutcome) {
+            // Local INCONCLUSIVE/FAIL is newer evidence and must invalidate the
+            // older General PASS/SLOW. A newer healthy Local result supersedes it.
+            if (latestLocalOutcome!!.status !in setOf("PASS", "SLOW")) return null
+            if (
+                config.lastTestedAt != latestLocalOutcome.testedAt ||
+                config.lastOverallTestStatus !in setOf("PASS", "SLOW")
+            ) return null
             config.downloadSpeedKbps
         } else {
             config.lastGeneralDownloadSpeedKbps
@@ -1417,7 +1428,7 @@ class BootstrapManager(
         }
     }
 
-    private fun isGeneralBetterThanResult(
+    private suspend fun isGeneralBetterThanResult(
         general: ConfigEntity,
         measured: XrayTestResult
     ): Boolean {
