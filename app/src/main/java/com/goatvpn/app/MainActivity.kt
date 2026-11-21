@@ -73,6 +73,14 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        DiagnosticLogger.initialize(applicationContext)
+        DiagnosticLogger.beginSession(applicationContext)
+        DiagnosticLogger.record(
+            category = "SYSTEM",
+            event = "MAIN_ACTIVITY_CREATED",
+            module = "MainActivity",
+            fields = mapOf("sdk" to android.os.Build.VERSION.SDK_INT)
+        )
         MaintenanceWorkScheduler.ensureScheduled(applicationContext)
 
         setContent {
@@ -87,6 +95,7 @@ fun GoatVPNApp() {
 
     var darkMode by remember { mutableStateOf(true) }
     var showPerApp by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var vpnStatus by remember {
         mutableStateOf(GoatVpnService.getCurrentStatus())
@@ -187,7 +196,9 @@ fun GoatVPNApp() {
     }
 
     BackHandler {
-        if (showPerApp) {
+        if (showDiagnostics) {
+            showDiagnostics = false
+        } else if (showPerApp) {
             showPerApp = false
         } else {
             val now = System.currentTimeMillis()
@@ -226,12 +237,19 @@ fun GoatVPNApp() {
                         showPerApp = false
                     }
                 )
+            } else if (showDiagnostics) {
+                DiagnosticsScreen(
+                    onBack = { showDiagnostics = false }
+                )
             } else {
                 HomeScreen(
                     darkMode = darkMode,
                     onThemeChange = { darkMode = !darkMode },
                     onPerAppClick = {
                         showPerApp = true
+                    },
+                    onDiagnosticsClick = {
+                        showDiagnostics = true
                     },
                     message = message,
                     vpnStatus = vpnStatus,
@@ -240,6 +258,15 @@ fun GoatVPNApp() {
                     totalUsage = totalUsage,
                     connectionDuration = connectionDuration,
                     onConnectClick = {
+                        DiagnosticLogger.record(
+                            category = "VPN",
+                            event = if (
+                                vpnStatus == GoatVpnService.STATUS_CORE_RUNNING ||
+                                vpnStatus == GoatVpnService.STATUS_STARTING
+                            ) "DISCONNECT_REQUESTED" else "CONNECT_REQUESTED",
+                            module = "MainActivity",
+                            fields = mapOf("previousStatus" to vpnStatus)
+                        )
                         if (
                             vpnStatus == GoatVpnService.STATUS_CORE_RUNNING ||
                             vpnStatus == GoatVpnService.STATUS_STARTING
@@ -262,6 +289,12 @@ fun GoatVPNApp() {
                                     Log.i(
                                         "GoatVPN",
                                         "CONNECT_LOCAL_CONFIG_COUNT=$localCount"
+                                    )
+                                    DiagnosticLogger.record(
+                                        category = "VPN",
+                                        event = "CONNECT_LOCAL_POOL_CHECK",
+                                        module = "MainActivity",
+                                        fields = mapOf("localConfigCount" to localCount, "poolLimit" to 50)
                                     )
 
                                     if (localCount > 0) {
@@ -770,6 +803,7 @@ fun HomeScreen(
     darkMode: Boolean,
     onThemeChange: () -> Unit,
     onPerAppClick: () -> Unit,
+    onDiagnosticsClick: () -> Unit,
     message: String,
     vpnStatus: String,
     downloadSpeed: Long,
@@ -844,6 +878,10 @@ fun HomeScreen(
                         contentDescription = "Change theme",
                         tint = MaterialTheme.colorScheme.onSurface
                     )
+                }
+
+                TextButton(onClick = onDiagnosticsClick) {
+                    Text("LOGS")
                 }
 
                 Button(
