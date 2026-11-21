@@ -454,6 +454,8 @@ class BootstrapManager(
         )
 
         val currentState = repository.getBootstrapState()
+        val fallbackActive = (failedActiveId ?: service.activeConfigId)
+            ?.let { dao.getConfigById(it) }
         val reserve = currentState.reserveConfigId?.let { dao.getConfigById(it) }
         val excludedReserveIds = mutableSetOf<String>()
         var preservedReserve: ConfigEntity? = null
@@ -483,8 +485,8 @@ class BootstrapManager(
                 if (isHealthy(reserveResult)) {
                     val switched = switchAndVerify(
                         candidate = dao.getConfigById(reserve.id) ?: reserve,
-                        reserveAfterSwitch = null,
-                        fallbackActive = null
+                        reserveAfterSwitch = fallbackActive,
+                        fallbackActive = fallbackActive
                     )
                     if (switched != SwitchOutcome.FAILED) {
                         repository.setBootstrapRoles(reserve.id, null)
@@ -510,15 +512,11 @@ class BootstrapManager(
             )
         }
 
-        // The previous Active is confirmed unusable. Keep the TUN, but retain
-        // a previously valid Reserve if its latest check was network-unknown.
-        if (
-            !failedActiveId.isNullOrBlank() &&
-            service.activeConfigId == failedActiveId
-        ) {
-            service.clearActiveForRecovery(reason = "ACTIVE_AND_RESERVE_UNAVAILABLE_$reason")
+        // Keep the previous Active/Core serving traffic while searching. A failed
+        // health probe is not permission to clear the user's current tunnel.
+        if (!service.activeConfigId.isNullOrBlank()) {
             repository.setBootstrapRoles(
-                activeConfigId = null,
+                activeConfigId = service.activeConfigId,
                 reserveConfigId = preservedReserve?.id
             )
         }
@@ -565,7 +563,7 @@ class BootstrapManager(
             val switched = switchAndVerify(
                 candidate = dao.getConfigById(candidate.id) ?: candidate,
                 reserveAfterSwitch = preservedReserve,
-                fallbackActive = null
+                fallbackActive = fallbackActive
             )
 
             if (switched != SwitchOutcome.FAILED) {
@@ -725,13 +723,37 @@ class BootstrapManager(
                 "comparisonThresholdKbps" to comparisonThresholdKbps
             )
         )
-        val activeId = service.activeConfigId ?: return false
-        val reserveId = state.reserveConfigId ?: return discoverReserve()
-        val reserve = dao.getConfigById(reserveId)
+        var activeId = service.activeConfigId ?: return false
+        var reserveId = state.reserveConfigId
+        if (reserveId.isNullOrBlank()) {
+            val discovered = discoverReserve()
+            activeId = service.activeConfigId ?: return discovered
+            reserveId = repository.getBootstrapState().reserveConfigId
+            if (reserveId.isNullOrBlank()) {
+                compareBestGeneralAgainstActive(
+                    activeId = activeId,
+                    activeHealthResult = activeHealthResult.takeIf { service.activeConfigId == activeId },
+                    reason = "NO_RESERVE_AVAILABLE"
+                )
+                return discovered
+            }
+        }
 
+        var reserve = dao.getConfigById(reserveId)
         if (reserve == null) {
             repository.setBootstrapRoles(activeId, null)
-            return discoverReserve()
+            val discovered = discoverReserve(excludedIds = setOf(reserveId))
+            activeId = service.activeConfigId ?: return discovered
+            val refreshedReserveId = repository.getBootstrapState().reserveConfigId
+            reserve = refreshedReserveId?.let { dao.getConfigById(it) }
+            if (reserve == null) {
+                compareBestGeneralAgainstActive(
+                    activeId = activeId,
+                    activeHealthResult = activeHealthResult.takeIf { service.activeConfigId == activeId },
+                    reason = "RESERVE_RECORD_MISSING"
+                )
+                return discovered
+            }
         }
 
         // One equal-profile Reserve test is sufficient for both health and ranking.
@@ -861,6 +883,42 @@ class BootstrapManager(
         return true
     }
 
+    private suspend fun compareBestGeneralAgainstActive(
+        activeId: String,
+        activeHealthResult: XrayTestResult?,
+        reason: String
+    ): Boolean {
+        val activeConfig = dao.getConfigById(activeId) ?: return false
+        val activeResult = activeHealthResult ?: testConfigWithBoundedRetry(
+            activeConfig,
+            testType = TEST_TYPE_ACTIVE_COMPARISON,
+            fixedThreshold = COMPARISON_THRESHOLD_KBPS
+        )
+        if (activeResult.isCancelled) throw CancellationException(activeResult.reason)
+        if (isNetworkUnavailable(activeResult)) {
+            Log.w(TAG, "GENERAL_TWO_WAY_COMPARISON_DEFERRED networkUnavailable=true reason=$reason")
+            return false
+        }
+        if (activeHealthResult == null) persistLocalOutcome(activeId, activeResult)
+        if (!isHealthy(activeResult)) {
+            recoverActive(activeId, "ACTIVE_FAILED_DURING_GENERAL_TWO_WAY_COMPARISON")
+            return false
+        }
+
+        val state = repository.getBootstrapState()
+        val bestGeneral = findBestRecentlyTestedGeneral(
+            excludedIds = setOfNotNull(service.activeConfigId, state.reserveConfigId)
+        ) ?: return false
+        if (!isGeneralBetterThanResult(bestGeneral, activeResult)) {
+            Log.d(TAG, "GENERAL_TWO_WAY_COMPARISON_NOT_NEEDED candidate=${bestGeneral.id} " +
+                "generalSpeed=${bestGeneral.lastGeneralDownloadSpeedKbps} activeSpeed=${activeResult.downloadSpeedKbps} margin=10%")
+            return false
+        }
+        Log.i(TAG, "GENERAL_TWO_WAY_COMPARISON_ELIGIBLE candidate=${bestGeneral.id} active=$activeId " +
+            "generalSpeed=${bestGeneral.lastGeneralDownloadSpeedKbps} activeSpeed=${activeResult.downloadSpeedKbps}")
+        return optimizeThreeWay(bestGeneral.id)
+    }
+
     /**
      * Tests one due General config. The caller can enqueue a three-way comparison
      * as a separate, higher-priority operation when a healthy candidate is found.
@@ -930,164 +988,124 @@ class BootstrapManager(
      * invalidates the entire comparison and leaves roles untouched.
      */
     suspend fun optimizeThreeWay(generalCandidateId: String): Boolean {
+        val activeId = service.activeConfigId ?: return false
+        val activeConfig = dao.getConfigById(activeId) ?: return false
         val state = repository.getBootstrapState()
+        val reserveConfig = state.reserveConfigId
+            ?.takeIf { it != activeId && it != generalCandidateId }
+            ?.let { dao.getConfigById(it) }
+        val generalConfig = dao.getConfigById(generalCandidateId) ?: return false
+        if (generalConfig.id == activeId) return false
+
+        val configs = buildList {
+            add("ACTIVE" to activeConfig)
+            reserveConfig?.let { add("RESERVE" to it) }
+            add("GENERAL" to generalConfig)
+        }
         DiagnosticLogger.record(
-            category = "OPTIMIZATION", event = "THREE_WAY_OPTIMIZATION_STARTED",
+            category = "OPTIMIZATION", event = "GENERAL_COMPARISON_STARTED",
             module = "BootstrapManager",
             fields = mapOf(
-                "activeId" to service.activeConfigId,
-                "reserveId" to state.reserveConfigId,
-                "generalCandidateId" to generalCandidateId
+                "activeId" to activeId, "reserveId" to reserveConfig?.id,
+                "generalCandidateId" to generalConfig.id, "candidateCount" to configs.size,
+                "minimumImprovementPercent" to 10
             )
         )
-        val activeId = service.activeConfigId ?: return false
-        val reserveId = state.reserveConfigId ?: return false
-        if (
-            generalCandidateId == activeId ||
-            generalCandidateId == reserveId
-        ) return false
-
-        val configs = listOf(activeId, reserveId, generalCandidateId)
-            .mapNotNull { dao.getConfigById(it) }
-        if (configs.size != 3) return false
 
         val networkBefore = directNetworkFingerprint()
         if (networkBefore == null) {
-            Log.w(TAG, "OPTIMIZATION_SKIPPED directNetworkUnknown=true")
+            Log.w(TAG, "GENERAL_COMPARISON_SKIPPED directNetworkUnknown=true")
             return false
         }
 
         val measured = mutableListOf<RankedMeasurement>()
-
-        for ((index, config) in configs.withIndex()) {
-            val comparisonTestType = when (index) {
-                0 -> TEST_TYPE_ACTIVE_COMPARISON
-                1 -> TEST_TYPE_RESERVE_COMPARISON
+        for ((index, roleAndConfig) in configs.withIndex()) {
+            val (role, config) = roleAndConfig
+            val testType = when (role) {
+                "ACTIVE" -> TEST_TYPE_ACTIVE_COMPARISON
+                "RESERVE" -> TEST_TYPE_RESERVE_COMPARISON
                 else -> TEST_TYPE_OPTIMIZATION
             }
             val result = testConfigWithBoundedRetry(
-                config,
-                testType = comparisonTestType,
-                fixedThreshold = COMPARISON_THRESHOLD_KBPS
+                config, testType = testType, fixedThreshold = COMPARISON_THRESHOLD_KBPS
             )
-
             if (result.isCancelled) throw CancellationException(result.reason)
             if (isNetworkUnavailable(result)) {
-                Log.w(TAG, "OPTIMIZATION_INVALID networkUnavailable=true config=${config.id}")
+                Log.w(TAG, "GENERAL_COMPARISON_INVALID networkUnavailable=true role=$role id=${config.id}")
                 return false
             }
 
             persistLocalOutcome(config.id, result)
-
-            val networkAfterCurrentTest = directNetworkFingerprint()
-            if (
-                networkAfterCurrentTest == null ||
-                networkAfterCurrentTest != networkBefore
-            ) {
-                Log.w(
-                    TAG,
-                    "OPTIMIZATION_INVALID networkChangedDuringSequence=true config=${config.id} " +
-                        "before=$networkBefore after=$networkAfterCurrentTest"
-                )
+            val networkAfterTest = directNetworkFingerprint()
+            if (networkAfterTest == null || networkAfterTest != networkBefore) {
+                Log.w(TAG, "GENERAL_COMPARISON_INVALID networkChanged=true role=$role before=$networkBefore after=$networkAfterTest")
                 return false
             }
 
             DiagnosticLogger.record(
-                category = "OPTIMIZATION", event = "THREE_WAY_MEASUREMENT",
+                category = "OPTIMIZATION", event = "GENERAL_COMPARISON_MEASUREMENT",
                 level = if (isHealthy(result)) "INFO" else "WARN",
                 module = "BootstrapManager", message = result.reason.orEmpty(),
                 fields = mapOf(
-                    "configId" to config.id,
-                    "position" to index + 1,
-                    "role" to listOf("ACTIVE", "RESERVE", "GENERAL")[index],
-                    "status" to result.status,
-                    "speedKbps" to result.downloadSpeedKbps,
-                    "directHealthy" to result.directHealthy,
-                    "healthy" to isHealthy(result)
+                    "configId" to config.id, "role" to role, "position" to index + 1,
+                    "status" to result.status, "speedKbps" to result.downloadSpeedKbps,
+                    "healthy" to isHealthy(result), "directHealthy" to result.directHealthy
                 )
             )
             measured.add(RankedMeasurement(config, result))
 
-            if (index == 0 && !isHealthy(result)) {
-                recoverActive(activeId, "ACTIVE_FAILED_DURING_OPTIMIZATION")
+            if (role == "ACTIVE" && !isHealthy(result)) {
+                recoverActive(activeId, "ACTIVE_FAILED_DURING_GENERAL_COMPARISON")
                 return false
             }
-            if (index == 1 && !isHealthy(result)) {
+            if (role == "RESERVE" && !isHealthy(result)) {
                 repository.setBootstrapRoles(activeId, null)
-                discoverReserve(excludedIds = setOf(reserveId))
-                return false
+                Log.w(TAG, "GENERAL_COMPARISON_RESERVE_REJECTED id=${config.id} status=${result.status}")
             }
         }
 
         val networkAfter = directNetworkFingerprint()
-        if (
-            networkBefore == null ||
-            networkAfter == null ||
-            networkBefore != networkAfter
-        ) {
-            Log.w(TAG, "OPTIMIZATION_INVALID directNetworkChangedOrUnknown=true before=$networkBefore after=$networkAfter")
+        if (networkAfter == null || networkAfter != networkBefore) {
+            Log.w(TAG, "GENERAL_COMPARISON_INVALID finalNetworkChanged=true")
             return false
         }
 
-        val ranked = measured
-            .filter { it.healthy }
-            .sortedWith(
-                compareBy<RankedMeasurement> { it.statusRank }
-                    .thenByDescending { it.speed }
-            )
+        val activeMeasurement = measured.firstOrNull { it.config.id == activeId } ?: return false
+        if (!activeMeasurement.healthy) return false
+        val ranked = measured.filter { it.healthy }.sortedByDescending { it.speed }
+        val bestAlternative = ranked.firstOrNull { it.config.id != activeId }
+        val promoteWinner = bestAlternative != null &&
+            isMeaningfullyFaster(bestAlternative.result, activeMeasurement.result)
 
-        if (ranked.isEmpty()) return false
-
-        val winner = ranked.first()
         DiagnosticLogger.record(
-            category = "OPTIMIZATION", event = "THREE_WAY_RANKING_COMPLETED",
+            category = "OPTIMIZATION", event = "GENERAL_COMPARISON_RANKING_COMPLETED",
             module = "BootstrapManager",
             fields = mapOf(
-                "winnerId" to winner.config.id,
-                "winnerStatus" to winner.result.status,
-                "winnerSpeedKbps" to winner.result.downloadSpeedKbps,
+                "activeId" to activeId, "activeSpeedKbps" to activeMeasurement.speed,
+                "winnerId" to (bestAlternative?.config?.id ?: activeId),
+                "winnerSpeedKbps" to (bestAlternative?.speed ?: activeMeasurement.speed),
+                "promotionEligible" to promoteWinner, "minimumImprovementPercent" to 10,
                 "rankedCandidates" to ranked.map {
-                    mapOf("configId" to it.config.id, "status" to it.result.status, "speedKbps" to it.result.downloadSpeedKbps)
+                    mapOf("configId" to it.config.id, "status" to it.result.status, "speedKbps" to it.speed)
                 }
             )
         )
-        // The comparison already measured all three candidates with the same profile.
-        // Promote the actual rank-1 candidate; do not apply a second 10% hurdle.
-        val promoteWinner = winner.config.id != activeId
 
-        if (!promoteWinner) {
-            // Active is already rank 1. Assign the best remaining healthy
-            // candidate to Reserve without changing the Active role.
-            val bestReserve = ranked.firstOrNull {
-                it.config.id != activeId
-            }?.config
-
+        if (!promoteWinner || bestAlternative == null) {
+            val bestReserve = ranked.firstOrNull { it.config.id != activeId }?.config
             repository.setBootstrapRoles(activeId, bestReserve?.id)
-            Log.i(
-                TAG,
-                "OPTIMIZATION_ACTIVE_RETAINED active=$activeId " +
-                    "reserve=${bestReserve?.id} comparisonWinner=${winner.config.id} " +
-                    "activeRank=1"
-            )
+            Log.i(TAG, "ACTIVE_RETAINED_10_PERCENT_RULE active=$activeId activeSpeed=${activeMeasurement.speed} " +
+                "bestAlternative=${bestAlternative?.config?.id} alternativeSpeed=${bestAlternative?.speed} reserve=${bestReserve?.id}")
             return true
         }
 
-        val second = ranked.firstOrNull {
-            it.config.id != winner.config.id
-        }?.config
-        val fallback = dao.getConfigById(activeId)
+        val secondBest = ranked.firstOrNull { it.config.id != bestAlternative.config.id }?.config
         val switched = switchAndVerify(
-            candidate = winner.config,
-            reserveAfterSwitch = second,
-            fallbackActive = fallback
+            candidate = bestAlternative.config, reserveAfterSwitch = secondBest, fallbackActive = activeConfig
         )
-
         if (switched != SwitchOutcome.FAILED) {
-            repository.setBootstrapRoles(winner.config.id, second?.id)
-            Log.i(
-                TAG,
-                "OPTIMIZATION_PROMOTION_SUCCESS active=${winner.config.id} reserve=${second?.id} formerActive=$activeId"
-            )
+            repository.setBootstrapRoles(bestAlternative.config.id, secondBest?.id)
+            Log.i(TAG, "GENERAL_COMPARISON_PROMOTION_SUCCESS active=${bestAlternative.config.id} reserve=${secondBest?.id} formerActive=$activeId verification=$switched")
         }
         return switched != SwitchOutcome.FAILED
     }
@@ -1123,6 +1141,18 @@ class BootstrapManager(
         val ready = testClient.connectAndAwaitReady()
         if (!ready) {
             Log.w(TAG, "POST_SWITCH_VERIFY_INCONCLUSIVE serviceNotReady=true active=${candidate.id}")
+            if (fallbackActive != null && fallbackActive.id != candidate.id) {
+                val rolledBack = service.switchActiveConfig(
+                    newConfig = fallbackActive,
+                    allowBootstrapSwitch = true,
+                    allowRollbackSwitch = true
+                )
+                if (rolledBack) {
+                    repository.setBootstrapRoles(fallbackActive.id, reserveAfterSwitch?.id)
+                    Log.w(TAG, "POST_SWITCH_READINESS_ROLLBACK_SUCCESS active=${fallbackActive.id}")
+                    return SwitchOutcome.FAILED
+                }
+            }
             repository.setBootstrapRoles(candidate.id, reserveAfterSwitch?.id)
             return SwitchOutcome.UNVERIFIED
         }
@@ -1168,7 +1198,8 @@ class BootstrapManager(
                 if (fallbackActive != null && fallbackActive.id != candidate.id) {
                     rollbackSucceeded = service.switchActiveConfig(
                         newConfig = fallbackActive,
-                        allowBootstrapSwitch = true
+                        allowBootstrapSwitch = true,
+                        allowRollbackSwitch = true
                     )
                     if (rollbackSucceeded) {
                         // switchActiveConfig restores the previous role snapshot.
@@ -1191,13 +1222,11 @@ class BootstrapManager(
                 }
 
                 if (!rollbackSucceeded && service.activeConfigId == candidate.id) {
-                    service.clearActiveForRecovery(
-                        reason = "POST_SWITCH_VERIFICATION_FAILED_${verification.status}"
-                    )
                     repository.setBootstrapRoles(
-                        activeConfigId = null,
+                        activeConfigId = candidate.id,
                         reserveConfigId = reserveAfterSwitch?.id
                     )
+                    Log.e(TAG, "POST_SWITCH_ROLLBACK_UNAVAILABLE keepingCurrentCore=true active=${candidate.id}")
                 }
                 return SwitchOutcome.FAILED
             }
@@ -1282,6 +1311,25 @@ class BootstrapManager(
         return ranked.map { it.config }
     }
 
+    suspend fun optimizeBestGeneralCandidate(): Boolean {
+        val activeId = service.activeConfigId ?: return false
+        val state = repository.getBootstrapState()
+        val bestGeneral = findBestRecentlyTestedGeneral(
+            excludedIds = setOfNotNull(activeId, state.reserveConfigId)
+        ) ?: return false
+        DiagnosticLogger.record(
+            category = "OPTIMIZATION", event = "BEST_GENERAL_COMPARISON_QUEUED",
+            module = "BootstrapManager",
+            fields = mapOf(
+                "activeId" to activeId, "reserveId" to state.reserveConfigId,
+                "generalCandidateId" to bestGeneral.id,
+                "generalSpeedKbps" to bestGeneral.lastGeneralDownloadSpeedKbps,
+                "generalTestedAt" to bestGeneral.lastGeneralValidAt
+            )
+        )
+        return optimizeThreeWay(bestGeneral.id)
+    }
+
     private suspend fun findBestRecentlyTestedGeneral(
         excludedIds: Set<String>
     ): ConfigEntity? {
@@ -1320,23 +1368,11 @@ class BootstrapManager(
         general: ConfigEntity,
         measured: XrayTestResult
     ): Boolean {
-        val generalStatusRank = when (general.lastGeneralValidStatus) {
-            "PASS" -> 0
-            "SLOW" -> 1
-            else -> 2
-        }
-        val measuredStatusRank = when {
-            measured.isPassed -> 0
-            measured.isSlow -> 1
-            else -> 2
-        }
-        if (generalStatusRank != measuredStatusRank) {
-            return generalStatusRank < measuredStatusRank
-        }
         val generalSpeed = general.lastGeneralDownloadSpeedKbps ?: return false
         val measuredSpeed = measured.downloadSpeedKbps ?: return false
         return generalSpeed.isFinite() && measuredSpeed.isFinite() &&
-            generalSpeed > measuredSpeed
+            measuredSpeed > 0.0 &&
+            generalSpeed >= measuredSpeed * MINIMUM_PROMOTION_FACTOR
     }
 
     private suspend fun rankedCandidates(
@@ -1607,13 +1643,11 @@ class BootstrapManager(
     ): Boolean {
         if (!isHealthy(candidate) || !isHealthy(active)) return false
 
-        // PASS outranks SLOW independent of the measured speed.
-        if (candidate.isPassed && active.isSlow) return true
-        if (candidate.isSlow && active.isPassed) return false
-
         val candidateSpeed = candidate.downloadSpeedKbps ?: return false
         val activeSpeed = active.downloadSpeedKbps ?: return false
-        return candidateSpeed > activeSpeed
+        return candidateSpeed.isFinite() && activeSpeed.isFinite() &&
+            activeSpeed > 0.0 &&
+            candidateSpeed >= activeSpeed * MINIMUM_PROMOTION_FACTOR
     }
 
     private suspend fun slowThreshold(config: ConfigEntity): Double {
@@ -1674,6 +1708,7 @@ class BootstrapManager(
         private const val TEST_TYPE_GENERAL = "GENERAL"
 
         private const val MINIMUM_SPEED_KBPS = 125.0
+        private const val MINIMUM_PROMOTION_FACTOR = 1.10
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
         private const val BASE_SLOW_THRESHOLD_KBPS = 125.0
