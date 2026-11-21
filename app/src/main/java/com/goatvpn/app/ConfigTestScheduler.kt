@@ -40,6 +40,7 @@ class ConfigTestScheduler(
         private const val IPV6_SCAN_INTERVAL_MS = 3_600_000L
         private const val IPV6_RETEST_INTERVAL_MS = 86_400_000L
         private const val IPV6_INCONCLUSIVE_RETRY_MS = 3_600_000L
+        private const val IPV6_SERVICE_RETRY_MS = 60_000L
         private const val IPV6_TIMEOUT_MS = 90_000L
         private const val ACTIVE_HEALTH_COOLDOWN_MS = 60_000L
     
@@ -78,6 +79,7 @@ class ConfigTestScheduler(
     private var nextReserveDiscoveryAt = 0L
     private var nextGeneralAt = 0L
     private var nextIpv6ScanAt = 0L
+    private var nextIpv6AttemptAt = 0L
     private var lastActiveHealthAt = 0L
 
     private var trafficWindowStartedAt = 0L
@@ -253,7 +255,11 @@ class ConfigTestScheduler(
                     generalScanPending = true
                 }
 
-                if (generalScanPending && !activeId.isNullOrBlank()) {
+                if (
+                    generalScanPending &&
+                    !activeId.isNullOrBlank() &&
+                    !testClient.isActiveHealthPending()
+                ) {
                     queueGeneralScan()
                 }
 
@@ -262,7 +268,11 @@ class ConfigTestScheduler(
                     loadIpv6Queue()
                 }
 
-                if (ipv6Queue.isNotEmpty()) {
+                if (
+                    ipv6Queue.isNotEmpty() &&
+                    now >= nextIpv6AttemptAt &&
+                    !testClient.isActiveHealthPending()
+                ) {
                     queueNextIpv6Test()
                 }
 
@@ -318,11 +328,7 @@ class ConfigTestScheduler(
     }
 
     private fun queueGeneralScan() {
-        DiagnosticLogger.record(
-            category = "GENERAL", event = "GENERAL_SCAN_SCHEDULED",
-            module = "ConfigTestScheduler", fields = mapOf("nextGeneralAt" to nextGeneralAt)
-        )
-        submitTask(
+        val accepted = submitTask(
             key = "GENERAL_SCAN",
             priority = TestCoordinator.Priority.GENERAL
         ) {
@@ -346,11 +352,19 @@ class ConfigTestScheduler(
                         "GENERAL_RESULT_STORED config=${result.configId} healthy=${result.healthyCandidate}; " +
                             "willCompareOnNextActiveReserveCycle=true"
                     )
-                    // General results are compared with freshly tested Active/Reserve
-                    // at the next three-minute health cycle. No speculative test burst.
-                    generalScanPending = true
+                    // One General candidate per hourly scan. Comparison with the
+                    // freshly checked Active/Reserve remains a separate operation.
+                    generalScanPending = false
+                    nextGeneralAt = System.currentTimeMillis() + GENERAL_INTERVAL_MS
                 }
             }
+        }
+        if (accepted) {
+            DiagnosticLogger.record(
+                category = "GENERAL", event = "GENERAL_SCAN_SCHEDULED",
+                module = "ConfigTestScheduler",
+                fields = mapOf("nextGeneralAt" to nextGeneralAt)
+            )
         }
     }
 
@@ -379,8 +393,8 @@ class ConfigTestScheduler(
         key: String,
         priority: TestCoordinator.Priority,
         action: suspend () -> Unit
-    ) {
-        if (!running) return
+    ): Boolean {
+        if (!running) return false
         val accepted = synchronized(schedulingLock) {
             if (key in scheduledKeys) {
                 false
@@ -389,7 +403,7 @@ class ConfigTestScheduler(
                 true
             }
         }
-        if (!accepted) return
+        if (!accepted) return false
 
         scope.launch {
             try {
@@ -408,6 +422,7 @@ class ConfigTestScheduler(
                 }
             }
         }
+        return true
     }
 
     private fun isScheduled(key: String): Boolean =
@@ -603,9 +618,18 @@ class ConfigTestScheduler(
 
         val ready = testClient.connectAndAwaitReady()
         if (!ready) {
-            Log.w(TAG, "IPV6_TEST_INCONCLUSIVE serviceNotReady=true id=$configId")
+            if (running && configId !in ipv6Queue) {
+                ipv6Queue.addFirst(configId)
+            }
+            nextIpv6AttemptAt = System.currentTimeMillis() + IPV6_SERVICE_RETRY_MS
+            Log.w(
+                TAG,
+                "IPV6_TEST_INCONCLUSIVE serviceNotReady=true id=$configId " +
+                    "retryAt=$nextIpv6AttemptAt"
+            )
             return
         }
+        nextIpv6AttemptAt = 0L
 
         val result = testClient.testIpv6DetailedAwait(
             shareLink = config.config,
