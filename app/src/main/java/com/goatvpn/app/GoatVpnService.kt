@@ -1387,12 +1387,30 @@ class GoatVpnService : VpnService() {
                             "GoatVPN",
                             "ROLLBACK_SUCCESS id=${oldConfig.id}"
                         )
+                        DiagnosticLogger.record(
+                            category = "SWITCH", event = "ACTIVE_SWITCH_ROLLBACK_SUCCEEDED",
+                            level = "WARN", module = "GoatVpnService",
+                            fields = mapOf(
+                                "restoredActiveId" to oldConfig.id,
+                                "failedCandidateId" to latestConfig.id,
+                                "mode" to switchMode
+                            )
+                        )
 
                     } catch (rollbackError: Exception) {
                         Log.e(
                             "GoatVPN",
                             "ROLLBACK_FAILED",
                             rollbackError
+                        )
+                        DiagnosticLogger.error(
+                            category = "SWITCH", event = "ACTIVE_SWITCH_ROLLBACK_FAILED",
+                            module = "GoatVpnService", error = rollbackError,
+                            fields = mapOf(
+                                "previousActiveId" to oldConfig.id,
+                                "failedCandidateId" to latestConfig.id,
+                                "mode" to switchMode
+                            )
                         )
 
                         activeConfig = null
