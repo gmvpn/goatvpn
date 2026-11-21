@@ -161,6 +161,12 @@ class GoatVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        DiagnosticLogger.initialize(applicationContext)
+        DiagnosticLogger.record(
+            category = "VPN", event = "VPN_SERVICE_CREATED",
+            module = "GoatVpnService",
+            fields = mapOf("pid" to android.os.Process.myPid())
+        )
 
         Log.d(
             "GoatVpnService",
@@ -288,7 +294,15 @@ class GoatVpnService : VpnService() {
     }
 
     private fun broadcastStatus(status: String) {
+        val previousStatus = currentStatus
         currentStatus = status
+        if (previousStatus != status) {
+            DiagnosticLogger.record(
+                category = "VPN", event = "VPN_STATUS_CHANGED",
+                module = "GoatVpnService",
+                fields = mapOf("previousStatus" to previousStatus, "status" to status, "activeId" to activeConfigId)
+            )
+        }
         val intent = Intent(ACTION_VPN_STATUS)
             .setPackage(packageName)
             .putExtra(EXTRA_STATUS, status)
@@ -823,6 +837,19 @@ class GoatVpnService : VpnService() {
             "GoatVPN",
             "TUN_ESTABLISHED=${tunInterface != null}, FD=${tunInterface?.fd}"
         )
+        DiagnosticLogger.record(
+            category = "VPN", event = "TUN_ESTABLISHED",
+            level = if (tunInterface != null) "INFO" else "ERROR",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "established" to (tunInterface != null),
+                "fdAvailable" to (tunInterface?.fd != null),
+                "mtu" to 1300,
+                "ipv4Enabled" to true,
+                "ipv6Enabled" to true,
+                "excludedAppCount" to selectedApps.size
+            )
+        )
 
         Log.i(
             "GoatVPN",
@@ -1011,6 +1038,19 @@ class GoatVpnService : VpnService() {
         allowBootstrapSwitch: Boolean = false,
         allowPersistedCandidate: Boolean = false
     ): Boolean = configSwitchMutex.withLock {
+        val switchStartedAt = System.currentTimeMillis()
+        DiagnosticLogger.record(
+            category = "SWITCH", event = "ACTIVE_SWITCH_REQUESTED",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "oldActiveId" to activeConfigId,
+                "candidateId" to newConfig.id,
+                "allowBootstrapSwitch" to allowBootstrapSwitch,
+                "allowPersistedCandidate" to allowPersistedCandidate,
+                "vpnReady" to connectionStarted,
+                "tunAvailable" to (tunInterface != null)
+            )
+        )
 
         if (!connectionStarted || tunInterface == null) {
             Log.e(
@@ -1268,6 +1308,16 @@ class GoatVpnService : VpnService() {
                     "SWITCH_SUCCESS mode=$switchMode " +
                         "active=${latestConfig.id}"
                 )
+                DiagnosticLogger.record(
+                    category = "SWITCH", event = "ACTIVE_SWITCH_SUCCEEDED",
+                    module = "GoatVpnService",
+                    fields = mapOf(
+                        "mode" to switchMode,
+                        "oldActiveId" to oldConfig?.id,
+                        "activeId" to latestConfig.id,
+                        "durationMs" to (System.currentTimeMillis() - switchStartedAt)
+                    )
+                )
 
                 true
 
@@ -1276,6 +1326,16 @@ class GoatVpnService : VpnService() {
                     "GoatVPN",
                     "SWITCH_FAILED new=${latestConfig.id}",
                     switchError
+                )
+                DiagnosticLogger.error(
+                    category = "SWITCH", event = "ACTIVE_SWITCH_FAILED",
+                    module = "GoatVpnService", error = switchError,
+                    fields = mapOf(
+                        "oldActiveId" to oldConfig?.id,
+                        "candidateId" to latestConfig.id,
+                        "mode" to switchMode,
+                        "durationMs" to (System.currentTimeMillis() - switchStartedAt)
+                    )
                 )
 
                 stopXraySafely()
@@ -1390,6 +1450,11 @@ class GoatVpnService : VpnService() {
      */
     suspend fun clearActiveForRecovery(reason: String): Boolean =
         configSwitchMutex.withLock {
+            DiagnosticLogger.record(
+                category = "ACTIVE", event = "ACTIVE_CORE_CLEAR_FOR_RECOVERY",
+                level = "WARN", module = "GoatVpnService",
+                fields = mapOf("activeId" to activeConfigId, "reason" to reason, "tunPreserved" to true)
+            )
             if (!connectionStarted || tunInterface == null) {
                 Log.e("GoatVPN", "CLEAR_ACTIVE_REJECTED reason=VPN_NOT_READY detail=$reason")
                 return@withLock false
@@ -1553,6 +1618,10 @@ class GoatVpnService : VpnService() {
 
         if (intent?.action == ACTION_STOP_VPN) {
             Log.i("GoatVPN", "VPN_STOP_REQUEST_RECEIVED")
+            DiagnosticLogger.record(
+                category = "VPN", event = "VPN_STOP_REQUEST_RECEIVED",
+                module = "GoatVpnService", fields = mapOf("startId" to startId)
+            )
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -1575,6 +1644,10 @@ class GoatVpnService : VpnService() {
         // Repeated start commands for an already-running VPN must not cancel
         // an in-flight Active/Reserve health cycle.
         if (!connectionStarted) {
+            DiagnosticLogger.record(
+                category = "VPN", event = "VPN_START_REQUEST_RECEIVED",
+                module = "GoatVpnService", fields = mapOf("startId" to startId)
+            )
             ProcessTestGate.preemptAll("FOREGROUND_VPN_START_REQUESTED")
         }
 
@@ -1627,6 +1700,15 @@ class GoatVpnService : VpnService() {
                     establishTunForBootstrap()
 
                     val persistedState = repository.getBootstrapState()
+                    DiagnosticLogger.record(
+                        category = "BOOTSTRAP", event = "PERSISTED_BOOTSTRAP_ROLES_LOADED",
+                        module = "GoatVpnService",
+                        fields = mapOf(
+                            "activeId" to persistedState.activeConfigId,
+                            "reserveId" to persistedState.reserveConfigId,
+                            "poolCount" to repository.getConfigCount()
+                        )
+                    )
                     val persistedActiveId = persistedState.activeConfigId
                     val persistedActive = repository.getActiveConfig()
 
@@ -1784,6 +1866,11 @@ class GoatVpnService : VpnService() {
     // ---------------------------------------------------------
 
     override fun onDestroy() {
+        DiagnosticLogger.record(
+            category = "VPN", event = "VPN_SERVICE_DESTROYED",
+            module = "GoatVpnService",
+            fields = mapOf("activeId" to activeConfigId, "status" to currentStatus)
+        )
         broadcastStatus(STATUS_DISCONNECTED)
 
         configTestScheduler?.stop()
