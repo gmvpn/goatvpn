@@ -266,7 +266,7 @@ class TestCoordinator(
                     "taskId" to task.id,
                     "taskName" to task.name,
                     "cancelled" to task.result.isCancelled,
-                    "completedExceptionally" to task.result.isCompletedExceptionally
+                    "completed" to task.result.isCompleted
                 )
             )
             synchronized(lock) {
