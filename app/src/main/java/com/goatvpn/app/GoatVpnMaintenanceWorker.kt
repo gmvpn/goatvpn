@@ -25,14 +25,35 @@ class GoatVpnMaintenanceWorker(
     @Volatile
     private var workerDeadlineAtMs: Long = Long.MAX_VALUE
 
-    override suspend fun doWork(): Result =
-        PROCESS_MUTEX.withLock {
+    override suspend fun doWork(): Result {
+        DiagnosticLogger.initialize(applicationContext)
+        DiagnosticLogger.record(
+            category = "WORKER", event = "MAINTENANCE_WORK_REQUESTED",
+            module = "GoatVpnMaintenanceWorker",
+            fields = mapOf("runAttemptCount" to runAttemptCount, "workId" to id.toString())
+        )
+        return PROCESS_MUTEX.withLock {
+            DiagnosticLogger.record(
+                category = "WORKER", event = "MAINTENANCE_PROCESS_MUTEX_ACQUIRED",
+                module = "GoatVpnMaintenanceWorker",
+                fields = mapOf("runAttemptCount" to runAttemptCount)
+            )
             doWorkExclusive()
         }
+    }
 
     private suspend fun doWorkExclusive(): Result {
         workerDeadlineAtMs =
             System.currentTimeMillis() + WORKER_TIME_BUDGET_MS
+        DiagnosticLogger.record(
+            category = "WORKER", event = "MAINTENANCE_WORKER_STARTED",
+            module = "GoatVpnMaintenanceWorker",
+            fields = mapOf(
+                "runAttemptCount" to runAttemptCount,
+                "timeBudgetMs" to WORKER_TIME_BUDGET_MS,
+                "deadlineAt" to workerDeadlineAtMs
+            )
+        )
         val dao = DatabaseProvider.getDatabase(applicationContext).configDao()
         val repository = ConfigRepository(applicationContext)
         val testClient = XrayTestClient(applicationContext) { ready ->
@@ -43,8 +64,16 @@ class GoatVpnMaintenanceWorker(
             // Sync is independent of whether the local pool currently has free slots.
             repository.fillConfigPool().onSuccess { added ->
                 Log.i(TAG, "MAINTENANCE_API_SYNC_SUCCESS added=$added")
+                DiagnosticLogger.record(
+                    category = "WORKER", event = "MAINTENANCE_API_SYNC_SUCCEEDED",
+                    module = "GoatVpnMaintenanceWorker", fields = mapOf("added" to added)
+                )
             }.onFailure { error ->
                 Log.w(TAG, "MAINTENANCE_API_SYNC_FAILED", error)
+                DiagnosticLogger.error(
+                    category = "WORKER", event = "MAINTENANCE_API_SYNC_FAILED",
+                    module = "GoatVpnMaintenanceWorker", error = error
+                )
             }
 
             if (GoatVpnService.isVpnServiceActive()) {
@@ -214,6 +243,19 @@ class GoatVpnMaintenanceWorker(
                     TAG,
                     "MAINTENANCE_GENERAL_RESULT id=${task.configId} status=${result.status}"
                 )
+                DiagnosticLogger.record(
+                    category = "GENERAL", event = "BACKGROUND_GENERAL_RESULT",
+                    level = if (isHealthy(result)) "INFO" else "WARN",
+                    module = "GoatVpnMaintenanceWorker", message = result.reason.orEmpty(),
+                    fields = mapOf(
+                        "configId" to task.configId,
+                        "status" to result.status,
+                        "speedKbps" to result.downloadSpeedKbps,
+                        "directHealthy" to result.directHealthy,
+                        "healthy" to isHealthy(result),
+                        "attempt" to task.attempts + 1
+                    )
+                )
 
                 if (isHealthy(result)) {
                     // The durable Optimization row was inserted before
@@ -240,19 +282,41 @@ class GoatVpnMaintenanceWorker(
                 )
             )
 
-            Log.i(TAG, "MAINTENANCE_FINISHED generalProcessed=$processed queueRemaining=${dao.getMaintenanceTasks(GENERAL_TASK, MAX_GENERAL_BATCH).size}")
+            val generalQueueRemaining = dao.getMaintenanceTasks(GENERAL_TASK, MAX_GENERAL_BATCH).size
+            Log.i(TAG, "MAINTENANCE_FINISHED generalProcessed=$processed queueRemaining=$generalQueueRemaining")
+            DiagnosticLogger.record(
+                category = "WORKER", event = "MAINTENANCE_WORKER_FINISHED",
+                module = "GoatVpnMaintenanceWorker",
+                fields = mapOf(
+                    "generalProcessed" to processed,
+                    "generalQueueRemaining" to generalQueueRemaining,
+                    "optimizationQueueRemaining" to dao.getMaintenanceTasks(OPTIMIZATION_TASK, MAX_OPTIMIZATION_BATCH).size
+                )
+            )
             return Result.success()
 
         } catch (cancelled: CancellationException) {
             if (isStopped) throw cancelled
             Log.w(TAG, "MAINTENANCE_CANCELLED_FOR_PRIORITY_PREEMPTION")
+            DiagnosticLogger.record(
+                category = "WORKER", event = "MAINTENANCE_WORKER_CANCELLED_FOR_PRIORITY",
+                level = "WARN", module = "GoatVpnMaintenanceWorker", message = cancelled.message.orEmpty()
+            )
             return Result.retry()
         } catch (error: Exception) {
             Log.e(TAG, "MAINTENANCE_WORKER_FAILED", error)
+            DiagnosticLogger.error(
+                category = "WORKER", event = "MAINTENANCE_WORKER_FAILED",
+                module = "GoatVpnMaintenanceWorker", error = error
+            )
             return Result.retry()
         } finally {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 testClient.disconnectAndAwaitIdle()
+                DiagnosticLogger.record(
+                    category = "WORKER", event = "MAINTENANCE_TEST_CLIENT_DISCONNECTED",
+                    module = "GoatVpnMaintenanceWorker"
+                )
             }
         }
     }
