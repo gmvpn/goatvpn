@@ -387,7 +387,7 @@ object DiagnosticLogger {
         var sanitized = value
         sanitized = PROXY_LINK_REGEX.replace(sanitized, "[REDACTED_PROXY_LINK]")
         sanitized = BEARER_REGEX.replace(sanitized, "$1[REDACTED]")
-        sanitized = AUTH_HEADER_REGEX.replace(sanitized, "\\$1[REDACTED]")
+        sanitized = AUTH_HEADER_REGEX.replace(sanitized, "$1[REDACTED]")
         return sanitized
     }
 
