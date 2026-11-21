@@ -54,7 +54,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.goatvpn.app.data.ConfigRepository
+import com.goatvpn.app.data.DatabaseProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -534,9 +534,11 @@ private fun DiagnosticEventCard(event: DiagnosticLogger.Event, onClick: () -> Un
 private suspend fun loadDiagnosticSnapshot(context: Context): DiagnosticSnapshot =
     withContext(Dispatchers.IO) {
         runCatching {
-            val repository = ConfigRepository(context)
-            val state = repository.getBootstrapState()
-            val count = repository.getConfigCount()
+            // Read-only snapshot: opening Diagnostics must not create or mutate
+            // Bootstrap state or any VPN/config record.
+            val dao = DatabaseProvider.getDatabase(context).configDao()
+            val state = dao.getBootstrapState()
+            val count = dao.getConfigCount()
             val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE)
                 as? ConnectivityManager
             val directNetwork = manager?.allNetworks?.firstOrNull { network ->
@@ -556,8 +558,8 @@ private suspend fun loadDiagnosticSnapshot(context: Context): DiagnosticSnapshot
             DiagnosticSnapshot(
                 vpnStatus = GoatVpnService.getCurrentStatus(),
                 vpnServiceRunning = GoatVpnService.isVpnServiceActive(),
-                activeId = state.activeConfigId ?: "—",
-                reserveId = state.reserveConfigId ?: "—",
+                activeId = state?.activeConfigId ?: "—",
+                reserveId = state?.reserveConfigId ?: "—",
                 poolCount = count,
                 network = networkName,
                 processId = android.os.Process.myPid(),
