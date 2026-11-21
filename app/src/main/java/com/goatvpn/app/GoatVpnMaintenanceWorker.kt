@@ -831,7 +831,11 @@ class GoatVpnMaintenanceWorker(
         var bestSpeed = Double.NEGATIVE_INFINITY
 
         for (config in dao.getAllConfigs()) {
-            if (config.id == roles.activeConfigId || config.id == roles.reserveConfigId) continue
+            if (
+                config.id == roles.activeConfigId ||
+                config.id == roles.reserveConfigId ||
+                !repository.isSupportedConfig(config.config)
+            ) continue
             val generalAt = config.lastGeneralValidAt ?: continue
             if (
                 config.lastGeneralValidStatus !in setOf("PASS", "SLOW") ||
