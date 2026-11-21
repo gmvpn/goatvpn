@@ -119,7 +119,6 @@ class GoatVpnMaintenanceWorker(
                 if (
                     candidate == null ||
                     roles.activeConfigId.isNullOrBlank() ||
-                    roles.reserveConfigId.isNullOrBlank() ||
                     task.configId == roles.activeConfigId ||
                     task.configId == roles.reserveConfigId
                 ) {
@@ -339,171 +338,157 @@ class GoatVpnMaintenanceWorker(
         var activeFailed = false
         var reserveFailed = false
 
-        val optimized = ProcessTestGate.run(
-            TestCoordinator.Priority.OPTIMIZATION.order
-        ) {
-        val state = repository.getBootstrapState()
-        val activeId = state.activeConfigId ?: return@run false
-        val reserveId = state.reserveConfigId ?: return@run false
-        if (candidateId == activeId || candidateId == reserveId) return@run false
+        val optimized = ProcessTestGate.run(TestCoordinator.Priority.OPTIMIZATION.order) {
+            val state = repository.getBootstrapState()
+            val activeId = state.activeConfigId ?: return@run false
+            val activeConfig = dao.getConfigById(activeId) ?: return@run false
+            val reserveConfig = state.reserveConfigId
+                ?.takeIf { it != activeId && it != candidateId }
+                ?.let { dao.getConfigById(it) }
+            val generalConfig = dao.getConfigById(candidateId) ?: return@run false
+            if (generalConfig.id == activeId) return@run false
 
-        val configs = listOf(activeId, reserveId, candidateId)
-            .mapNotNull { dao.getConfigById(it) }
-        if (configs.size != 3) return@run false
-
-        val networkBefore = directNetworkFingerprint()
-        if (networkBefore == null) {
-            Log.w(TAG, "OFFLINE_OPTIMIZATION_DEFERRED directNetworkUnknown=true")
-            throw CancellationException("Direct network unavailable before offline optimization")
-        }
-        val measured = mutableListOf<Pair<com.goatvpn.app.data.ConfigEntity, XrayTestResult>>()
-
-        for ((index, config) in configs.withIndex()) {
-            if (GoatVpnService.isVpnServiceActive()) {
-                throw CancellationException("Foreground VPN started during offline optimization")
+            val configs = buildList {
+                add("ACTIVE" to activeConfig)
+                reserveConfig?.let { add("RESERVE" to it) }
+                add("GENERAL" to generalConfig)
             }
 
-            val comparisonTestType = when (index) {
-                0 -> "ACTIVE_COMPARISON_OFFLINE"
-                1 -> "RESERVE_COMPARISON_OFFLINE"
-                else -> "OPTIMIZATION_OFFLINE"
-            }
-            val result = testRoleConfig(
-                config = config,
-                type = comparisonTestType,
-                priority = TestCoordinator.Priority.OPTIMIZATION.order,
-                testClient = testClient,
-                dao = dao,
-                fixedThresholdKbps = DEFAULT_SLOW_THRESHOLD_KBPS,
-                throughGate = false
-            )
-
-            if (result.isCancelled) throw CancellationException(result.reason)
-            if (isNetworkUnknown(result)) {
-                Log.w(TAG, "OFFLINE_OPTIMIZATION_INVALID networkUnknown=true id=${config.id}")
-                throw CancellationException("Direct network unavailable during offline optimization")
+            val networkBefore = directNetworkFingerprint()
+            if (networkBefore == null) {
+                Log.w(TAG, "OFFLINE_OPTIMIZATION_DEFERRED directNetworkUnknown=true")
+                throw CancellationException("Direct network unavailable before offline optimization")
             }
 
-            repository.recordTestResult(
-                configId = config.id,
-                result = result,
-                isGeneralTest = false
-            )
+            val measured = mutableListOf<Pair<String, Pair<com.goatvpn.app.data.ConfigEntity, XrayTestResult>>>()
+            for ((index, roleAndConfig) in configs.withIndex()) {
+                if (GoatVpnService.isVpnServiceActive()) {
+                    throw CancellationException("Foreground VPN started during offline optimization")
+                }
 
-            val networkAfterCurrentTest = directNetworkFingerprint()
-            if (
-                networkAfterCurrentTest == null ||
-                networkAfterCurrentTest != networkBefore
-            ) {
-                Log.w(
-                    TAG,
-                    "OFFLINE_OPTIMIZATION_INVALID networkChangedDuringSequence=true " +
-                        "config=${config.id} before=$networkBefore after=$networkAfterCurrentTest"
+                val (role, config) = roleAndConfig
+                val comparisonTestType = when (role) {
+                    "ACTIVE" -> "ACTIVE_COMPARISON_OFFLINE"
+                    "RESERVE" -> "RESERVE_COMPARISON_OFFLINE"
+                    else -> "OPTIMIZATION_OFFLINE"
+                }
+                val result = testRoleConfig(
+                    config = config,
+                    type = comparisonTestType,
+                    priority = TestCoordinator.Priority.OPTIMIZATION.order,
+                    testClient = testClient,
+                    dao = dao,
+                    fixedThresholdKbps = DEFAULT_SLOW_THRESHOLD_KBPS,
+                    throughGate = false
                 )
+
+                if (result.isCancelled) throw CancellationException(result.reason)
+                if (isNetworkUnknown(result)) {
+                    Log.w(TAG, "OFFLINE_OPTIMIZATION_INVALID networkUnknown=true role=$role id=${config.id}")
+                    throw CancellationException("Direct network unavailable during offline optimization")
+                }
+
+                repository.recordTestResult(
+                    configId = config.id,
+                    result = result,
+                    isGeneralTest = false
+                )
+
+                val networkAfterCurrentTest = directNetworkFingerprint()
+                if (networkAfterCurrentTest == null || networkAfterCurrentTest != networkBefore) {
+                    Log.w(
+                        TAG,
+                        "OFFLINE_OPTIMIZATION_INVALID networkChangedDuringSequence=true " +
+                            "role=$role config=${config.id} before=$networkBefore after=$networkAfterCurrentTest"
+                    )
+                    throw CancellationException("Direct network changed during offline optimization")
+                }
+
+                measured.add(role to (config to result))
+
+                if (role == "ACTIVE" && !isHealthy(result)) {
+                    // Preserve the previous Active role until a tested replacement exists.
+                    activeFailed = true
+                    Log.w(TAG, "OFFLINE_OPTIMIZATION_ACTIVE_FAILED id=$activeId; keepingPreviousRole=true")
+                    return@run false
+                }
+
+                if (role == "RESERVE" && !isHealthy(result)) {
+                    if (!setBootstrapRolesWhileVpnOff(
+                            repository = repository,
+                            activeId = activeId,
+                            reserveId = null,
+                            priority = TestCoordinator.Priority.RESERVE_DISCOVERY.order
+                        )
+                    ) return@run false
+                    reserveFailed = true
+                    Log.w(TAG, "OFFLINE_OPTIMIZATION_RESERVE_FAILED id=${config.id}; continuingGeneralComparison=true")
+                }
+            }
+
+            val networkAfter = directNetworkFingerprint()
+            if (networkAfter == null || networkAfter != networkBefore) {
+                Log.w(TAG, "OFFLINE_OPTIMIZATION_INVALID directNetworkChangedOrUnknown=true before=$networkBefore after=$networkAfter")
                 throw CancellationException("Direct network changed during offline optimization")
             }
 
-            measured.add(config to result)
+            val activeMeasurement = measured.firstOrNull { it.second.first.id == activeId }?.second
+                ?: return@run false
+            if (!isHealthy(activeMeasurement.second)) return@run false
 
-            if (index == 0 && !isHealthy(result)) {
-                if (!setBootstrapRolesWhileVpnOff(
-                        repository = repository,
-                        activeId = null,
-                        reserveId = reserveId,
-                        priority = TestCoordinator.Priority.ACTIVE_RECOVERY.order
-                    )
-                ) return@run false
-                activeFailed = true
-                Log.w(TAG, "OFFLINE_OPTIMIZATION_ACTIVE_FAILED id=$activeId")
-                return@run false
-            }
+            val ranked = measured
+                .map { it.second }
+                .filter { isHealthy(it.second) }
+                .sortedByDescending { it.second.downloadSpeedKbps ?: 0.0 }
 
-            if (index == 1 && !isHealthy(result)) {
+            val bestAlternative = ranked.firstOrNull { it.first.id != activeId }
+            val promote = bestAlternative != null && isBetter(
+                candidateStatus = bestAlternative.second.status,
+                candidateSpeed = bestAlternative.second.downloadSpeedKbps,
+                currentStatus = activeMeasurement.second.status,
+                currentSpeed = activeMeasurement.second.downloadSpeedKbps
+            )
+
+            if (!promote || bestAlternative == null) {
+                val bestReserve = ranked.firstOrNull { it.first.id != activeId }?.first
                 if (!setBootstrapRolesWhileVpnOff(
                         repository = repository,
                         activeId = activeId,
-                        reserveId = null,
-                        priority = TestCoordinator.Priority.RESERVE_DISCOVERY.order
+                        reserveId = bestReserve?.id,
+                        priority = TestCoordinator.Priority.OPTIMIZATION.order
                     )
                 ) return@run false
-                reserveFailed = true
-                Log.w(TAG, "OFFLINE_OPTIMIZATION_RESERVE_FAILED id=$reserveId")
-                return@run false
+
+                Log.i(
+                    TAG,
+                    "OFFLINE_OPTIMIZATION_ACTIVE_RETAINED active=$activeId " +
+                        "activeSpeed=${activeMeasurement.second.downloadSpeedKbps} " +
+                        "bestAlternative=${bestAlternative?.first?.id} " +
+                        "alternativeSpeed=${bestAlternative?.second?.downloadSpeedKbps} " +
+                        "reserve=${bestReserve?.id} minimumImprovementPercent=10"
+                )
+                return@run true
             }
 
-            if (index == 2 && !isHealthy(result)) {
-                Log.i(TAG, "OFFLINE_OPTIMIZATION_CANDIDATE_REJECTED id=$candidateId status=${result.status}")
-                return@run false
-            }
-        }
-
-        val networkAfter = directNetworkFingerprint()
-        if (
-            networkBefore == null ||
-            networkAfter == null ||
-            networkBefore != networkAfter
-        ) {
-            Log.w(TAG, "OFFLINE_OPTIMIZATION_INVALID directNetworkChangedOrUnknown=true before=$networkBefore after=$networkAfter")
-            throw CancellationException("Direct network changed during offline optimization")
-        }
-
-        val ranked = measured.sortedWith(
-            compareBy<Pair<com.goatvpn.app.data.ConfigEntity, XrayTestResult>> {
-                when {
-                    it.second.isPassed -> 0
-                    it.second.isSlow -> 1
-                    else -> 2
-                }
-            }.thenByDescending {
-                it.second.downloadSpeedKbps ?: 0.0
-            }
-        )
-
-        val winner = ranked.first()
-
-        // All three candidates were measured with the same test profile.
-        // The rank-1 candidate becomes Active without an extra percentage hurdle.
-        val winnerIsBetter = winner.first.id != activeId
-
-        if (!winnerIsBetter) {
-            // Active is already rank 1. Assign the best remaining healthy
-            // candidate to Reserve without changing the Active role.
-            val bestReserve = ranked.firstOrNull { it.first.id != activeId }?.first
+            val secondBest = ranked.firstOrNull { it.first.id != bestAlternative.first.id }?.first
             if (!setBootstrapRolesWhileVpnOff(
                     repository = repository,
-                    activeId = activeId,
-                    reserveId = bestReserve?.id,
+                    activeId = bestAlternative.first.id,
+                    reserveId = secondBest?.id,
                     priority = TestCoordinator.Priority.OPTIMIZATION.order
                 )
             ) return@run false
 
             Log.i(
                 TAG,
-                "OFFLINE_OPTIMIZATION_ACTIVE_RETAINED active=$activeId " +
-                    "reserve=${bestReserve?.id} comparisonWinner=${winner.first.id} " +
-                    "activeRank=1"
+                "OFFLINE_OPTIMIZATION_PROMOTION active=${bestAlternative.first.id} " +
+                    "reserve=${secondBest?.id} formerActive=$activeId " +
+                    "improvementPercent=10"
             )
-            return@run true
+            true
         }
 
-        val second = ranked.firstOrNull { it.first.id != winner.first.id }?.first
-        if (!setBootstrapRolesWhileVpnOff(
-                repository = repository,
-                activeId = winner.first.id,
-                reserveId = second?.id,
-                priority = TestCoordinator.Priority.OPTIMIZATION.order
-            )
-        ) return@run false
-
-        Log.i(
-            TAG,
-            "OFFLINE_OPTIMIZATION_PROMOTION active=${winner.first.id} reserve=${second?.id} formerActive=$activeId"
-        )
-        true
-        }
-
-        // Emergency work is reacquired only after the comparison gate has
-        // been released; it must not be trapped behind Optimization priority.
+        // Emergency work is reacquired only after the comparison gate is released.
         if (activeFailed) {
             ProcessTestGate.run(TestCoordinator.Priority.ACTIVE_RECOVERY.order) {
                 maintainActiveAndReserve(dao, repository, testClient)
@@ -578,8 +563,9 @@ class GoatVpnMaintenanceWorker(
             ) return false
         }
 
+        var activeResult: XrayTestResult? = null
         if (active != null) {
-            val activeResult = testRoleConfig(
+            activeResult = testRoleConfig(
                 config = active,
                 type = "ACTIVE_OFFLINE",
                 priority = TestCoordinator.Priority.ACTIVE_RECOVERY.order,
@@ -597,22 +583,16 @@ class GoatVpnMaintenanceWorker(
 
             if (!isHealthy(activeResult)) {
                 failedActiveId = active.id
-                if (!setBootstrapRolesWhileVpnOff(
-                        repository = repository,
-                        activeId = null,
-                        reserveId = reserve?.id,
-                        priority = TestCoordinator.Priority.ACTIVE_RECOVERY.order
-                    )
-                ) return false
+                // Do not clear Active here. Keep its role as the fallback while
+                // Reserve/General candidates are tested independently.
                 Log.w(
                     TAG,
-                    "MAINTENANCE_ACTIVE_CONFIRMED_BAD id=${active.id} status=${activeResult.status} activeRoleCleared=true"
+                    "MAINTENANCE_ACTIVE_CONFIRMED_BAD id=${active.id} " +
+                        "status=${activeResult.status} activeRolePreserved=true"
                 )
-                active = null
             }
         }
 
-        // Refresh roles after the Active test, because persistence may have changed.
         state = repository.getBootstrapState()
         active = state.activeConfigId?.let { dao.getConfigById(it) }
         reserve = state.reserveConfigId?.let { dao.getConfigById(it) }
@@ -636,21 +616,19 @@ class GoatVpnMaintenanceWorker(
             reserve = dao.getConfigById(reserve.id) ?: reserve
         }
 
-        val activeResultNow = active?.let { config ->
-            dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()?.let { outcome ->
-                // The Active role test just wrote this outcome; the full result
-                // is not retained across process restart, so compare stored speeds.
-                outcome.status
-            }
+        var activeResultNow = active?.let { config ->
+            dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()?.status
+        }
+        var activeSpeed = active?.downloadSpeedKbps?.takeIf {
+            it.isFinite() && it >= MINIMUM_SPEED_KBPS
+        }
+        var reserveSpeed = reserve?.downloadSpeedKbps?.takeIf {
+            it.isFinite() && it >= MINIMUM_SPEED_KBPS
         }
 
-        val activeSpeed = active?.downloadSpeedKbps?.takeIf { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
-        val reserveSpeed = reserve?.downloadSpeedKbps?.takeIf { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
-
-        val activeHealthy = active != null &&
+        var activeHealthy = active != null &&
             activeResultNow in setOf("PASS", "SLOW") &&
             activeSpeed != null
-
         val reserveHealthy = reserveResult?.let { isHealthy(it) } == true &&
             reserveSpeed != null
 
@@ -664,12 +642,45 @@ class GoatVpnMaintenanceWorker(
             ) return false
             Log.i(TAG, "MAINTENANCE_RESERVE_PROMOTED active=${reserve.id} reason=ACTIVE_OFFLINE_FAILURE")
             active = reserve
+            activeResultNow = reserveResult?.status
+            activeSpeed = reserveSpeed
             reserve = null
+            activeHealthy = true
+        } else if (
+            activeHealthy && reserveHealthy &&
+            active != null && reserve != null &&
+            isBetter(
+                candidateStatus = reserveResult?.status,
+                candidateSpeed = reserveSpeed,
+                currentStatus = activeResultNow,
+                currentSpeed = activeSpeed
+            )
+        ) {
+            val previousActive = active
+            if (!setBootstrapRolesWhileVpnOff(
+                    repository = repository,
+                    activeId = reserve.id,
+                    reserveId = previousActive.id,
+                    priority = TestCoordinator.Priority.RESERVE_HEALTH.order
+                )
+            ) return false
+            active = reserve
+            reserve = previousActive
+            activeResultNow = reserveResult?.status
+            activeSpeed = reserveSpeed
+            reserveSpeed = previousActive.downloadSpeedKbps?.takeIf {
+                it.isFinite() && it >= MINIMUM_SPEED_KBPS
+            }
+            Log.i(
+                TAG,
+                "MAINTENANCE_RESERVE_PROMOTED_FOR_PERFORMANCE active=${active.id} " +
+                    "reserve=${reserve.id} improvementPercent=10"
+            )
         } else if (activeHealthy && reserve != null && reserveHealthy) {
             Log.i(
                 TAG,
                 "MAINTENANCE_ROLES_HEALTHY active=${active?.id} reserve=${reserve.id} " +
-                    "promotionDeferredToEqualProfileOptimization=true"
+                    "reservePromotionSkipped=lessThan10Percent"
             )
         } else if (reserve != null && !reserveHealthy) {
             rejectedReserveId = reserve.id
@@ -684,14 +695,15 @@ class GoatVpnMaintenanceWorker(
             reserve = null
         }
 
-        // No Active: find a first working candidate in backend order.
-        // Exclude the Active that just failed in this pass to avoid an immediate loop.
-        if (active == null) {
+        // If Active failed, keep its role while searching. Replace it only after
+        // a candidate passes the same health floor used by foreground recovery.
+        if (active == null || !activeHealthy) {
             val candidates = orderedCandidates(
                 dao,
                 repository,
-                setOfNotNull(failedActiveId, rejectedReserveId, reserve?.id)
+                setOfNotNull(failedActiveId, rejectedReserveId, reserve?.id, active?.id)
             ).take(MAX_DISCOVERY_BATCH)
+
             for (candidate in candidates) {
                 val result = testRoleConfig(
                     candidate,
@@ -711,19 +723,19 @@ class GoatVpnMaintenanceWorker(
                         )
                     ) return false
                     active = dao.getConfigById(candidate.id) ?: candidate
-                    Log.i(TAG, "MAINTENANCE_INITIAL_ACTIVE_SELECTED id=${candidate.id}")
+                    activeHealthy = true
+                    Log.i(TAG, "MAINTENANCE_ACTIVE_RECOVERY_SUCCESS id=${candidate.id}")
                     break
                 }
             }
         }
 
-        if (active == null) {
-            Log.w(TAG, "MAINTENANCE_ACTIVE_DISCOVERY_BATCH_EXHAUSTED retryLater=true")
+        if (active == null || !activeHealthy) {
+            Log.w(TAG, "MAINTENANCE_ACTIVE_RECOVERY_EXHAUSTED retryLater=true previousActiveRolePreserved=${failedActiveId != null}")
             return false
         }
 
-        // Reserve discovery is a single, equal-profile Active-vs-candidate comparison.
-        if (active != null && reserve == null) {
+        if (reserve == null) {
             return discoverOfflineReserve(
                 activeId = active.id,
                 excludedIds = setOfNotNull(failedActiveId, rejectedReserveId),
@@ -808,15 +820,8 @@ class GoatVpnMaintenanceWorker(
             repository.recordTestResult(activeId, activeResult, isGeneralTest = false)
 
             if (!isHealthy(activeResult)) {
-                if (!setBootstrapRolesWhileVpnOff(
-                        repository = repository,
-                        activeId = null,
-                        reserveId = null,
-                        priority = TestCoordinator.Priority.ACTIVE_RECOVERY.order
-                    )
-                ) return@run false
                 activeFailed = true
-                Log.w(TAG, "OFFLINE_RESERVE_DISCOVERY_ACTIVE_FAILED id=$activeId")
+                Log.w(TAG, "OFFLINE_RESERVE_DISCOVERY_ACTIVE_FAILED id=$activeId activeRolePreserved=true")
                 return@run false
             }
 
@@ -1166,16 +1171,12 @@ class GoatVpnMaintenanceWorker(
         val ordered = scored.sortedWith(
             compareBy<CandidateScore> { it.statusRank }
                 .thenByDescending {
-                    if (it.statusRank <= 1) {
-                        it.weightedScore
-                    } else {
-                        Double.NEGATIVE_INFINITY
-                    }
+                    if (it.statusRank == 0) it.speedScore else Double.NEGATIVE_INFINITY
                 }
+                .thenByDescending { it.freshnessScore }
                 .thenBy {
-                    // Rotate failures oldest-first so one recent failure
-                    // cannot monopolize the bounded background discovery batch.
-                    if (it.statusRank == 3) it.testedAt ?: Long.MIN_VALUE else 0L
+                    // Rotate FAIL/INCONCLUSIVE oldest-first.
+                    if (it.statusRank == 2) it.testedAt ?: Long.MIN_VALUE else 0L
                 }
                 .thenBy { it.config.backendRank ?: Int.MAX_VALUE }
                 .thenBy { it.config.addedAt }
@@ -1214,11 +1215,19 @@ class GoatVpnMaintenanceWorker(
         currentStatus: String?,
         currentSpeed: Double?
     ): Boolean {
-        if (candidateStatus !in setOf("PASS", "SLOW") || candidateSpeed == null) return false
-        if (currentStatus !in setOf("PASS", "SLOW") || currentSpeed == null) return true
-        if (candidateStatus == "PASS" && currentStatus == "SLOW") return true
-        if (candidateStatus == "SLOW" && currentStatus == "PASS") return false
-        return candidateSpeed > currentSpeed
+        if (
+            candidateStatus !in setOf("PASS", "SLOW") ||
+            candidateSpeed == null ||
+            !candidateSpeed.isFinite() ||
+            candidateSpeed < MINIMUM_SPEED_KBPS
+        ) return false
+        if (
+            currentStatus !in setOf("PASS", "SLOW") ||
+            currentSpeed == null ||
+            !currentSpeed.isFinite() ||
+            currentSpeed < MINIMUM_SPEED_KBPS
+        ) return true
+        return candidateSpeed >= currentSpeed * 1.10
     }
 
     companion object {
