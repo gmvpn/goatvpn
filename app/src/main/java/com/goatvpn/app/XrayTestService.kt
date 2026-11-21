@@ -778,6 +778,12 @@ class XrayTestService : VpnService() {
     ): DownloadMeasurement {
 
         var connection: java.net.HttpURLConnection? = null
+        var targetHost = "unknown"
+        val downloadPath = when {
+            network != null -> "DIRECT"
+            proxy != null -> "PROXY"
+            else -> "DEFAULT"
+        }
 
         val targetBytes = if (network != null) {
             DIRECT_DOWNLOAD_SIZE_BYTES
@@ -857,6 +863,7 @@ class XrayTestService : VpnService() {
         try {
 
             val url = java.net.URL(urlString)
+            targetHost = url.host
 
             val rawConnection = when {
                 network != null -> network.openConnection(url)
@@ -960,6 +967,18 @@ class XrayTestService : VpnService() {
                 responseCode != java.net.HttpURLConnection.HTTP_PARTIAL
             ) {
 
+                DiagnosticLogger.record(
+                    category = "TEST", event = "XRAY_DOWNLOAD_HTTP_REJECTED",
+                    level = "WARN", module = "XrayTestService",
+                    fields = mapOf(
+                        "testType" to activeTestType,
+                        "host" to targetHost,
+                        "path" to downloadPath,
+                        "httpStatus" to responseCode,
+                        "targetBytes" to targetBytes,
+                        "ttfbMs" to measuredTtfbMs
+                    )
+                )
                 return DownloadMeasurement(
                     speedKbps = null,
                     bytesRead = 0L,
@@ -1143,6 +1162,24 @@ class XrayTestService : VpnService() {
                     "reason=$reason"
             )
 
+            DiagnosticLogger.record(
+                category = "TEST", event = "XRAY_DOWNLOAD_MEASUREMENT",
+                level = if (completed) "INFO" else "WARN",
+                module = "XrayTestService", message = reason.orEmpty(),
+                fields = mapOf(
+                    "testType" to activeTestType,
+                    "host" to targetHost,
+                    "path" to downloadPath,
+                    "bytesRead" to totalBytes,
+                    "targetBytes" to targetBytes,
+                    "elapsedMs" to elapsed,
+                    "ttfbMs" to measuredTtfbMs,
+                    "transferElapsedMs" to transferElapsed,
+                    "speedKbps" to speed,
+                    "completed" to completed,
+                    "transferTimedOut" to transferTimeoutReached.get()
+                )
+            )
             return DownloadMeasurement(
                 speedKbps = speed,
                 bytesRead = totalBytes,
@@ -1204,6 +1241,24 @@ class XrayTestService : VpnService() {
                 e
             )
 
+            DiagnosticLogger.record(
+                category = "TEST", event = "XRAY_DOWNLOAD_MEASUREMENT",
+                level = "ERROR", module = "XrayTestService", message = reason,
+                fields = mapOf(
+                    "testType" to activeTestType,
+                    "host" to targetHost,
+                    "path" to downloadPath,
+                    "bytesRead" to totalBytes,
+                    "targetBytes" to targetBytes,
+                    "elapsedMs" to elapsed,
+                    "ttfbMs" to measuredTtfbMs,
+                    "transferElapsedMs" to measuredTransferElapsedMs,
+                    "speedKbps" to speed,
+                    "completed" to false,
+                    "transferTimedOut" to transferTimeoutReached.get(),
+                    "responseTimedOut" to responseTimeoutReached.get()
+                )
+            )
             return DownloadMeasurement(
                 speedKbps = speed,
                 bytesRead = totalBytes,
