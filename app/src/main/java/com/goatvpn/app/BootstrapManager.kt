@@ -1385,26 +1385,41 @@ class BootstrapManager(
                     it.lastGeneralTestAt != null &&
                     it.lastGeneralTestAt == it.lastGeneralValidAt
             }
-            .filter {
-                it.lastGeneralDownloadSpeedKbps?.let { speed ->
-                    speed.isFinite() && speed >= MINIMUM_SPEED_KBPS
-                } == true
-            }
+            .filter { latestGeneralCandidateSpeed(it) != null }
             // PASS and SLOW are both valid for promotion. Once the minimum
-            // health floor is met, the strongest measured throughput is the
-            // correct General candidate; status labels must not outrank speed.
+            // health floor is met, the newest valid local/general measurement
+            // determines throughput; status labels must not outrank speed.
             .sortedWith(
-                compareByDescending<ConfigEntity> { it.lastGeneralDownloadSpeedKbps ?: 0.0 }
+                compareByDescending<ConfigEntity> { latestGeneralCandidateSpeed(it) ?: 0.0 }
                     .thenByDescending { it.lastGeneralValidAt ?: 0L }
             )
             .firstOrNull()
+    }
+
+    private fun latestGeneralCandidateSpeed(config: ConfigEntity): Double? {
+        val generalAt = config.lastGeneralValidAt ?: return null
+        val localAt = config.lastTestedAt
+        val useLocal = localAt != null && localAt > generalAt
+
+        val status = if (useLocal) config.lastOverallTestStatus else config.lastGeneralValidStatus
+        if (status !in setOf("PASS", "SLOW")) return null
+
+        val speed = if (useLocal) {
+            config.downloadSpeedKbps
+        } else {
+            config.lastGeneralDownloadSpeedKbps
+        } ?: return null
+
+        return speed.takeIf {
+            it.isFinite() && it >= MINIMUM_SPEED_KBPS
+        }
     }
 
     private fun isGeneralBetterThanResult(
         general: ConfigEntity,
         measured: XrayTestResult
     ): Boolean {
-        val generalSpeed = general.lastGeneralDownloadSpeedKbps ?: return false
+        val generalSpeed = latestGeneralCandidateSpeed(general) ?: return false
         val measuredSpeed = measured.downloadSpeedKbps ?: return false
         return generalSpeed.isFinite() && measuredSpeed.isFinite() &&
             measuredSpeed > 0.0 &&
