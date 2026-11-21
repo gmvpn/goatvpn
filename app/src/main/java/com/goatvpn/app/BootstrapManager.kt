@@ -757,6 +757,10 @@ class BootstrapManager(
             }
         }
 
+        // A discovery pass may have promoted the former Reserve to Active.
+        // Never reuse the pre-discovery Active Health sample for a different ID.
+        val reusableActiveHealthResult = activeHealthResult.takeIf { activeId == activeIdAtStart }
+
         // One equal-profile Reserve test is sufficient for both health and ranking.
         // The former adaptive health test followed by another comparison test
         // duplicated the same Reserve traffic in one maintenance cycle.
@@ -795,7 +799,11 @@ class BootstrapManager(
         if (!isHealthy(reserveResult)) {
             repository.setBootstrapRoles(activeId, null)
             Log.w(TAG, "RESERVE_CONFIRMED_UNHEALTHY id=$reserveId status=${reserveResult.status}")
-            return discoverReserve(excludedIds = setOf(reserveId))
+            val discovered = discoverReserve(excludedIds = setOf(reserveId))
+            if (!service.activeConfigId.isNullOrBlank()) {
+                optimizeBestGeneralCandidate()
+            }
+            return discovered
         }
 
         val networkAfterReserve = directNetworkFingerprint()
@@ -805,7 +813,7 @@ class BootstrapManager(
         }
 
         val currentActive = dao.getConfigById(activeId) ?: return false
-        val activeResult = activeHealthResult ?: testConfigWithBoundedRetry(
+        val activeResult = reusableActiveHealthResult ?: testConfigWithBoundedRetry(
             currentActive,
             testType = TEST_TYPE_ACTIVE_COMPARISON,
             fixedThreshold = COMPARISON_THRESHOLD_KBPS
@@ -821,12 +829,12 @@ class BootstrapManager(
                 "status" to activeResult.status,
                 "speedKbps" to activeResult.downloadSpeedKbps,
                 "directHealthy" to activeResult.directHealthy,
-                "healthReused" to (activeHealthResult != null)
+                "healthReused" to (reusableActiveHealthResult != null)
             )
         )
         if (isNetworkUnavailable(activeResult)) return true
 
-        if (activeHealthResult == null) {
+        if (reusableActiveHealthResult == null) {
             persistLocalOutcome(activeId, activeResult)
         }
         if (!isHealthy(activeResult)) {
