@@ -142,7 +142,7 @@ object DiagnosticLogger {
             val safeFields = sanitizeFields(fields)
             val dropped = droppedEvents.getAndSet(0L)
             val json = JSONObject().apply {
-                put("id", "$pid-$eventSequence")
+                put("id", "$pid-$currentSession-$eventSequence")
                 put("timestamp", now)
                 put("time", formatTime(now))
                 put("uptimeMs", SystemClock.elapsedRealtime())
@@ -369,6 +369,8 @@ object DiagnosticLogger {
     private fun sanitizeValue(value: Any?): Any? = when (value) {
         null -> JSONObject.NULL
         is String -> safeText(value).take(4000)
+        is Double -> if (value.isFinite()) value else value.toString()
+        is Float -> if (value.isFinite()) value else value.toString()
         is Number, is Boolean -> value
         is Map<*, *> -> {
             val safe = JSONObject()
