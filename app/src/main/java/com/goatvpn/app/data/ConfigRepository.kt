@@ -440,6 +440,7 @@ class ConfigRepository(context: Context) {
                 }
             }
         }
+    }
 
     /**
      * Refresh Backend ranking metadata for an existing first-install pool.
