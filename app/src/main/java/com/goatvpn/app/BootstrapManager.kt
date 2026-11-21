@@ -1372,11 +1372,13 @@ class BootstrapManager(
     private suspend fun findBestRecentlyTestedGeneral(
         excludedIds: Set<String>
     ): ConfigEntity? {
-        val cutoff = System.currentTimeMillis() - GENERAL_RETEST_INTERVAL_MS
         return dao.getAllConfigs()
             .asSequence()
             .filter { it.id !in excludedIds }
-            .filter { it.lastGeneralValidAt != null && it.lastGeneralValidAt >= cutoff }
+            // A valid historical General sample remains a comparison candidate.
+            // The comparison path re-tests it live before any promotion, so age
+            // alone must not hide a better config already stored in Room.
+            .filter { it.lastGeneralValidAt != null }
             .filter { it.lastGeneralValidStatus in setOf("PASS", "SLOW") }
             // A retained previous PASS/SLOW sample is not a healthy General
             // candidate after a more recent config-specific FAIL/INCONCLUSIVE.
