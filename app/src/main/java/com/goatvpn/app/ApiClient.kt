@@ -21,7 +21,7 @@ import javax.net.ssl.SSLSocketFactory
 
 object ApiClient {
 
-    private const val BASE_URL = "http://10.238.177.9:8000"
+    private const val BASE_URL = "http://10.40.253.9:8000"
     private const val TAG = "GoatVPN"
 
     /**
