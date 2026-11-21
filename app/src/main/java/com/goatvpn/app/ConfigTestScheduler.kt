@@ -90,6 +90,7 @@ class ConfigTestScheduler(
 
     fun start() {
         if (running) return
+        DiagnosticLogger.initialize(service.applicationContext)
         running = true
 
         val now = System.currentTimeMillis()
@@ -114,6 +115,17 @@ class ConfigTestScheduler(
                 "ipv6ScanInterval=${IPV6_SCAN_INTERVAL_MS}ms active=${service.activeConfigId}"
         )
 
+        DiagnosticLogger.record(
+            category = "SCHEDULER", event = "FOREGROUND_SCHEDULER_STARTED",
+            module = "ConfigTestScheduler",
+            fields = mapOf(
+                "activeId" to service.activeConfigId,
+                "activeHealthIntervalMs" to ACTIVE_HEALTH_INTERVAL_MS,
+                "reserveDiscoveryRetryMs" to RESERVE_DISCOVERY_RETRY_MS,
+                "generalIntervalMs" to GENERAL_INTERVAL_MS,
+                "ipv6IntervalMs" to IPV6_SCAN_INTERVAL_MS
+            )
+        )
         trafficMonitorJob = scope.launch { trafficMonitorLoop() }
         schedulerJob = scope.launch { schedulerLoop() }
     }
@@ -135,6 +147,10 @@ class ConfigTestScheduler(
             Log.d(TAG, "INITIAL_BOOTSTRAP_BACKOFF remaining=${nextInitialBootstrapAt - now}ms reason=$reason")
             return
         }
+        DiagnosticLogger.record(
+            category = "BOOTSTRAP", event = "INITIAL_BOOTSTRAP_SCHEDULED",
+            module = "ConfigTestScheduler", fields = mapOf("reason" to reason)
+        )
         submitTask(
             key = "INITIAL_BOOTSTRAP",
             priority = TestCoordinator.Priority.ACTIVE_RECOVERY
@@ -183,6 +199,10 @@ class ConfigTestScheduler(
         scope.cancel()
 
         Log.i(TAG, "Scheduler stopped")
+        DiagnosticLogger.record(
+            category = "SCHEDULER", event = "FOREGROUND_SCHEDULER_STOPPED",
+            module = "ConfigTestScheduler"
+        )
     }
 
     private suspend fun schedulerLoop() {
@@ -274,6 +294,11 @@ class ConfigTestScheduler(
         }
 
         lastActiveHealthAt = now
+        DiagnosticLogger.record(
+            category = "ACTIVE", event = "ACTIVE_HEALTH_SCHEDULED",
+            module = "ConfigTestScheduler",
+            fields = mapOf("activeId" to activeId, "reason" to reason, "forced" to force)
+        )
         submitTask(
             key = "ACTIVE_HEALTH",
             priority = TestCoordinator.Priority.ACTIVE_RECOVERY
@@ -293,6 +318,10 @@ class ConfigTestScheduler(
     }
 
     private fun queueGeneralScan() {
+        DiagnosticLogger.record(
+            category = "GENERAL", event = "GENERAL_SCAN_SCHEDULED",
+            module = "ConfigTestScheduler", fields = mapOf("nextGeneralAt" to nextGeneralAt)
+        )
         submitTask(
             key = "GENERAL_SCAN",
             priority = TestCoordinator.Priority.GENERAL
@@ -463,6 +492,18 @@ class ConfigTestScheduler(
 
         if (suspiciousWindowCount >= REQUIRED_SUSPICIOUS_WINDOWS) {
             Log.w(TAG, "ACTIVE_TRAFFIC_LOW_THROUGHPUT_CONFIRMED active=$activeId windows=$REQUIRED_SUSPICIOUS_WINDOWS")
+            DiagnosticLogger.record(
+                category = "ACTIVE", event = "ACTIVE_TRAFFIC_SUSPICION_CONFIRMED",
+                level = "WARN", module = "ConfigTestScheduler",
+                fields = mapOf(
+                    "activeId" to activeId,
+                    "windows" to REQUIRED_SUSPICIOUS_WINDOWS,
+                    "windowMs" to TRAFFIC_WINDOW_MS,
+                    "uploadBytes" to upload,
+                    "downloadBytes" to download,
+                    "minimumDownloadBytes" to MIN_DOWNLOAD_BYTES_FOR_HEALTH
+                )
+            )
             suspiciousWindowCount = 0
             queueActiveHealth(activeId, "TWO_SUSPICIOUS_WINDOWS")
         }
@@ -494,7 +535,8 @@ class ConfigTestScheduler(
         val inconclusiveCutoff = now - IPV6_INCONCLUSIVE_RETRY_MS
         val alreadyQueued = ipv6Queue.toSet()
 
-        val candidates = dao.getAllConfigs().filter { config ->
+        val allConfigs = dao.getAllConfigs()
+        val candidates = allConfigs.filter { config ->
             if (config.id in alreadyQueued) return@filter false
             when (config.ipv6SupportStatus.uppercase()) {
                 "UNKNOWN" -> true
@@ -525,6 +567,19 @@ class ConfigTestScheduler(
             TAG,
             "IPV6_QUEUE_LOADED totalConfigs=${dao.getConfigCount()} " +
                 "eligible=${candidates.size} queued=${ipv6Queue.size}"
+        )
+        DiagnosticLogger.record(
+            category = "IPV6", event = "IPV6_QUEUE_LOADED",
+            module = "ConfigTestScheduler",
+            fields = mapOf(
+                "totalConfigs" to allConfigs.size,
+                "unknown" to allConfigs.count { it.ipv6SupportStatus.equals("UNKNOWN", true) },
+                "inconclusive" to allConfigs.count { it.ipv6SupportStatus.equals("INCONCLUSIVE", true) },
+                "supported" to allConfigs.count { it.ipv6SupportStatus.equals("SUPPORTED", true) },
+                "unsupported" to allConfigs.count { it.ipv6SupportStatus.equals("UNSUPPORTED", true) },
+                "newlyEligible" to candidates.size,
+                "queued" to ipv6Queue.size
+            )
         )
     }
 
@@ -565,5 +620,14 @@ class ConfigTestScheduler(
         )
 
         Log.i(TAG, "IPV6_TEST_RESULT id=$configId status=$status latency=$latency reason=${result.reason}")
+        DiagnosticLogger.record(
+            category = "IPV6", event = "IPV6_TEST_RESULT",
+            level = if (status == "INCONCLUSIVE") "WARN" else "INFO",
+            module = "ConfigTestScheduler", message = result.reason.orEmpty(),
+            fields = mapOf(
+                "configId" to configId, "status" to status,
+                "latencyMs" to latency, "cancelled" to result.isCancelled
+            )
+        )
     }
 }
