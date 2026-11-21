@@ -1248,11 +1248,24 @@ class BootstrapManager(
                 }
 
                 if (!rollbackSucceeded && service.activeConfigId == candidate.id) {
-                    repository.setBootstrapRoles(
-                        activeConfigId = candidate.id,
-                        reserveConfigId = reserveAfterSwitch?.id
-                    )
-                    Log.e(TAG, "POST_SWITCH_ROLLBACK_UNAVAILABLE keepingCurrentCore=true active=${candidate.id}")
+                    if (fallbackActive == null) {
+                        // Initial bootstrap has no previous Active to preserve.
+                        service.clearActiveForRecovery(
+                            reason = "INITIAL_CANDIDATE_POST_SWITCH_VERIFICATION_FAILED_${verification.status}"
+                        )
+                        repository.setBootstrapRoles(
+                            activeConfigId = null,
+                            reserveConfigId = reserveAfterSwitch?.id
+                        )
+                    } else {
+                        // A previous Active exists. If its rollback failed, do not
+                        // deliberately tear down the currently running Core.
+                        repository.setBootstrapRoles(
+                            activeConfigId = candidate.id,
+                            reserveConfigId = reserveAfterSwitch?.id
+                        )
+                        Log.e(TAG, "POST_SWITCH_ROLLBACK_UNAVAILABLE keepingCurrentCore=true active=${candidate.id}")
+                    }
                 }
                 return SwitchOutcome.FAILED
             }
