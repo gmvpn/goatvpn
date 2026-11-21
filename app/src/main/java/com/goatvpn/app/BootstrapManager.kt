@@ -1371,14 +1371,11 @@ class BootstrapManager(
                     speed.isFinite() && speed >= MINIMUM_SPEED_KBPS
                 } == true
             }
+            // PASS and SLOW are both valid for promotion. Once the minimum
+            // health floor is met, the strongest measured throughput is the
+            // correct General candidate; status labels must not outrank speed.
             .sortedWith(
-                compareBy<ConfigEntity> {
-                    when (it.lastGeneralValidStatus) {
-                        "PASS" -> 0
-                        "SLOW" -> 1
-                        else -> 2
-                    }
-                }.thenByDescending { it.lastGeneralDownloadSpeedKbps ?: 0.0 }
+                compareByDescending<ConfigEntity> { it.lastGeneralDownloadSpeedKbps ?: 0.0 }
                     .thenByDescending { it.lastGeneralValidAt ?: 0L }
             )
             .firstOrNull()
