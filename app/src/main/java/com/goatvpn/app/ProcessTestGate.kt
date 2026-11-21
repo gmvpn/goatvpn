@@ -43,6 +43,7 @@ object ProcessTestGate {
 
         val requestedAt = System.currentTimeMillis()
         return mutex.withLock {
+            val acquiredAt = System.currentTimeMillis()
             val currentJob = currentCoroutineContext()[Job]
             synchronized(stateLock) {
                 ownerJob = currentJob
@@ -73,7 +74,7 @@ object ProcessTestGate {
                     module = "ProcessTestGate",
                     fields = mapOf(
                         "priority" to priority,
-                        "heldMs" to (System.currentTimeMillis() - requestedAt)
+                        "heldMs" to (System.currentTimeMillis() - acquiredAt)
                     )
                 )
             }
