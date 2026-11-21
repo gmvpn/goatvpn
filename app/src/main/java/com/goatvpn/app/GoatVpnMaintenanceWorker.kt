@@ -135,6 +135,29 @@ class GoatVpnMaintenanceWorker(
                 dao.removeMaintenanceTask(task.configId, OPTIMIZATION_TASK)
             }
 
+            // If no durable comparison is pending, also inspect the latest valid
+            // General samples already in Room. This catches candidates that were
+            // healthy before process death or before the last worker batch.
+            if (pendingOptimizations.isEmpty()) {
+                val storedGeneralCandidate = findBestGeneralCandidateWorthComparing(
+                    dao = dao,
+                    repository = repository
+                )
+                if (storedGeneralCandidate != null) {
+                    if (GoatVpnService.isVpnServiceActive()) return Result.success()
+                    Log.i(
+                        TAG,
+                        "MAINTENANCE_STORED_GENERAL_COMPARISON candidate=${storedGeneralCandidate.id}"
+                    )
+                    optimizeOfflineThreeWay(
+                        candidateId = storedGeneralCandidate.id,
+                        dao = dao,
+                        repository = repository,
+                        testClient = testClient
+                    )
+                }
+            }
+
             val state = repository.getBootstrapState()
             val excluded = setOfNotNull(state.activeConfigId, state.reserveConfigId)
 
@@ -787,6 +810,61 @@ class GoatVpnMaintenanceWorker(
      * The complete pair is protected by one process-wide gate so no lower-
      * priority General/IPv6 task can run between the measurements.
      */
+    private suspend fun findBestGeneralCandidateWorthComparing(
+        dao: ConfigDao,
+        repository: ConfigRepository
+    ): com.goatvpn.app.data.ConfigEntity? {
+        val roles = repository.getBootstrapState()
+        val active = roles.activeConfigId?.let { dao.getConfigById(it) }
+        val reserve = roles.reserveConfigId?.let { dao.getConfigById(it) }
+
+        fun validRoleSpeed(config: com.goatvpn.app.data.ConfigEntity?): Double? {
+            if (config == null || config.lastOverallTestStatus !in setOf("PASS", "SLOW")) return null
+            return config.downloadSpeedKbps?.takeIf {
+                it.isFinite() && it >= MINIMUM_SPEED_KBPS
+            }
+        }
+
+        val activeSpeed = validRoleSpeed(active)
+        val reserveSpeed = validRoleSpeed(reserve)
+        var best: com.goatvpn.app.data.ConfigEntity? = null
+        var bestSpeed = Double.NEGATIVE_INFINITY
+
+        for (config in dao.getAllConfigs()) {
+            if (config.id == roles.activeConfigId || config.id == roles.reserveConfigId) continue
+            val generalAt = config.lastGeneralValidAt ?: continue
+            if (
+                config.lastGeneralValidStatus !in setOf("PASS", "SLOW") ||
+                config.lastGeneralTestStatus !in setOf("PASS", "SLOW") ||
+                config.lastGeneralTestAt != generalAt
+            ) continue
+
+            val latestLocal = dao.getLastTwoLocalTestOutcomes(config.id).firstOrNull()
+            val localIsNewer = latestLocal != null && latestLocal.testedAt > generalAt
+            val speed = if (localIsNewer) {
+                if (
+                    latestLocal!!.status !in setOf("PASS", "SLOW") ||
+                    config.lastTestedAt != latestLocal.testedAt ||
+                    config.lastOverallTestStatus !in setOf("PASS", "SLOW")
+                ) continue
+                config.downloadSpeedKbps
+            } else {
+                config.lastGeneralDownloadSpeedKbps
+            } ?: continue
+
+            if (!speed.isFinite() || speed < MINIMUM_SPEED_KBPS) continue
+            val beatsActive = activeSpeed != null && speed >= activeSpeed * 1.10
+            val beatsReserve = reserveSpeed != null && speed >= reserveSpeed * 1.10
+            if (!beatsActive && !beatsReserve) continue
+
+            if (speed > bestSpeed) {
+                best = config
+                bestSpeed = speed
+            }
+        }
+        return best
+    }
+
     private suspend fun discoverOfflineReserve(
         activeId: String,
         excludedIds: Set<String>,
