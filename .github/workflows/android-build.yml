@@ -5,6 +5,7 @@ on:
     branches:
       - feature/bootstrap-manager
       - feature/diagnostic-logs
+      - fix/scheduler-diagnostic-findings
   pull_request:
     branches:
       - feature/bootstrap-manager
