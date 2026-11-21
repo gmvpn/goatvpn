@@ -479,6 +479,21 @@ class ConfigTestScheduler(
                 "download=${download / 1024}KB minDownload=${MIN_DOWNLOAD_BYTES_FOR_HEALTH / 1024}KB " +
                 "suspicious=$suspicious"
         )
+        DiagnosticLogger.record(
+            category = "ACTIVE", event = "ACTIVE_TRAFFIC_WINDOW_EVALUATED",
+            level = if (suspicious) "WARN" else "DEBUG",
+            module = "ConfigTestScheduler",
+            fields = mapOf(
+                "activeId" to activeId,
+                "windowMs" to TRAFFIC_WINDOW_MS,
+                "uploadBytes" to upload,
+                "downloadBytes" to download,
+                "minimumUploadBytes" to MIN_UPLOAD_BYTES,
+                "minimumDownloadBytes" to MIN_DOWNLOAD_BYTES_FOR_HEALTH,
+                "suspicious" to suspicious,
+                "consecutiveSuspiciousWindows" to if (suspicious) suspiciousWindowCount + 1 else 0
+            )
+        )
 
         if (suspicious) {
             suspiciousWindowCount++
