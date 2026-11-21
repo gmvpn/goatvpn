@@ -715,6 +715,16 @@ class BootstrapManager(
         comparisonThresholdKbps: Double = COMPARISON_THRESHOLD_KBPS
     ): Boolean {
         val state = repository.getBootstrapState()
+        DiagnosticLogger.record(
+            category = "RESERVE", event = "RESERVE_VALIDATION_STARTED",
+            module = "BootstrapManager",
+            fields = mapOf(
+                "activeId" to service.activeConfigId,
+                "reserveId" to state.reserveConfigId,
+                "activeHealthReused" to (activeHealthResult != null),
+                "comparisonThresholdKbps" to comparisonThresholdKbps
+            )
+        )
         val activeId = service.activeConfigId ?: return false
         val reserveId = state.reserveConfigId ?: return discoverReserve()
         val reserve = dao.getConfigById(reserveId)
@@ -740,6 +750,19 @@ class BootstrapManager(
         )
 
         if (reserveResult.isCancelled) throw CancellationException(reserveResult.reason)
+        DiagnosticLogger.record(
+            category = "RESERVE", event = "RESERVE_HEALTH_RESULT",
+            level = if (isHealthy(reserveResult)) "INFO" else "WARN",
+            module = "BootstrapManager", message = reserveResult.reason.orEmpty(),
+            fields = mapOf(
+                "reserveId" to reserveId,
+                "status" to reserveResult.status,
+                "speedKbps" to reserveResult.downloadSpeedKbps,
+                "directHealthy" to reserveResult.directHealthy,
+                "healthy" to isHealthy(reserveResult),
+                "thresholdKbps" to comparisonThresholdKbps
+            )
+        )
         if (isNetworkUnavailable(reserveResult)) {
             Log.w(TAG, "RESERVE_HEALTH_NETWORK_UNKNOWN keepReserve=true id=$reserveId")
             return false
@@ -766,6 +789,18 @@ class BootstrapManager(
         )
 
         if (activeResult.isCancelled) throw CancellationException(activeResult.reason)
+        DiagnosticLogger.record(
+            category = "ACTIVE", event = "ACTIVE_COMPARISON_RESULT",
+            level = if (isHealthy(activeResult)) "INFO" else "WARN",
+            module = "BootstrapManager", message = activeResult.reason.orEmpty(),
+            fields = mapOf(
+                "activeId" to activeId,
+                "status" to activeResult.status,
+                "speedKbps" to activeResult.downloadSpeedKbps,
+                "directHealthy" to activeResult.directHealthy,
+                "healthReused" to (activeHealthResult != null)
+            )
+        )
         if (isNetworkUnavailable(activeResult)) return true
 
         if (activeHealthResult == null) {
@@ -791,6 +826,15 @@ class BootstrapManager(
             if (outcome != SwitchOutcome.FAILED) {
                 repository.setBootstrapRoles(reserveId, activeId)
                 Log.i(TAG, "RESERVE_PROMOTED_FOR_PERFORMANCE active=$reserveId reserve=$activeId verification=$outcome")
+                DiagnosticLogger.record(
+                    category = "RESERVE", event = "RESERVE_PROMOTED_FOR_PERFORMANCE",
+                    module = "BootstrapManager",
+                    fields = mapOf(
+                        "newActiveId" to reserveId,
+                        "newReserveId" to activeId,
+                        "verification" to outcome.name
+                    )
+                )
             }
         }
 
