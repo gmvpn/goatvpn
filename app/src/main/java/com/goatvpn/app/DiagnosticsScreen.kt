@@ -83,6 +83,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     var searchQuery by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf("ALL") }
     var selectedLevel by remember { mutableStateOf("ALL") }
+    var selectedProcess by remember { mutableStateOf("ALL") }
     var live by remember { mutableStateOf(true) }
     var loading by remember { mutableStateOf(true) }
     var selectedEvent by remember { mutableStateOf<DiagnosticLogger.Event?>(null) }
@@ -147,12 +148,17 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
         "API", "WORKER", "DATABASE", "NETWORK", "BRIDGE"
     )
 
-    val filteredEvents = remember(events, searchQuery, selectedCategory, selectedLevel) {
+    val filteredEvents = remember(events, searchQuery, selectedCategory, selectedLevel, selectedProcess) {
         events.filter { event ->
             val categoryMatch = selectedCategory == "ALL" ||
                 event.category.equals(selectedCategory, ignoreCase = true)
             val levelMatch = selectedLevel == "ALL" ||
                 event.level.equals(selectedLevel, ignoreCase = true)
+            val processMatch = when (selectedProcess) {
+                "MAIN" -> !event.process.endsWith(":xray_test")
+                "XRAY_TEST" -> event.process.endsWith(":xray_test")
+                else -> true
+            }
             val queryMatch = searchQuery.isBlank() ||
                 event.event.contains(searchQuery, ignoreCase = true) ||
                 event.message.contains(searchQuery, ignoreCase = true) ||
@@ -161,9 +167,28 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                 event.process.contains(searchQuery, ignoreCase = true) ||
                 event.id.contains(searchQuery, ignoreCase = true) ||
                 event.rawJson.contains(searchQuery, ignoreCase = true)
-            categoryMatch && levelMatch && queryMatch
+            categoryMatch && levelMatch && processMatch && queryMatch
         }
     }
+
+    val taskSnapshot = remember(events) {
+        val latestStart = events
+            .filter { it.event == "TEST_TASK_STARTED" }
+            .maxByOrNull { it.timestamp }
+        if (latestStart == null) {
+            "Idle" to "0"
+        } else {
+            val taskId = diagnosticField(latestStart, "taskId")
+            val latestFinish = events
+                .filter { it.event == "TEST_TASK_FINISHED" && diagnosticField(it, "taskId") == taskId }
+                .maxByOrNull { it.timestamp }
+            val running = latestFinish == null || latestFinish.timestamp < latestStart.timestamp
+            val taskName = diagnosticField(latestStart, "taskName") ?: "Unknown task"
+            val queueRemaining = diagnosticField(latestStart, "queueRemaining") ?: "—"
+            (if (running) taskName else "Idle") to queueRemaining
+        }
+    }
+    val latestError = events.firstOrNull { it.level == "ERROR" }
 
     Column(
         modifier = Modifier
@@ -209,6 +234,9 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                 SnapshotLine("Reserve", snapshot.reserveId)
                 SnapshotLine("VPN Service", if (snapshot.vpnServiceRunning) "Running" else "Stopped")
                 SnapshotLine("Direct Network", snapshot.network)
+                SnapshotLine("Scheduler Task", taskSnapshot.first)
+                SnapshotLine("Queue Remaining", taskSnapshot.second)
+                SnapshotLine("Last Error", latestError?.event ?: "None")
                 SnapshotLine("Main PID", snapshot.processId.toString())
                 SnapshotLine("Log storage", formatBytes(snapshot.logBytes))
             }
@@ -268,6 +296,16 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                     selected = selectedLevel == level,
                     onClick = { selectedLevel = level },
                     label = { Text(level, fontSize = 10.sp) }
+                )
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("ALL", "MAIN", "XRAY_TEST").forEach { process ->
+                FilterChip(
+                    selected = selectedProcess == process,
+                    onClick = { selectedProcess = process },
+                    label = { Text(process, fontSize = 10.sp) }
                 )
             }
         }
@@ -352,6 +390,11 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                         "${event.module} · ${event.process} · PID ${event.pid}",
                         fontSize = 10.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "Session: ${event.sessionId}",
+                        fontSize = 9.sp,
+                        color = MaterialTheme.colorScheme.outline
                     )
                     Spacer(Modifier.height(10.dp))
                     Column(
@@ -522,6 +565,14 @@ private suspend fun loadDiagnosticSnapshot(context: Context): DiagnosticSnapshot
             )
         }.getOrDefault(DiagnosticSnapshot())
     }
+
+
+private fun diagnosticField(event: DiagnosticLogger.Event, key: String): String? =
+    runCatching {
+        JSONObject(event.rawJson).optJSONObject("fields")?.let { fields ->
+            if (!fields.has(key) || fields.isNull(key)) null else fields.optString(key)
+        }
+    }.getOrNull()
 
 private fun formatBytes(bytes: Long): String = when {
     bytes >= 1024L * 1024L -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
