@@ -86,6 +86,7 @@ class ConfigTestScheduler(
     private var trafficWindowProxyUploadBytes = 0L
     private var trafficWindowTunDownloadBytes = 0L
     private var trafficWindowTunUploadBytes = 0L
+    private var trafficWindowTunCountersAvailable = false
     private var suspiciousWindowCount = 0
     private var lastTrafficAt = 0L
     private var lastMonitoredActiveId: String? = null
@@ -460,6 +461,8 @@ class ConfigTestScheduler(
         trafficWindowProxyUploadBytes += traffic.uploadBytes.coerceAtLeast(0L)
         trafficWindowTunDownloadBytes += traffic.tunDownloadBytes.coerceAtLeast(0L)
         trafficWindowTunUploadBytes += traffic.tunUploadBytes.coerceAtLeast(0L)
+        trafficWindowTunCountersAvailable =
+            trafficWindowTunCountersAvailable || traffic.tunCountersAvailable
 
         // User demand is established from the TUN side, not from proxy
         // traffic alone. No user-side traffic means IDLE/LOW_DEMAND, not failure.
@@ -480,6 +483,7 @@ class ConfigTestScheduler(
         val proxyUpload = trafficWindowProxyUploadBytes
         val tunDownload = trafficWindowTunDownloadBytes
         val tunUpload = trafficWindowTunUploadBytes
+        val tunCountersAvailable = trafficWindowTunCountersAvailable
 
         val tunActivity = tunDownload + tunUpload
         val proxyActivity = proxyDownload + proxyUpload
@@ -490,15 +494,18 @@ class ConfigTestScheduler(
         // never reaches the TUN inbound. Upload-only user sessions are valid
         // and are deliberately not classified as slow by themselves.
         val uploadForwardingGap =
-            tunUpload >= MIN_DIRECTIONAL_ACTIVITY_BYTES &&
+            tunCountersAvailable &&
+                tunUpload >= MIN_DIRECTIONAL_ACTIVITY_BYTES &&
                 proxyUpload < MAX_UNMATCHED_DIRECTION_BYTES
 
         val downloadDeliveryGap =
-            proxyDownload >= MIN_DIRECTIONAL_ACTIVITY_BYTES &&
+            tunCountersAvailable &&
+                proxyDownload >= MIN_DIRECTIONAL_ACTIVITY_BYTES &&
                 tunDownload < MAX_UNMATCHED_DIRECTION_BYTES
 
         val suspicious = uploadForwardingGap || downloadDeliveryGap
         val classification = when {
+            !tunCountersAvailable -> "TUN_COUNTERS_UNAVAILABLE"
             suspicious -> "PIPELINE_MISMATCH"
             tunActivity < MIN_DIRECTIONAL_ACTIVITY_BYTES &&
                 proxyActivity < MIN_DIRECTIONAL_ACTIVITY_BYTES -> "IDLE_OR_LOW_DEMAND"
@@ -517,6 +524,7 @@ class ConfigTestScheduler(
                 "proxyUploadBytes" to proxyUpload,
                 "tunDownloadBytes" to tunDownload,
                 "tunUploadBytes" to tunUpload,
+                "tunCountersAvailable" to tunCountersAvailable,
                 "tunActivityBytes" to tunActivity,
                 "proxyActivityBytes" to proxyActivity,
                 "uploadForwardingGap" to uploadForwardingGap,
@@ -540,6 +548,7 @@ class ConfigTestScheduler(
         trafficWindowProxyUploadBytes = 0L
         trafficWindowTunDownloadBytes = 0L
         trafficWindowTunUploadBytes = 0L
+        trafficWindowTunCountersAvailable = false
 
         if (suspiciousWindowCount >= REQUIRED_SUSPICIOUS_WINDOWS) {
             Log.w(
@@ -574,13 +583,13 @@ class ConfigTestScheduler(
         trafficWindowProxyUploadBytes = 0L
         trafficWindowTunDownloadBytes = 0L
         trafficWindowTunUploadBytes = 0L
+        trafficWindowTunCountersAvailable = false
         suspiciousWindowCount = 0
     }
 
     private fun resetTrafficMonitorForActiveChange(newActiveId: String?) {
         lastMonitoredActiveId = newActiveId
         lastTrafficAt = System.currentTimeMillis()
-        lastIdleCheckAt = lastTrafficAt
         resetTrafficWindow()
     }
 
