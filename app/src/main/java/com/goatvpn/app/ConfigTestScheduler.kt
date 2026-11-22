@@ -42,6 +42,7 @@ class ConfigTestScheduler(
         private const val IPV6_INCONCLUSIVE_RETRY_MS = 3_600_000L
         private const val IPV6_TIMEOUT_MS = 90_000L
         private const val ACTIVE_HEALTH_COOLDOWN_MS = 60_000L
+        private const val TRAFFIC_MISMATCH_HEALTH_COOLDOWN_MS = 60_000L
     
         // A traffic mismatch is meaningful only when there is real volume
         // on one side of the Xray TUN/proxy boundary.
@@ -80,6 +81,7 @@ class ConfigTestScheduler(
     private var nextGeneralAt = 0L
     private var nextIpv6ScanAt = 0L
     private var lastActiveHealthAt = 0L
+    private var lastTrafficMismatchHealthAt = 0L
 
     private var trafficWindowStartedAt = 0L
     private var trafficWindowProxyDownloadBytes = 0L
@@ -107,6 +109,7 @@ class ConfigTestScheduler(
 
         resetTrafficWindow()
         lastTrafficAt = now
+        lastTrafficMismatchHealthAt = 0L
         lastMonitoredActiveId = service.activeConfigId
 
         Log.i(
@@ -586,7 +589,33 @@ class ConfigTestScheduler(
                 )
             )
             suspiciousWindowCount = 0
-            queueActiveHealth(activeId, "TRAFFIC_PIPELINE_MISMATCH", force = true)
+
+            val triggerAt = System.currentTimeMillis()
+            if (
+                lastTrafficMismatchHealthAt == 0L ||
+                triggerAt - lastTrafficMismatchHealthAt >= TRAFFIC_MISMATCH_HEALTH_COOLDOWN_MS
+            ) {
+                lastTrafficMismatchHealthAt = triggerAt
+                queueActiveHealth(
+                    activeId,
+                    "TRAFFIC_PIPELINE_MISMATCH",
+                    force = true
+                )
+            } else {
+                DiagnosticLogger.record(
+                    category = "ACTIVE",
+                    event = "ACTIVE_TRAFFIC_TRIGGER_THROTTLED",
+                    module = "ConfigTestScheduler",
+                    fields = mapOf(
+                        "activeId" to activeId,
+                        "cooldownMs" to TRAFFIC_MISMATCH_HEALTH_COOLDOWN_MS,
+                        "remainingMs" to (
+                            TRAFFIC_MISMATCH_HEALTH_COOLDOWN_MS -
+                                (triggerAt - lastTrafficMismatchHealthAt)
+                            ).coerceAtLeast(0L)
+                    )
+                )
+            }
         }
     }
 
@@ -604,6 +633,7 @@ class ConfigTestScheduler(
     private fun resetTrafficMonitorForActiveChange(newActiveId: String?) {
         lastMonitoredActiveId = newActiveId
         lastTrafficAt = System.currentTimeMillis()
+        lastTrafficMismatchHealthAt = 0L
         resetTrafficWindow()
     }
 
