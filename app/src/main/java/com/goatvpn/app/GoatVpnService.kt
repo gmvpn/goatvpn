@@ -1202,7 +1202,8 @@ class GoatVpnService : VpnService() {
     suspend fun switchActiveConfig(
         newConfig: ConfigEntity,
         allowBootstrapSwitch: Boolean = false,
-        allowPersistedCandidate: Boolean = false
+        allowPersistedCandidate: Boolean = false,
+        allowFormerActiveAsReserve: Boolean = true
     ): Boolean = configSwitchMutex.withLock {
         val switchStartedAt = System.currentTimeMillis()
         DiagnosticLogger.record(
@@ -1213,6 +1214,7 @@ class GoatVpnService : VpnService() {
                 "candidateId" to newConfig.id,
                 "allowBootstrapSwitch" to allowBootstrapSwitch,
                 "allowPersistedCandidate" to allowPersistedCandidate,
+                "allowFormerActiveAsReserve" to allowFormerActiveAsReserve,
                 "vpnReady" to connectionStarted,
                 "tunAvailable" to (tunInterface != null)
             )
@@ -1444,7 +1446,7 @@ class GoatVpnService : VpnService() {
                 try {
                     val nextReserveId =
                         if (previousBootstrapState?.reserveConfigId == latestConfig.id) {
-                            oldConfig?.id
+                            oldConfig?.id.takeIf { allowFormerActiveAsReserve }
                         } else {
                             previousBootstrapState?.reserveConfigId
                                 ?.takeUnless { it == latestConfig.id }
