@@ -113,8 +113,15 @@ class GoatVpnService : VpnService() {
 
     private var statsJob: Job? = null
 
+    // Outbound counters describe traffic crossing Xray's proxy outbounds.
     private var lastRxBytes: Long? = null
     private var lastTxBytes: Long? = null
+
+    // The tun-in inbound counters provide the second observation point:
+    // traffic entering/leaving Xray at the Android TUN boundary.
+    private var lastTunRxBytes: Long? = null
+    private var lastTunTxBytes: Long? = null
+
     private var totalUsage = 0L
     private var connectionStartTime = 0L
 
@@ -122,17 +129,23 @@ class GoatVpnService : VpnService() {
 
     private var healthDownloadBytes = 0L
     private var healthUploadBytes = 0L
+    private var healthTunDownloadBytes = 0L
+    private var healthTunUploadBytes = 0L
     private var healthTrafficLastUpdatedAt = 0L
 
     data class HealthTrafficSnapshot(
         val downloadBytes: Long,
         val uploadBytes: Long,
+        val tunDownloadBytes: Long,
+        val tunUploadBytes: Long,
         val sampledAt: Long
     )
 
     private data class XrayTrafficSnapshot(
         val downloadBytes: Long,
-        val uploadBytes: Long
+        val uploadBytes: Long,
+        val tunDownloadBytes: Long,
+        val tunUploadBytes: Long
     )
 
     private val serviceJob = SupervisorJob()
@@ -404,22 +417,36 @@ class GoatVpnService : VpnService() {
 
         var downloadBytes = 0L
         var uploadBytes = 0L
+        var tunDownloadBytes = 0L
+        var tunUploadBytes = 0L
 
         for (index in 0 until counters.length()) {
             val counter = counters.optJSONObject(index) ?: continue
             val name = counter.optString("name")
             val value = counter.optLong("value", 0L).coerceAtLeast(0L)
 
-            if (!name.startsWith("outbound>>>")) {
-                continue
-            }
-
             when {
-                name.endsWith(">>>traffic>>>downlink") -> {
+                // Only the actual VPN TUN inbound is used as the device-side
+                // observation point. Other inbounds must not be mixed into it.
+                name.startsWith("inbound>>>tun-in>>>") &&
+                    name.endsWith(">>>traffic>>>downlink") -> {
+                    tunDownloadBytes += value
+                }
+
+                name.startsWith("inbound>>>tun-in>>>") &&
+                    name.endsWith(">>>traffic>>>uplink") -> {
+                    tunUploadBytes += value
+                }
+
+                // Keep the existing aggregate outbound view so the UI's
+                // download/upload counters retain their previous meaning.
+                name.startsWith("outbound>>>") &&
+                    name.endsWith(">>>traffic>>>downlink") -> {
                     downloadBytes += value
                 }
 
-                name.endsWith(">>>traffic>>>uplink") -> {
+                name.startsWith("outbound>>>") &&
+                    name.endsWith(">>>traffic>>>uplink") -> {
                     uploadBytes += value
                 }
             }
@@ -427,7 +454,9 @@ class GoatVpnService : VpnService() {
 
         return XrayTrafficSnapshot(
             downloadBytes = downloadBytes,
-            uploadBytes = uploadBytes
+            uploadBytes = uploadBytes,
+            tunDownloadBytes = tunDownloadBytes,
+            tunUploadBytes = tunUploadBytes
         )
     }
 
@@ -437,11 +466,15 @@ class GoatVpnService : VpnService() {
             val snapshot = HealthTrafficSnapshot(
                 downloadBytes = healthDownloadBytes,
                 uploadBytes = healthUploadBytes,
+                tunDownloadBytes = healthTunDownloadBytes,
+                tunUploadBytes = healthTunUploadBytes,
                 sampledAt = healthTrafficLastUpdatedAt
             )
 
             healthDownloadBytes = 0L
             healthUploadBytes = 0L
+            healthTunDownloadBytes = 0L
+            healthTunUploadBytes = 0L
 
             snapshot
         }
@@ -450,17 +483,23 @@ class GoatVpnService : VpnService() {
         healthTrafficMutex.withLock {
             healthDownloadBytes = 0L
             healthUploadBytes = 0L
+            healthTunDownloadBytes = 0L
+            healthTunUploadBytes = 0L
             healthTrafficLastUpdatedAt = SystemClock.elapsedRealtime()
         }
     }
 
     private suspend fun addHealthTraffic(
         downloadBytes: Long,
-        uploadBytes: Long
+        uploadBytes: Long,
+        tunDownloadBytes: Long,
+        tunUploadBytes: Long
     ) {
         healthTrafficMutex.withLock {
             healthDownloadBytes += downloadBytes.coerceAtLeast(0L)
             healthUploadBytes += uploadBytes.coerceAtLeast(0L)
+            healthTunDownloadBytes += tunDownloadBytes.coerceAtLeast(0L)
+            healthTunUploadBytes += tunUploadBytes.coerceAtLeast(0L)
             healthTrafficLastUpdatedAt = SystemClock.elapsedRealtime()
         }
     }
@@ -1236,6 +1275,8 @@ class GoatVpnService : VpnService() {
         xrayStatsMutex.withLock {
             lastRxBytes = null
             lastTxBytes = null
+            lastTunRxBytes = null
+            lastTunTxBytes = null
 
             resetHealthTrafficCounters()
 
@@ -1493,6 +1534,8 @@ class GoatVpnService : VpnService() {
                 activeConfigId = null
                 lastRxBytes = null
                 lastTxBytes = null
+                lastTunRxBytes = null
+                lastTunTxBytes = null
                 resetHealthTrafficCounters()
                 broadcastStats(0L, 0L)
 
@@ -1554,6 +1597,8 @@ class GoatVpnService : VpnService() {
 
         lastRxBytes = null
         lastTxBytes = null
+        lastTunRxBytes = null
+        lastTunTxBytes = null
         totalUsage = 0L
         connectionStartTime = SystemClock.elapsedRealtime()
 
@@ -1571,6 +1616,8 @@ class GoatVpnService : VpnService() {
                 if (activeConfigId == null) {
                     lastRxBytes = null
                     lastTxBytes = null
+                    lastTunRxBytes = null
+                    lastTunTxBytes = null
                     continue
                 }
 
@@ -1580,16 +1627,27 @@ class GoatVpnService : VpnService() {
 
                         val previousRx = lastRxBytes
                         val previousTx = lastTxBytes
+                        val previousTunRx = lastTunRxBytes
+                        val previousTunTx = lastTunTxBytes
 
                         lastRxBytes = snapshot.downloadBytes
                         lastTxBytes = snapshot.uploadBytes
+                        lastTunRxBytes = snapshot.tunDownloadBytes
+                        lastTunTxBytes = snapshot.tunUploadBytes
 
-                        if (previousRx == null || previousTx == null) {
+                        if (
+                            previousRx == null ||
+                            previousTx == null ||
+                            previousTunRx == null ||
+                            previousTunTx == null
+                        ) {
                             Log.d(
                                 "GoatVPN",
                                 "XRAY_STATS_BASELINE " +
-                                    "download=${snapshot.downloadBytes}, " +
-                                    "upload=${snapshot.uploadBytes}"
+                                    "proxyDownload=${snapshot.downloadBytes}, " +
+                                    "proxyUpload=${snapshot.uploadBytes}, " +
+                                    "tunDownload=${snapshot.tunDownloadBytes}, " +
+                                    "tunUpload=${snapshot.tunUploadBytes}"
                             )
                         } else {
                             val downloadDelta =
@@ -1600,11 +1658,21 @@ class GoatVpnService : VpnService() {
                                 (snapshot.uploadBytes - previousTx)
                                     .coerceAtLeast(0L)
 
+                            val tunDownloadDelta =
+                                (snapshot.tunDownloadBytes - previousTunRx)
+                                    .coerceAtLeast(0L)
+
+                            val tunUploadDelta =
+                                (snapshot.tunUploadBytes - previousTunTx)
+                                    .coerceAtLeast(0L)
+
                             totalUsage += downloadDelta + uploadDelta
 
                             addHealthTraffic(
                                 downloadBytes = downloadDelta,
-                                uploadBytes = uploadDelta
+                                uploadBytes = uploadDelta,
+                                tunDownloadBytes = tunDownloadDelta,
+                                tunUploadBytes = tunUploadDelta
                             )
 
                             broadcastStats(
