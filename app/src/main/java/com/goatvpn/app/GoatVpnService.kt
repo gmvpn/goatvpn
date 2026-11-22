@@ -1440,8 +1440,9 @@ class GoatVpnService : VpnService() {
                 /*
                  * Persist the new Active only after Xray has actually started.
                  * If the selected config was the previous Reserve, the former
-                 * Active becomes Reserve. Otherwise the existing Reserve is
-                 * retained; an unvalidated former Active is never promoted.
+                 * Active becomes Reserve only when the caller permits it.
+                 * Recovery from an inconclusive Active Health explicitly opts
+                 * out so an unvalidated former Active is never promoted.
                  */
                 try {
                     val nextReserveId =
@@ -1747,6 +1748,12 @@ class GoatVpnService : VpnService() {
                     lastTxBytes = null
                     lastTunRxBytes = null
                     lastTunTxBytes = null
+                    continue
+                }
+
+                // A missing metrics port is a monitoring limitation, not a
+                // reason to repeatedly throw from the one-second sampler.
+                if (xrayMetricsPort == null) {
                     continue
                 }
 
