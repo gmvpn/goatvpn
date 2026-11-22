@@ -131,7 +131,8 @@ class GoatVpnService : VpnService() {
     private var healthUploadBytes = 0L
     private var healthTunDownloadBytes = 0L
     private var healthTunUploadBytes = 0L
-    private var healthTunCountersAvailable = false
+    private var healthTunDownloadCounterAvailable = false
+    private var healthTunUploadCounterAvailable = false
     private var healthTrafficLastUpdatedAt = 0L
 
     data class HealthTrafficSnapshot(
@@ -139,7 +140,8 @@ class GoatVpnService : VpnService() {
         val uploadBytes: Long,
         val tunDownloadBytes: Long,
         val tunUploadBytes: Long,
-        val tunCountersAvailable: Boolean,
+        val tunDownloadCounterAvailable: Boolean,
+        val tunUploadCounterAvailable: Boolean,
         val sampledAt: Long
     )
 
@@ -148,7 +150,8 @@ class GoatVpnService : VpnService() {
         val uploadBytes: Long,
         val tunDownloadBytes: Long,
         val tunUploadBytes: Long,
-        val tunCountersAvailable: Boolean
+        val tunDownloadCounterAvailable: Boolean,
+        val tunUploadCounterAvailable: Boolean
     )
 
     private val serviceJob = SupervisorJob()
@@ -422,30 +425,26 @@ class GoatVpnService : VpnService() {
         var uploadBytes = 0L
         var tunDownloadBytes = 0L
         var tunUploadBytes = 0L
-        var tunCountersAvailable = false
+        var tunDownloadCounterAvailable = false
+        var tunUploadCounterAvailable = false
 
         for (index in 0 until counters.length()) {
             val counter = counters.optJSONObject(index) ?: continue
             val name = counter.optString("name")
             val value = counter.optLong("value", 0L).coerceAtLeast(0L)
 
-            if (
-                name.startsWith("inbound>>>tun-in>>>") &&
-                name.contains(">>>traffic>>>")
-            ) {
-                tunCountersAvailable = true
-            }
-
             when {
                 // Only the actual VPN TUN inbound is used as the device-side
                 // observation point. Other inbounds must not be mixed into it.
                 name.startsWith("inbound>>>tun-in>>>") &&
                     name.endsWith(">>>traffic>>>downlink") -> {
+                    tunDownloadCounterAvailable = true
                     tunDownloadBytes += value
                 }
 
                 name.startsWith("inbound>>>tun-in>>>") &&
                     name.endsWith(">>>traffic>>>uplink") -> {
+                    tunUploadCounterAvailable = true
                     tunUploadBytes += value
                 }
 
@@ -468,7 +467,8 @@ class GoatVpnService : VpnService() {
             uploadBytes = uploadBytes,
             tunDownloadBytes = tunDownloadBytes,
             tunUploadBytes = tunUploadBytes,
-            tunCountersAvailable = tunCountersAvailable
+            tunDownloadCounterAvailable = tunDownloadCounterAvailable,
+            tunUploadCounterAvailable = tunUploadCounterAvailable
         )
     }
 
@@ -480,7 +480,8 @@ class GoatVpnService : VpnService() {
                 uploadBytes = healthUploadBytes,
                 tunDownloadBytes = healthTunDownloadBytes,
                 tunUploadBytes = healthTunUploadBytes,
-                tunCountersAvailable = healthTunCountersAvailable,
+                tunDownloadCounterAvailable = healthTunDownloadCounterAvailable,
+                tunUploadCounterAvailable = healthTunUploadCounterAvailable,
                 sampledAt = healthTrafficLastUpdatedAt
             )
 
@@ -488,7 +489,8 @@ class GoatVpnService : VpnService() {
             healthUploadBytes = 0L
             healthTunDownloadBytes = 0L
             healthTunUploadBytes = 0L
-            healthTunCountersAvailable = false
+            healthTunDownloadCounterAvailable = false
+            healthTunUploadCounterAvailable = false
 
             snapshot
         }
@@ -499,7 +501,8 @@ class GoatVpnService : VpnService() {
             healthUploadBytes = 0L
             healthTunDownloadBytes = 0L
             healthTunUploadBytes = 0L
-            healthTunCountersAvailable = false
+            healthTunDownloadCounterAvailable = false
+            healthTunUploadCounterAvailable = false
             healthTrafficLastUpdatedAt = SystemClock.elapsedRealtime()
         }
     }
@@ -509,15 +512,18 @@ class GoatVpnService : VpnService() {
         uploadBytes: Long,
         tunDownloadBytes: Long,
         tunUploadBytes: Long,
-        tunCountersAvailable: Boolean
+        tunDownloadCounterAvailable: Boolean,
+        tunUploadCounterAvailable: Boolean
     ) {
         healthTrafficMutex.withLock {
             healthDownloadBytes += downloadBytes.coerceAtLeast(0L)
             healthUploadBytes += uploadBytes.coerceAtLeast(0L)
             healthTunDownloadBytes += tunDownloadBytes.coerceAtLeast(0L)
             healthTunUploadBytes += tunUploadBytes.coerceAtLeast(0L)
-            healthTunCountersAvailable =
-                healthTunCountersAvailable || tunCountersAvailable
+            healthTunDownloadCounterAvailable =
+                healthTunDownloadCounterAvailable || tunDownloadCounterAvailable
+            healthTunUploadCounterAvailable =
+                healthTunUploadCounterAvailable || tunUploadCounterAvailable
             healthTrafficLastUpdatedAt = SystemClock.elapsedRealtime()
         }
     }
@@ -1691,7 +1697,8 @@ class GoatVpnService : VpnService() {
                                 uploadBytes = uploadDelta,
                                 tunDownloadBytes = tunDownloadDelta,
                                 tunUploadBytes = tunUploadDelta,
-                                tunCountersAvailable = snapshot.tunCountersAvailable
+                                tunDownloadCounterAvailable = snapshot.tunDownloadCounterAvailable,
+                                tunUploadCounterAvailable = snapshot.tunUploadCounterAvailable
                             )
 
                             broadcastStats(
