@@ -25,6 +25,7 @@ class ConfigRepository(context: Context) {
         private val FILL_MUTEX = Mutex()
         private const val MAX_CONFIGS = 50
         private const val MAX_GENERAL_FAILURES = 3
+        private const val MAX_GENERAL_SLOW_RESULTS = 5
         private const val MINIMUM_LOCAL_HISTORY_SPEED = 40.0
         private const val TAG = "GoatVPN"
     }
@@ -81,6 +82,18 @@ class ConfigRepository(context: Context) {
             updatedAt = System.currentTimeMillis()
         )
 
+        val currentRoleIds = setOfNotNull(activeConfigId, reserveConfigId)
+        val releasedRoleIds = setOfNotNull(
+            previousRoles?.activeConfigId,
+            previousRoles?.reserveConfigId
+        ) - currentRoleIds
+        releasedRoleIds.forEach { releasedId ->
+            deleteAfterLocalGeneralFailureStreak(
+                configId = releasedId,
+                outcome = "ROLE_RELEASED"
+            )
+        }
+
         Log.i(
             TAG,
             "BOOTSTRAP_ROLES_UPDATED active=$activeConfigId reserve=$reserveConfigId"
@@ -102,6 +115,11 @@ class ConfigRepository(context: Context) {
                 activeId = active,
                 reserveId = reserve,
                 updatedAt = System.currentTimeMillis()
+            )
+
+            deleteAfterLocalGeneralFailureStreak(
+                configId = configId,
+                outcome = "ROLE_RELEASED"
             )
         }
 
@@ -631,6 +649,11 @@ class ConfigRepository(context: Context) {
         outcome: String
     ) {
         val config = dao.getConfigById(configId) ?: return
+        val failureDeleteEligible =
+            config.consecutiveGeneralFailures >= MAX_GENERAL_FAILURES
+        val slowDeleteEligible =
+            config.consecutiveGeneralSlow >= MAX_GENERAL_SLOW_RESULTS
+
         DiagnosticLogger.record(
             category = "GENERAL", event = "GENERAL_DELETE_POLICY_EVALUATED",
             module = "ConfigRepository",
@@ -639,17 +662,22 @@ class ConfigRepository(context: Context) {
                 "outcome" to outcome,
                 "failureStreak" to config.consecutiveGeneralFailures,
                 "failureLimit" to MAX_GENERAL_FAILURES,
-                "downloadSpeedKbps" to config.lastGeneralDownloadSpeedKbps
+                "slowStreak" to config.consecutiveGeneralSlow,
+                "slowLimit" to MAX_GENERAL_SLOW_RESULTS,
+                "downloadSpeedKbps" to config.lastGeneralDownloadSpeedKbps,
+                "failureDeleteEligible" to failureDeleteEligible,
+                "slowDeleteEligible" to slowDeleteEligible
             )
         )
-        if (config.consecutiveGeneralFailures < MAX_GENERAL_FAILURES) return
+        if (!failureDeleteEligible && !slowDeleteEligible) return
 
         val roles = dao.getBootstrapState()
         if (roles?.activeConfigId == configId || roles?.reserveConfigId == configId) {
             Log.w(
                 TAG,
                 "GENERAL_CONFIG_DELETE_DEFERRED_BOOTSTRAP_ROLE id=$configId " +
-                    "outcome=$outcome streak=${config.consecutiveGeneralFailures} " +
+                    "outcome=$outcome failureStreak=${config.consecutiveGeneralFailures} " +
+                    "slowStreak=${config.consecutiveGeneralSlow} " +
                     "active=${roles.activeConfigId == configId} reserve=${roles.reserveConfigId == configId}"
             )
             return
@@ -658,15 +686,19 @@ class ConfigRepository(context: Context) {
         val deleted = deleteConfigAndHistory(configId)
         Log.w(
             TAG,
-            "LOCAL_GENERAL_CONFIG_DELETE id=$configId " +
-                "outcome=$outcome streak=${config.consecutiveGeneralFailures} deleted=$deleted"
+            "LOCAL_GENERAL_CONFIG_DELETE id=$configId outcome=$outcome " +
+                "failureStreak=${config.consecutiveGeneralFailures} " +
+                "slowStreak=${config.consecutiveGeneralSlow} deleted=$deleted"
         )
         DiagnosticLogger.record(
             category = "GENERAL", event = "GENERAL_CONFIG_DELETE_RESULT",
             level = "WARN", module = "ConfigRepository",
             fields = mapOf(
-                "configId" to configId, "outcome" to outcome,
-                "failureStreak" to config.consecutiveGeneralFailures, "deleted" to deleted
+                "configId" to configId,
+                "outcome" to outcome,
+                "failureStreak" to config.consecutiveGeneralFailures,
+                "slowStreak" to config.consecutiveGeneralSlow,
+                "deleted" to deleted
             )
         )
     }
@@ -831,7 +863,8 @@ class ConfigRepository(context: Context) {
                             id = configId,
                             testedAt = testedAt,
                             passed = false,
-                            inconclusive = true
+                            inconclusive = true,
+                            slow = false
                         )
                         deleteAfterLocalGeneralFailureStreak(
                             configId = configId,
@@ -943,7 +976,8 @@ class ConfigRepository(context: Context) {
                     id = configId,
                     testedAt = testedAt,
                     passed = successful,
-                    inconclusive = false
+                    inconclusive = false,
+                    slow = status == "SLOW"
                 )
 
                 deleteAfterLocalGeneralFailureStreak(
