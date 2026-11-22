@@ -250,8 +250,7 @@ class ConfigTestScheduler(
                     }
                 }
 
-                if (now >= nextGeneralAt) {
-                    nextGeneralAt = now + GENERAL_INTERVAL_MS
+                if (!generalScanPending && now >= nextGeneralAt) {
                     generalScanPending = true
                 }
 
@@ -343,17 +342,30 @@ class ConfigTestScheduler(
 
                 result.configId == null -> {
                     generalScanPending = false
-                    Log.i(TAG, "GENERAL_SCAN_CAUGHT_UP")
+                    val now = System.currentTimeMillis()
+                    val oldestTestAt = dao.getNextGeneralTestAt()
+                    nextGeneralAt = oldestTestAt
+                        ?.plus(GENERAL_INTERVAL_MS)
+                        ?.coerceAtLeast(now + LOOP_DELAY_MS)
+                        ?: (now + GENERAL_INTERVAL_MS)
+                    Log.i(
+                        TAG,
+                        "GENERAL_SCAN_CAUGHT_UP nextDueAt=$nextGeneralAt " +
+                            "oldestGeneralTestAt=$oldestTestAt"
+                    )
                 }
 
                 else -> {
                     Log.i(
                         TAG,
                         "GENERAL_RESULT_STORED config=${result.configId} healthy=${result.healthyCandidate}; " +
-                            "checkingBestStoredGeneralImmediately=true"
+                            "drainingDueGeneralQueue=true"
                     )
-                    generalScanPending = false
-                    nextGeneralAt = System.currentTimeMillis() + GENERAL_INTERVAL_MS
+                    // Keep draining: the next oldest due config is picked after
+                    // this task releases its scheduler key. Higher priorities
+                    // remain ahead in TestCoordinator.
+                    generalScanPending = true
+                    nextGeneralAt = System.currentTimeMillis()
                 }
             }
 
@@ -377,7 +389,10 @@ class ConfigTestScheduler(
             DiagnosticLogger.record(
                 category = "GENERAL", event = "GENERAL_SCAN_SCHEDULED",
                 module = "ConfigTestScheduler",
-                fields = mapOf("nextGeneralAt" to nextGeneralAt)
+                fields = mapOf(
+                    "nextGeneralAt" to nextGeneralAt,
+                    "drainingDueQueue" to generalScanPending
+                )
             )
         }
     }
