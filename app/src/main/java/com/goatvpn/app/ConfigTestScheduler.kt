@@ -86,7 +86,8 @@ class ConfigTestScheduler(
     private var trafficWindowProxyUploadBytes = 0L
     private var trafficWindowTunDownloadBytes = 0L
     private var trafficWindowTunUploadBytes = 0L
-    private var trafficWindowTunCountersAvailable = false
+    private var trafficWindowTunDownloadCounterAvailable = false
+    private var trafficWindowTunUploadCounterAvailable = false
     private var suspiciousWindowCount = 0
     private var lastTrafficAt = 0L
     private var lastMonitoredActiveId: String? = null
@@ -460,8 +461,10 @@ class ConfigTestScheduler(
         trafficWindowProxyUploadBytes += traffic.uploadBytes.coerceAtLeast(0L)
         trafficWindowTunDownloadBytes += traffic.tunDownloadBytes.coerceAtLeast(0L)
         trafficWindowTunUploadBytes += traffic.tunUploadBytes.coerceAtLeast(0L)
-        trafficWindowTunCountersAvailable =
-            trafficWindowTunCountersAvailable || traffic.tunCountersAvailable
+        trafficWindowTunDownloadCounterAvailable =
+            trafficWindowTunDownloadCounterAvailable || traffic.tunDownloadCounterAvailable
+        trafficWindowTunUploadCounterAvailable =
+            trafficWindowTunUploadCounterAvailable || traffic.tunUploadCounterAvailable
 
         // User demand is established from the TUN side, not from proxy
         // traffic alone. No user-side traffic means IDLE/LOW_DEMAND, not failure.
@@ -482,7 +485,10 @@ class ConfigTestScheduler(
         val proxyUpload = trafficWindowProxyUploadBytes
         val tunDownload = trafficWindowTunDownloadBytes
         val tunUpload = trafficWindowTunUploadBytes
-        val tunCountersAvailable = trafficWindowTunCountersAvailable
+        val tunDownloadCounterAvailable = trafficWindowTunDownloadCounterAvailable
+        val tunUploadCounterAvailable = trafficWindowTunUploadCounterAvailable
+        val tunCountersAvailable =
+            tunDownloadCounterAvailable || tunUploadCounterAvailable
 
         val tunActivity = tunDownload + tunUpload
         val proxyActivity = proxyDownload + proxyUpload
@@ -493,12 +499,12 @@ class ConfigTestScheduler(
         // never reaches the TUN inbound. Upload-only user sessions are valid
         // and are deliberately not classified as slow by themselves.
         val uploadForwardingGap =
-            tunCountersAvailable &&
+            tunUploadCounterAvailable &&
                 tunUpload >= MIN_DIRECTIONAL_ACTIVITY_BYTES &&
                 proxyUpload < MAX_UNMATCHED_DIRECTION_BYTES
 
         val downloadDeliveryGap =
-            tunCountersAvailable &&
+            tunDownloadCounterAvailable &&
                 proxyDownload >= MIN_DIRECTIONAL_ACTIVITY_BYTES &&
                 tunDownload < MAX_UNMATCHED_DIRECTION_BYTES
 
@@ -524,6 +530,8 @@ class ConfigTestScheduler(
                 "tunDownloadBytes" to tunDownload,
                 "tunUploadBytes" to tunUpload,
                 "tunCountersAvailable" to tunCountersAvailable,
+                "tunDownloadCounterAvailable" to tunDownloadCounterAvailable,
+                "tunUploadCounterAvailable" to tunUploadCounterAvailable,
                 "tunActivityBytes" to tunActivity,
                 "proxyActivityBytes" to proxyActivity,
                 "uploadForwardingGap" to uploadForwardingGap,
@@ -547,7 +555,8 @@ class ConfigTestScheduler(
         trafficWindowProxyUploadBytes = 0L
         trafficWindowTunDownloadBytes = 0L
         trafficWindowTunUploadBytes = 0L
-        trafficWindowTunCountersAvailable = false
+        trafficWindowTunDownloadCounterAvailable = false
+        trafficWindowTunUploadCounterAvailable = false
 
         if (suspiciousWindowCount >= REQUIRED_SUSPICIOUS_WINDOWS) {
             Log.w(
@@ -582,7 +591,8 @@ class ConfigTestScheduler(
         trafficWindowProxyUploadBytes = 0L
         trafficWindowTunDownloadBytes = 0L
         trafficWindowTunUploadBytes = 0L
-        trafficWindowTunCountersAvailable = false
+        trafficWindowTunDownloadCounterAvailable = false
+        trafficWindowTunUploadCounterAvailable = false
         suspiciousWindowCount = 0
     }
 
