@@ -205,6 +205,19 @@ interface ConfigDao {
         cutoff: Long
     ): List<ConfigEntity>
 
+    @Query("""
+        SELECT MIN(lastGeneralTestAt)
+        FROM configs
+        WHERE lastGeneralTestAt IS NOT NULL
+          AND (
+              lower(config) LIKE 'vless://%'
+              OR lower(config) LIKE 'vmess://%'
+              OR lower(config) LIKE 'trojan://%'
+              OR lower(config) LIKE 'ss://%'
+          )
+    """)
+    suspend fun getNextGeneralTestAt(): Long?
+
     // --------------------------------------------------
     // ثبت نتایج Local
     // --------------------------------------------------
@@ -291,6 +304,12 @@ interface ConfigDao {
                 WHEN :inconclusive = 1
                     THEN consecutiveGeneralInconclusive + 1
                 ELSE 0
+            END,
+
+            consecutiveGeneralSlow = CASE
+                WHEN :slow = 1 THEN consecutiveGeneralSlow + 1
+                WHEN :passed = 1 THEN 0
+                ELSE consecutiveGeneralSlow
             END
 
         WHERE id = :id
@@ -299,7 +318,8 @@ interface ConfigDao {
         id: String,
         testedAt: Long,
         passed: Boolean,
-        inconclusive: Boolean
+        inconclusive: Boolean,
+        slow: Boolean
     )
 
     // Bootstrap probes update timing but never affect Local-General deletion streak.
