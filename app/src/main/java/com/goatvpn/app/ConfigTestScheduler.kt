@@ -106,7 +106,6 @@ class ConfigTestScheduler(
 
         resetTrafficWindow()
         lastTrafficAt = now
-        lastIdleCheckAt = now
         lastMonitoredActiveId = service.activeConfigId
 
         Log.i(
