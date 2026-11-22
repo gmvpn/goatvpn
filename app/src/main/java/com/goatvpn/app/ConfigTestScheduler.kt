@@ -586,7 +586,7 @@ class ConfigTestScheduler(
                 )
             )
             suspiciousWindowCount = 0
-            queueActiveHealth(activeId, "TRAFFIC_PIPELINE_MISMATCH")
+            queueActiveHealth(activeId, "TRAFFIC_PIPELINE_MISMATCH", force = true)
         }
     }
 
