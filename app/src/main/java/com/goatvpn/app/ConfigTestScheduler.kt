@@ -525,6 +525,9 @@ class ConfigTestScheduler(
                 "activeId" to activeId,
                 "windowMs" to TRAFFIC_WINDOW_MS,
                 "classification" to classification,
+                // Compatibility aliases: these were the original outbound-only fields.
+                "downloadBytes" to proxyDownload,
+                "uploadBytes" to proxyUpload,
                 "proxyDownloadBytes" to proxyDownload,
                 "proxyUploadBytes" to proxyUpload,
                 "tunDownloadBytes" to tunDownload,
@@ -566,12 +569,14 @@ class ConfigTestScheduler(
                     "downloadGap=$downloadDeliveryGap"
             )
             DiagnosticLogger.record(
-                category = "ACTIVE", event = "ACTIVE_TRAFFIC_PIPELINE_MISMATCH_CONFIRMED",
+                category = "ACTIVE", event = "ACTIVE_TRAFFIC_SUSPICION_CONFIRMED",
                 level = "WARN", module = "ConfigTestScheduler",
                 fields = mapOf(
                     "activeId" to activeId,
                     "windows" to REQUIRED_SUSPICIOUS_WINDOWS,
                     "windowMs" to TRAFFIC_WINDOW_MS,
+                    "downloadBytes" to proxyDownload,
+                    "uploadBytes" to proxyUpload,
                     "proxyDownloadBytes" to proxyDownload,
                     "proxyUploadBytes" to proxyUpload,
                     "tunDownloadBytes" to tunDownload,
