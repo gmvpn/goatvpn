@@ -28,7 +28,9 @@ import libXray.LibXray
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigInteger
+import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.URL
 
 class GoatVpnService : VpnService() {
 
@@ -112,6 +114,9 @@ class GoatVpnService : VpnService() {
     private var activeConfig: ConfigEntity? = null
 
     private var statsJob: Job? = null
+
+    @Volatile
+    private var xrayMetricsPort: Int? = null
 
     // Outbound counters describe traffic crossing Xray's proxy outbounds.
     private var lastRxBytes: Long? = null
@@ -406,70 +411,161 @@ class GoatVpnService : VpnService() {
         return response
     }
 
-    private fun getXrayTrafficSnapshot(): XrayTrafficSnapshot {
-        val response = invokeLibXray(
-            method = "getXrayStats"
-        )
+    /**
+     * The public libXray v3 API does not expose a getXrayStats invoke method.
+     * Xray's supported metrics listener exports the same cumulative counters
+     * through /debug/vars, so reserve one loopback port and read that endpoint.
+     *
+     * Metrics are optional for VPN startup: if port allocation fails, the VPN
+     * still connects, but traffic-based health monitoring remains unavailable.
+     */
+    private fun ensureXrayMetricsPort(): Int? {
+        xrayMetricsPort?.let { return it }
 
-        val data = response.optJSONObject("data")
-            ?: throw IllegalStateException(
-                "Missing Xray stats response data"
-            )
+        synchronized(this) {
+            xrayMetricsPort?.let { return it }
 
-        val counters = data.optJSONArray("counters")
-            ?: throw IllegalStateException(
-                "Missing Xray stats counters"
-            )
+            return try {
+                val request = JSONObject()
+                    .put("apiVersion", 3)
+                    .put("method", "getFreePorts")
+                    .put(
+                        "payload",
+                        JSONObject().put("count", 1)
+                    )
 
-        var downloadBytes = 0L
-        var uploadBytes = 0L
-        var tunDownloadBytes = 0L
-        var tunUploadBytes = 0L
-        var tunDownloadCounterAvailable = false
-        var tunUploadCounterAvailable = false
-
-        for (index in 0 until counters.length()) {
-            val counter = counters.optJSONObject(index) ?: continue
-            val name = counter.optString("name")
-            val value = counter.optLong("value", 0L).coerceAtLeast(0L)
-
-            when {
-                // Only the actual VPN TUN inbound is used as the device-side
-                // observation point. Other inbounds must not be mixed into it.
-                name.startsWith("inbound>>>tun-in>>>") &&
-                    name.endsWith(">>>traffic>>>downlink") -> {
-                    tunDownloadCounterAvailable = true
-                    tunDownloadBytes += value
+                val response = JSONObject(LibXray.invoke(request.toString()))
+                if (!response.optBoolean("success")) {
+                    throw IllegalStateException(
+                        response.optString("error", "Unable to allocate Xray metrics port")
+                    )
                 }
 
-                name.startsWith("inbound>>>tun-in>>>") &&
-                    name.endsWith(">>>traffic>>>uplink") -> {
-                    tunUploadCounterAvailable = true
-                    tunUploadBytes += value
+                val ports = response.optJSONObject("data")
+                    ?.optJSONArray("ports")
+                    ?: throw IllegalStateException("Missing getFreePorts response")
+
+                val port = ports.optInt(0, 0)
+                if (port !in 1..65535) {
+                    throw IllegalStateException("Invalid Xray metrics port: " + port)
                 }
 
-                // Keep the existing aggregate outbound view so the UI's
-                // download/upload counters retain their previous meaning.
-                name.startsWith("outbound>>>") &&
-                    name.endsWith(">>>traffic>>>downlink") -> {
-                    downloadBytes += value
-                }
-
-                name.startsWith("outbound>>>") &&
-                    name.endsWith(">>>traffic>>>uplink") -> {
-                    uploadBytes += value
-                }
+                xrayMetricsPort = port
+                Log.i("GoatVPN", "XRAY_METRICS_PORT_ALLOCATED port=" + port)
+                DiagnosticLogger.record(
+                    category = "VPN",
+                    event = "XRAY_METRICS_PORT_ALLOCATED",
+                    module = "GoatVpnService",
+                    fields = mapOf("port" to port, "listenAddress" to "127.0.0.1")
+                )
+                port
+            } catch (error: Exception) {
+                Log.e("GoatVPN", "XRAY_METRICS_PORT_ALLOCATION_FAILED", error)
+                DiagnosticLogger.record(
+                    category = "VPN",
+                    event = "XRAY_METRICS_PORT_ALLOCATION_FAILED",
+                    level = "ERROR",
+                    module = "GoatVpnService",
+                    message = error.message.orEmpty()
+                )
+                null
             }
         }
+    }
 
-        return XrayTrafficSnapshot(
-            downloadBytes = downloadBytes,
-            uploadBytes = uploadBytes,
-            tunDownloadBytes = tunDownloadBytes,
-            tunUploadBytes = tunUploadBytes,
-            tunDownloadCounterAvailable = tunDownloadCounterAvailable,
-            tunUploadCounterAvailable = tunUploadCounterAvailable
-        )
+    private fun getXrayTrafficSnapshot(): XrayTrafficSnapshot {
+        val port = xrayMetricsPort
+            ?: throw IllegalStateException("Xray metrics listener is not configured")
+
+        val connection = URL(
+            "http://127.0.0.1:" + port + "/debug/vars"
+        ).openConnection() as HttpURLConnection
+
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 1_000
+            connection.readTimeout = 1_000
+            connection.useCaches = false
+            connection.doInput = true
+
+            val responseCode = connection.responseCode
+            if (responseCode !in 200..299) {
+                val errorBody = connection.errorStream?.use {
+                    String(it.readBytes(), Charsets.UTF_8)
+                }.orEmpty()
+                throw IllegalStateException(
+                    "Xray metrics HTTP " + responseCode + ": " + errorBody.take(256)
+                )
+            }
+
+            val responseText = connection.inputStream.use {
+                String(it.readBytes(), Charsets.UTF_8)
+            }
+            val root = JSONObject(responseText)
+            val stats = root.optJSONObject("stats")
+                ?: throw IllegalStateException("Missing Xray metrics stats object")
+
+            val inboundStats = stats.optJSONObject("inbound")
+            val tunStats = inboundStats?.optJSONObject("tun-in")
+
+            val tunDownloadCounterAvailable =
+                tunStats != null && tunStats.has("downlink") && !tunStats.isNull("downlink")
+            val tunUploadCounterAvailable =
+                tunStats != null && tunStats.has("uplink") && !tunStats.isNull("uplink")
+
+            val tunDownloadBytes = if (tunDownloadCounterAvailable) {
+                tunStats!!.optLong("downlink", 0L).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            val tunUploadBytes = if (tunUploadCounterAvailable) {
+                tunStats!!.optLong("uplink", 0L).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+
+            val outboundStats = stats.optJSONObject("outbound")
+                ?: throw IllegalStateException("Missing Xray metrics outbound object")
+
+            var downloadBytes = 0L
+            var uploadBytes = 0L
+            var downloadCounterAvailable = false
+            var uploadCounterAvailable = false
+
+            val outboundTags = outboundStats.keys()
+            while (outboundTags.hasNext()) {
+                val outbound = outboundStats.optJSONObject(outboundTags.next()) ?: continue
+
+                if (outbound.has("downlink") && !outbound.isNull("downlink")) {
+                    downloadCounterAvailable = true
+                    downloadBytes += outbound.optLong("downlink", 0L).coerceAtLeast(0L)
+                }
+
+                if (outbound.has("uplink") && !outbound.isNull("uplink")) {
+                    uploadCounterAvailable = true
+                    uploadBytes += outbound.optLong("uplink", 0L).coerceAtLeast(0L)
+                }
+            }
+
+            if (!downloadCounterAvailable || !uploadCounterAvailable) {
+                throw IllegalStateException(
+                    "Xray metrics outbound counters unavailable " +
+                        "download=" + downloadCounterAvailable +
+                        " upload=" + uploadCounterAvailable
+                )
+            }
+
+            return XrayTrafficSnapshot(
+                downloadBytes = downloadBytes,
+                uploadBytes = uploadBytes,
+                tunDownloadBytes = tunDownloadBytes,
+                tunUploadBytes = tunUploadBytes,
+                tunDownloadCounterAvailable = tunDownloadCounterAvailable,
+                tunUploadCounterAvailable = tunUploadCounterAvailable
+            )
+        } finally {
+            connection.disconnect()
+        }
     }
 
     suspend fun consumeTrafficForHealth(): HealthTrafficSnapshot =
@@ -980,6 +1076,13 @@ class GoatVpnService : VpnService() {
                         .put("statsOutboundDownlink", true)
                 )
             )
+
+        ensureXrayMetricsPort()?.let { port ->
+            config.put(
+                "metrics",
+                JSONObject().put("listen", "127.0.0.1:" + port)
+            )
+        }
 
         return config.toString()
     }
