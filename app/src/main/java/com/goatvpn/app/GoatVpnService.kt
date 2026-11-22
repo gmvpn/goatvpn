@@ -141,6 +141,7 @@ class GoatVpnService : VpnService() {
     private var healthTunUploadBytes = 0L
     private var healthTunDownloadCounterAvailable = false
     private var healthTunUploadCounterAvailable = false
+    private var healthTrafficSampleCount = 0
     private var healthTrafficLastUpdatedAt = 0L
 
     data class HealthTrafficSnapshot(
@@ -603,8 +604,10 @@ class GoatVpnService : VpnService() {
                 uploadBytes = healthUploadBytes,
                 tunDownloadBytes = healthTunDownloadBytes,
                 tunUploadBytes = healthTunUploadBytes,
-                tunDownloadCounterAvailable = healthTunDownloadCounterAvailable,
-                tunUploadCounterAvailable = healthTunUploadCounterAvailable,
+                tunDownloadCounterAvailable =
+                    healthTrafficSampleCount > 0 && healthTunDownloadCounterAvailable,
+                tunUploadCounterAvailable =
+                    healthTrafficSampleCount > 0 && healthTunUploadCounterAvailable,
                 sampledAt = healthTrafficLastUpdatedAt
             )
 
@@ -614,6 +617,7 @@ class GoatVpnService : VpnService() {
             healthTunUploadBytes = 0L
             healthTunDownloadCounterAvailable = false
             healthTunUploadCounterAvailable = false
+            healthTrafficSampleCount = 0
 
             snapshot
         }
@@ -626,6 +630,7 @@ class GoatVpnService : VpnService() {
             healthTunUploadBytes = 0L
             healthTunDownloadCounterAvailable = false
             healthTunUploadCounterAvailable = false
+            healthTrafficSampleCount = 0
             healthTrafficLastUpdatedAt = SystemClock.elapsedRealtime()
         }
     }
@@ -643,10 +648,19 @@ class GoatVpnService : VpnService() {
             healthUploadBytes += uploadBytes.coerceAtLeast(0L)
             healthTunDownloadBytes += tunDownloadBytes.coerceAtLeast(0L)
             healthTunUploadBytes += tunUploadBytes.coerceAtLeast(0L)
-            healthTunDownloadCounterAvailable =
-                healthTunDownloadCounterAvailable || tunDownloadCounterAvailable
-            healthTunUploadCounterAvailable =
-                healthTunUploadCounterAvailable || tunUploadCounterAvailable
+            if (healthTrafficSampleCount == 0) {
+                healthTunDownloadCounterAvailable = tunDownloadCounterAvailable
+                healthTunUploadCounterAvailable = tunUploadCounterAvailable
+            } else {
+                // A single failed/missing sample invalidates the entire window.
+                // This is deliberately conservative: partial stats must never
+                // be interpreted as a confirmed one-way traffic failure.
+                healthTunDownloadCounterAvailable =
+                    healthTunDownloadCounterAvailable && tunDownloadCounterAvailable
+                healthTunUploadCounterAvailable =
+                    healthTunUploadCounterAvailable && tunUploadCounterAvailable
+            }
+            healthTrafficSampleCount++
             healthTrafficLastUpdatedAt = SystemClock.elapsedRealtime()
         }
     }
@@ -1851,6 +1865,16 @@ class GoatVpnService : VpnService() {
                             "GoatVPN",
                             "XRAY_STATS_READ_FAILED",
                             e
+                        )
+                        // Mark this sample unavailable so a partial window
+                        // cannot trigger Active Health from incomplete counters.
+                        addHealthTraffic(
+                            downloadBytes = 0L,
+                            uploadBytes = 0L,
+                            tunDownloadBytes = 0L,
+                            tunUploadBytes = 0L,
+                            tunDownloadCounterAvailable = false,
+                            tunUploadCounterAvailable = false
                         )
                     }
                 }
