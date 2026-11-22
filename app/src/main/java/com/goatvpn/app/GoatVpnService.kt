@@ -118,6 +118,9 @@ class GoatVpnService : VpnService() {
     @Volatile
     private var xrayMetricsPort: Int? = null
 
+    @Volatile
+    private var xrayMetricsReadyLogged = false
+
     // Outbound counters describe traffic crossing Xray's proxy outbounds.
     private var lastRxBytes: Long? = null
     private var lastTxBytes: Long? = null
@@ -555,6 +558,30 @@ class GoatVpnService : VpnService() {
                 )
             }
 
+            if (!xrayMetricsReadyLogged) {
+                xrayMetricsReadyLogged = true
+                Log.i(
+                    "GoatVPN",
+                    "XRAY_METRICS_SNAPSHOT_READY " +
+                        "tunInboundPresent=" + (tunStats != null) +
+                        " tunDownloadAvailable=" + tunDownloadCounterAvailable +
+                        " tunUploadAvailable=" + tunUploadCounterAvailable +
+                        " outboundTags=" + outboundStats.length()
+                )
+                DiagnosticLogger.record(
+                    category = "VPN",
+                    event = "XRAY_METRICS_SNAPSHOT_READY",
+                    module = "GoatVpnService",
+                    fields = mapOf(
+                        "port" to port,
+                        "tunInboundPresent" to (tunStats != null),
+                        "tunDownloadCounterAvailable" to tunDownloadCounterAvailable,
+                        "tunUploadCounterAvailable" to tunUploadCounterAvailable,
+                        "outboundTagCount" to outboundStats.length()
+                    )
+                )
+            }
+
             return XrayTrafficSnapshot(
                 downloadBytes = downloadBytes,
                 uploadBytes = uploadBytes,
@@ -625,6 +652,7 @@ class GoatVpnService : VpnService() {
     }
 
     private fun startXray(xrayJson: String) {
+        xrayMetricsReadyLogged = false
 
         /*
          * Must be configured before the first runXray call.
