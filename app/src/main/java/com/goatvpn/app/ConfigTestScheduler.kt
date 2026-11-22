@@ -43,9 +43,10 @@ class ConfigTestScheduler(
         private const val IPV6_TIMEOUT_MS = 90_000L
         private const val ACTIVE_HEALTH_COOLDOWN_MS = 60_000L
     
-        private const val MIN_UPLOAD_BYTES = 16L * 1024L
-        // 125 KB/s over one five-second observation window.
-        private const val MIN_DOWNLOAD_BYTES_FOR_HEALTH = 125L * 1024L * TRAFFIC_WINDOW_MS / 1_000L
+        // A traffic mismatch is meaningful only when there is real volume
+        // on one side of the Xray TUN/proxy boundary.
+        private const val MIN_DIRECTIONAL_ACTIVITY_BYTES = 16L * 1024L
+        private const val MAX_UNMATCHED_DIRECTION_BYTES = 4L * 1024L
         private const val REQUIRED_SUSPICIOUS_WINDOWS = 2
 
         private const val MINIMUM_SPEED_KBPS = 40.0
@@ -81,11 +82,12 @@ class ConfigTestScheduler(
     private var lastActiveHealthAt = 0L
 
     private var trafficWindowStartedAt = 0L
-    private var trafficWindowDownloadBytes = 0L
-    private var trafficWindowUploadBytes = 0L
+    private var trafficWindowProxyDownloadBytes = 0L
+    private var trafficWindowProxyUploadBytes = 0L
+    private var trafficWindowTunDownloadBytes = 0L
+    private var trafficWindowTunUploadBytes = 0L
     private var suspiciousWindowCount = 0
     private var lastTrafficAt = 0L
-    private var lastIdleCheckAt = 0L
     private var lastMonitoredActiveId: String? = null
 
     fun start() {
@@ -453,32 +455,56 @@ class ConfigTestScheduler(
 
         val traffic = service.consumeTrafficForHealth()
         val now = System.currentTimeMillis()
-        trafficWindowDownloadBytes += traffic.downloadBytes.coerceAtLeast(0L)
-        trafficWindowUploadBytes += traffic.uploadBytes.coerceAtLeast(0L)
 
-        if (traffic.downloadBytes > 0L || traffic.uploadBytes > 0L) {
+        trafficWindowProxyDownloadBytes += traffic.downloadBytes.coerceAtLeast(0L)
+        trafficWindowProxyUploadBytes += traffic.uploadBytes.coerceAtLeast(0L)
+        trafficWindowTunDownloadBytes += traffic.tunDownloadBytes.coerceAtLeast(0L)
+        trafficWindowTunUploadBytes += traffic.tunUploadBytes.coerceAtLeast(0L)
+
+        // User demand is established from the TUN side, not from proxy
+        // traffic alone. No user-side traffic means IDLE/LOW_DEMAND, not failure.
+        if (
+            traffic.tunDownloadBytes > 0L ||
+            traffic.tunUploadBytes > 0L
+        ) {
             lastTrafficAt = now
         }
 
         if (now - trafficWindowStartedAt >= TRAFFIC_WINDOW_MS) {
             evaluateTrafficWindow(activeId, now)
         }
-
     }
 
     private fun evaluateTrafficWindow(activeId: String, now: Long) {
-        val download = trafficWindowDownloadBytes
-        val upload = trafficWindowUploadBytes
-        val suspicious =
-            upload >= MIN_UPLOAD_BYTES &&
-                download < MIN_DOWNLOAD_BYTES_FOR_HEALTH
+        val proxyDownload = trafficWindowProxyDownloadBytes
+        val proxyUpload = trafficWindowProxyUploadBytes
+        val tunDownload = trafficWindowTunDownloadBytes
+        val tunUpload = trafficWindowTunUploadBytes
 
-        Log.d(
-            TAG,
-            "ACTIVE_TRAFFIC_WINDOW active=$activeId upload=${upload / 1024}KB " +
-                "download=${download / 1024}KB minDownload=${MIN_DOWNLOAD_BYTES_FOR_HEALTH / 1024}KB " +
-                "suspicious=$suspicious"
-        )
+        val tunActivity = tunDownload + tunUpload
+        val proxyActivity = proxyDownload + proxyUpload
+        val idleForMs = (now - lastTrafficAt).coerceAtLeast(0L)
+
+        // Detect only a directional accounting gap across the same Xray path:
+        // TUN upload with no matching proxy upload, or proxy download that
+        // never reaches the TUN inbound. Upload-only user sessions are valid
+        // and are deliberately not classified as slow by themselves.
+        val uploadForwardingGap =
+            tunUpload >= MIN_DIRECTIONAL_ACTIVITY_BYTES &&
+                proxyUpload < MAX_UNMATCHED_DIRECTION_BYTES
+
+        val downloadDeliveryGap =
+            proxyDownload >= MIN_DIRECTIONAL_ACTIVITY_BYTES &&
+                tunDownload < MAX_UNMATCHED_DIRECTION_BYTES
+
+        val suspicious = uploadForwardingGap || downloadDeliveryGap
+        val classification = when {
+            suspicious -> "PIPELINE_MISMATCH"
+            tunActivity < MIN_DIRECTIONAL_ACTIVITY_BYTES &&
+                proxyActivity < MIN_DIRECTIONAL_ACTIVITY_BYTES -> "IDLE_OR_LOW_DEMAND"
+            else -> "FLOWING_OR_INCONCLUSIVE"
+        }
+
         DiagnosticLogger.record(
             category = "ACTIVE", event = "ACTIVE_TRAFFIC_WINDOW_EVALUATED",
             level = if (suspicious) "WARN" else "DEBUG",
@@ -486,10 +512,18 @@ class ConfigTestScheduler(
             fields = mapOf(
                 "activeId" to activeId,
                 "windowMs" to TRAFFIC_WINDOW_MS,
-                "uploadBytes" to upload,
-                "downloadBytes" to download,
-                "minimumUploadBytes" to MIN_UPLOAD_BYTES,
-                "minimumDownloadBytes" to MIN_DOWNLOAD_BYTES_FOR_HEALTH,
+                "classification" to classification,
+                "proxyDownloadBytes" to proxyDownload,
+                "proxyUploadBytes" to proxyUpload,
+                "tunDownloadBytes" to tunDownload,
+                "tunUploadBytes" to tunUpload,
+                "tunActivityBytes" to tunActivity,
+                "proxyActivityBytes" to proxyActivity,
+                "uploadForwardingGap" to uploadForwardingGap,
+                "downloadDeliveryGap" to downloadDeliveryGap,
+                "minimumDirectionalActivityBytes" to MIN_DIRECTIONAL_ACTIVITY_BYTES,
+                "maximumUnmatchedDirectionBytes" to MAX_UNMATCHED_DIRECTION_BYTES,
+                "idleForMs" to idleForMs,
                 "suspicious" to suspicious,
                 "consecutiveSuspiciousWindows" to if (suspicious) suspiciousWindowCount + 1 else 0
             )
@@ -502,32 +536,44 @@ class ConfigTestScheduler(
         }
 
         trafficWindowStartedAt = now
-        trafficWindowDownloadBytes = 0L
-        trafficWindowUploadBytes = 0L
+        trafficWindowProxyDownloadBytes = 0L
+        trafficWindowProxyUploadBytes = 0L
+        trafficWindowTunDownloadBytes = 0L
+        trafficWindowTunUploadBytes = 0L
 
         if (suspiciousWindowCount >= REQUIRED_SUSPICIOUS_WINDOWS) {
-            Log.w(TAG, "ACTIVE_TRAFFIC_LOW_THROUGHPUT_CONFIRMED active=$activeId windows=$REQUIRED_SUSPICIOUS_WINDOWS")
+            Log.w(
+                TAG,
+                "ACTIVE_TRAFFIC_PIPELINE_MISMATCH_CONFIRMED active=$activeId " +
+                    "windows=$REQUIRED_SUSPICIOUS_WINDOWS uploadGap=$uploadForwardingGap " +
+                    "downloadGap=$downloadDeliveryGap"
+            )
             DiagnosticLogger.record(
-                category = "ACTIVE", event = "ACTIVE_TRAFFIC_SUSPICION_CONFIRMED",
+                category = "ACTIVE", event = "ACTIVE_TRAFFIC_PIPELINE_MISMATCH_CONFIRMED",
                 level = "WARN", module = "ConfigTestScheduler",
                 fields = mapOf(
                     "activeId" to activeId,
                     "windows" to REQUIRED_SUSPICIOUS_WINDOWS,
                     "windowMs" to TRAFFIC_WINDOW_MS,
-                    "uploadBytes" to upload,
-                    "downloadBytes" to download,
-                    "minimumDownloadBytes" to MIN_DOWNLOAD_BYTES_FOR_HEALTH
+                    "proxyDownloadBytes" to proxyDownload,
+                    "proxyUploadBytes" to proxyUpload,
+                    "tunDownloadBytes" to tunDownload,
+                    "tunUploadBytes" to tunUpload,
+                    "uploadForwardingGap" to uploadForwardingGap,
+                    "downloadDeliveryGap" to downloadDeliveryGap
                 )
             )
             suspiciousWindowCount = 0
-            queueActiveHealth(activeId, "TWO_SUSPICIOUS_WINDOWS")
+            queueActiveHealth(activeId, "TRAFFIC_PIPELINE_MISMATCH")
         }
     }
 
     private fun resetTrafficWindow() {
         trafficWindowStartedAt = System.currentTimeMillis()
-        trafficWindowDownloadBytes = 0L
-        trafficWindowUploadBytes = 0L
+        trafficWindowProxyDownloadBytes = 0L
+        trafficWindowProxyUploadBytes = 0L
+        trafficWindowTunDownloadBytes = 0L
+        trafficWindowTunUploadBytes = 0L
         suspiciousWindowCount = 0
     }
 
