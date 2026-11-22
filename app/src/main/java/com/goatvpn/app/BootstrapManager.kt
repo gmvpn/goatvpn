@@ -421,6 +421,20 @@ class BootstrapManager(
             (result.isFailed || result.isInconclusive) &&
                 result.directHealthy == true -> {
                 persistLocalOutcome(activeId, result)
+
+                // An INCONCLUSIVE Active result with a healthy direct path is
+                // config-specific evidence. Promote the already-validated
+                // Reserve immediately instead of spending another probe on it.
+                if (
+                    result.isInconclusive &&
+                    promoteValidatedReserveWithoutRetest(
+                        failedActiveId = activeId,
+                        reason = reason
+                    )
+                ) {
+                    return result
+                }
+
                 recoverActive(activeId, "ACTIVE_HEALTH_${result.status}")
             }
 
@@ -433,6 +447,91 @@ class BootstrapManager(
         }
 
         return result
+    }
+
+    /**
+     * Promote the currently assigned, previously validated Reserve without
+     * another network probe when Active Health is INCONCLUSIVE but direct
+     * connectivity is healthy. The failed Active must not become Reserve.
+     */
+    private suspend fun promoteValidatedReserveWithoutRetest(
+        failedActiveId: String,
+        reason: String
+    ): Boolean {
+        val state = repository.getBootstrapState()
+        val reserveId = state.reserveConfigId
+            ?.takeUnless { it == failedActiveId }
+            ?: return false
+        val reserve = dao.getConfigById(reserveId) ?: return false
+
+        val statusIsEligible =
+            reserve.lastOverallTestStatus == "PASS" ||
+                reserve.lastOverallTestStatus == "SLOW"
+        val speedIsEligible =
+            reserve.downloadSpeedKbps?.let {
+                it.isFinite() && it >= MINIMUM_SPEED_KBPS
+            } == true
+
+        if (!statusIsEligible || !speedIsEligible) {
+            Log.w(
+                TAG,
+                "ACTIVE_HEALTH_RESERVE_NOT_ELIGIBLE_FOR_DIRECT_PROMOTION " +
+                    "reserve=$reserveId status=\${reserve.lastOverallTestStatus} " +
+                    "speed=\${reserve.downloadSpeedKbps}"
+            )
+            return false
+        }
+
+        if (service.activeConfigId != failedActiveId) {
+            Log.w(
+                TAG,
+                "ACTIVE_HEALTH_RESERVE_PROMOTION_ABORTED activeChanged=true " +
+                    "expected=$failedActiveId current=\${service.activeConfigId}"
+            )
+            return false
+        }
+
+        val switched = service.switchActiveConfig(
+            newConfig = reserve,
+            allowBootstrapSwitch = false,
+            allowFormerActiveAsReserve = false
+        )
+        if (!switched) {
+            Log.e(
+                TAG,
+                "ACTIVE_HEALTH_RESERVE_DIRECT_PROMOTION_FAILED " +
+                    "reserve=$reserveId failedActive=$failedActiveId"
+            )
+            return false
+        }
+
+        // Do not retain the inconclusive former Active as Reserve.
+        repository.setBootstrapRoles(
+            activeConfigId = reserveId,
+            reserveConfigId = null
+        )
+
+        Log.w(
+            TAG,
+            "ACTIVE_HEALTH_INCONCLUSIVE_RESERVE_PROMOTED_WITHOUT_RETEST " +
+                "active=$reserveId formerActive=$failedActiveId reason=$reason"
+        )
+        DiagnosticLogger.record(
+            category = "ACTIVE",
+            event = "ACTIVE_HEALTH_INCONCLUSIVE_RESERVE_PROMOTED_WITHOUT_RETEST",
+            level = "WARN",
+            module = "BootstrapManager",
+            fields = mapOf(
+                "activeId" to reserveId,
+                "formerActiveId" to failedActiveId,
+                "reason" to reason,
+                "reserveStatus" to reserve.lastOverallTestStatus,
+                "reserveSpeedKbps" to reserve.downloadSpeedKbps,
+                "probeRepeated" to false,
+                "formerActiveRetainedAsReserve" to false
+            )
+        )
+        return true
     }
 
     /**
