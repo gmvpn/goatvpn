@@ -433,6 +433,7 @@ class XrayHealthService : Service() {
         stopReserveCore()
 
         require(shareLink.isNotBlank()) { "Reserve config link is empty" }
+        ensureBridgeReady()
         val direct = getDirectNetwork()
         val dns = direct.dnsServer
             ?: throw IllegalStateException(direct.reason ?: "Direct DNS unavailable")
@@ -543,12 +544,31 @@ class XrayHealthService : Service() {
         return response
     }
 
+    private fun ensureBridgeReady() {
+        if (!bridgeReady.await(10, TimeUnit.SECONDS)) {
+            throw IllegalStateException("Socket-protection bridge did not connect")
+        }
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (bridgeMessenger.get() == null && System.nanoTime() < deadline) {
+            Thread.sleep(50L)
+        }
+        if (bridgeMessenger.get() == null) {
+            throw IllegalStateException("Socket-protection bridge is disconnected")
+        }
+    }
+
     private fun protectThroughBridge(fd: Long): Boolean {
         if (!bridgeReady.await(5, TimeUnit.SECONDS)) {
             Log.e(TAG, "PROTECT_BRIDGE_TIMEOUT")
             return false
         }
-        val bridge = bridgeMessenger.get() ?: return false
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        var bridge = bridgeMessenger.get()
+        while (bridge == null && System.nanoTime() < deadline) {
+            Thread.sleep(50L)
+            bridge = bridgeMessenger.get()
+        }
+        if (bridge == null) return false
         val requestId = bridgeRequestIds.getAndIncrement()
         val future = CompletableFuture<Boolean>()
         pendingProtectRequests[requestId] = future
