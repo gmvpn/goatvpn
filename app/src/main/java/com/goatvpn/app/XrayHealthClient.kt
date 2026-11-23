@@ -121,6 +121,7 @@ class XrayHealthClient(context: Context) {
             readySignal.complete(false)
         }
         Log.e(TAG, "HEALTH_SERVICE_NOT_READY reason=$reason")
+        unbindAfterFailure()
     }
 
     private fun unbindAfterFailure() {
