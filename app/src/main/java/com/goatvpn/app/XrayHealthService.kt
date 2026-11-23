@@ -378,21 +378,27 @@ class XrayHealthService : Service() {
     /** Returns healthy, bytes read, and an explanatory reason. */
     private fun testDirectConnectivity(): Triple<Boolean, Int, String?> {
         return try {
-            val direct = getDirectNetwork()
-            val network = direct.network
-                ?: return Triple(false, 0, direct.reason ?: "No validated direct network")
+            val candidates = getDirectNetworks()
+            if (candidates.isEmpty()) {
+                return Triple(false, 0, "No validated direct network with DNS")
+            }
 
-            val first = download16KiB(DOWNLOAD_URL_CACHEFLY, network = network)
-            if (first.complete) return Triple(true, first.bytes, null)
+            var totalBytes = 0
+            val failures = mutableListOf<String>()
+            for (candidate in candidates) {
+                val network = candidate.network ?: continue
+                val measurement = download16KiB(
+                    DOWNLOAD_URL_CACHEFLY,
+                    network = network
+                )
+                totalBytes += measurement.bytes
+                if (measurement.complete) {
+                    return Triple(true, totalBytes, null)
+                }
+                failures += "${network}: ${measurement.reason}"
+            }
 
-            val second = download16KiB(DOWNLOAD_URL_CLOUDFLARE, network = network)
-            if (second.complete) return Triple(true, first.bytes + second.bytes, null)
-
-            Triple(
-                false,
-                first.bytes + second.bytes,
-                "CacheFly=${first.reason}; Cloudflare=${second.reason}"
-            )
+            Triple(false, totalBytes, failures.joinToString("; "))
         } catch (error: Exception) {
             Triple(
                 false,
@@ -402,7 +408,7 @@ class XrayHealthService : Service() {
         }
     }
 
-    private fun getDirectNetwork(): DirectNetwork {
+    private fun getDirectNetworks(): List<DirectNetwork> {
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val candidates = manager.allNetworks.mapNotNull { network ->
             val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
@@ -418,15 +424,19 @@ class XrayHealthService : Service() {
             network to priority
         }.sortedBy { it.second }
 
-        for ((network, _) in candidates) {
+        return candidates.mapNotNull { (network, _) ->
             val dns = manager.getLinkProperties(network)?.dnsServers?.firstOrNull()
-                ?: continue
-            val host = dns.hostAddress?.substringBefore("%") ?: continue
+                ?: return@mapNotNull null
+            val host = dns.hostAddress?.substringBefore("%")
+                ?: return@mapNotNull null
             val endpoint = if (host.contains(":")) "[$host]:53" else "$host:53"
-            return DirectNetwork(network, endpoint, null)
+            DirectNetwork(network, endpoint, null)
         }
-        return DirectNetwork(null, null, "No validated direct network with DNS")
     }
+
+    private fun getDirectNetwork(): DirectNetwork =
+        getDirectNetworks().firstOrNull()
+            ?: DirectNetwork(null, null, "No validated direct network with DNS")
 
     private fun ensureReserveCore(configId: String, shareLink: String) {
         if (reserveCoreRunning && reserveConfigId == configId) return
