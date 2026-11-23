@@ -2044,7 +2044,8 @@ class GoatVpnService : VpnService() {
                     )
 
                     // اگر Active ذخیره‌شده بازیابی نشده باشد، Bootstrap اولیه اجرا می‌شود.
-                    // در صورت بازیابی، Active Health اولیه آن را بلافاصله اعتبارسنجی می‌کند.
+                    // در صورت بازیابی، Health Monitor سبک آن را بررسی می‌کند و فقط
+                    // در صورت شکست Probe همراه با Direct سالم، Full Test اجرا می‌شود.
                     if (activeConfigId == null) {
                         scheduler.startBootstrapWithoutActive(
                             reason = "APP_STARTUP_BOOTSTRAP"
@@ -2057,7 +2058,7 @@ class GoatVpnService : VpnService() {
                     } else {
                         Log.i(
                             "GoatVPN",
-                            "PERSISTED_ACTIVE_RESTORED_PENDING_HEALTH_CHECK active=$activeConfigId"
+                            "PERSISTED_ACTIVE_RESTORED_PENDING_LIGHTWEIGHT_PROBE active=$activeConfigId"
                         )
                     }
 
