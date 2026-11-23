@@ -456,8 +456,8 @@ class XrayHealthService : Service() {
             ?: throw IllegalStateException(direct.reason ?: "Direct DNS unavailable")
 
         try {
-            LibXray.setDNS(dialerController, dns)
             reserveDnsConfigured = true
+            LibXray.setDNS(dialerController, dns)
 
             val outbounds = convertShareLink(shareLink)
             val port = getFreePort()
