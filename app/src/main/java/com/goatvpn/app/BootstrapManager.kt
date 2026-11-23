@@ -1135,7 +1135,7 @@ class BootstrapManager(
      */
     suspend fun shouldOptimizeThreeWay(generalCandidateId: String): Boolean {
         val state = repository.getBootstrapState()
-        val activeId = state.activeConfigId ?: service.activeConfigId ?: return false
+        val activeId = service.activeConfigId ?: state.activeConfigId ?: return false
         val reserveId = state.reserveConfigId ?: return false
         if (generalCandidateId == activeId || generalCandidateId == reserveId) return false
 
