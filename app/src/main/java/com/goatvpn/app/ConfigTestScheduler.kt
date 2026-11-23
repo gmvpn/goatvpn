@@ -72,6 +72,7 @@ class ConfigTestScheduler(
     private var activeBlockedUntilChangeId: String? = null
     private var reserveBlockedUntilChangeId: String? = null
     private var nextDualHealthRole = "ACTIVE"
+    private var lastObservedReserveId: String? = null
     @Volatile private var pendingOptimizationCandidateId: String? = null
 
     @Volatile
@@ -410,6 +411,14 @@ class ConfigTestScheduler(
 
                 val activeId = service.activeConfigId
                 val reserveId = repository.getBootstrapState().reserveConfigId
+                if (
+                    lastObservedReserveId != null &&
+                    lastObservedReserveId != reserveId
+                ) {
+                    // Release the old persistent Core as soon as the Reserve role changes.
+                    healthClient.clearReserveCore()
+                }
+                lastObservedReserveId = reserveId
                 if (reserveId.isNullOrBlank()) {
                     healthClient.clearReserveCore()
                 }
