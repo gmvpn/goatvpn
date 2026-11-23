@@ -1125,6 +1125,63 @@ class BootstrapManager(
     }
 
     /**
+     * Avoid expensive three-way retests unless the latest Full Test snapshots
+     * for both managed roles are recent and the General result outranks at
+     * least one of them. optimizeThreeWay() then re-measures all three atomically.
+     */
+    suspend fun shouldOptimizeThreeWay(generalCandidateId: String): Boolean {
+        val state = repository.getBootstrapState()
+        val activeId = state.activeConfigId ?: service.activeConfigId ?: return false
+        val reserveId = state.reserveConfigId ?: return false
+        if (generalCandidateId == activeId || generalCandidateId == reserveId) return false
+
+        val active = dao.getConfigById(activeId) ?: return false
+        val reserve = dao.getConfigById(reserveId) ?: return false
+        val general = dao.getConfigById(generalCandidateId) ?: return false
+
+        val now = System.currentTimeMillis()
+        fun hasFreshFullTest(config: ConfigEntity): Boolean {
+            val testedAt = config.lastTestedAt ?: return false
+            val status = config.lastOverallTestStatus?.uppercase()
+            val speed = config.downloadSpeedKbps
+            return now - testedAt in 0..GENERAL_RETEST_INTERVAL_MS &&
+                status in setOf("PASS", "SLOW") &&
+                speed != null && speed.isFinite() && speed >= MINIMUM_SPEED_KBPS
+        }
+
+        if (!hasFreshFullTest(active) || !hasFreshFullTest(reserve)) {
+            Log.d(
+                TAG,
+                "THREE_WAY_OPTIMIZATION_SKIPPED staleOrUnhealthyRoleSnapshot=true " +
+                    "active=$activeId activeTestedAt=${active.lastTestedAt} " +
+                    "reserve=$reserveId reserveTestedAt=${reserve.lastTestedAt}"
+            )
+            return false
+        }
+
+        val activeSnapshot = XrayTestResult(
+            status = active.lastOverallTestStatus ?: "INCONCLUSIVE",
+            downloadSpeedKbps = active.downloadSpeedKbps
+        )
+        val reserveSnapshot = XrayTestResult(
+            status = reserve.lastOverallTestStatus ?: "INCONCLUSIVE",
+            downloadSpeedKbps = reserve.downloadSpeedKbps
+        )
+        val competitive =
+            isGeneralBetterThanResult(general, activeSnapshot) ||
+                isGeneralBetterThanResult(general, reserveSnapshot)
+
+        Log.i(
+            TAG,
+            "THREE_WAY_OPTIMIZATION_CANDIDATE_EVALUATED candidate=$generalCandidateId " +
+                "competitive=$competitive active=$activeId reserve=$reserveId " +
+                "generalStatus=${general.lastGeneralValidStatus} " +
+                "generalSpeed=${general.lastGeneralDownloadSpeedKbps}"
+        )
+        return competitive
+    }
+
+    /**
      * One indivisible comparison task: Active, Reserve, General candidate.
      * All use the same threshold and the same test path. A network change
      * invalidates the entire comparison and leaves roles untouched.
