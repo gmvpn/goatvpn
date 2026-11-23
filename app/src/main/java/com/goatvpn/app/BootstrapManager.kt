@@ -1126,6 +1126,15 @@ class BootstrapManager(
         return GeneralScanResult(candidate.id, healthy)
     }
 
+    suspend fun findCompetitiveGeneralCandidateForOptimization(): String? {
+        val activeId = service.activeConfigId ?: return null
+        val reserveId = repository.getBootstrapState().reserveConfigId ?: return null
+        val candidate = findBestRecentlyTestedGeneral(
+            excludedIds = setOf(activeId, reserveId)
+        ) ?: return null
+        return candidate.id.takeIf { shouldOptimizeThreeWay(it) }
+    }
+
     /**
      * Avoid expensive three-way retests unless the latest Full Test snapshots
      * for both managed roles are recent and the General result outranks at
