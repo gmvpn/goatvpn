@@ -866,10 +866,14 @@ class BootstrapManager(
             return result
         }
 
-        if (isNetworkUnavailable(result)) {
+        if (
+            (result.isFailed || result.isInconclusive) &&
+            result.directHealthy != true
+        ) {
             Log.w(
                 TAG,
-                "RESERVE_FULL_TEST_NETWORK_UNKNOWN keepReserve=true id=$expectedReserveId reason=${result.reason}"
+                "RESERVE_FULL_TEST_NETWORK_UNKNOWN keepReserve=true id=$expectedReserveId " +
+                    "status=${result.status} directHealthy=${result.directHealthy} reason=${result.reason}"
             )
             return result
         }
