@@ -322,8 +322,7 @@ class BootstrapManager(
 
     suspend fun checkActiveHealth(
         reason: String,
-        validateReserveAfterHealthy: Boolean = true,
-        directHealthyFromProbe: Boolean = false
+        validateReserveAfterHealthy: Boolean = true
     ): XrayTestResult? {
         val activeId = service.activeConfigId
         DiagnosticLogger.record(
@@ -353,31 +352,10 @@ class BootstrapManager(
         }
 
         val activeComparisonThreshold = slowThreshold(active)
-        val fullTestResult = testClient.testActiveHealthDetailedAwait(
+        val result = testClient.testActiveHealthDetailedAwait(
             timeoutMs = ACTIVE_HEALTH_TIMEOUT_MS,
             slowThresholdKbps = activeComparisonThreshold
         )
-        val fullTestReason = fullTestResult.reason?.lowercase().orEmpty()
-        val canUseProbeDirectFallback =
-            directHealthyFromProbe &&
-                fullTestResult.directHealthy == null &&
-                (fullTestResult.isFailed || fullTestResult.isInconclusive) &&
-                !fullTestResult.isCancelled &&
-                !fullTestReason.contains("timeout") &&
-                !fullTestReason.contains("not ready") &&
-                !fullTestReason.contains("network changed") &&
-                !fullTestReason.contains("fingerprint") &&
-                !fullTestReason.contains("waiting for actual test completion")
-        val result = if (canUseProbeDirectFallback) {
-            fullTestResult.copy(directHealthy = true)
-        } else {
-            fullTestResult
-        }
-        val directHealthySource = when {
-            fullTestResult.directHealthy != null -> "FULL_TEST"
-            canUseProbeDirectFallback -> "LIGHTWEIGHT_PROBE_FALLBACK"
-            else -> "NOT_MEASURED"
-        }
 
         if (service.activeConfigId != activeId) {
             Log.w(TAG, "ACTIVE_HEALTH_RESULT_IGNORED activeChanged=true tested=$activeId current=${service.activeConfigId}")
@@ -386,7 +364,7 @@ class BootstrapManager(
 
         Log.i(
             TAG,
-            "ACTIVE_HEALTH_RESULT id=$activeId reason=$reason status=${result.status} directHealthy=${result.directHealthy} directHealthySource=$directHealthySource vpnSpeed=${result.downloadSpeedKbps}"
+            "ACTIVE_HEALTH_RESULT id=$activeId reason=$reason status=${result.status} directHealthy=${result.directHealthy} vpnSpeed=${result.downloadSpeedKbps}"
         )
         DiagnosticLogger.record(
             category = "ACTIVE", event = "ACTIVE_HEALTH_RESULT",
@@ -397,7 +375,6 @@ class BootstrapManager(
                 "trigger" to reason,
                 "status" to result.status,
                 "directHealthy" to result.directHealthy,
-                "directHealthySource" to directHealthySource,
                 "directSpeedKbps" to result.directSpeedKbps,
                 "proxySpeedKbps" to result.downloadSpeedKbps,
                 "thresholdKbps" to result.slowThresholdKbps
@@ -847,8 +824,7 @@ class BootstrapManager(
      * A network-unknown Full Test is not evidence against the Reserve.
      */
     suspend fun checkReserveHealthFullTest(
-        expectedReserveId: String,
-        directHealthyFromProbe: Boolean = false
+        expectedReserveId: String
     ): XrayTestResult? {
         val stateBefore = repository.getBootstrapState()
         if (stateBefore.reserveConfigId != expectedReserveId) {
@@ -874,33 +850,12 @@ class BootstrapManager(
             fields = mapOf("reserveId" to expectedReserveId)
         )
 
-        val fullTestResult = testConfigWithBoundedRetry(
+        val result = testConfigWithBoundedRetry(
             reserve,
             testType = TEST_TYPE_RESERVE_COMPARISON,
             fixedThreshold = COMPARISON_THRESHOLD_KBPS
         )
-        if (fullTestResult.isCancelled) throw CancellationException(fullTestResult.reason)
-
-        val fullTestReason = fullTestResult.reason?.lowercase().orEmpty()
-        val canUseProbeDirectFallback =
-            directHealthyFromProbe &&
-                fullTestResult.directHealthy == null &&
-                (fullTestResult.isFailed || fullTestResult.isInconclusive) &&
-                !fullTestReason.contains("timeout") &&
-                !fullTestReason.contains("not ready") &&
-                !fullTestReason.contains("network changed") &&
-                !fullTestReason.contains("fingerprint") &&
-                !fullTestReason.contains("waiting for actual test completion")
-        val result = if (canUseProbeDirectFallback) {
-            fullTestResult.copy(directHealthy = true)
-        } else {
-            fullTestResult
-        }
-        val directHealthySource = when {
-            fullTestResult.directHealthy != null -> "FULL_TEST"
-            canUseProbeDirectFallback -> "LIGHTWEIGHT_PROBE_FALLBACK"
-            else -> "NOT_MEASURED"
-        }
+        if (result.isCancelled) throw CancellationException(result.reason)
 
         val stateAfter = repository.getBootstrapState()
         if (stateAfter.reserveConfigId != expectedReserveId) {
@@ -915,8 +870,7 @@ class BootstrapManager(
             Log.w(
                 TAG,
                 "RESERVE_FULL_TEST_NETWORK_UNKNOWN keepReserve=true id=$expectedReserveId " +
-                    "status=${result.status} directHealthy=${result.directHealthy} " +
-                    "directHealthySource=$directHealthySource reason=${result.reason}"
+                    "status=${result.status} directHealthy=${result.directHealthy} reason=${result.reason}"
             )
             return result
         }
@@ -944,7 +898,7 @@ class BootstrapManager(
         Log.w(
             TAG,
             "RESERVE_FULL_TEST_CONFIRMED_UNHEALTHY id=$expectedReserveId status=${result.status} " +
-                "directHealthy=${result.directHealthy} directHealthySource=$directHealthySource; replacingReserve=true"
+                "directHealthy=${result.directHealthy}; replacingReserve=true"
         )
         repository.setBootstrapRoles(
             activeConfigId = service.activeConfigId,
