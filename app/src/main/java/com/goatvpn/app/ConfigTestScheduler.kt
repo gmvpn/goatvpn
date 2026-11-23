@@ -539,7 +539,8 @@ class ConfigTestScheduler(
                     if (service.activeConfigId == activeId) {
                         bootstrapManager.checkActiveHealth(
                             reason = "LIGHTWEIGHT_PROBE_FAILED",
-                            validateReserveAfterHealthy = false
+                            validateReserveAfterHealthy = false,
+                            directHealthyFromProbe = true
                         )
                     } else null
                 }
@@ -608,7 +609,10 @@ class ConfigTestScheduler(
                     name = "RESERVE_HEALTH_FULL_$reserveId",
                     priority = TestCoordinator.Priority.RESERVE_HEALTH
                 ) {
-                    bootstrapManager.checkReserveHealthFullTest(reserveId)
+                    bootstrapManager.checkReserveHealthFullTest(
+                        expectedReserveId = reserveId,
+                        directHealthyFromProbe = true
+                    )
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
