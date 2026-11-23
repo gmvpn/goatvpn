@@ -1053,9 +1053,9 @@ class BootstrapManager(
                 TAG,
                 "GENERAL_OUTRANKS_BOOTSTRAP_ROLE candidate=${bestGeneral.id} " +
                     "speed=${bestGeneral.lastGeneralDownloadSpeedKbps} " +
-                    "testedAt=${bestGeneral.lastGeneralValidAt}; startingThreeWayComparison=true"
+                    "testedAt=${bestGeneral.lastGeneralValidAt}; " +
+                    "threeWayComparisonMustBeScheduledAtOptimizationPriority=true"
             )
-            optimizeThreeWay(bestGeneral.id)
         }
 
         return true
