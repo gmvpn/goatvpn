@@ -302,6 +302,27 @@ class ConfigTestScheduler(
      * Traffic anomalies request an immediate lightweight Active probe.
      * They must not jump directly into the Full Test path.
      */
+    private suspend fun queueThreeWayOptimizationIfNeeded(trigger: String) {
+        val candidateId = bootstrapManager.findCompetitiveGeneralCandidateForOptimization()
+            ?: return
+        DiagnosticLogger.record(
+            category = "OPTIMIZATION",
+            event = "THREE_WAY_OPTIMIZATION_QUEUED",
+            module = "ConfigTestScheduler",
+            fields = mapOf(
+                "candidateId" to candidateId,
+                "trigger" to trigger,
+                "priority" to TestCoordinator.Priority.OPTIMIZATION.value
+            )
+        )
+        submitTask(
+            key = "THREE_WAY_OPTIMIZATION_$candidateId",
+            priority = TestCoordinator.Priority.OPTIMIZATION
+        ) {
+            bootstrapManager.optimizeThreeWay(candidateId)
+        }
+    }
+
     private fun queueActiveHealth(
         activeId: String,
         reason: String,
@@ -592,6 +613,12 @@ class ConfigTestScheduler(
                             )
                     )
                 )
+                if (
+                    running &&
+                    (isFullTestHealthy(fullResult) || fullResult?.directHealthy == true)
+                ) {
+                    queueThreeWayOptimizationIfNeeded("ACTIVE_FULL_TEST")
+                }
             }
         }
     }
@@ -662,6 +689,12 @@ class ConfigTestScheduler(
                             )
                     )
                 )
+                if (
+                    running &&
+                    (isFullTestHealthy(fullResult) || fullResult?.directHealthy == true)
+                ) {
+                    queueThreeWayOptimizationIfNeeded("RESERVE_FULL_TEST")
+                }
             }
         }
     }
