@@ -228,7 +228,7 @@ class XrayHealthService : Service() {
         val bound = bindService(
             Intent(this, BridgeService::class.java),
             bridgeConnection,
-            Context.BIND_AUTO_CREATE
+            Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
         )
         Log.i(TAG, "BRIDGE_BIND_REQUESTED bound=$bound")
 
