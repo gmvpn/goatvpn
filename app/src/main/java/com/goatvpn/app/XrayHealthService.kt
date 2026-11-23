@@ -475,14 +475,12 @@ class XrayHealthService : Service() {
                 )
 
             val errorLog = File(filesDir, "xray-health-error.log").absolutePath
-            val accessLog = File(filesDir, "xray-health-access.log").absolutePath
             val xrayJson = JSONObject()
                 .put(
                     "log",
                     JSONObject()
                         .put("loglevel", "warning")
                         .put("error", errorLog)
-                        .put("access", accessLog)
                 )
                 .put("inbounds", JSONArray().put(inbound))
                 .put("outbounds", outbounds)
