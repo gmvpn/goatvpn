@@ -115,6 +115,8 @@ class XrayHealthService : Service() {
     @Volatile private var reserveSocksPort: Int? = null
     @Volatile private var reserveCoreRunning = false
     @Volatile private var reserveDnsConfigured = false
+    @Volatile private var reserveDnsServer: String? = null
+    @Volatile private var reserveShareLinkHash: Int? = null
     @Volatile private var libXrayInitialized = false
     private val libXrayInitLock = Any()
 
@@ -440,19 +442,31 @@ class XrayHealthService : Service() {
             ?: DirectNetwork(null, null, "No validated direct network with DNS")
 
     private fun ensureReserveCore(configId: String, shareLink: String) {
-        if (reserveCoreRunning && reserveConfigId == configId) {
+        require(shareLink.isNotBlank()) { "Reserve config link is empty" }
+        val direct = getDirectNetwork()
+        val dns = direct.dnsServer
+            ?: throw IllegalStateException(direct.reason ?: "Direct DNS unavailable")
+        val shareLinkHash = shareLink.hashCode()
+
+        if (reserveCoreRunning &&
+            reserveConfigId == configId &&
+            reserveDnsServer == dns &&
+            reserveShareLinkHash == shareLinkHash
+        ) {
             val existingPort = reserveSocksPort
             if (existingPort != null && isReserveSocksListenerAlive(existingPort)) {
                 return
             }
             Log.w(TAG, "RESERVE_CORE_STALE configId=$configId port=$existingPort; restarting=true")
+        } else if (reserveCoreRunning) {
+            Log.i(
+                TAG,
+                "RESERVE_CORE_CONTEXT_CHANGED configId=$configId dnsChanged=${reserveDnsServer != dns} " +
+                    "shareLinkChanged=${reserveShareLinkHash != shareLinkHash}"
+            )
         }
         stopReserveCore()
 
-        require(shareLink.isNotBlank()) { "Reserve config link is empty" }
-        val direct = getDirectNetwork()
-        val dns = direct.dnsServer
-            ?: throw IllegalStateException(direct.reason ?: "Direct DNS unavailable")
         ensureBridgeReady()
         ensureLibXrayInitialized()
 
@@ -495,6 +509,8 @@ class XrayHealthService : Service() {
             )
             reserveConfigId = configId
             reserveSocksPort = port
+            reserveDnsServer = dns
+            reserveShareLinkHash = shareLinkHash
 
             val readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             var socksReady = false
@@ -543,6 +559,8 @@ class XrayHealthService : Service() {
         reserveCoreRunning = false
         reserveConfigId = null
         reserveSocksPort = null
+        reserveDnsServer = null
+        reserveShareLinkHash = null
         if (reserveDnsConfigured) {
             runCatching { LibXray.resetDNS() }
                 .onFailure { Log.e(TAG, "RESERVE_DNS_RESET_FAILED", it) }
