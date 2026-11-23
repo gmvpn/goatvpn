@@ -568,6 +568,7 @@ class ConfigTestScheduler(
 
         scope.launch {
             var fullResult: XrayTestResult? = null
+            val reserveIdBefore = repository.getBootstrapState().reserveConfigId
             try {
                 fullResult = coordinator.execute(
                     name = "ACTIVE_HEALTH_FULL_$activeId",
@@ -618,10 +619,10 @@ class ConfigTestScheduler(
                             )
                     )
                 )
-                if (
-                    running &&
-                    (isFullTestHealthy(fullResult) || fullResult?.directHealthy == true)
-                ) {
+                val rolesChanged =
+                    service.activeConfigId != activeId ||
+                        repository.getBootstrapState().reserveConfigId != reserveIdBefore
+                if (running && (isFullTestHealthy(fullResult) || rolesChanged)) {
                     queueThreeWayOptimizationIfNeeded("ACTIVE_FULL_TEST")
                 }
             }
@@ -646,6 +647,7 @@ class ConfigTestScheduler(
 
         scope.launch {
             var fullResult: XrayTestResult? = null
+            val activeIdBefore = service.activeConfigId
             try {
                 fullResult = coordinator.execute(
                     name = "RESERVE_HEALTH_FULL_$reserveId",
@@ -694,10 +696,10 @@ class ConfigTestScheduler(
                             )
                     )
                 )
-                if (
-                    running &&
-                    (isFullTestHealthy(fullResult) || fullResult?.directHealthy == true)
-                ) {
+                val rolesChanged =
+                    service.activeConfigId != activeIdBefore ||
+                        repository.getBootstrapState().reserveConfigId != reserveId
+                if (running && (isFullTestHealthy(fullResult) || rolesChanged)) {
                     queueThreeWayOptimizationIfNeeded("RESERVE_FULL_TEST")
                 }
             }
