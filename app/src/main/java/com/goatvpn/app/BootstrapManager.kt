@@ -365,6 +365,8 @@ class BootstrapManager(
                 !fullTestResult.isCancelled &&
                 !fullTestReason.contains("timeout") &&
                 !fullTestReason.contains("not ready") &&
+                !fullTestReason.contains("network changed") &&
+                !fullTestReason.contains("fingerprint") &&
                 !fullTestReason.contains("waiting for actual test completion")
         val result = if (canUseProbeDirectFallback) {
             fullTestResult.copy(directHealthy = true)
@@ -886,6 +888,8 @@ class BootstrapManager(
                 (fullTestResult.isFailed || fullTestResult.isInconclusive) &&
                 !fullTestReason.contains("timeout") &&
                 !fullTestReason.contains("not ready") &&
+                !fullTestReason.contains("network changed") &&
+                !fullTestReason.contains("fingerprint") &&
                 !fullTestReason.contains("waiting for actual test completion")
         val result = if (canUseProbeDirectFallback) {
             fullTestResult.copy(directHealthy = true)
