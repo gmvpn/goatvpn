@@ -14,10 +14,10 @@ pluginManagement {
     }
 
     repositories {
+        google()
         maven {
             url = uri("https://maven.aliyun.com/repository/google")
         }
-        google()
         mavenCentral()
         gradlePluginPortal()
     }
@@ -26,10 +26,10 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
+        google()
         maven {
             url = uri("https://maven.aliyun.com/repository/google")
         }
-        google()
         mavenCentral()
     }
 }
