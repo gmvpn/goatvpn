@@ -5,6 +5,7 @@ on:
     branches:
       - feature/bootstrap-manager
       - feature/diagnostic-logs
+      - feature/traffic-health-monitor
   pull_request:
     branches:
       - feature/bootstrap-manager
