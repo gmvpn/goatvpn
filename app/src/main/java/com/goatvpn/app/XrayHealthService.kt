@@ -115,6 +115,8 @@ class XrayHealthService : Service() {
     @Volatile private var reserveSocksPort: Int? = null
     @Volatile private var reserveCoreRunning = false
     @Volatile private var reserveDnsConfigured = false
+    @Volatile private var libXrayInitialized = false
+    private val libXrayInitLock = Any()
 
     private val dialerController = object : libXray.DialerController {
         override fun protectFd(fd: Long): Boolean = protectThroughBridge(fd)
@@ -233,8 +235,6 @@ class XrayHealthService : Service() {
         )
         Log.i(TAG, "BRIDGE_BIND_REQUESTED bound=$bound")
 
-        LibXray.touch()
-        LibXray.registerDialerController(dialerController)
         Log.i(TAG, "HEALTH_SERVICE_READY process=:xray_health probeBytes=$PROBE_BYTES")
     }
 
@@ -450,10 +450,11 @@ class XrayHealthService : Service() {
         stopReserveCore()
 
         require(shareLink.isNotBlank()) { "Reserve config link is empty" }
-        ensureBridgeReady()
         val direct = getDirectNetwork()
         val dns = direct.dnsServer
             ?: throw IllegalStateException(direct.reason ?: "Direct DNS unavailable")
+        ensureBridgeReady()
+        ensureLibXrayInitialized()
 
         try {
             reserveDnsConfigured = true
@@ -583,6 +584,17 @@ class XrayHealthService : Service() {
             throw IllegalStateException(response.optString("error", "$method failed"))
         }
         return response
+    }
+
+    private fun ensureLibXrayInitialized() {
+        if (libXrayInitialized) return
+        synchronized(libXrayInitLock) {
+            if (libXrayInitialized) return
+            LibXray.touch()
+            LibXray.registerDialerController(dialerController)
+            libXrayInitialized = true
+            Log.i(TAG, "HEALTH_LIBXRAY_INITIALIZED")
+        }
     }
 
     private fun ensureBridgeReady() {
