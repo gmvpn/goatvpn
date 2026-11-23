@@ -909,8 +909,8 @@ class BootstrapManager(
     }
 
     /**
-     * Periodically retests Reserve. A confirmed Reserve failure clears that
-     * role and immediately starts discovery; network uncertainty preserves it.
+     * Legacy combined Reserve validation path. The five-second monitor uses
+     * checkReserveHealthFullTest() only after a failed lightweight Reserve probe.
      */
     suspend fun validateReserve(
         activeHealthResult: XrayTestResult? = null,
@@ -1076,8 +1076,8 @@ class BootstrapManager(
         val cutoff = System.currentTimeMillis() - GENERAL_RETEST_INTERVAL_MS
 
         // General is the complete config inventory, including the current
-        // Active and Reserve roles. Their dedicated three-minute checks remain
-        // separate; this hourly scan must not exclude either role.
+        // Active and Reserve roles. Their lightweight health probes are separate;
+        // this hourly scan must not exclude either role.
         val candidate = dao.getGeneralTestCandidates(cutoff)
             .firstOrNull {
                 repository.isSupportedConfig(it.config)
