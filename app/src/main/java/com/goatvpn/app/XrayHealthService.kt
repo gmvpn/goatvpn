@@ -497,6 +497,16 @@ class XrayHealthService : Service() {
             reserveConfigId = configId
             reserveSocksPort = port
 
+            val readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            var socksReady = false
+            while (!socksReady && System.nanoTime() < readyDeadline) {
+                socksReady = isReserveSocksListenerAlive(port)
+                if (!socksReady) Thread.sleep(100L)
+            }
+            if (!socksReady) {
+                throw IllegalStateException("Reserve Xray SOCKS listener did not become ready")
+            }
+
             Log.i(TAG, "RESERVE_CORE_STARTED configId=$configId socksPort=$port persistent=true")
             DiagnosticLogger.record(
                 category = "HEALTH",
