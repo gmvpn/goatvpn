@@ -1,0 +1,559 @@
+package com.goatvpn.app
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.app.Service
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import libXray.LibXray
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.URL
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Lightweight Active/Reserve monitor, isolated from the full-test process.
+ *
+ * Active probes use the device's normal routing (the active VPN tunnel).
+ * Reserve probes use one persistent Xray instance owned by this process.
+ * Full tests remain in XrayTestService/:xray_test and never enter this worker.
+ */
+class XrayHealthService : Service() {
+
+    companion object {
+        private const val TAG = "XrayHealthService"
+
+        const val MSG_PING = 1
+        const val MSG_PONG = 2
+        const val MSG_PROBE_ACTIVE = 3
+        const val MSG_PROBE_RESERVE = 4
+        const val MSG_PROBE_RESULT = 5
+
+        const val KEY_REQUEST_ID = "request_id"
+        const val KEY_CONFIG_ID = "config_id"
+        const val KEY_CONFIG = "config"
+        const val KEY_ROLE = "role"
+        const val KEY_RESULT = "result"
+
+        private const val PROBE_BYTES = 16 * 1024
+        private const val CONNECT_TIMEOUT_MS = 3_000
+        private const val READ_TIMEOUT_MS = 3_000
+        private const val DOWNLOAD_URL_CLOUDFLARE =
+            "https://speed.cloudflare.com/__down?bytes=524288"
+        private const val DOWNLOAD_URL_CACHEFLY =
+            "https://cachefly.cachefly.net/50mb.test"
+    }
+
+    private data class DirectNetwork(
+        val network: Network?,
+        val dnsServer: String?,
+        val reason: String?
+    )
+
+    private data class DownloadResult(
+        val complete: Boolean,
+        val bytes: Int,
+        val reason: String? = null
+    )
+
+    private data class ProbeResult(
+        val role: String,
+        val configId: String,
+        val status: String,
+        val directHealthy: Boolean?,
+        val successfulTarget: String?,
+        val reason: String?,
+        val bytesRead: Int
+    ) {
+        fun toJson(): String = JSONObject().apply {
+            put("role", role)
+            put("configId", configId)
+            put("status", status)
+            put("directHealthy", directHealthy ?: JSONObject.NULL)
+            put("successfulTarget", successfulTarget ?: JSONObject.NULL)
+            put("reason", reason ?: JSONObject.NULL)
+            put("bytesRead", bytesRead)
+            put("probeBytes", PROBE_BYTES)
+        }.toString()
+    }
+
+    private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "GoatVPN-HealthProbe").apply { isDaemon = true }
+    }
+    private val activeConnection = AtomicReference<HttpURLConnection?>(null)
+    private val bridgeReady = CountDownLatch(1)
+    private val bridgeRequestIds = AtomicInteger(1)
+    private val bridgeMessenger = AtomicReference<Messenger?>(null)
+    private val pendingProtectRequests =
+        ConcurrentHashMap<Int, CompletableFuture<Boolean>>()
+
+    @Volatile private var reserveConfigId: String? = null
+    @Volatile private var reserveSocksPort: Int? = null
+    @Volatile private var reserveCoreRunning = false
+    @Volatile private var reserveDnsConfigured = false
+
+    private val dialerController = object : libXray.DialerController {
+        override fun protectFd(fd: Long): Boolean = protectThroughBridge(fd)
+    }
+
+    private val bridgeReplyMessenger = Messenger(
+        Handler(Looper.getMainLooper()) { message ->
+            if (message.what != BridgeService.MSG_PROTECT_RESULT) return@Handler false
+            pendingProtectRequests.remove(message.arg1)?.complete(message.arg2 == 1)
+            true
+        }
+    )
+
+    private val bridgeConnection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+            bridgeMessenger.set(service?.let(::Messenger))
+            bridgeReady.countDown()
+            Log.i(TAG, "BRIDGE_CONNECTED")
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            bridgeMessenger.set(null)
+            Log.e(TAG, "BRIDGE_DISCONNECTED")
+        }
+    }
+
+    private val messenger by lazy {
+        Messenger(Handler(Looper.getMainLooper()) { message ->
+            when (message.what) {
+                MSG_PING -> {
+                    runCatching { message.replyTo?.send(Message.obtain(null, MSG_PONG)) }
+                    true
+                }
+                MSG_PROBE_ACTIVE, MSG_PROBE_RESERVE -> {
+                    val requestId = message.data.getLong(KEY_REQUEST_ID, -1L)
+                    val configId = message.data.getString(KEY_CONFIG_ID).orEmpty()
+                    val shareLink = message.data.getString(KEY_CONFIG).orEmpty()
+                    val role = if (message.what == MSG_PROBE_ACTIVE) "ACTIVE" else "RESERVE"
+                    val replyTo = message.replyTo
+
+                    if (requestId <= 0L || configId.isBlank()) {
+                        sendResult(replyTo, requestId, ProbeResult(
+                            role, configId, "INCONCLUSIVE", null, null,
+                            "Invalid health probe request", 0
+                        ))
+                        return@Handler true
+                    }
+
+                    worker.execute {
+                        val result = try {
+                            if (role == "ACTIVE") {
+                                runProbe(role, configId, proxy = null)
+                            } else {
+                                ensureReserveCore(configId, shareLink)
+                                val port = reserveSocksPort
+                                    ?: throw IllegalStateException("Reserve Xray SOCKS core is unavailable")
+                                runProbe(
+                                    role,
+                                    configId,
+                                    proxy = Proxy(
+                                        Proxy.Type.SOCKS,
+                                        InetSocketAddress("127.0.0.1", port)
+                                    )
+                                )
+                            }
+                        } catch (error: Exception) {
+                            Log.e(TAG, "HEALTH_PROBE_FAILED role=$role configId=$configId", error)
+                            ProbeResult(
+                                role, configId, "INCONCLUSIVE", null, null,
+                                "${error.javaClass.simpleName}: ${error.message.orEmpty()}", 0
+                            )
+                        }
+                        sendResult(replyTo, requestId, result)
+                    }
+                    true
+                }
+                else -> false
+            }
+        })
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        DiagnosticLogger.initialize(applicationContext)
+        DiagnosticLogger.record(
+            category = "HEALTH",
+            event = "HEALTH_SERVICE_CREATED",
+            module = "XrayHealthService",
+            fields = mapOf("pid" to android.os.Process.myPid())
+        )
+
+        val bound = bindService(
+            Intent(this, BridgeService::class.java),
+            bridgeConnection,
+            Context.BIND_AUTO_CREATE
+        )
+        Log.i(TAG, "BRIDGE_BIND_REQUESTED bound=$bound")
+
+        LibXray.touch()
+        LibXray.registerDialerController(dialerController)
+        Log.i(TAG, "HEALTH_SERVICE_READY process=:xray_health probeBytes=$PROBE_BYTES")
+    }
+
+    override fun onBind(intent: Intent?): IBinder = messenger.binder
+
+    private fun sendResult(replyTo: Messenger?, requestId: Long, result: ProbeResult) {
+        DiagnosticLogger.record(
+            category = "HEALTH",
+            event = "LIGHTWEIGHT_PROBE_RESULT",
+            level = when (result.status) {
+                "FAIL" -> "WARN"
+                "INCONCLUSIVE" -> "WARN"
+                else -> "INFO"
+            },
+            module = "XrayHealthService",
+            message = result.reason.orEmpty(),
+            fields = mapOf(
+                "requestId" to requestId,
+                "role" to result.role,
+                "configId" to result.configId,
+                "status" to result.status,
+                "directHealthy" to result.directHealthy,
+                "successfulTarget" to result.successfulTarget,
+                "bytesRead" to result.bytesRead,
+                "probeBytes" to PROBE_BYTES
+            )
+        )
+        val response = Message.obtain(null, MSG_PROBE_RESULT).apply {
+            data = Bundle().apply {
+                putLong(KEY_REQUEST_ID, requestId)
+                putString(KEY_RESULT, result.toJson())
+            }
+        }
+        runCatching { replyTo?.send(response) }
+            .onFailure { Log.e(TAG, "HEALTH_RESULT_DELIVERY_FAILED requestId=$requestId", it) }
+    }
+
+    private fun runProbe(
+        role: String,
+        configId: String,
+        proxy: Proxy?
+    ): ProbeResult {
+        val primary = download16KiB(DOWNLOAD_URL_CLOUDFLARE, proxy = proxy)
+        if (primary.complete) {
+            return ProbeResult(role, configId, "PASS", null, "CLOUDFLARE", null, primary.bytes)
+        }
+
+        val secondary = download16KiB(DOWNLOAD_URL_CACHEFLY, proxy = proxy)
+        if (secondary.complete) {
+            return ProbeResult(
+                role, configId, "PASS", null, "CACHEFLY",
+                "Cloudflare failed; CacheFly completed the probe",
+                primary.bytes + secondary.bytes
+            )
+        }
+
+        val direct = testDirectConnectivity()
+        return if (direct.first) {
+            ProbeResult(
+                role, configId, "FAIL", true, null,
+                "Both proxy probe targets failed; direct 16 KiB download succeeded. " +
+                    "Cloudflare=${primary.reason}; CacheFly=${secondary.reason}",
+                primary.bytes + secondary.bytes + direct.second
+            )
+        } else {
+            ProbeResult(
+                role, configId, "INCONCLUSIVE", false, null,
+                "Both proxy probe targets and the direct control failed. " +
+                    "Cloudflare=${primary.reason}; CacheFly=${secondary.reason}; Direct=${direct.third}",
+                primary.bytes + secondary.bytes + direct.second
+            )
+        }
+    }
+
+    private fun download16KiB(
+        urlString: String,
+        network: Network? = null,
+        proxy: Proxy? = null
+    ): DownloadResult {
+        var connection: HttpURLConnection? = null
+        var bytesRead = 0
+        try {
+            val url = URL(urlString)
+            val raw = when {
+                network != null -> network.openConnection(url)
+                proxy != null -> url.openConnection(proxy)
+                else -> url.openConnection()
+            }
+            connection = raw as HttpURLConnection
+            activeConnection.set(connection)
+            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
+            connection.requestMethod = "GET"
+            connection.useCaches = false
+            connection.instanceFollowRedirects = true
+            connection.setRequestProperty("User-Agent", "GoatVPN-Health/1.0")
+            connection.setRequestProperty("Accept", "*/*")
+            connection.setRequestProperty("Range", "bytes=0-${PROBE_BYTES - 1}")
+
+            val status = connection.responseCode
+            if (status != HttpURLConnection.HTTP_OK &&
+                status != HttpURLConnection.HTTP_PARTIAL
+            ) {
+                return DownloadResult(false, 0, "HTTP $status")
+            }
+
+            val input = connection.inputStream
+            val buffer = ByteArray(4 * 1024)
+            while (bytesRead < PROBE_BYTES) {
+                val count = input.read(
+                    buffer,
+                    0,
+                    minOf(buffer.size, PROBE_BYTES - bytesRead)
+                )
+                if (count < 0) break
+                if (count == 0) continue
+                bytesRead += count
+            }
+            input.close()
+
+            return if (bytesRead == PROBE_BYTES) {
+                DownloadResult(true, bytesRead)
+            } else {
+                DownloadResult(
+                    false,
+                    bytesRead,
+                    "Incomplete body: $bytesRead/$PROBE_BYTES bytes"
+                )
+            }
+        } catch (error: Exception) {
+            return DownloadResult(
+                false,
+                bytesRead,
+                "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+            )
+        } finally {
+            activeConnection.compareAndSet(connection, null)
+            runCatching { connection?.disconnect() }
+        }
+    }
+
+    /** Returns healthy, bytes read, and an explanatory reason. */
+    private fun testDirectConnectivity(): Triple<Boolean, Int, String?> {
+        val direct = getDirectNetwork()
+        val network = direct.network
+            ?: return Triple(false, 0, direct.reason ?: "No validated direct network")
+
+        val first = download16KiB(DOWNLOAD_URL_CACHEFLY, network = network)
+        if (first.complete) return Triple(true, first.bytes, null)
+
+        val second = download16KiB(DOWNLOAD_URL_CLOUDFLARE, network = network)
+        if (second.complete) return Triple(true, first.bytes + second.bytes, null)
+
+        return Triple(
+            false,
+            first.bytes + second.bytes,
+            "CacheFly=${first.reason}; Cloudflare=${second.reason}"
+        )
+    }
+
+    private fun getDirectNetwork(): DirectNetwork {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val candidates = manager.allNetworks.mapNotNull { network ->
+            val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) return@mapNotNull null
+            val priority = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 0
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
+                else -> 2
+            }
+            network to priority
+        }.sortedBy { it.second }
+
+        for ((network, _) in candidates) {
+            val dns = manager.getLinkProperties(network)?.dnsServers?.firstOrNull()
+                ?: continue
+            val host = dns.hostAddress?.substringBefore("%") ?: continue
+            val endpoint = if (host.contains(":")) "[$host]:53" else "$host:53"
+            return DirectNetwork(network, endpoint, null)
+        }
+        return DirectNetwork(null, null, "No validated direct network with DNS")
+    }
+
+    private fun ensureReserveCore(configId: String, shareLink: String) {
+        if (reserveCoreRunning && reserveConfigId == configId) return
+        stopReserveCore()
+
+        require(shareLink.isNotBlank()) { "Reserve config link is empty" }
+        val direct = getDirectNetwork()
+        val dns = direct.dnsServer
+            ?: throw IllegalStateException(direct.reason ?: "Direct DNS unavailable")
+
+        try {
+            LibXray.setDNS(dialerController, dns)
+            reserveDnsConfigured = true
+
+            val outbounds = convertShareLink(shareLink)
+            val port = getFreePort()
+            val inbound = JSONObject()
+                .put("tag", "health-socks-in")
+                .put("listen", "127.0.0.1")
+                .put("port", port)
+                .put("protocol", "socks")
+                .put(
+                    "settings",
+                    JSONObject()
+                        .put("auth", "noauth")
+                        .put("udp", false)
+                        .put("ip", "127.0.0.1")
+                )
+
+            val errorLog = File(filesDir, "xray-health-error.log").absolutePath
+            val accessLog = File(filesDir, "xray-health-access.log").absolutePath
+            val xrayJson = JSONObject()
+                .put(
+                    "log",
+                    JSONObject()
+                        .put("loglevel", "warning")
+                        .put("error", errorLog)
+                        .put("access", accessLog)
+                )
+                .put("inbounds", JSONArray().put(inbound))
+                .put("outbounds", outbounds)
+
+            invokeLibXray(
+                "runXray",
+                JSONObject().put("xrayJson", xrayJson.toString())
+            )
+            reserveConfigId = configId
+            reserveSocksPort = port
+            reserveCoreRunning = true
+
+            Log.i(TAG, "RESERVE_CORE_STARTED configId=$configId socksPort=$port persistent=true")
+            DiagnosticLogger.record(
+                category = "HEALTH",
+                event = "RESERVE_HEALTH_CORE_STARTED",
+                module = "XrayHealthService",
+                fields = mapOf("configId" to configId, "socksPort" to port)
+            )
+        } catch (error: Exception) {
+            stopReserveCore()
+            throw error
+        }
+    }
+
+    private fun stopReserveCore() {
+        if (reserveCoreRunning) {
+            runCatching { invokeLibXray("stopXray") }
+                .onFailure { Log.e(TAG, "RESERVE_CORE_STOP_FAILED", it) }
+        }
+        reserveCoreRunning = false
+        reserveConfigId = null
+        reserveSocksPort = null
+        if (reserveDnsConfigured) {
+            runCatching { LibXray.resetDNS() }
+                .onFailure { Log.e(TAG, "RESERVE_DNS_RESET_FAILED", it) }
+        }
+        reserveDnsConfigured = false
+    }
+
+    private fun convertShareLink(shareLink: String): JSONArray {
+        val request = JSONObject()
+            .put("apiVersion", 3)
+            .put("method", "convertShareLinksToXrayJson")
+            .put("payload", JSONObject().put("text", shareLink))
+        val response = JSONObject(LibXray.invoke(request.toString()))
+        if (!response.optBoolean("success")) {
+            throw IllegalStateException(
+                response.optString("error", "Config conversion failed")
+            )
+        }
+        return response.optJSONObject("data")
+            ?.optJSONArray("outbounds")
+            ?: throw IllegalStateException("No Xray outbounds returned")
+    }
+
+    private fun getFreePort(): Int {
+        val response = invokeLibXray("getFreePorts", JSONObject().put("count", 1))
+        val ports = response.optJSONObject("data")?.optJSONArray("ports")
+            ?: throw IllegalStateException("No free port returned")
+        if (ports.length() == 0) throw IllegalStateException("No free port available")
+        return ports.getInt(0)
+    }
+
+    private fun invokeLibXray(method: String, payload: JSONObject = JSONObject()): JSONObject {
+        val request = JSONObject()
+            .put("apiVersion", 3)
+            .put("method", method)
+            .put("payload", payload)
+        val response = JSONObject(LibXray.invoke(request.toString()))
+        if (!response.optBoolean("success")) {
+            throw IllegalStateException(response.optString("error", "$method failed"))
+        }
+        return response
+    }
+
+    private fun protectThroughBridge(fd: Long): Boolean {
+        if (!bridgeReady.await(5, TimeUnit.SECONDS)) {
+            Log.e(TAG, "PROTECT_BRIDGE_TIMEOUT")
+            return false
+        }
+        val bridge = bridgeMessenger.get() ?: return false
+        val requestId = bridgeRequestIds.getAndIncrement()
+        val future = CompletableFuture<Boolean>()
+        pendingProtectRequests[requestId] = future
+        var descriptor: ParcelFileDescriptor? = null
+        return try {
+            descriptor = ParcelFileDescriptor.fromFd(fd.toInt())
+            val request = Message.obtain(null, BridgeService.MSG_PROTECT_FD).apply {
+                arg1 = requestId
+                replyTo = bridgeReplyMessenger
+                data = Bundle().apply {
+                    putParcelable(BridgeService.EXTRA_FD, descriptor)
+                }
+            }
+            bridge.send(request)
+            future.get(10, TimeUnit.SECONDS)
+        } catch (error: Exception) {
+            Log.e(TAG, "PROTECT_BRIDGE_FAILED", error)
+            false
+        } finally {
+            pendingProtectRequests.remove(requestId)
+            runCatching { descriptor?.close() }
+        }
+    }
+
+    override fun onDestroy() {
+        activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+        worker.shutdownNow()
+        stopReserveCore()
+        runCatching { unbindService(bridgeConnection) }
+        pendingProtectRequests.values.forEach { it.complete(false) }
+        pendingProtectRequests.clear()
+        DiagnosticLogger.record(
+            category = "HEALTH",
+            event = "HEALTH_SERVICE_DESTROYED",
+            module = "XrayHealthService"
+        )
+        super.onDestroy()
+    }
+}
