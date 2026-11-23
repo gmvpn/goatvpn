@@ -69,6 +69,7 @@ class ConfigTestScheduler(
     private var activeBlockedUntilChangeId: String? = null
     private var reserveBlockedUntilChangeId: String? = null
     private var nextDualHealthRole = "ACTIVE"
+    @Volatile private var pendingOptimizationCandidateId: String? = null
 
     @Volatile
     private var forceActiveProbeRequested = false
@@ -648,10 +649,13 @@ class ConfigTestScheduler(
                     Log.i(
                         TAG,
                         "GENERAL_RESULT_STORED config=${result.configId} healthy=${result.healthyCandidate}; " +
-                            "willCompareOnNextActiveReserveCycle=true"
+                            "threeWayOptimizationQueued=${result.healthyCandidate}"
                     )
-                    // General results are compared with freshly tested Active/Reserve
-                    // at the next three-minute health cycle. No speculative test burst.
+                    if (result.healthyCandidate) {
+                        pendingOptimizationCandidateId = result.configId
+                    }
+                    // Continue the normal General inventory scan. A healthy candidate
+                    // is compared in one atomic priority-3 Active/Reserve/General task.
                     generalScanPending = true
                 }
             }
@@ -709,6 +713,18 @@ class ConfigTestScheduler(
             } finally {
                 synchronized(schedulingLock) {
                     scheduledKeys.remove(key)
+                }
+                if (key == "GENERAL_SCAN" && running) {
+                    val candidateId = pendingOptimizationCandidateId
+                    pendingOptimizationCandidateId = null
+                    if (!candidateId.isNullOrBlank()) {
+                        submitTask(
+                            key = "THREE_WAY_OPTIMIZATION_$candidateId",
+                            priority = TestCoordinator.Priority.OPTIMIZATION
+                        ) {
+                            bootstrapManager.optimizeThreeWay(candidateId)
+                        }
+                    }
                 }
             }
         }
