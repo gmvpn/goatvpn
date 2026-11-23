@@ -363,6 +363,9 @@ class ConfigTestScheduler(
 
                 val activeId = service.activeConfigId
                 val reserveId = repository.getBootstrapState().reserveConfigId
+                if (reserveId.isNullOrBlank()) {
+                    healthClient.clearReserveCore()
+                }
 
                 synchronized(healthStateLock) {
                     if (activeBlockedUntilChangeId != null &&
@@ -518,9 +521,9 @@ class ConfigTestScheduler(
                     }
                     if (service.activeConfigId != activeId ||
                         fullResult == null ||
-                        fullResult.isCancelled ||
+                        fullResult?.isCancelled == true ||
                         isFullTestHealthy(fullResult) ||
-                        fullResult.directHealthy != true
+                        fullResult?.directHealthy != true
                     ) {
                         if (activeBlockedUntilChangeId == activeId) {
                             activeBlockedUntilChangeId = null
@@ -541,7 +544,7 @@ class ConfigTestScheduler(
                             service.activeConfigId == activeId &&
                                 fullResult != null &&
                                 !isFullTestHealthy(fullResult) &&
-                                fullResult.directHealthy == true
+                                fullResult?.directHealthy == true
                             )
                     )
                 )
@@ -587,9 +590,9 @@ class ConfigTestScheduler(
                     }
                     if (currentReserveId != reserveId ||
                         fullResult == null ||
-                        fullResult.isCancelled ||
+                        fullResult?.isCancelled == true ||
                         isFullTestHealthy(fullResult) ||
-                        fullResult.directHealthy != true
+                        fullResult?.directHealthy != true
                     ) {
                         if (reserveBlockedUntilChangeId == reserveId) {
                             reserveBlockedUntilChangeId = null
@@ -610,7 +613,7 @@ class ConfigTestScheduler(
                             currentReserveId == reserveId &&
                                 fullResult != null &&
                                 !isFullTestHealthy(fullResult) &&
-                                fullResult.directHealthy == true
+                                fullResult?.directHealthy == true
                             )
                     )
                 )
