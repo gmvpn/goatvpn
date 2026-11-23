@@ -1,0 +1,338 @@
+package com.goatvpn.app
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.util.Log
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicLong
+
+data class HealthProbeResult(
+    val role: String,
+    val configId: String,
+    val status: String,
+    val directHealthy: Boolean?,
+    val successfulTarget: String?,
+    val reason: String?,
+    val bytesRead: Int
+) {
+    val isPassed: Boolean get() = status == "PASS"
+    val isFailed: Boolean get() = status == "FAIL"
+    val isInconclusive: Boolean get() = status == "INCONCLUSIVE"
+}
+
+/**
+ * Messenger client for the isolated :xray_health process.
+ *
+ * A dedicated mutex guarantees that Active and Reserve probes never overlap.
+ * This client is deliberately independent of XrayTestClient/TestCoordinator.
+ */
+class XrayHealthClient(context: Context) {
+
+    companion object {
+        private const val TAG = "XrayHealthClient"
+        private const val READY_TIMEOUT_MS = 10_000L
+        private const val DEFAULT_PROBE_TIMEOUT_MS = 20_000L
+        private val REQUEST_IDS = AtomicLong(1L)
+    }
+
+    private val appContext = context.applicationContext
+    private val stateLock = Any()
+    private val probeMutex = Mutex()
+
+    @Volatile private var serviceMessenger: Messenger? = null
+    @Volatile private var isBound = false
+    @Volatile private var bindingInProgress = false
+    @Volatile private var serviceReady = false
+    @Volatile private var readySignal = CompletableDeferred<Boolean>()
+
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            if (binder == null) {
+                signalNotReady("Health service returned a null binder")
+                return
+            }
+            serviceMessenger = Messenger(binder)
+            val ping = Message.obtain(null, XrayHealthService.MSG_PING).apply {
+                replyTo = replyMessenger
+            }
+            runCatching { serviceMessenger?.send(ping) }
+                .onFailure {
+                    Log.e(TAG, "HEALTH_SERVICE_PING_FAILED", it)
+                    signalNotReady(it.message ?: "Health service ping failed")
+                }
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) {
+            serviceMessenger = null
+            serviceReady = false
+            synchronized(stateLock) {
+                readySignal = CompletableDeferred()
+            }
+            Log.e(TAG, "HEALTH_SERVICE_DISCONNECTED")
+        }
+
+        override fun onBindingDied(name: ComponentName?) {
+            signalNotReady("Health service binding died")
+            unbindAfterFailure()
+        }
+
+        override fun onNullBinding(name: ComponentName?) {
+            signalNotReady("Health service returned a null binding")
+            unbindAfterFailure()
+        }
+    }
+
+    private val replyMessenger = Messenger(
+        Handler(Looper.getMainLooper()) { message ->
+            when (message.what) {
+                XrayHealthService.MSG_PONG -> {
+                    serviceReady = true
+                    synchronized(stateLock) {
+                        readySignal.complete(true)
+                    }
+                    DiagnosticLogger.record(
+                        category = "HEALTH",
+                        event = "HEALTH_SERVICE_READY",
+                        module = "XrayHealthClient"
+                    )
+                    true
+                }
+                else -> false
+            }
+        }
+    )
+
+    private fun signalNotReady(reason: String) {
+        serviceMessenger = null
+        serviceReady = false
+        synchronized(stateLock) {
+            readySignal.complete(false)
+        }
+        Log.e(TAG, "HEALTH_SERVICE_NOT_READY reason=$reason")
+    }
+
+    private fun unbindAfterFailure() {
+        val shouldUnbind = synchronized(stateLock) {
+            val wasBound = isBound
+            isBound = false
+            bindingInProgress = false
+            wasBound
+        }
+        if (shouldUnbind) {
+            runCatching { appContext.unbindService(connection) }
+        }
+    }
+
+    private fun connect() {
+        synchronized(stateLock) {
+            if (isBound || bindingInProgress) return
+            bindingInProgress = true
+            readySignal = CompletableDeferred()
+        }
+
+        val intent = Intent(appContext, XrayHealthService::class.java)
+        try {
+            val bound = appContext.bindService(
+                intent,
+                connection,
+                Context.BIND_AUTO_CREATE
+            )
+            synchronized(stateLock) {
+                bindingInProgress = false
+                isBound = bound
+            }
+            if (!bound) signalNotReady("bindService returned false")
+        } catch (error: Exception) {
+            synchronized(stateLock) {
+                bindingInProgress = false
+                isBound = false
+            }
+            signalNotReady(error.message ?: "Health service bind failed")
+        }
+    }
+
+    suspend fun connectAndAwaitReady(timeoutMs: Long = READY_TIMEOUT_MS): Boolean {
+        if (serviceReady && serviceMessenger != null) return true
+
+        connect()
+        val signal = synchronized(stateLock) { readySignal }
+        return withTimeoutOrNull(timeoutMs) { signal.await() } ?: false
+    }
+
+    suspend fun probeActive(
+        configId: String,
+        timeoutMs: Long = DEFAULT_PROBE_TIMEOUT_MS
+    ): HealthProbeResult = probe(
+        role = "ACTIVE",
+        configId = configId,
+        shareLink = "",
+        timeoutMs = timeoutMs
+    )
+
+    suspend fun probeReserve(
+        configId: String,
+        shareLink: String,
+        timeoutMs: Long = DEFAULT_PROBE_TIMEOUT_MS
+    ): HealthProbeResult = probe(
+        role = "RESERVE",
+        configId = configId,
+        shareLink = shareLink,
+        timeoutMs = timeoutMs
+    )
+
+    private suspend fun probe(
+        role: String,
+        configId: String,
+        shareLink: String,
+        timeoutMs: Long
+    ): HealthProbeResult = probeMutex.withLock {
+        if (configId.isBlank()) {
+            return@withLock HealthProbeResult(
+                role, configId, "INCONCLUSIVE", null, null,
+                "Missing config ID", 0
+            )
+        }
+        if (role == "RESERVE" && shareLink.isBlank()) {
+            return@withLock HealthProbeResult(
+                role, configId, "INCONCLUSIVE", null, null,
+                "Missing Reserve share link", 0
+            )
+        }
+        if (!connectAndAwaitReady()) {
+            return@withLock HealthProbeResult(
+                role, configId, "INCONCLUSIVE", null, null,
+                "Health service is not ready", 0
+            )
+        }
+
+        val messenger = serviceMessenger
+        if (messenger == null || !serviceReady) {
+            return@withLock HealthProbeResult(
+                role, configId, "INCONCLUSIVE", null, null,
+                "Health service connection was lost", 0
+            )
+        }
+
+        val requestId = REQUEST_IDS.getAndIncrement()
+        val result = CompletableDeferred<HealthProbeResult>()
+        val requestReply = Messenger(
+            Handler(Looper.getMainLooper()) { message ->
+                if (message.what != XrayHealthService.MSG_PROBE_RESULT) {
+                    return@Handler false
+                }
+                val receivedId = message.data.getLong(
+                    XrayHealthService.KEY_REQUEST_ID,
+                    -1L
+                )
+                if (receivedId != requestId) return@Handler true
+
+                val parsed = runCatching {
+                    val json = JSONObject(
+                        message.data.getString(XrayHealthService.KEY_RESULT) ?: "{}"
+                    )
+                    HealthProbeResult(
+                        role = json.optString("role", role),
+                        configId = json.optString("configId", configId),
+                        status = json.optString("status", "INCONCLUSIVE"),
+                        directHealthy = if (json.isNull("directHealthy")) {
+                            null
+                        } else {
+                            json.optBoolean("directHealthy")
+                        },
+                        successfulTarget = json.optString("successfulTarget")
+                            .takeUnless { it.isBlank() || it == "null" },
+                        reason = json.optString("reason")
+                            .takeUnless { it.isBlank() || it == "null" },
+                        bytesRead = json.optInt("bytesRead", 0)
+                    )
+                }.getOrElse { error ->
+                    HealthProbeResult(
+                        role, configId, "INCONCLUSIVE", null, null,
+                        "Invalid health result: ${error.message}", 0
+                    )
+                }
+                result.complete(parsed)
+                true
+            }
+        )
+
+        val message = Message.obtain(
+            null,
+            if (role == "ACTIVE") {
+                XrayHealthService.MSG_PROBE_ACTIVE
+            } else {
+                XrayHealthService.MSG_PROBE_RESERVE
+            }
+        ).apply {
+            data = Bundle().apply {
+                putLong(XrayHealthService.KEY_REQUEST_ID, requestId)
+                putString(XrayHealthService.KEY_CONFIG_ID, configId)
+                putString(XrayHealthService.KEY_CONFIG, shareLink)
+            }
+            replyTo = requestReply
+        }
+
+        try {
+            messenger.send(message)
+        } catch (error: Exception) {
+            return@withLock HealthProbeResult(
+                role, configId, "INCONCLUSIVE", null, null,
+                "Failed to send probe: ${error.message}", 0
+            )
+        }
+
+        val completed = withTimeoutOrNull(timeoutMs) { result.await() }
+        if (completed != null) {
+            DiagnosticLogger.record(
+                category = "HEALTH",
+                event = "LIGHTWEIGHT_PROBE_RECEIVED",
+                level = if (completed.status == "FAIL" || completed.status == "INCONCLUSIVE") "WARN" else "INFO",
+                module = "XrayHealthClient",
+                message = completed.reason.orEmpty(),
+                fields = mapOf(
+                    "requestId" to requestId,
+                    "role" to role,
+                    "configId" to configId,
+                    "status" to completed.status,
+                    "directHealthy" to completed.directHealthy,
+                    "successfulTarget" to completed.successfulTarget,
+                    "bytesRead" to completed.bytesRead
+                )
+            )
+            completed
+        } else {
+            HealthProbeResult(
+                role, configId, "INCONCLUSIVE", null, null,
+                "Health probe response timeout after ${timeoutMs}ms", 0
+            )
+        }
+    }
+
+    fun disconnect() {
+        val shouldUnbind = synchronized(stateLock) {
+            val wasBound = isBound
+            isBound = false
+            bindingInProgress = false
+            serviceReady = false
+            serviceMessenger = null
+            readySignal = CompletableDeferred()
+            wasBound
+        }
+        if (shouldUnbind) {
+            runCatching { appContext.unbindService(connection) }
+                .onFailure { Log.w(TAG, "HEALTH_SERVICE_UNBIND_FAILED", it) }
+        }
+    }
+}
