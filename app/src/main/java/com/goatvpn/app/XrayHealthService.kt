@@ -50,6 +50,7 @@ class XrayHealthService : Service() {
         const val MSG_PROBE_ACTIVE = 3
         const val MSG_PROBE_RESERVE = 4
         const val MSG_PROBE_RESULT = 5
+        const val MSG_CLEAR_RESERVE = 6
 
         const val KEY_REQUEST_ID = "request_id"
         const val KEY_CONFIG_ID = "config_id"
@@ -146,6 +147,13 @@ class XrayHealthService : Service() {
                     runCatching { message.replyTo?.send(Message.obtain(null, MSG_PONG)) }
                     true
                 }
+                MSG_CLEAR_RESERVE -> {
+                    worker.execute {
+                        stopReserveCore()
+                        Log.i(TAG, "RESERVE_CORE_CLEARED roleRemoved=true")
+                    }
+                    true
+                }
                 MSG_PROBE_ACTIVE, MSG_PROBE_RESERVE -> {
                     val requestId = message.data.getLong(KEY_REQUEST_ID, -1L)
                     val configId = message.data.getString(KEY_CONFIG_ID).orEmpty()
@@ -180,10 +188,23 @@ class XrayHealthService : Service() {
                             }
                         } catch (error: Exception) {
                             Log.e(TAG, "HEALTH_PROBE_FAILED role=$role configId=$configId", error)
-                            ProbeResult(
-                                role, configId, "INCONCLUSIVE", null, null,
-                                "${error.javaClass.simpleName}: ${error.message.orEmpty()}", 0
-                            )
+                            val direct = testDirectConnectivity()
+                            if (direct.first) {
+                                ProbeResult(
+                                    role, configId, "FAIL", true, null,
+                                    "Probe path could not be established while direct internet is healthy: " +
+                                        "${error.javaClass.simpleName}: ${error.message.orEmpty()}",
+                                    direct.second
+                                )
+                            } else {
+                                ProbeResult(
+                                    role, configId, "INCONCLUSIVE", false, null,
+                                    "Probe path and direct control are unavailable: " +
+                                        "${error.javaClass.simpleName}: ${error.message.orEmpty()}; " +
+                                        "Direct=${direct.third}",
+                                    direct.second
+                                )
+                            }
                         }
                         sendResult(replyTo, requestId, result)
                     }
