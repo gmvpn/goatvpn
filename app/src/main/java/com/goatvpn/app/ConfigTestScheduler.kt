@@ -454,7 +454,18 @@ class ConfigTestScheduler(
                     val expectedId = reserveId ?: continue
                     val reserve = dao.getConfigById(expectedId)
                     if (reserve == null) {
+                        healthClient.clearReserveCore()
+                        synchronized(healthStateLock) {
+                            reserveBlockedUntilChangeId = expectedId
+                            persistBlockedHealthStateLocked()
+                        }
                         Log.w(TAG, "RESERVE_LIGHTWEIGHT_SKIPPED configMissing=true id=$expectedId")
+                        submitTask(
+                            key = "RESERVE_MISSING_$expectedId",
+                            priority = TestCoordinator.Priority.RESERVE_DISCOVERY
+                        ) {
+                            bootstrapManager.validateReserve()
+                        }
                     } else {
                         DiagnosticLogger.record(
                             category = "HEALTH",
