@@ -714,7 +714,10 @@ class ConfigTestScheduler(
                 if (key == "GENERAL_SCAN" && running) {
                     val candidateId = pendingOptimizationCandidateId
                     pendingOptimizationCandidateId = null
-                    if (!candidateId.isNullOrBlank()) {
+                    if (
+                        !candidateId.isNullOrBlank() &&
+                        bootstrapManager.shouldOptimizeThreeWay(candidateId)
+                    ) {
                         submitTask(
                             key = "THREE_WAY_OPTIMIZATION_$candidateId",
                             priority = TestCoordinator.Priority.OPTIMIZATION
