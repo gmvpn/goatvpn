@@ -1,5 +1,6 @@
 package com.goatvpn.app
 
+import android.content.Context
 import android.util.Log
 import com.goatvpn.app.data.ConfigDao
 import com.goatvpn.app.data.ConfigEntity
@@ -60,6 +61,10 @@ class ConfigTestScheduler(
         testClient = testClient
     )
     private val healthClient = XrayHealthClient(service.applicationContext)
+    private val healthStatePrefs = service.applicationContext.getSharedPreferences(
+        "goatvpn_health_monitor",
+        Context.MODE_PRIVATE
+    )
 
     private val healthStateLock = Any()
     private var activeFullTestInFlightId: String? = null
@@ -108,6 +113,12 @@ class ConfigTestScheduler(
         if (running) return
         DiagnosticLogger.initialize(service.applicationContext)
         running = true
+        synchronized(healthStateLock) {
+            activeBlockedUntilChangeId =
+                healthStatePrefs.getString("active_blocked_config_id", null)
+            reserveBlockedUntilChangeId =
+                healthStatePrefs.getString("reserve_blocked_config_id", null)
+        }
 
         val now = System.currentTimeMillis()
         nextInitialBootstrapAt = now
@@ -318,6 +329,24 @@ class ConfigTestScheduler(
         )
     }
 
+    /** Must be called while holding healthStateLock. */
+    private fun persistBlockedHealthStateLocked() {
+        val editor = healthStatePrefs.edit()
+        if (activeBlockedUntilChangeId.isNullOrBlank()) {
+            editor.remove("active_blocked_config_id")
+        } else {
+            editor.putString("active_blocked_config_id", activeBlockedUntilChangeId)
+        }
+        if (reserveBlockedUntilChangeId.isNullOrBlank()) {
+            editor.remove("reserve_blocked_config_id")
+        } else {
+            editor.putString("reserve_blocked_config_id", reserveBlockedUntilChangeId)
+        }
+        if (!editor.commit()) {
+            Log.e(TAG, "HEALTH_BLOCKED_STATE_PERSIST_FAILED")
+        }
+    }
+
     private fun isFullTestHealthy(result: XrayTestResult?): Boolean {
         if (result == null) return false
         return (result.isPassed || result.isSlow) &&
@@ -365,12 +394,20 @@ class ConfigTestScheduler(
                 }
 
                 synchronized(healthStateLock) {
+                    var blockedStateChanged = false
                     if (activeBlockedUntilChangeId != null &&
                         activeBlockedUntilChangeId != activeId
-                    ) activeBlockedUntilChangeId = null
+                    ) {
+                        activeBlockedUntilChangeId = null
+                        blockedStateChanged = true
+                    }
                     if (reserveBlockedUntilChangeId != null &&
                         reserveBlockedUntilChangeId != reserveId
-                    ) reserveBlockedUntilChangeId = null
+                    ) {
+                        reserveBlockedUntilChangeId = null
+                        blockedStateChanged = true
+                    }
+                    if (blockedStateChanged) persistBlockedHealthStateLocked()
                 }
 
                 val activeAvailable = isActiveProbeAvailable(activeId)
@@ -482,7 +519,6 @@ class ConfigTestScheduler(
                 activeBlockedUntilChangeId == activeId
             ) return
             activeFullTestInFlightId = activeId
-            activeBlockedUntilChangeId = activeId
         }
 
         DiagnosticLogger.record(
@@ -516,16 +552,15 @@ class ConfigTestScheduler(
                     if (activeFullTestInFlightId == activeId) {
                         activeFullTestInFlightId = null
                     }
-                    if (service.activeConfigId != activeId ||
-                        fullResult == null ||
-                        fullResult?.isCancelled == true ||
-                        isFullTestHealthy(fullResult) ||
-                        fullResult?.directHealthy != true
-                    ) {
-                        if (activeBlockedUntilChangeId == activeId) {
-                            activeBlockedUntilChangeId = null
-                        }
-                    }
+                    val blockUntilReplacement =
+                        service.activeConfigId == activeId &&
+                            fullResult != null &&
+                            fullResult?.isCancelled != true &&
+                            !isFullTestHealthy(fullResult) &&
+                            fullResult?.directHealthy == true
+                    activeBlockedUntilChangeId = if (blockUntilReplacement) activeId else
+                        activeBlockedUntilChangeId.takeUnless { it == activeId }
+                    persistBlockedHealthStateLocked()
                 }
                 DiagnosticLogger.record(
                     category = "HEALTH",
@@ -540,6 +575,7 @@ class ConfigTestScheduler(
                         "blockedUntilReplacement" to (
                             service.activeConfigId == activeId &&
                                 fullResult != null &&
+                                fullResult?.isCancelled != true &&
                                 !isFullTestHealthy(fullResult) &&
                                 fullResult?.directHealthy == true
                             )
@@ -555,7 +591,6 @@ class ConfigTestScheduler(
                 reserveBlockedUntilChangeId == reserveId
             ) return
             reserveFullTestInFlightId = reserveId
-            reserveBlockedUntilChangeId = reserveId
         }
 
         DiagnosticLogger.record(
@@ -585,16 +620,15 @@ class ConfigTestScheduler(
                     if (reserveFullTestInFlightId == reserveId) {
                         reserveFullTestInFlightId = null
                     }
-                    if (currentReserveId != reserveId ||
-                        fullResult == null ||
-                        fullResult?.isCancelled == true ||
-                        isFullTestHealthy(fullResult) ||
-                        fullResult?.directHealthy != true
-                    ) {
-                        if (reserveBlockedUntilChangeId == reserveId) {
-                            reserveBlockedUntilChangeId = null
-                        }
-                    }
+                    val blockUntilReplacement =
+                        currentReserveId == reserveId &&
+                            fullResult != null &&
+                            fullResult?.isCancelled != true &&
+                            !isFullTestHealthy(fullResult) &&
+                            fullResult?.directHealthy == true
+                    reserveBlockedUntilChangeId = if (blockUntilReplacement) reserveId else
+                        reserveBlockedUntilChangeId.takeUnless { it == reserveId }
+                    persistBlockedHealthStateLocked()
                 }
                 DiagnosticLogger.record(
                     category = "HEALTH",
@@ -609,6 +643,7 @@ class ConfigTestScheduler(
                         "blockedUntilReplacement" to (
                             currentReserveId == reserveId &&
                                 fullResult != null &&
+                                fullResult?.isCancelled != true &&
                                 !isFullTestHealthy(fullResult) &&
                                 fullResult?.directHealthy == true
                             )
@@ -648,7 +683,20 @@ class ConfigTestScheduler(
                             "threeWayOptimizationQueued=${result.healthyCandidate}"
                     )
                     if (result.healthyCandidate) {
-                        pendingOptimizationCandidateId = result.configId
+                        val recoveredConfigId = result.configId
+                        synchronized(healthStateLock) {
+                            var blockedStateChanged = false
+                            if (activeBlockedUntilChangeId == recoveredConfigId) {
+                                activeBlockedUntilChangeId = null
+                                blockedStateChanged = true
+                            }
+                            if (reserveBlockedUntilChangeId == recoveredConfigId) {
+                                reserveBlockedUntilChangeId = null
+                                blockedStateChanged = true
+                            }
+                            if (blockedStateChanged) persistBlockedHealthStateLocked()
+                        }
+                        pendingOptimizationCandidateId = recoveredConfigId
                     }
                     // Continue the normal General inventory scan. A healthy candidate
                     // is compared in one atomic priority-3 Active/Reserve/General task.
