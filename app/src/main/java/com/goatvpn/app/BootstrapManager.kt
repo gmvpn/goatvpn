@@ -320,7 +320,10 @@ class BootstrapManager(
         return false
     }
 
-    suspend fun checkActiveHealth(reason: String): XrayTestResult? {
+    suspend fun checkActiveHealth(
+        reason: String,
+        validateReserveAfterHealthy: Boolean = true
+    ): XrayTestResult? {
         val activeId = service.activeConfigId
         DiagnosticLogger.record(
             category = "ACTIVE", event = "ACTIVE_HEALTH_STARTED",
@@ -402,11 +405,19 @@ class BootstrapManager(
                 if (result.isSlow) {
                     Log.w(TAG, "ACTIVE_HEALTH_SLOW comparingReserveImmediately=true id=$activeId speed=${result.downloadSpeedKbps}")
                 }
-                // Reuse this Active sample in Reserve comparison to avoid a duplicate test.
-                validateReserve(
-                    activeHealthResult = result,
-                    comparisonThresholdKbps = activeComparisonThreshold
-                )
+                if (validateReserveAfterHealthy) {
+                    // Legacy callers may still request the combined Reserve validation path.
+                    // The five-second monitor deliberately keeps Reserve health independent.
+                    validateReserve(
+                        activeHealthResult = result,
+                        comparisonThresholdKbps = activeComparisonThreshold
+                    )
+                } else {
+                    Log.i(
+                        TAG,
+                        "ACTIVE_FULL_TEST_PASSED reserveFullTestSkipped=true reserveHasIndependentHealthProbe=true"
+                    )
+                }
             }
 
             (result.isPassed || result.isSlow) && !isHealthy(result) -> {
@@ -803,6 +814,96 @@ class BootstrapManager(
 
         Log.w(TAG, "RESERVE_DISCOVERY_EXHAUSTED active=$activeId")
         return false
+    }
+
+    /**
+     * Full-test fallback for a Reserve that failed its lightweight probe while
+     * the direct path was healthy. This intentionally does not run an Active
+     * comparison when the Reserve Full Test passes: the role remains unchanged.
+     *
+     * A network-unknown Full Test is not evidence against the Reserve.
+     */
+    suspend fun checkReserveHealthFullTest(
+        expectedReserveId: String
+    ): XrayTestResult? {
+        val stateBefore = repository.getBootstrapState()
+        if (stateBefore.reserveConfigId != expectedReserveId) {
+            Log.i(
+                TAG,
+                "RESERVE_FULL_TEST_SKIPPED staleRequest=true expected=$expectedReserveId current=${stateBefore.reserveConfigId}"
+            )
+            return null
+        }
+
+        val reserve = dao.getConfigById(expectedReserveId)
+        if (reserve == null) {
+            repository.setBootstrapRoles(service.activeConfigId, null)
+            Log.w(TAG, "RESERVE_FULL_TEST_CONFIG_MISSING id=$expectedReserveId")
+            discoverReserve(excludedIds = setOf(expectedReserveId))
+            return null
+        }
+
+        DiagnosticLogger.record(
+            category = "RESERVE",
+            event = "RESERVE_LIGHTWEIGHT_FAILURE_FULL_TEST_STARTED",
+            module = "BootstrapManager",
+            fields = mapOf("reserveId" to expectedReserveId)
+        )
+
+        val result = testConfigWithBoundedRetry(
+            reserve,
+            testType = TEST_TYPE_RESERVE_COMPARISON,
+            fixedThreshold = COMPARISON_THRESHOLD_KBPS
+        )
+        if (result.isCancelled) throw CancellationException(result.reason)
+
+        val stateAfter = repository.getBootstrapState()
+        if (stateAfter.reserveConfigId != expectedReserveId) {
+            Log.w(
+                TAG,
+                "RESERVE_FULL_TEST_RESULT_IGNORED roleChanged=true tested=$expectedReserveId current=${stateAfter.reserveConfigId}"
+            )
+            return result
+        }
+
+        if (isNetworkUnavailable(result)) {
+            Log.w(
+                TAG,
+                "RESERVE_FULL_TEST_NETWORK_UNKNOWN keepReserve=true id=$expectedReserveId reason=${result.reason}"
+            )
+            return result
+        }
+
+        persistLocalOutcome(expectedReserveId, result)
+        if (isHealthy(result)) {
+            Log.i(
+                TAG,
+                "RESERVE_FULL_TEST_PASSED keepReserve=true id=$expectedReserveId status=${result.status} speed=${result.downloadSpeedKbps}"
+            )
+            DiagnosticLogger.record(
+                category = "RESERVE",
+                event = "RESERVE_FULL_TEST_PASSED",
+                module = "BootstrapManager",
+                fields = mapOf(
+                    "reserveId" to expectedReserveId,
+                    "status" to result.status,
+                    "speedKbps" to result.downloadSpeedKbps,
+                    "rolePreserved" to true
+                )
+            )
+            return result
+        }
+
+        Log.w(
+            TAG,
+            "RESERVE_FULL_TEST_CONFIRMED_UNHEALTHY id=$expectedReserveId status=${result.status} directHealthy=${result.directHealthy}; replacingReserve=true"
+        )
+        repository.setBootstrapRoles(
+            activeConfigId = service.activeConfigId,
+            reserveConfigId = null
+        )
+        discoverReserve(excludedIds = setOf(expectedReserveId))
+        return result
     }
 
     /**
