@@ -54,6 +54,10 @@
             android:name=".XrayTestService"
             android:process=":xray_test"
             android:exported="false" />
+        <service
+            android:name=".XrayHealthService"
+            android:process=":xray_health"
+            android:exported="false" />
     </application>
 
 </manifest>
