@@ -32,7 +32,6 @@ class ConfigTestScheduler(
         private const val LOOP_DELAY_MS = 500L
         private const val TRAFFIC_MONITOR_INTERVAL_MS = 5_000L
         private const val TRAFFIC_WINDOW_MS = 5_000L
-        private const val ACTIVE_HEALTH_INTERVAL_MS = 180_000L
                 private const val RESERVE_DISCOVERY_RETRY_MS = 180_000L
         private const val INITIAL_BOOTSTRAP_RETRY_MS = 180_000L
         private const val GENERAL_INTERVAL_MS = 3_600_000L
@@ -89,7 +88,6 @@ class ConfigTestScheduler(
     private var generalScanPending = false
 
     private var nextInitialBootstrapAt = 0L
-    private var nextActiveHealthAt = 0L
     private var nextReserveDiscoveryAt = 0L
     private var nextGeneralAt = 0L
     private var nextIpv6ScanAt = 0L
@@ -114,7 +112,6 @@ class ConfigTestScheduler(
 
         val now = System.currentTimeMillis()
         nextInitialBootstrapAt = now
-        nextActiveHealthAt = now
         nextReserveDiscoveryAt = now
         nextGeneralAt = now
         nextIpv6ScanAt = now
@@ -128,8 +125,8 @@ class ConfigTestScheduler(
         Log.i(
             TAG,
             "Scheduler started model=ACTIVE_RESERVE " +
-                "activeHealthInterval=${ACTIVE_HEALTH_INTERVAL_MS}ms " +
-                "reserveValidation=withActiveHealth " +
+                "lightweightHealthInterval=5000ms dualRoleGap=2500ms " +
+                "reserveCore=persistent " +
                 "generalInterval=${GENERAL_INTERVAL_MS}ms " +
                 "ipv6ScanInterval=${IPV6_SCAN_INTERVAL_MS}ms active=${service.activeConfigId}"
         )
@@ -139,7 +136,9 @@ class ConfigTestScheduler(
             module = "ConfigTestScheduler",
             fields = mapOf(
                 "activeId" to service.activeConfigId,
-                "activeHealthIntervalMs" to ACTIVE_HEALTH_INTERVAL_MS,
+                "lightweightHealthIntervalMs" to 5_000L,
+                "dualRoleHealthGapMs" to 2_500L,
+                "reserveCorePersistent" to true,
                 "reserveDiscoveryRetryMs" to RESERVE_DISCOVERY_RETRY_MS,
                 "generalIntervalMs" to GENERAL_INTERVAL_MS,
                 "ipv6IntervalMs" to IPV6_SCAN_INTERVAL_MS
