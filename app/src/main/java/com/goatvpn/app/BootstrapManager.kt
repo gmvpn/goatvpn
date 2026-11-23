@@ -1149,7 +1149,7 @@ class BootstrapManager(
             val status = config.lastOverallTestStatus?.uppercase()
             val speed = config.downloadSpeedKbps
             return now - testedAt in 0..GENERAL_RETEST_INTERVAL_MS &&
-                status in setOf("PASS", "SLOW") &&
+                (status == "PASS" || status == "SLOW") &&
                 speed != null && speed.isFinite() && speed >= MINIMUM_SPEED_KBPS
         }
 
