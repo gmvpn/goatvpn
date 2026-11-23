@@ -172,7 +172,12 @@ class XrayHealthClient(context: Context) {
 
         connect()
         val signal = synchronized(stateLock) { readySignal }
-        return withTimeoutOrNull(timeoutMs) { signal.await() } ?: false
+        val ready = withTimeoutOrNull(timeoutMs) { signal.await() } ?: false
+        if (!ready) {
+            Log.e(TAG, "HEALTH_SERVICE_READY_TIMEOUT after ${timeoutMs}ms; resetting binding")
+            disconnect()
+        }
+        return ready
     }
 
     suspend fun probeActive(
