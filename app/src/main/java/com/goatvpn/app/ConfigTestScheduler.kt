@@ -568,8 +568,10 @@ class ConfigTestScheduler(
 
         scope.launch {
             var fullResult: XrayTestResult? = null
-            val reserveIdBefore = repository.getBootstrapState().reserveConfigId
+            var reserveIdBefore: String? = null
+            var rolesChanged = false
             try {
+                reserveIdBefore = repository.getBootstrapState().reserveConfigId
                 fullResult = coordinator.execute(
                     name = "ACTIVE_HEALTH_FULL_$activeId",
                     priority = TestCoordinator.Priority.ACTIVE_RECOVERY
@@ -581,6 +583,9 @@ class ConfigTestScheduler(
                         )
                     } else null
                 }
+                rolesChanged =
+                    service.activeConfigId != activeId ||
+                        repository.getBootstrapState().reserveConfigId != reserveIdBefore
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -619,12 +624,9 @@ class ConfigTestScheduler(
                             )
                     )
                 )
-                val rolesChanged =
-                    service.activeConfigId != activeId ||
-                        repository.getBootstrapState().reserveConfigId != reserveIdBefore
-                if (running && (isFullTestHealthy(fullResult) || rolesChanged)) {
-                    queueThreeWayOptimizationIfNeeded("ACTIVE_FULL_TEST")
-                }
+            }
+            if (running && (isFullTestHealthy(fullResult) || rolesChanged)) {
+                queueThreeWayOptimizationIfNeeded("ACTIVE_FULL_TEST")
             }
         }
     }
@@ -647,8 +649,11 @@ class ConfigTestScheduler(
 
         scope.launch {
             var fullResult: XrayTestResult? = null
-            val activeIdBefore = service.activeConfigId
+            var activeIdBefore: String? = null
+            var currentReserveId: String? = reserveId
+            var rolesChanged = false
             try {
+                activeIdBefore = service.activeConfigId
                 fullResult = coordinator.execute(
                     name = "RESERVE_HEALTH_FULL_$reserveId",
                     priority = TestCoordinator.Priority.RESERVE_HEALTH
@@ -657,12 +662,15 @@ class ConfigTestScheduler(
                         expectedReserveId = reserveId
                     )
                 }
+                currentReserveId = repository.getBootstrapState().reserveConfigId
+                rolesChanged =
+                    service.activeConfigId != activeIdBefore ||
+                        currentReserveId != reserveId
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 Log.e(TAG, "RESERVE_FULL_TEST_AFTER_PROBE_FAILED id=$reserveId", error)
             } finally {
-                val currentReserveId = repository.getBootstrapState().reserveConfigId
                 synchronized(healthStateLock) {
                     if (reserveFullTestInFlightId == reserveId) {
                         reserveFullTestInFlightId = null
@@ -696,12 +704,9 @@ class ConfigTestScheduler(
                             )
                     )
                 )
-                val rolesChanged =
-                    service.activeConfigId != activeIdBefore ||
-                        repository.getBootstrapState().reserveConfigId != reserveId
-                if (running && (isFullTestHealthy(fullResult) || rolesChanged)) {
-                    queueThreeWayOptimizationIfNeeded("RESERVE_FULL_TEST")
-                }
+            }
+            if (running && (isFullTestHealthy(fullResult) || rolesChanged)) {
+                queueThreeWayOptimizationIfNeeded("RESERVE_FULL_TEST")
             }
         }
     }
