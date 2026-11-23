@@ -513,8 +513,8 @@ class XrayHealthService : Service() {
     private fun isReserveSocksListenerAlive(port: Int): Boolean {
         return try {
             Socket().use { socket ->
-                socket.connect(InetSocketAddress("127.0.0.1", port), 500)
-                socket.soTimeout = 500
+                socket.connect(InetSocketAddress("127.0.0.1", port), 1_000)
+                socket.soTimeout = 1_000
                 socket.getOutputStream().write(byteArrayOf(0x05, 0x01, 0x00))
                 socket.getOutputStream().flush()
                 val version = socket.getInputStream().read()
