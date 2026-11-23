@@ -23,6 +23,7 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.Socket
 import java.net.URL
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
@@ -439,7 +440,13 @@ class XrayHealthService : Service() {
             ?: DirectNetwork(null, null, "No validated direct network with DNS")
 
     private fun ensureReserveCore(configId: String, shareLink: String) {
-        if (reserveCoreRunning && reserveConfigId == configId) return
+        if (reserveCoreRunning && reserveConfigId == configId) {
+            val existingPort = reserveSocksPort
+            if (existingPort != null && isReserveSocksListenerAlive(existingPort)) {
+                return
+            }
+            Log.w(TAG, "RESERVE_CORE_STALE configId=$configId port=$existingPort; restarting=true")
+        }
         stopReserveCore()
 
         require(shareLink.isNotBlank()) { "Reserve config link is empty" }
@@ -500,6 +507,22 @@ class XrayHealthService : Service() {
         } catch (error: Exception) {
             stopReserveCore()
             throw error
+        }
+    }
+
+    private fun isReserveSocksListenerAlive(port: Int): Boolean {
+        return try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", port), 500)
+                socket.soTimeout = 500
+                socket.getOutputStream().write(byteArrayOf(0x05, 0x01, 0x00))
+                socket.getOutputStream().flush()
+                val version = socket.getInputStream().read()
+                val method = socket.getInputStream().read()
+                version == 0x05 && method == 0x00
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
