@@ -192,6 +192,15 @@ class XrayHealthClient(context: Context) {
         timeoutMs = timeoutMs
     )
 
+    /** Releases the persistent Reserve core as soon as the Reserve role is removed. */
+    fun clearReserveCore() {
+        val messenger = serviceMessenger ?: return
+        if (!serviceReady) return
+        val message = Message.obtain(null, XrayHealthService.MSG_CLEAR_RESERVE)
+        runCatching { messenger.send(message) }
+            .onFailure { Log.w(TAG, "RESERVE_CORE_CLEAR_REQUEST_FAILED", it) }
+    }
+
     private suspend fun probe(
         role: String,
         configId: String,
