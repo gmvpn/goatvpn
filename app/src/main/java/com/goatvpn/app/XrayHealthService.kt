@@ -377,21 +377,29 @@ class XrayHealthService : Service() {
 
     /** Returns healthy, bytes read, and an explanatory reason. */
     private fun testDirectConnectivity(): Triple<Boolean, Int, String?> {
-        val direct = getDirectNetwork()
-        val network = direct.network
-            ?: return Triple(false, 0, direct.reason ?: "No validated direct network")
+        return try {
+            val direct = getDirectNetwork()
+            val network = direct.network
+                ?: return Triple(false, 0, direct.reason ?: "No validated direct network")
 
-        val first = download16KiB(DOWNLOAD_URL_CACHEFLY, network = network)
-        if (first.complete) return Triple(true, first.bytes, null)
+            val first = download16KiB(DOWNLOAD_URL_CACHEFLY, network = network)
+            if (first.complete) return Triple(true, first.bytes, null)
 
-        val second = download16KiB(DOWNLOAD_URL_CLOUDFLARE, network = network)
-        if (second.complete) return Triple(true, first.bytes + second.bytes, null)
+            val second = download16KiB(DOWNLOAD_URL_CLOUDFLARE, network = network)
+            if (second.complete) return Triple(true, first.bytes + second.bytes, null)
 
-        return Triple(
-            false,
-            first.bytes + second.bytes,
-            "CacheFly=${first.reason}; Cloudflare=${second.reason}"
-        )
+            Triple(
+                false,
+                first.bytes + second.bytes,
+                "CacheFly=${first.reason}; Cloudflare=${second.reason}"
+            )
+        } catch (error: Exception) {
+            Triple(
+                false,
+                0,
+                "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+            )
+        }
     }
 
     private fun getDirectNetwork(): DirectNetwork {
@@ -461,13 +469,15 @@ class XrayHealthService : Service() {
                 .put("inbounds", JSONArray().put(inbound))
                 .put("outbounds", outbounds)
 
+            // Mark the start attempt before invoking native code so cleanup
+            // also calls stopXray if native startup fails part-way through.
+            reserveCoreRunning = true
             invokeLibXray(
                 "runXray",
                 JSONObject().put("xrayJson", xrayJson.toString())
             )
             reserveConfigId = configId
             reserveSocksPort = port
-            reserveCoreRunning = true
 
             Log.i(TAG, "RESERVE_CORE_STARTED configId=$configId socksPort=$port persistent=true")
             DiagnosticLogger.record(
