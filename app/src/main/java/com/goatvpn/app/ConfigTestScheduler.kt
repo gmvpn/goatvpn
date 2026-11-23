@@ -61,6 +61,17 @@ class ConfigTestScheduler(
         repository = repository,
         testClient = testClient
     )
+    private val healthClient = XrayHealthClient(service.applicationContext)
+
+    private val healthStateLock = Any()
+    private var activeFullTestInFlightId: String? = null
+    private var reserveFullTestInFlightId: String? = null
+    private var activeBlockedUntilChangeId: String? = null
+    private var reserveBlockedUntilChangeId: String? = null
+    private var nextDualHealthRole = "ACTIVE"
+
+    @Volatile
+    private var forceActiveProbeRequested = false
 
     private val schedulingLock = Any()
     private val scheduledKeys = mutableSetOf<String>()
@@ -68,6 +79,7 @@ class ConfigTestScheduler(
 
     private var schedulerJob: Job? = null
     private var trafficMonitorJob: Job? = null
+    private var healthMonitorJob: Job? = null
 
     @Volatile
     private var running = false
@@ -133,6 +145,7 @@ class ConfigTestScheduler(
             )
         )
         trafficMonitorJob = scope.launch { trafficMonitorLoop() }
+        healthMonitorJob = scope.launch { healthMonitorLoop() }
         schedulerJob = scope.launch { schedulerLoop() }
     }
 
@@ -192,8 +205,10 @@ class ConfigTestScheduler(
 
         schedulerJob?.cancel()
         trafficMonitorJob?.cancel()
+        healthMonitorJob?.cancel()
         schedulerJob = null
         trafficMonitorJob = null
+        healthMonitorJob = null
 
         synchronized(schedulingLock) {
             scheduledKeys.clear()
@@ -202,6 +217,7 @@ class ConfigTestScheduler(
         ipv6Queue.clear()
         coordinator.shutdown()
         testClient.disconnect()
+        healthClient.disconnect()
         scope.cancel()
 
         Log.i(TAG, "Scheduler stopped")
@@ -220,11 +236,6 @@ class ConfigTestScheduler(
             Log.e(TAG, "BOOTSTRAP_ROLE_INITIALIZATION_FAILED", error)
         }
 
-        // A restored Active must be checked before any lower-priority work.
-        service.activeConfigId?.let {
-            queueActiveHealth(it, "CONNECT_INITIAL_CHECK", force = true)
-        }
-
         while (running && scope.isActive) {
             try {
                 val now = System.currentTimeMillis()
@@ -236,11 +247,6 @@ class ConfigTestScheduler(
                         startBootstrapWithoutActive("NO_ACTIVE_CONFIG")
                     }
                 } else {
-                    if (now >= nextActiveHealthAt) {
-                        nextActiveHealthAt = now + ACTIVE_HEALTH_INTERVAL_MS
-                        queueActiveHealth(activeId, "PERIODIC_ACTIVE_HEALTH")
-                    }
-
                     if (state.reserveConfigId.isNullOrBlank()) {
                         if (now >= nextReserveDiscoveryAt) {
                             nextReserveDiscoveryAt = now + RESERVE_DISCOVERY_RETRY_MS
@@ -282,6 +288,10 @@ class ConfigTestScheduler(
         }
     }
 
+    /**
+     * Traffic anomalies request an immediate lightweight Active probe.
+     * They must not jump directly into the Full Test path.
+     */
     private fun queueActiveHealth(
         activeId: String,
         reason: String,
@@ -295,29 +305,314 @@ class ConfigTestScheduler(
             lastActiveHealthAt != 0L &&
             now - lastActiveHealthAt < ACTIVE_HEALTH_COOLDOWN_MS
         ) {
-            Log.d(TAG, "ACTIVE_HEALTH_SKIPPED_COOLDOWN active=$activeId reason=$reason")
+            Log.d(TAG, "ACTIVE_PROBE_SKIPPED_COOLDOWN active=$activeId reason=$reason")
             return
         }
 
         lastActiveHealthAt = now
+        forceActiveProbeRequested = true
         DiagnosticLogger.record(
-            category = "ACTIVE", event = "ACTIVE_HEALTH_SCHEDULED",
+            category = "HEALTH",
+            event = "ACTIVE_LIGHTWEIGHT_PROBE_REQUESTED",
             module = "ConfigTestScheduler",
             fields = mapOf("activeId" to activeId, "reason" to reason, "forced" to force)
         )
-        submitTask(
-            key = "ACTIVE_HEALTH",
-            priority = TestCoordinator.Priority.ACTIVE_RECOVERY
-        ) {
-            if (service.activeConfigId == activeId) {
-                bootstrapManager.checkActiveHealth(reason)
+    }
+
+    private fun isFullTestHealthy(result: XrayTestResult?): Boolean {
+        if (result == null) return false
+        return result.isPassed || (
+            result.isSlow &&
+                result.downloadSpeedKbps?.let {
+                    it.isFinite() && it >= 125.0
+                } == true
+            )
+    }
+
+    private fun isActiveProbeAvailable(configId: String?): Boolean {
+        if (configId.isNullOrBlank()) return false
+        return synchronized(healthStateLock) {
+            activeBlockedUntilChangeId != configId &&
+                activeFullTestInFlightId != configId
+        }
+    }
+
+    private fun isReserveProbeAvailable(configId: String?): Boolean {
+        if (configId.isNullOrBlank()) return false
+        return synchronized(healthStateLock) {
+            reserveBlockedUntilChangeId != configId &&
+                reserveFullTestInFlightId != configId
+        }
+    }
+
+    private suspend fun healthMonitorLoop() {
+        Log.i(TAG, "LIGHTWEIGHT_HEALTH_MONITOR_STARTED interval=5000ms probeBytes=16384")
+
+        while (running && scope.isActive) {
+            try {
+                if (!healthClient.connectAndAwaitReady()) {
+                    DiagnosticLogger.record(
+                        category = "HEALTH",
+                        event = "HEALTH_CLIENT_NOT_READY",
+                        level = "WARN",
+                        module = "ConfigTestScheduler"
+                    )
+                    delay(1_000L)
+                    continue
+                }
+
+                val activeId = service.activeConfigId
+                val reserveId = repository.getBootstrapState().reserveConfigId
+
+                synchronized(healthStateLock) {
+                    if (activeBlockedUntilChangeId != null &&
+                        activeBlockedUntilChangeId != activeId
+                    ) activeBlockedUntilChangeId = null
+                    if (reserveBlockedUntilChangeId != null &&
+                        reserveBlockedUntilChangeId != reserveId
+                    ) reserveBlockedUntilChangeId = null
+                }
+
+                val activeAvailable = isActiveProbeAvailable(activeId)
+                val reserveAvailable = isReserveProbeAvailable(reserveId)
+
+                val role = when {
+                    activeAvailable && forceActiveProbeRequested -> "ACTIVE"
+                    activeAvailable && reserveAvailable -> nextDualHealthRole
+                    activeAvailable -> "ACTIVE"
+                    reserveAvailable -> "RESERVE"
+                    else -> null
+                }
+
+                if (role == null) {
+                    delay(500L)
+                    continue
+                }
+
+                if (role == "ACTIVE") {
+                    forceActiveProbeRequested = false
+                    val expectedId = activeId ?: continue
+                    DiagnosticLogger.record(
+                        category = "HEALTH",
+                        event = "ACTIVE_LIGHTWEIGHT_PROBE_STARTED",
+                        module = "ConfigTestScheduler",
+                        fields = mapOf("activeId" to expectedId)
+                    )
+                    val result = healthClient.probeActive(expectedId)
+                    if (service.activeConfigId != expectedId) {
+                        Log.w(
+                            TAG,
+                            "ACTIVE_LIGHTWEIGHT_RESULT_IGNORED stale=true tested=$expectedId current=${service.activeConfigId}"
+                        )
+                    } else {
+                        Log.i(
+                            TAG,
+                            "ACTIVE_LIGHTWEIGHT_RESULT id=$expectedId status=${result.status} directHealthy=${result.directHealthy} target=${result.successfulTarget} reason=${result.reason}"
+                        )
+                        if (result.isFailed && result.directHealthy == true) {
+                            launchActiveFullTest(expectedId)
+                        }
+                    }
+                } else {
+                    val expectedId = reserveId ?: continue
+                    val reserve = dao.getConfigById(expectedId)
+                    if (reserve == null) {
+                        Log.w(TAG, "RESERVE_LIGHTWEIGHT_SKIPPED configMissing=true id=$expectedId")
+                    } else {
+                        DiagnosticLogger.record(
+                            category = "HEALTH",
+                            event = "RESERVE_LIGHTWEIGHT_PROBE_STARTED",
+                            module = "ConfigTestScheduler",
+                            fields = mapOf("reserveId" to expectedId)
+                        )
+                        val result = healthClient.probeReserve(
+                            configId = expectedId,
+                            shareLink = reserve.config
+                        )
+                        val currentReserveId = repository.getBootstrapState().reserveConfigId
+                        if (currentReserveId != expectedId) {
+                            Log.w(
+                                TAG,
+                                "RESERVE_LIGHTWEIGHT_RESULT_IGNORED stale=true tested=$expectedId current=$currentReserveId"
+                            )
+                        } else {
+                            Log.i(
+                                TAG,
+                                "RESERVE_LIGHTWEIGHT_RESULT id=$expectedId status=${result.status} directHealthy=${result.directHealthy} target=${result.successfulTarget} reason=${result.reason}"
+                            )
+                            if (result.isFailed && result.directHealthy == true) {
+                                launchReserveFullTest(expectedId)
+                            }
+                        }
+                    }
+                }
+
+                val activeStillAvailable = isActiveProbeAvailable(service.activeConfigId)
+                val reserveStillAvailable = isReserveProbeAvailable(
+                    repository.getBootstrapState().reserveConfigId
+                )
+                if (activeStillAvailable && reserveStillAvailable) {
+                    nextDualHealthRole = if (role == "ACTIVE") "RESERVE" else "ACTIVE"
+                    delay(2_500L)
+                } else if (activeStillAvailable || reserveStillAvailable) {
+                    delay(5_000L)
+                } else {
+                    delay(500L)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e(TAG, "LIGHTWEIGHT_HEALTH_MONITOR_ERROR", error)
+                DiagnosticLogger.error(
+                    category = "HEALTH",
+                    event = "LIGHTWEIGHT_HEALTH_MONITOR_ERROR",
+                    module = "ConfigTestScheduler",
+                    error = error
+                )
+                delay(1_000L)
             }
-            if (service.activeConfigId.isNullOrBlank()) {
-                nextInitialBootstrapAt =
-                    System.currentTimeMillis() + INITIAL_BOOTSTRAP_RETRY_MS
-                Log.w(
-                    TAG,
-                    "INITIAL_BOOTSTRAP_BACKOFF_AFTER_RECOVERY retryAt=$nextInitialBootstrapAt"
+        }
+
+        Log.i(TAG, "LIGHTWEIGHT_HEALTH_MONITOR_STOPPED")
+    }
+
+    private fun launchActiveFullTest(activeId: String) {
+        synchronized(healthStateLock) {
+            if (activeFullTestInFlightId == activeId ||
+                activeBlockedUntilChangeId == activeId
+            ) return
+            activeFullTestInFlightId = activeId
+            activeBlockedUntilChangeId = activeId
+        }
+
+        DiagnosticLogger.record(
+            category = "HEALTH",
+            event = "ACTIVE_LIGHTWEIGHT_FAILURE_FULL_TEST_QUEUED",
+            level = "WARN",
+            module = "ConfigTestScheduler",
+            fields = mapOf("activeId" to activeId)
+        )
+
+        scope.launch {
+            var fullResult: XrayTestResult? = null
+            try {
+                fullResult = coordinator.execute(
+                    name = "ACTIVE_HEALTH_FULL_$activeId",
+                    priority = TestCoordinator.Priority.ACTIVE_RECOVERY
+                ) {
+                    if (service.activeConfigId == activeId) {
+                        bootstrapManager.checkActiveHealth(
+                            reason = "LIGHTWEIGHT_PROBE_FAILED",
+                            validateReserveAfterHealthy = false
+                        )
+                    } else null
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e(TAG, "ACTIVE_FULL_TEST_AFTER_PROBE_FAILED id=$activeId", error)
+            } finally {
+                synchronized(healthStateLock) {
+                    if (activeFullTestInFlightId == activeId) {
+                        activeFullTestInFlightId = null
+                    }
+                    if (service.activeConfigId != activeId ||
+                        fullResult == null ||
+                        fullResult.isCancelled ||
+                        isFullTestHealthy(fullResult) ||
+                        fullResult.directHealthy != true
+                    ) {
+                        if (activeBlockedUntilChangeId == activeId) {
+                            activeBlockedUntilChangeId = null
+                        }
+                    }
+                }
+                DiagnosticLogger.record(
+                    category = "HEALTH",
+                    event = "ACTIVE_LIGHTWEIGHT_FAILURE_FULL_TEST_FINISHED",
+                    level = if (isFullTestHealthy(fullResult)) "INFO" else "WARN",
+                    module = "ConfigTestScheduler",
+                    fields = mapOf(
+                        "testedActiveId" to activeId,
+                        "currentActiveId" to service.activeConfigId,
+                        "status" to fullResult?.status,
+                        "directHealthy" to fullResult?.directHealthy,
+                        "blockedUntilReplacement" to (
+                            service.activeConfigId == activeId &&
+                                fullResult != null &&
+                                !isFullTestHealthy(fullResult) &&
+                                fullResult.directHealthy == true
+                            )
+                    )
+                )
+            }
+        }
+    }
+
+    private fun launchReserveFullTest(reserveId: String) {
+        synchronized(healthStateLock) {
+            if (reserveFullTestInFlightId == reserveId ||
+                reserveBlockedUntilChangeId == reserveId
+            ) return
+            reserveFullTestInFlightId = reserveId
+            reserveBlockedUntilChangeId = reserveId
+        }
+
+        DiagnosticLogger.record(
+            category = "HEALTH",
+            event = "RESERVE_LIGHTWEIGHT_FAILURE_FULL_TEST_QUEUED",
+            level = "WARN",
+            module = "ConfigTestScheduler",
+            fields = mapOf("reserveId" to reserveId)
+        )
+
+        scope.launch {
+            var fullResult: XrayTestResult? = null
+            try {
+                fullResult = coordinator.execute(
+                    name = "RESERVE_HEALTH_FULL_$reserveId",
+                    priority = TestCoordinator.Priority.RESERVE_HEALTH
+                ) {
+                    bootstrapManager.checkReserveHealthFullTest(reserveId)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                Log.e(TAG, "RESERVE_FULL_TEST_AFTER_PROBE_FAILED id=$reserveId", error)
+            } finally {
+                val currentReserveId = repository.getBootstrapState().reserveConfigId
+                synchronized(healthStateLock) {
+                    if (reserveFullTestInFlightId == reserveId) {
+                        reserveFullTestInFlightId = null
+                    }
+                    if (currentReserveId != reserveId ||
+                        fullResult == null ||
+                        fullResult.isCancelled ||
+                        isFullTestHealthy(fullResult) ||
+                        fullResult.directHealthy != true
+                    ) {
+                        if (reserveBlockedUntilChangeId == reserveId) {
+                            reserveBlockedUntilChangeId = null
+                        }
+                    }
+                }
+                DiagnosticLogger.record(
+                    category = "HEALTH",
+                    event = "RESERVE_LIGHTWEIGHT_FAILURE_FULL_TEST_FINISHED",
+                    level = if (isFullTestHealthy(fullResult)) "INFO" else "WARN",
+                    module = "ConfigTestScheduler",
+                    fields = mapOf(
+                        "testedReserveId" to reserveId,
+                        "currentReserveId" to currentReserveId,
+                        "status" to fullResult?.status,
+                        "directHealthy" to fullResult?.directHealthy,
+                        "blockedUntilReplacement" to (
+                            currentReserveId == reserveId &&
+                                fullResult != null &&
+                                !isFullTestHealthy(fullResult) &&
+                                fullResult.directHealthy == true
+                            )
+                    )
                 )
             }
         }
