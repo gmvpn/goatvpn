@@ -55,6 +55,7 @@ class XrayHealthClient(context: Context) {
     @Volatile private var isBound = false
     @Volatile private var bindingInProgress = false
     @Volatile private var serviceReady = false
+    @Volatile private var outstandingProbeId: Long? = null
     @Volatile private var readySignal = CompletableDeferred<Boolean>()
 
     private val connection = object : ServiceConnection {
@@ -77,6 +78,7 @@ class XrayHealthClient(context: Context) {
         override fun onServiceDisconnected(name: ComponentName?) {
             serviceMessenger = null
             serviceReady = false
+            outstandingProbeId = null
             synchronized(stateLock) {
                 readySignal = CompletableDeferred()
             }
@@ -117,6 +119,7 @@ class XrayHealthClient(context: Context) {
     private fun signalNotReady(reason: String) {
         serviceMessenger = null
         serviceReady = false
+        outstandingProbeId = null
         synchronized(stateLock) {
             readySignal.complete(false)
         }
@@ -226,6 +229,12 @@ class XrayHealthClient(context: Context) {
                 "Health service is not ready", 0
             )
         }
+        if (outstandingProbeId != null) {
+            return@withLock HealthProbeResult(
+                role, configId, "INCONCLUSIVE", null, null,
+                "Previous health probe is still running", 0
+            )
+        }
 
         val messenger = serviceMessenger
         if (messenger == null || !serviceReady) {
@@ -236,6 +245,7 @@ class XrayHealthClient(context: Context) {
         }
 
         val requestId = REQUEST_IDS.getAndIncrement()
+        outstandingProbeId = requestId
         val result = CompletableDeferred<HealthProbeResult>()
         val requestReply = Messenger(
             Handler(Looper.getMainLooper()) { message ->
@@ -247,6 +257,7 @@ class XrayHealthClient(context: Context) {
                     -1L
                 )
                 if (receivedId != requestId) return@Handler true
+                if (outstandingProbeId == requestId) outstandingProbeId = null
 
                 val parsed = runCatching {
                     val json = JSONObject(
@@ -297,6 +308,7 @@ class XrayHealthClient(context: Context) {
         try {
             messenger.send(message)
         } catch (error: Exception) {
+            if (outstandingProbeId == requestId) outstandingProbeId = null
             return@withLock HealthProbeResult(
                 role, configId, "INCONCLUSIVE", null, null,
                 "Failed to send probe: ${error.message}", 0
@@ -323,9 +335,11 @@ class XrayHealthClient(context: Context) {
             )
             completed
         } else {
+            Log.e(TAG, "HEALTH_PROBE_TIMEOUT requestId=$requestId; resetting health service")
+            disconnect()
             HealthProbeResult(
                 role, configId, "INCONCLUSIVE", null, null,
-                "Health probe response timeout after ${timeoutMs}ms", 0
+                "Health probe response timeout after ${timeoutMs}ms; service reset", 0
             )
         }
     }
@@ -337,6 +351,7 @@ class XrayHealthClient(context: Context) {
             bindingInProgress = false
             serviceReady = false
             serviceMessenger = null
+            outstandingProbeId = null
             readySignal = CompletableDeferred()
             wasBound
         }
