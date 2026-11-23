@@ -129,7 +129,7 @@ class XrayHealthService : Service() {
 
     private val bridgeConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            bridgeMessenger.set(service?.let(::Messenger))
+            bridgeMessenger.set(service?.let { Messenger(it) })
             bridgeReady.countDown()
             Log.i(TAG, "BRIDGE_CONNECTED")
         }
