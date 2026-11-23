@@ -17,8 +17,9 @@ import kotlinx.coroutines.launch
 /**
  * Foreground test scheduler.
  *
- * All actual test work is submitted to TestCoordinator. Active and Reserve
- * are managed exclusively by BootstrapManager; no Standby queue exists here.
+ * Full tests are submitted to TestCoordinator. Lightweight Active/Reserve
+ * probes use the isolated XrayHealthService and never enter that queue.
+ * Active and Reserve roles remain managed by BootstrapManager.
  */
 class ConfigTestScheduler(
     private val service: GoatVpnService,
@@ -32,7 +33,7 @@ class ConfigTestScheduler(
         private const val LOOP_DELAY_MS = 500L
         private const val TRAFFIC_MONITOR_INTERVAL_MS = 5_000L
         private const val TRAFFIC_WINDOW_MS = 5_000L
-                private const val RESERVE_DISCOVERY_RETRY_MS = 180_000L
+        private const val RESERVE_DISCOVERY_RETRY_MS = 180_000L
         private const val INITIAL_BOOTSTRAP_RETRY_MS = 180_000L
         private const val GENERAL_INTERVAL_MS = 3_600_000L
         private const val GENERAL_RETRY_DELAY_MS = 10_000L
@@ -42,14 +43,12 @@ class ConfigTestScheduler(
         private const val IPV6_TIMEOUT_MS = 90_000L
         private const val ACTIVE_HEALTH_COOLDOWN_MS = 60_000L
         private const val TRAFFIC_MISMATCH_HEALTH_COOLDOWN_MS = 60_000L
-    
+        
         // A traffic mismatch is meaningful only when there is real volume
         // on one side of the Xray TUN/proxy boundary.
         private const val MIN_DIRECTIONAL_ACTIVITY_BYTES = 16L * 1024L
         private const val MAX_UNMATCHED_DIRECTION_BYTES = 4L * 1024L
         private const val REQUIRED_SUSPICIOUS_WINDOWS = 2
-
-        private const val MINIMUM_SPEED_KBPS = 40.0
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
