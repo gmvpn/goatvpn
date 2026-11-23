@@ -321,12 +321,10 @@ class ConfigTestScheduler(
 
     private fun isFullTestHealthy(result: XrayTestResult?): Boolean {
         if (result == null) return false
-        return result.isPassed || (
-            result.isSlow &&
-                result.downloadSpeedKbps?.let {
-                    it.isFinite() && it >= 125.0
-                } == true
-            )
+        return (result.isPassed || result.isSlow) &&
+            result.downloadSpeedKbps?.let {
+                it.isFinite() && it >= 125.0
+            } == true
     }
 
     private fun isActiveProbeAvailable(configId: String?): Boolean {
