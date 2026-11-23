@@ -942,7 +942,8 @@ class BootstrapManager(
 
         Log.w(
             TAG,
-            "RESERVE_FULL_TEST_CONFIRMED_UNHEALTHY id=$expectedReserveId status=${result.status} directHealthy=${result.directHealthy}; replacingReserve=true"
+            "RESERVE_FULL_TEST_CONFIRMED_UNHEALTHY id=$expectedReserveId status=${result.status} " +
+                "directHealthy=${result.directHealthy} directHealthySource=$directHealthySource; replacingReserve=true"
         )
         repository.setBootstrapRoles(
             activeConfigId = service.activeConfigId,
