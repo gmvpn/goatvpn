@@ -116,6 +116,7 @@ class XrayHealthService : Service() {
     @Volatile private var reserveCoreRunning = false
     @Volatile private var reserveDnsConfigured = false
     @Volatile private var reserveDnsServer: String? = null
+    @Volatile private var reserveNetworkHandle: Long? = null
     @Volatile private var reserveShareLinkHash: Int? = null
     @Volatile private var libXrayInitialized = false
     private val libXrayInitLock = Any()
@@ -446,11 +447,13 @@ class XrayHealthService : Service() {
         val direct = getDirectNetwork()
         val dns = direct.dnsServer
             ?: throw IllegalStateException(direct.reason ?: "Direct DNS unavailable")
+        val networkHandle = direct.network?.networkHandle
         val shareLinkHash = shareLink.hashCode()
 
         if (reserveCoreRunning &&
             reserveConfigId == configId &&
             reserveDnsServer == dns &&
+            reserveNetworkHandle == networkHandle &&
             reserveShareLinkHash == shareLinkHash
         ) {
             val existingPort = reserveSocksPort
@@ -462,6 +465,7 @@ class XrayHealthService : Service() {
             Log.i(
                 TAG,
                 "RESERVE_CORE_CONTEXT_CHANGED configId=$configId dnsChanged=${reserveDnsServer != dns} " +
+                    "networkChanged=${reserveNetworkHandle != networkHandle} " +
                     "shareLinkChanged=${reserveShareLinkHash != shareLinkHash}"
             )
         }
@@ -510,6 +514,7 @@ class XrayHealthService : Service() {
             reserveConfigId = configId
             reserveSocksPort = port
             reserveDnsServer = dns
+            reserveNetworkHandle = networkHandle
             reserveShareLinkHash = shareLinkHash
 
             val readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
@@ -560,6 +565,7 @@ class XrayHealthService : Service() {
         reserveConfigId = null
         reserveSocksPort = null
         reserveDnsServer = null
+        reserveNetworkHandle = null
         reserveShareLinkHash = null
         if (reserveDnsConfigured) {
             runCatching { LibXray.resetDNS() }
