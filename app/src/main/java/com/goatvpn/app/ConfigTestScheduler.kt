@@ -312,7 +312,7 @@ class ConfigTestScheduler(
             fields = mapOf(
                 "candidateId" to candidateId,
                 "trigger" to trigger,
-                "priority" to TestCoordinator.Priority.OPTIMIZATION.value
+                "priority" to TestCoordinator.Priority.OPTIMIZATION.order
             )
         )
         submitTask(
