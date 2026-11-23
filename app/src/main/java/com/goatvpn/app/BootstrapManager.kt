@@ -907,10 +907,7 @@ class BootstrapManager(
             return result
         }
 
-        if (
-            (result.isFailed || result.isInconclusive) &&
-            result.directHealthy != true
-        ) {
+        if (!isHealthy(result) && result.directHealthy != true) {
             Log.w(
                 TAG,
                 "RESERVE_FULL_TEST_NETWORK_UNKNOWN keepReserve=true id=$expectedReserveId " +
