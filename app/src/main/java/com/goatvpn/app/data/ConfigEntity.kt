@@ -95,5 +95,10 @@ data class ConfigEntity(
     // Consecutive failures from General/public tests only.
     // Local diagnostics have their own legacy consecutiveFailures counter.
     @ColumnInfo(defaultValue = "0")
-    val consecutiveGeneralFailures: Int = 0
+    val consecutiveGeneralFailures: Int = 0,
+
+    // Consecutive SLOW outcomes from Local General tests only.
+    // PASS resets this streak; FAIL and INCONCLUSIVE leave it unchanged.
+    @ColumnInfo(defaultValue = "0")
+    val consecutiveGeneralSlow: Int = 0
 )
