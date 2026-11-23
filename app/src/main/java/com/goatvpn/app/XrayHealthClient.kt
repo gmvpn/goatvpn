@@ -43,7 +43,7 @@ class XrayHealthClient(context: Context) {
     companion object {
         private const val TAG = "XrayHealthClient"
         private const val READY_TIMEOUT_MS = 10_000L
-        private const val DEFAULT_PROBE_TIMEOUT_MS = 35_000L
+        private const val DEFAULT_PROBE_TIMEOUT_MS = 45_000L
         private val REQUEST_IDS = AtomicLong(1L)
     }
 
