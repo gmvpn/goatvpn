@@ -82,6 +82,25 @@ interface ConfigDao {
         updatedAt: Long
     )
 
+    @Query("""
+        UPDATE bootstrap_state
+        SET activeConfigId = :activeId,
+            reserveConfigId = :reserveId,
+            updatedAt = :updatedAt
+        WHERE id = 1
+          AND activeConfigId IS :expectedActiveId
+          AND reserveConfigId IS :expectedReserveId
+          AND updatedAt = :expectedUpdatedAt
+    """)
+    suspend fun compareAndSetBootstrapRoles(
+        expectedActiveId: String?,
+        expectedReserveId: String?,
+        expectedUpdatedAt: Long,
+        activeId: String?,
+        reserveId: String?,
+        updatedAt: Long
+    ): Int
+
 
     // --------------------------------------------------
     // کاندیدهای اولیه Active

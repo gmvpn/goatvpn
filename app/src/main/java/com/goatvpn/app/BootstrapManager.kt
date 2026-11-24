@@ -7,7 +7,9 @@ import com.goatvpn.app.data.ConfigDao
 import com.goatvpn.app.data.ConfigEntity
 import com.goatvpn.app.data.ConfigRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * Owns Bootstrap's two persistent roles.
@@ -1126,6 +1128,14 @@ class BootstrapManager(
         return GeneralScanResult(candidate.id, healthy)
     }
 
+    suspend fun findBestGeneralCandidateForPeriodicComparison(): String? {
+        val state = repository.getBootstrapState()
+        val activeId = service.activeConfigId ?: return null
+        val reserveId = state.reserveConfigId ?: return null
+        if (state.activeConfigId != activeId) return null
+        return findBestRecentlyTestedGeneral(setOf(activeId, reserveId))?.id
+    }
+
     suspend fun findCompetitiveGeneralCandidateForOptimization(): String? {
         val activeId = service.activeConfigId ?: return null
         val reserveId = repository.getBootstrapState().reserveConfigId ?: return null
@@ -1198,25 +1208,16 @@ class BootstrapManager(
      * invalidates the entire comparison and leaves roles untouched.
      */
     suspend fun optimizeThreeWay(generalCandidateId: String): Boolean {
-        val state = repository.getBootstrapState()
-        DiagnosticLogger.record(
-            category = "OPTIMIZATION", event = "THREE_WAY_OPTIMIZATION_STARTED",
-            module = "BootstrapManager",
-            fields = mapOf(
-                "activeId" to service.activeConfigId,
-                "reserveId" to state.reserveConfigId,
-                "generalCandidateId" to generalCandidateId
-            )
-        )
+        val roleSnapshot = repository.getBootstrapState()
         val activeId = service.activeConfigId ?: return false
-        val reserveId = state.reserveConfigId ?: return false
-        if (
-            generalCandidateId == activeId ||
-            generalCandidateId == reserveId
-        ) return false
+        val reserveId = roleSnapshot.reserveConfigId ?: return false
+        if (roleSnapshot.activeConfigId != activeId) return false
+        if (generalCandidateId == activeId || generalCandidateId == reserveId) return false
 
-        val configs = listOf(activeId, reserveId, generalCandidateId)
-            .mapNotNull { dao.getConfigById(it) }
+        val configs = mutableListOf<ConfigEntity>()
+        for (id in listOf(activeId, reserveId, generalCandidateId)) {
+            configs.add(dao.getConfigById(id) ?: return false)
+        }
         if (configs.size != 3) return false
 
         val networkBefore = directNetworkFingerprint()
@@ -1226,140 +1227,130 @@ class BootstrapManager(
         }
 
         val measured = mutableListOf<RankedMeasurement>()
-
         for ((index, config) in configs.withIndex()) {
-            val comparisonTestType = when (index) {
+            val testType = when (index) {
                 0 -> TEST_TYPE_ACTIVE_COMPARISON
                 1 -> TEST_TYPE_RESERVE_COMPARISON
                 else -> TEST_TYPE_OPTIMIZATION
             }
             val result = testConfigWithBoundedRetry(
-                config,
-                testType = comparisonTestType,
-                fixedThreshold = COMPARISON_THRESHOLD_KBPS
+                config, testType = testType, fixedThreshold = COMPARISON_THRESHOLD_KBPS
             )
-
             if (result.isCancelled) throw CancellationException(result.reason)
-            if (isNetworkUnavailable(result)) {
-                Log.w(TAG, "OPTIMIZATION_INVALID networkUnavailable=true config=${config.id}")
+            if (result.directHealthy != true) {
+                Log.w(TAG, "OPTIMIZATION_INVALID directNetworkUnhealthyOrUnknown=true config=${config.id} status=${result.status} directHealthy=${result.directHealthy}")
                 return false
             }
-
             persistLocalOutcome(config.id, result)
-
             val networkAfterCurrentTest = directNetworkFingerprint()
-            if (
-                networkAfterCurrentTest == null ||
-                networkAfterCurrentTest != networkBefore
-            ) {
-                Log.w(
-                    TAG,
-                    "OPTIMIZATION_INVALID networkChangedDuringSequence=true config=${config.id} " +
-                        "before=$networkBefore after=$networkAfterCurrentTest"
-                )
+            if (networkAfterCurrentTest == null || networkAfterCurrentTest != networkBefore) {
+                Log.w(TAG, "OPTIMIZATION_INVALID networkChangedDuringSequence=true config=${config.id} before=$networkBefore after=$networkAfterCurrentTest")
                 return false
             }
-
             DiagnosticLogger.record(
                 category = "OPTIMIZATION", event = "THREE_WAY_MEASUREMENT",
                 level = if (isHealthy(result)) "INFO" else "WARN",
                 module = "BootstrapManager", message = result.reason.orEmpty(),
                 fields = mapOf(
-                    "configId" to config.id,
-                    "position" to index + 1,
+                    "configId" to config.id, "position" to index + 1,
                     "role" to listOf("ACTIVE", "RESERVE", "GENERAL")[index],
-                    "status" to result.status,
-                    "speedKbps" to result.downloadSpeedKbps,
-                    "directHealthy" to result.directHealthy,
-                    "healthy" to isHealthy(result)
+                    "status" to result.status, "speedKbps" to result.downloadSpeedKbps,
+                    "directHealthy" to result.directHealthy, "healthy" to isHealthy(result)
                 )
             )
             measured.add(RankedMeasurement(config, result))
-
-            if (index == 0 && !isHealthy(result)) {
-                recoverActive(activeId, "ACTIVE_FAILED_DURING_OPTIMIZATION")
-                return false
-            }
-            if (index == 1 && !isHealthy(result)) {
-                repository.setBootstrapRoles(activeId, null)
-                discoverReserve(excludedIds = setOf(reserveId))
-                return false
-            }
         }
 
         val networkAfter = directNetworkFingerprint()
-        if (
-            networkBefore == null ||
-            networkAfter == null ||
-            networkBefore != networkAfter
-        ) {
+        if (networkAfter == null || networkAfter != networkBefore) {
             Log.w(TAG, "OPTIMIZATION_INVALID directNetworkChangedOrUnknown=true before=$networkBefore after=$networkAfter")
             return false
         }
 
-        val ranked = measured
-            .filter { it.healthy }
-            .sortedWith(
-                compareBy<RankedMeasurement> { it.statusRank }
-                    .thenByDescending { it.speed }
-            )
-
-        if (ranked.isEmpty()) return false
-
+        // Healthy PASS/SLOW measurements rank first; failed/inconclusive and
+        // below-minimum measurements stay at the end in their original order.
+        val ranked = measured.sortedWith(Comparator { left, right ->
+            when {
+                left.healthy && !right.healthy -> -1
+                !left.healthy && right.healthy -> 1
+                !left.healthy && !right.healthy -> 0
+                left.statusRank != right.statusRank -> left.statusRank.compareTo(right.statusRank)
+                else -> right.speed.compareTo(left.speed)
+            }
+        })
+        if (ranked.size != 3) return false
+        val activeMeasurement = measured.firstOrNull { it.config.id == activeId } ?: return false
         val winner = ranked.first()
+        val promoteWinner = winner.config.id != activeId && winner.healthy &&
+            (!activeMeasurement.healthy || winner.speed > activeMeasurement.speed * 1.10)
+        val finalActive = if (promoteWinner) winner.config else activeMeasurement.config
+        val finalReserve = ranked.firstOrNull { it.config.id != finalActive.id }?.config
+        val finalGeneral = ranked.firstOrNull {
+            it.config.id != finalActive.id && it.config.id != finalReserve?.id
+        }?.config
+
         DiagnosticLogger.record(
             category = "OPTIMIZATION", event = "THREE_WAY_RANKING_COMPLETED",
             module = "BootstrapManager",
             fields = mapOf(
-                "winnerId" to winner.config.id,
-                "winnerStatus" to winner.result.status,
-                "winnerSpeedKbps" to winner.result.downloadSpeedKbps,
+                "originalActiveId" to activeId, "rankedWinnerId" to winner.config.id,
+                "activePromoted" to promoteWinner, "activeImprovementThresholdPercent" to 10,
+                "activeSpeedKbps" to activeMeasurement.speed, "winnerSpeedKbps" to winner.speed,
+                "newActiveId" to finalActive.id, "newReserveId" to finalReserve?.id,
+                "generalId" to finalGeneral?.id,
                 "rankedCandidates" to ranked.map {
-                    mapOf("configId" to it.config.id, "status" to it.result.status, "speedKbps" to it.result.downloadSpeedKbps)
+                    mapOf("configId" to it.config.id, "status" to it.result.status,
+                        "speedKbps" to it.result.downloadSpeedKbps, "healthy" to it.healthy)
                 }
             )
         )
-        // The comparison already measured all three candidates with the same profile.
-        // Promote the actual rank-1 candidate; do not apply a second 10% hurdle.
-        val promoteWinner = winner.config.id != activeId
 
-        if (!promoteWinner) {
-            // Active is already rank 1. Assign the best remaining healthy
-            // candidate to Reserve without changing the Active role.
-            val bestReserve = ranked.firstOrNull {
-                it.config.id != activeId
-            }?.config
-
-            repository.setBootstrapRoles(activeId, bestReserve?.id)
-            Log.i(
-                TAG,
-                "OPTIMIZATION_ACTIVE_RETAINED active=$activeId " +
-                    "reserve=${bestReserve?.id} comparisonWinner=${winner.config.id} " +
-                    "activeRank=1"
+        return withContext(NonCancellable) {
+            val latestState = repository.getBootstrapState()
+            if (latestState.activeConfigId != roleSnapshot.activeConfigId ||
+                latestState.reserveConfigId != roleSnapshot.reserveConfigId ||
+                latestState.updatedAt != roleSnapshot.updatedAt ||
+                service.activeConfigId != activeId) {
+                Log.w(TAG, "OPTIMIZATION_ROLE_COMMIT_REJECTED staleRoleSnapshot=true")
+                return@withContext false
+            }
+            if (promoteWinner) {
+                val switched = service.switchActiveConfig(
+                    newConfig = winner.config, allowBootstrapSwitch = true,
+                    allowFormerActiveAsReserve = false, persistBootstrapRoles = false
+                )
+                if (!switched) {
+                    Log.e(TAG, "OPTIMIZATION_ACTIVE_CORE_SWITCH_FAILED candidate=${winner.config.id}")
+                    return@withContext false
+                }
+            }
+            val committed = repository.compareAndSetBootstrapRoles(
+                expectedActiveConfigId = roleSnapshot.activeConfigId,
+                expectedReserveConfigId = roleSnapshot.reserveConfigId,
+                expectedUpdatedAt = roleSnapshot.updatedAt,
+                activeConfigId = finalActive.id, reserveConfigId = finalReserve?.id
             )
-            return true
+            if (!committed) {
+                val currentState = repository.getBootstrapState()
+                if (promoteWinner &&
+                    currentState.activeConfigId == roleSnapshot.activeConfigId &&
+                    currentState.reserveConfigId == roleSnapshot.reserveConfigId &&
+                    currentState.updatedAt == roleSnapshot.updatedAt &&
+                    service.activeConfigId == winner.config.id) {
+                    dao.getConfigById(activeId)?.let { formerActive ->
+                        service.switchActiveConfig(
+                            newConfig = formerActive, allowPersistedCandidate = true,
+                            allowFormerActiveAsReserve = false, persistBootstrapRoles = false
+                        )
+                    }
+                }
+                Log.w(TAG, "OPTIMIZATION_ROLE_COMMIT_REJECTED compareAndSet=false")
+                return@withContext false
+            }
+            Log.i(TAG, "OPTIMIZATION_ROLES_COMMITTED active=${finalActive.id} reserve=${finalReserve?.id} general=${finalGeneral?.id} rankedWinner=${winner.config.id} promoted=$promoteWinner")
+            true
         }
-
-        val second = ranked.firstOrNull {
-            it.config.id != winner.config.id
-        }?.config
-        val fallback = dao.getConfigById(activeId)
-        val switched = switchAndVerify(
-            candidate = winner.config,
-            reserveAfterSwitch = second,
-            fallbackActive = fallback
-        )
-
-        if (switched != SwitchOutcome.FAILED) {
-            repository.setBootstrapRoles(winner.config.id, second?.id)
-            Log.i(
-                TAG,
-                "OPTIMIZATION_PROMOTION_SUCCESS active=${winner.config.id} reserve=${second?.id} formerActive=$activeId"
-            )
-        }
-        return switched != SwitchOutcome.FAILED
     }
-
     private suspend fun switchAndVerify(
         candidate: ConfigEntity,
         reserveAfterSwitch: ConfigEntity?,

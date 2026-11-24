@@ -92,6 +92,52 @@ class ConfigRepository(context: Context) {
         )
     }
 
+    /**
+     * Changes both roles only if the role snapshot used by the comparison
+     * is still current. This prevents stale results from overwriting a
+     * newer Bootstrap or Health decision.
+     */
+    suspend fun compareAndSetBootstrapRoles(
+        expectedActiveConfigId: String?,
+        expectedReserveConfigId: String?,
+        expectedUpdatedAt: Long,
+        activeConfigId: String?,
+        reserveConfigId: String?
+    ): Boolean = withContext(Dispatchers.IO) {
+        require(activeConfigId == null || activeConfigId != reserveConfigId) {
+            "Active and Reserve must refer to different configs"
+        }
+        val activeExists = activeConfigId?.let { dao.getConfigById(it) != null } ?: true
+        val reserveExists = reserveConfigId?.let { dao.getConfigById(it) != null } ?: true
+        require(activeExists) { "Active config does not exist: $activeConfigId" }
+        require(reserveExists) { "Reserve config does not exist: $reserveConfigId" }
+
+        val changed = dao.compareAndSetBootstrapRoles(
+            expectedActiveId = expectedActiveConfigId,
+            expectedReserveId = expectedReserveConfigId,
+            expectedUpdatedAt = expectedUpdatedAt,
+            activeId = activeConfigId,
+            reserveId = reserveConfigId,
+            updatedAt = System.currentTimeMillis()
+        ) == 1
+
+        DiagnosticLogger.record(
+            category = "BOOTSTRAP",
+            event = if (changed) "BOOTSTRAP_ROLE_COMPARE_AND_SET_SUCCEEDED"
+                else "BOOTSTRAP_ROLE_COMPARE_AND_SET_REJECTED",
+            module = "ConfigRepository",
+            fields = mapOf(
+                "expectedActiveId" to expectedActiveConfigId,
+                "expectedReserveId" to expectedReserveConfigId,
+                "newActiveId" to activeConfigId,
+                "newReserveId" to reserveConfigId,
+                "expectedUpdatedAt" to expectedUpdatedAt,
+                "changed" to changed
+            )
+        )
+        changed
+    }
+
     suspend fun clearBootstrapRole(configId: String) =
         withContext(Dispatchers.IO) {
             val state = getBootstrapState()

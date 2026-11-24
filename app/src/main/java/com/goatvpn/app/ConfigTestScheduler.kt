@@ -38,6 +38,8 @@ class ConfigTestScheduler(
         private const val INITIAL_BOOTSTRAP_RETRY_MS = 180_000L
         private const val GENERAL_INTERVAL_MS = 3_600_000L
         private const val GENERAL_RETRY_DELAY_MS = 10_000L
+        private const val THREE_WAY_COMPARISON_INTERVAL_MS = 5 * 60 * 1_000L
+        private const val THREE_WAY_COMPARISON_KEY = "THREE_WAY_PERIODIC_COMPARISON"
         private const val IPV6_SCAN_INTERVAL_MS = 3_600_000L
         private const val IPV6_RETEST_INTERVAL_MS = 86_400_000L
         private const val IPV6_INCONCLUSIVE_RETRY_MS = 3_600_000L
@@ -74,8 +76,6 @@ class ConfigTestScheduler(
     private var nextDualHealthRole = "ACTIVE"
     private var lastObservedReserveId: String? = null
     private var reserveRoleInitialized = false
-    @Volatile private var pendingOptimizationCandidateId: String? = null
-
     @Volatile
     private var forceActiveProbeRequested = false
 
@@ -96,6 +96,7 @@ class ConfigTestScheduler(
     private var nextInitialBootstrapAt = 0L
     private var nextReserveDiscoveryAt = 0L
     private var nextGeneralAt = 0L
+    private var nextThreeWayComparisonAt = 0L
     private var nextIpv6ScanAt = 0L
     private var lastActiveHealthAt = 0L
     private var lastTrafficMismatchHealthAt = 0L
@@ -126,6 +127,7 @@ class ConfigTestScheduler(
         nextInitialBootstrapAt = now
         nextReserveDiscoveryAt = now
         nextGeneralAt = now
+        nextThreeWayComparisonAt = now + THREE_WAY_COMPARISON_INTERVAL_MS
         nextIpv6ScanAt = now
         generalScanPending = true
 
@@ -272,6 +274,15 @@ class ConfigTestScheduler(
                     }
                 }
 
+                if (
+                    !activeId.isNullOrBlank() &&
+                    !state.reserveConfigId.isNullOrBlank() &&
+                    now >= nextThreeWayComparisonAt &&
+                    !isScheduled(THREE_WAY_COMPARISON_KEY)
+                ) {
+                    queuePeriodicThreeWayComparison()
+                }
+
                 if (now >= nextGeneralAt) {
                     nextGeneralAt = now + GENERAL_INTERVAL_MS
                     generalScanPending = true
@@ -301,27 +312,29 @@ class ConfigTestScheduler(
     }
 
     /**
-     * Traffic anomalies request an immediate lightweight Active probe.
-     * They must not jump directly into the Full Test path.
+     * One priority-3 task owns all three Full Tests. The candidate is resolved
+     * when the task starts so it always uses the latest roles and General data.
      */
-    private suspend fun queueThreeWayOptimizationIfNeeded(trigger: String) {
-        val candidateId = bootstrapManager.findCompetitiveGeneralCandidateForOptimization()
-            ?: return
-        DiagnosticLogger.record(
-            category = "OPTIMIZATION",
-            event = "THREE_WAY_OPTIMIZATION_QUEUED",
-            module = "ConfigTestScheduler",
-            fields = mapOf(
-                "candidateId" to candidateId,
-                "trigger" to trigger,
-                "priority" to TestCoordinator.Priority.OPTIMIZATION.order
-            )
-        )
+    private fun queuePeriodicThreeWayComparison() {
         submitTask(
-            key = "THREE_WAY_OPTIMIZATION_$candidateId",
+            key = THREE_WAY_COMPARISON_KEY,
             priority = TestCoordinator.Priority.OPTIMIZATION
         ) {
-            bootstrapManager.optimizeThreeWay(candidateId)
+            val candidateId = bootstrapManager.findBestGeneralCandidateForPeriodicComparison()
+            if (candidateId.isNullOrBlank()) {
+                Log.i(TAG, "THREE_WAY_PERIODIC_SKIPPED noEligibleGeneralCandidate=true")
+            } else {
+                DiagnosticLogger.record(
+                    category = "OPTIMIZATION",
+                    event = "THREE_WAY_PERIODIC_STARTED",
+                    module = "ConfigTestScheduler",
+                    fields = mapOf(
+                        "generalCandidateId" to candidateId,
+                        "intervalMs" to THREE_WAY_COMPARISON_INTERVAL_MS
+                    )
+                )
+                bootstrapManager.optimizeThreeWay(candidateId)
+            }
         }
     }
 
@@ -568,10 +581,7 @@ class ConfigTestScheduler(
 
         scope.launch {
             var fullResult: XrayTestResult? = null
-            var reserveIdBefore: String? = null
-            var rolesChanged = false
             try {
-                reserveIdBefore = repository.getBootstrapState().reserveConfigId
                 fullResult = coordinator.execute(
                     name = "ACTIVE_HEALTH_FULL_$activeId",
                     priority = TestCoordinator.Priority.ACTIVE_RECOVERY
@@ -583,9 +593,6 @@ class ConfigTestScheduler(
                         )
                     } else null
                 }
-                rolesChanged =
-                    service.activeConfigId != activeId ||
-                        repository.getBootstrapState().reserveConfigId != reserveIdBefore
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -625,9 +632,6 @@ class ConfigTestScheduler(
                     )
                 )
             }
-            if (running && (isFullTestHealthy(fullResult) || rolesChanged)) {
-                queueThreeWayOptimizationIfNeeded("ACTIVE_FULL_TEST")
-            }
         }
     }
 
@@ -649,11 +653,8 @@ class ConfigTestScheduler(
 
         scope.launch {
             var fullResult: XrayTestResult? = null
-            var activeIdBefore: String? = null
             var currentReserveId: String? = reserveId
-            var rolesChanged = false
             try {
-                activeIdBefore = service.activeConfigId
                 fullResult = coordinator.execute(
                     name = "RESERVE_HEALTH_FULL_$reserveId",
                     priority = TestCoordinator.Priority.RESERVE_HEALTH
@@ -663,9 +664,6 @@ class ConfigTestScheduler(
                     )
                 }
                 currentReserveId = repository.getBootstrapState().reserveConfigId
-                rolesChanged =
-                    service.activeConfigId != activeIdBefore ||
-                        currentReserveId != reserveId
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -704,9 +702,6 @@ class ConfigTestScheduler(
                             )
                     )
                 )
-            }
-            if (running && (isFullTestHealthy(fullResult) || rolesChanged)) {
-                queueThreeWayOptimizationIfNeeded("RESERVE_FULL_TEST")
             }
         }
     }
@@ -754,7 +749,6 @@ class ConfigTestScheduler(
                             }
                             if (blockedStateChanged) persistBlockedHealthStateLocked()
                         }
-                        pendingOptimizationCandidateId = recoveredConfigId
                     }
                     // Continue the normal General inventory scan. A healthy candidate
                     // is compared in one atomic priority-3 Active/Reserve/General task.
@@ -816,20 +810,15 @@ class ConfigTestScheduler(
                 synchronized(schedulingLock) {
                     scheduledKeys.remove(key)
                 }
-                if (key == "GENERAL_SCAN" && running) {
-                    val candidateId = pendingOptimizationCandidateId
-                    pendingOptimizationCandidateId = null
-                    if (
-                        !candidateId.isNullOrBlank() &&
-                        bootstrapManager.shouldOptimizeThreeWay(candidateId)
-                    ) {
-                        submitTask(
-                            key = "THREE_WAY_OPTIMIZATION_$candidateId",
-                            priority = TestCoordinator.Priority.OPTIMIZATION
-                        ) {
-                            bootstrapManager.optimizeThreeWay(candidateId)
-                        }
-                    }
+                if (key == THREE_WAY_COMPARISON_KEY && running) {
+                    // Start the next interval after the actual task completion.
+                    nextThreeWayComparisonAt =
+                        System.currentTimeMillis() + THREE_WAY_COMPARISON_INTERVAL_MS
+                    Log.i(
+                        TAG,
+                        "THREE_WAY_PERIODIC_FINISHED nextAt=$nextThreeWayComparisonAt " +
+                            "intervalMs=$THREE_WAY_COMPARISON_INTERVAL_MS"
+                    )
                 }
             }
         }
