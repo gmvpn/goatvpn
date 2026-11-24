@@ -40,11 +40,10 @@ class BootstrapManager(
         val config: ConfigEntity,
         val result: XrayTestResult
     ) {
+        // PASS and SLOW are both role-eligible; the 125 KB/s floor is
+        // a classification threshold, not an Active/Reserve eligibility gate.
         val healthy: Boolean
-            get() = (result.isPassed || result.isSlow) &&
-                result.downloadSpeedKbps?.let {
-                    it.isFinite() && it >= MINIMUM_SPEED_KBPS
-                } == true
+            get() = result.isPassed || result.isSlow
 
         val speed: Double
             get() = result.downloadSpeedKbps ?: 0.0
@@ -480,12 +479,7 @@ class BootstrapManager(
         val statusIsEligible =
             reserve.lastOverallTestStatus == "PASS" ||
                 reserve.lastOverallTestStatus == "SLOW"
-        val speedIsEligible =
-            reserve.downloadSpeedKbps?.let {
-                it.isFinite() && it >= MINIMUM_SPEED_KBPS
-            } == true
-
-        if (!statusIsEligible || !speedIsEligible) {
+        if (!statusIsEligible) {
             Log.w(
                 TAG,
                 "ACTIVE_HEALTH_RESERVE_NOT_ELIGIBLE_FOR_DIRECT_PROMOTION " +
@@ -1167,7 +1161,7 @@ class BootstrapManager(
             val speed = config.downloadSpeedKbps
             return now - testedAt in 0..GENERAL_RETEST_INTERVAL_MS &&
                 (status == "PASS" || status == "SLOW") &&
-                speed != null && speed.isFinite() && speed >= MINIMUM_SPEED_KBPS
+                speed != null && speed.isFinite() && speed >= 0.0
         }
 
         if (!hasFreshFullTest(active) || !hasFreshFullTest(reserve)) {
@@ -1559,7 +1553,7 @@ class BootstrapManager(
             }
             .filter {
                 it.lastGeneralDownloadSpeedKbps?.let { speed ->
-                    speed.isFinite() && speed >= MINIMUM_SPEED_KBPS
+                    speed.isFinite() && speed >= 0.0
                 } == true
             }
             .sortedWith(
@@ -1661,7 +1655,7 @@ class BootstrapManager(
                 testedAt != null &&
                     testedAt <= now &&
                     it.isFinite() &&
-                    it >= MINIMUM_SPEED_KBPS
+                    it >= 0.0
             }
 
             Triple(config, status, testedAt) to measuredSpeed
@@ -1851,11 +1845,10 @@ class BootstrapManager(
         )
     }
 
+    // Role eligibility is status-based. SLOW remains usable even below
+    // 125 KB/s; only FAIL and INCONCLUSIVE are ineligible for Active/Reserve.
     private fun isHealthy(result: XrayTestResult): Boolean =
-        (result.isPassed || result.isSlow) &&
-            result.downloadSpeedKbps?.let {
-                it.isFinite() && it >= MINIMUM_SPEED_KBPS
-            } == true
+        result.isPassed || result.isSlow
 
     private fun isNetworkUnavailable(result: XrayTestResult): Boolean =
         result.isInconclusive && result.directHealthy != true
