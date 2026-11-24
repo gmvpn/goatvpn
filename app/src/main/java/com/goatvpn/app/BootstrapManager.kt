@@ -1274,11 +1274,19 @@ class BootstrapManager(
         })
         if (ranked.size != 3) return false
         val activeMeasurement = measured.firstOrNull { it.config.id == activeId } ?: return false
-        val winner = ranked.first()
-        val promoteWinner = winner.config.id != activeId && winner.healthy &&
+        // A failed/inconclusive measurement must never be assigned to either
+        // managed role. If no candidate passed the status gate, leave roles
+        // untouched so the existing recovery path can handle the outage.
+        val winner = ranked.firstOrNull { it.healthy } ?: run {
+            Log.w(TAG, "OPTIMIZATION_NO_ROLE_ELIGIBLE_CANDIDATE allThreeFailedOrInconclusive=true")
+            return false
+        }
+        val promoteWinner = winner.config.id != activeId &&
             (!activeMeasurement.healthy || winner.speed > activeMeasurement.speed * 1.10)
         val finalActive = if (promoteWinner) winner.config else activeMeasurement.config
-        val finalReserve = ranked.firstOrNull { it.config.id != finalActive.id }?.config
+        val finalReserve = ranked.firstOrNull {
+            it.config.id != finalActive.id && it.healthy
+        }?.config
         val finalGeneral = ranked.firstOrNull {
             it.config.id != finalActive.id && it.config.id != finalReserve?.id
         }?.config
