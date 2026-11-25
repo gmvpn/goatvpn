@@ -170,6 +170,15 @@ class TestCoordinator(
         scope.cancel()
     }
 
+    /**
+     * Waits until the coordinator's drain/action coroutines have fully exited.
+     * Service teardown uses this before stopping the main Xray Core, because
+     * an in-flight Bootstrap action may be inside switchActiveConfig().
+     */
+    suspend fun awaitTermination() {
+        scope.coroutineContext[Job]?.join()
+    }
+
     private fun scheduleDrainLocked() {
         if (drainJob?.isActive == true) return
         drainJob = scope.launch {
