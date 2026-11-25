@@ -2246,7 +2246,8 @@ class GoatVpnService : VpnService() {
         )
         broadcastStatus(STATUS_DISCONNECTED)
 
-        configTestScheduler?.stop()
+        val schedulerToStop = configTestScheduler
+        schedulerToStop?.stop()
         configTestScheduler = null
 
         xrayTestClient?.disconnect()
@@ -2259,20 +2260,21 @@ class GoatVpnService : VpnService() {
             "CONFIG_TEST_SCHEDULER_STOPPED"
         )
 
-        // Cancel service-owned startup/Bootstrap work before touching the
-        // native Core. Wait only for a bounded interval on the main thread:
-        // if a native operation does not unwind promptly, do not race it with
-        // another stop call; retain the Core's TUN/protection resources below.
+        // Cancel every owner that can mutate the Active Core, then wait for
+        // both the scheduler/coordinator action and service startup jobs to
+        // exit. A bounded wait avoids an ANR; on timeout we fail closed and
+        // retain the Core's TUN/protection resources instead of racing stopXray.
         serviceJob.cancel()
-        val serviceJobsStopped = try {
+        val teardownJobsStopped = try {
             runBlocking {
-                withTimeoutOrNull(1_500L) {
+                withTimeoutOrNull(2_500L) {
+                    schedulerToStop?.awaitStopped()
                     serviceJob.join()
                     true
                 } ?: false
             }
         } catch (error: Exception) {
-            Log.e("GoatVPN", "VPN_SERVICE_COROUTINES_JOIN_FAILED", error)
+            Log.e("GoatVPN", "VPN_TEARDOWN_JOBS_JOIN_FAILED", error)
             false
         }
 
@@ -2281,12 +2283,12 @@ class GoatVpnService : VpnService() {
          * Keep activeInstance available until Core shutdown is attempted,
          * because its DialerController may still need VpnService.protect().
          */
-        val coreStopped = if (serviceJobsStopped) {
+        val coreStopped = if (teardownJobsStopped) {
             stopXraySafely()
         } else {
             Log.e(
                 "GoatVPN",
-                "VPN_SERVICE_COROUTINES_STILL_RUNNING; skippingConcurrentCoreStop=true"
+                "VPN_TEARDOWN_JOBS_STILL_RUNNING; skippingConcurrentCoreStop=true"
             )
             false
         }
