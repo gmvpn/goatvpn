@@ -2207,15 +2207,24 @@ class GoatVpnService : VpnService() {
                     xrayTestClient?.disconnect()
                     xrayTestClient = null
 
-                    stopXraySafely()
-                    releaseTunInterface()
-
-                    activeConfig = null
-                    activeConfigId = null
-
-                    connectionStarted = false
-
-                    stopSelf()
+                    val coreStopped = stopXraySafely()
+                    if (coreStopped) {
+                        resetXrayDnsResolverSafely()
+                        releaseTunInterface()
+                        activeConfig = null
+                        activeConfigId = null
+                        connectionStarted = false
+                        stopSelf()
+                    } else {
+                        // Keep this service alive so the native Core retains
+                        // its DialerController/protect callback and can be
+                        // stopped by a later recovery attempt. Do not clear the
+                        // runtime identity or release its TUN underneath it.
+                        Log.e(
+                            "GoatVPN",
+                            "VPN_START_FAILURE_CLEANUP_UNCONFIRMED; serviceRetained=true"
+                        )
+                    }
                 }
             }
         }
