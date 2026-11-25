@@ -4241,8 +4241,7 @@ class XrayTestService : VpnService() {
                             replyTo,
                             TestOutcome(
                                 status = "INCONCLUSIVE",
-                                reason = "Previous test Core shutdown is unconfirmed; restart the test service before retrying",
-                                slowThresholdKbps = slowThresholdKbps
+                                reason = "Previous test Core shutdown is unconfirmed; restart the test service before retrying"
                             )
                         )
                         return
