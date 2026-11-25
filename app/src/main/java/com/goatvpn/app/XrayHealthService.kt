@@ -726,20 +726,62 @@ class XrayHealthService : Service() {
         }
     }
 
-    override fun onDestroy() {
-        activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
-        worker.shutdownNow()
+    private fun finishDestroyCleanup() {
+        // This method is called only after the single-thread worker has
+        // terminated, so no probe can still be using the Reserve Core.
         val stopped = stopReserveCore()
         if (!stopped) {
             Log.e(TAG, "HEALTH_SERVICE_DESTROY_CORE_STOP_UNCONFIRMED")
         }
         runCatching { unbindService(bridgeConnection) }
+            .onFailure { Log.w(TAG, "HEALTH_BRIDGE_UNBIND_FAILED", it) }
         pendingProtectRequests.values.forEach { it.complete(false) }
         pendingProtectRequests.clear()
+    }
+
+    override fun onDestroy() {
+        activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+
+        // Interrupt active work and discard queued requests, then wait for the
+        // worker to leave all native/Xray operations before stopping Reserve.
+        worker.shutdownNow()
+        val workerStopped = try {
+            worker.awaitTermination(8, TimeUnit.SECONDS)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+
+        if (workerStopped) {
+            finishDestroyCleanup()
+        } else {
+            Log.e(
+                TAG,
+                "HEALTH_WORKER_STILL_RUNNING; deferringReserveCoreStop=true " +
+                    "bridgeRetainedUntilWorkerExit=true"
+            )
+            Thread({
+                var interrupted = false
+                while (!worker.isTerminated) {
+                    try {
+                        worker.awaitTermination(1, TimeUnit.SECONDS)
+                    } catch (_: InterruptedException) {
+                        interrupted = true
+                    }
+                }
+                finishDestroyCleanup()
+                if (interrupted) Thread.currentThread().interrupt()
+            }, "GoatVPN-HealthDestroyCleanup").apply {
+                isDaemon = true
+                start()
+            }
+        }
+
         DiagnosticLogger.record(
             category = "HEALTH",
             event = "HEALTH_SERVICE_DESTROYED",
-            module = "XrayHealthService"
+            module = "XrayHealthService",
+            fields = mapOf("workerTerminated" to workerStopped)
         )
         super.onDestroy()
     }
