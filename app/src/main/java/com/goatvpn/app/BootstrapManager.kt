@@ -1394,11 +1394,23 @@ class BootstrapManager(
         candidate: ConfigEntity,
         reserveAfterSwitch: ConfigEntity?,
         fallbackActive: ConfigEntity?
-    ): SwitchOutcome = ConfigFullTestRegistry.withGuard(
-        candidate.id,
-        "POST_SWITCH_VERIFY"
-    ) {
-        switchAndVerifyGuarded(candidate, reserveAfterSwitch, fallbackActive)
+    ): SwitchOutcome {
+        val previousActiveId = service.activeConfigId
+        val switchAndVerifyCandidate: suspend () -> SwitchOutcome = {
+            ConfigFullTestRegistry.withGuard(
+                candidate.id,
+                "POST_SWITCH_VERIFY"
+            ) {
+                switchAndVerifyGuarded(candidate, reserveAfterSwitch, fallbackActive)
+            }
+        }
+        return if (previousActiveId.isNullOrBlank() || previousActiveId == candidate.id) {
+            switchAndVerifyCandidate()
+        } else {
+            ConfigFullTestRegistry.withGuard(previousActiveId, "ACTIVE_SWITCH_OLD_ROLE") {
+                switchAndVerifyCandidate()
+            }
+        }
     }
 
     private suspend fun switchAndVerifyGuarded(

@@ -19,6 +19,7 @@ import java.util.concurrent.ConcurrentHashMap
 internal object ConfigTrafficGate {
     private const val TAG = "ConfigTrafficGate"
     private const val DIRECTORY = "config-traffic-gates"
+    const val ACTIVE_TUNNEL_LOCK_KEY = "__goatvpn_active_tunnel__"
 
     private val processLocks = ConcurrentHashMap<String, ReentrantLock>()
 
@@ -26,10 +27,12 @@ internal object ConfigTrafficGate {
         context: Context,
         configId: String,
         owner: String,
+        lockKey: String = configId,
         block: () -> T
     ): T {
         require(configId.isNotBlank()) { "Config traffic lock requires a config ID" }
-        val key = stableKey(configId)
+        require(lockKey.isNotBlank()) { "Config traffic lock requires a lock key" }
+        val key = stableKey(lockKey)
         val processLock = processLocks.computeIfAbsent(key) { ReentrantLock() }
         processLock.lockInterruptibly()
         try {
@@ -57,10 +60,11 @@ internal object ConfigTrafficGate {
         context: Context,
         configId: String,
         owner: String,
+        lockKey: String = configId,
         block: () -> T
     ): T? {
-        if (configId.isBlank()) return null
-        val key = stableKey(configId)
+        if (configId.isBlank() || lockKey.isBlank()) return null
+        val key = stableKey(lockKey)
         val processLock = processLocks.computeIfAbsent(key) { ReentrantLock() }
         if (!processLock.tryLock()) {
             Log.d(TAG, "CONFIG_TRAFFIC_LOCK_BUSY configId=$configId owner=$owner scope=process")
@@ -129,13 +133,13 @@ internal object ConfigFullTestRegistry {
         synchronized(lock) {
             owners[configId] = (owners[configId] ?: 0) + 1
         }
-        DiagnosticLogger.record(
-            category = "TEST",
-            event = "CONFIG_FULL_TEST_GUARD_ACQUIRED",
-            module = "ConfigFullTestRegistry",
-            fields = mapOf("configId" to configId, "owner" to owner)
-        )
         try {
+            DiagnosticLogger.record(
+                category = "TEST",
+                event = "CONFIG_FULL_TEST_GUARD_ACQUIRED",
+                module = "ConfigFullTestRegistry",
+                fields = mapOf("configId" to configId, "owner" to owner)
+            )
             return block()
         } finally {
             val remaining = synchronized(lock) {

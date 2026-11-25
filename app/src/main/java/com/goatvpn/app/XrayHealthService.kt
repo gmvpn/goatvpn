@@ -180,7 +180,12 @@ class XrayHealthService : Service() {
                             val gatedResult = ConfigTrafficGate.tryWithLock(
                                 context = applicationContext,
                                 configId = configId,
-                                owner = "LIGHTWEIGHT_$role"
+                                owner = "LIGHTWEIGHT_$role",
+                                lockKey = if (role == "ACTIVE") {
+                                    ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+                                } else {
+                                    configId
+                                }
                             ) {
                                 if (role == "ACTIVE") {
                                     runProbe(role, configId, proxy = null)

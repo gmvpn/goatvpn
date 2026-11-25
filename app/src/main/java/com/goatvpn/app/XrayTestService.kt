@@ -4090,7 +4090,8 @@ class XrayTestService : VpnService() {
                                 ConfigTrafficGate.withLock(
                                     context = this@XrayTestService,
                                     configId = coordinationConfigId,
-                                    owner = "FULL_ACTIVE_HEALTH"
+                                    owner = "FULL_ACTIVE_HEALTH",
+                                    lockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
                                 ) {
                                     testActiveHealth(
                                         testId = testId,
@@ -4225,7 +4226,8 @@ class XrayTestService : VpnService() {
                                 ConfigTrafficGate.withLock(
                                     context = this@XrayTestService,
                                     configId = coordinationConfigId,
-                                    owner = "FULL_ACTIVE_SPEED"
+                                    owner = "FULL_ACTIVE_SPEED",
+                                    lockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
                                 ) {
                                     testActiveSpeed(
                                         testId = testId,
