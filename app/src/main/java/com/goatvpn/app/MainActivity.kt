@@ -116,8 +116,11 @@ fun GoatVPNApp() {
                             GoatVpnService.EXTRA_STATUS
                         ) ?: GoatVpnService.STATUS_DISCONNECTED
 
-                        if (vpnStatus == GoatVpnService.STATUS_DISCONNECTED) {
-                            message = ""
+                        message = when (vpnStatus) {
+                            GoatVpnService.STATUS_DISCONNECTED -> ""
+                            GoatVpnService.STATUS_STOP_FAILED ->
+                                "VPN shutdown is incomplete. Tap to retry disconnect."
+                            else -> message
                         }
                     }
 
@@ -262,14 +265,17 @@ fun GoatVPNApp() {
                             category = "VPN",
                             event = if (
                                 vpnStatus == GoatVpnService.STATUS_CORE_RUNNING ||
-                                vpnStatus == GoatVpnService.STATUS_STARTING
+                                vpnStatus == GoatVpnService.STATUS_STARTING ||
+                                vpnStatus == GoatVpnService.STATUS_STOPPING ||
+                                vpnStatus == GoatVpnService.STATUS_STOP_FAILED
                             ) "DISCONNECT_REQUESTED" else "CONNECT_REQUESTED",
                             module = "MainActivity",
                             fields = mapOf("previousStatus" to vpnStatus)
                         )
                         if (
                             vpnStatus == GoatVpnService.STATUS_CORE_RUNNING ||
-                            vpnStatus == GoatVpnService.STATUS_STARTING
+                            vpnStatus == GoatVpnService.STATUS_STARTING ||
+                            vpnStatus == GoatVpnService.STATUS_STOP_FAILED
                         ) {
                             message = "Disconnecting VPN..."
                             val stopIntent = Intent(
@@ -277,6 +283,8 @@ fun GoatVPNApp() {
                                 GoatVpnService::class.java
                             ).setAction(GoatVpnService.ACTION_STOP_VPN)
                             context.startService(stopIntent)
+                        } else if (vpnStatus == GoatVpnService.STATUS_STOPPING) {
+                            message = "Disconnecting VPN..."
                         } else {
 
                             message = "Checking local configs..."
@@ -818,20 +826,26 @@ fun HomeScreen(
     val statusText = when (vpnStatus) {
         GoatVpnService.STATUS_STARTING -> "CONNECTING"
         GoatVpnService.STATUS_CORE_RUNNING -> "CONNECTED"
+        GoatVpnService.STATUS_STOPPING -> "DISCONNECTING"
+        GoatVpnService.STATUS_STOP_FAILED -> "DISCONNECT FAILED"
         GoatVpnService.STATUS_FAILED -> "CONNECTION FAILED"
         else -> "DISCONNECTED"
     }
 
     val statusColor = when (vpnStatus) {
-        GoatVpnService.STATUS_STARTING -> Color(0xFFFFB74D)
+        GoatVpnService.STATUS_STARTING,
+        GoatVpnService.STATUS_STOPPING -> Color(0xFFFFB74D)
         GoatVpnService.STATUS_CORE_RUNNING -> Color(0xFF35C98A)
-        GoatVpnService.STATUS_FAILED -> Color(0xFFE85D5D)
+        GoatVpnService.STATUS_FAILED,
+        GoatVpnService.STATUS_STOP_FAILED -> Color(0xFFE85D5D)
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     val protectionText = when (vpnStatus) {
         GoatVpnService.STATUS_STARTING -> "Preparing VPN connection..."
         GoatVpnService.STATUS_CORE_RUNNING -> "Your connection is protected"
+        GoatVpnService.STATUS_STOPPING -> "Safely shutting down VPN..."
+        GoatVpnService.STATUS_STOP_FAILED -> "VPN shutdown was not confirmed"
         GoatVpnService.STATUS_FAILED -> "VPN connection failed"
         else -> "Your connection is not protected"
     }
@@ -968,7 +982,11 @@ fun HomeScreen(
             ) {
                 Icon(
                     imageVector = Icons.Filled.PowerSettingsNew,
-                    contentDescription = if (isConnected) {
+                    contentDescription = if (
+                        isConnected ||
+                        vpnStatus == GoatVpnService.STATUS_STOPPING ||
+                        vpnStatus == GoatVpnService.STATUS_STOP_FAILED
+                    ) {
                         "Disconnect VPN"
                     } else {
                         "Connect VPN"
