@@ -101,6 +101,8 @@ class XrayTestService : VpnService() {
         const val MSG_TEST_IPV6 = 8
 
         const val EXTRA_CONFIG = "config"
+        const val EXTRA_CONFIG_ID = "config_id"
+        const val EXTRA_TRAFFIC_LOCK_KEY = "traffic_lock_key"
         const val EXTRA_SUCCESS = "success"
         const val EXTRA_RESULT = "result"
         const val EXTRA_ERROR = "error"
@@ -3848,6 +3850,9 @@ class XrayTestService : VpnService() {
                 MSG_TEST_CONFIG -> {
 
                     val shareLink = msg.data.getString(EXTRA_CONFIG)
+                    val coordinationConfigId = msg.data.getString(EXTRA_CONFIG_ID).orEmpty()
+                    val coordinationLockKey = msg.data.getString(EXTRA_TRAFFIC_LOCK_KEY)
+                        ?.takeIf { it.isNotBlank() } ?: coordinationConfigId
                     val replyTo = msg.replyTo
 
                     val testType =
@@ -3934,13 +3939,30 @@ class XrayTestService : VpnService() {
                                     "TEST[$testId] CONFIG_LENGTH=${shareLink.length}"
                                 )
 
-                                val result = testConfig(
-                                    shareLink = shareLink,
-                                    testId = testId,
-                                    testType = testType,
-                                    isRetry = isRetry,
-                                    slowThresholdKbps = slowThresholdKbps
-                                )
+                                val result = if (coordinationConfigId.isBlank()) {
+                                    testConfig(
+                                        shareLink = shareLink,
+                                        testId = testId,
+                                        testType = testType,
+                                        isRetry = isRetry,
+                                        slowThresholdKbps = slowThresholdKbps
+                                    )
+                                } else {
+                                    ConfigTrafficGate.withRoleAndConfigLocks(
+                                        context = this@XrayTestService,
+                                        configId = coordinationConfigId,
+                                        owner = "FULL_CONFIG:$testType",
+                                        roleLockKey = coordinationLockKey
+                                    ) {
+                                        testConfig(
+                                            shareLink = shareLink,
+                                            testId = testId,
+                                            testType = testType,
+                                            isRetry = isRetry,
+                                            slowThresholdKbps = slowThresholdKbps
+                                        )
+                                    }
+                                }
 
                                 Log.d(
                                     TAG,
@@ -4009,6 +4031,7 @@ class XrayTestService : VpnService() {
                 MSG_TEST_ACTIVE_HEALTH -> {
 
                     val replyTo = msg.replyTo
+                    val coordinationConfigId = msg.data.getString(EXTRA_CONFIG_ID).orEmpty()
 
                     val slowThresholdKbps =
                         msg.data.getDouble(
@@ -4061,10 +4084,25 @@ class XrayTestService : VpnService() {
                                     "threshold=$slowThresholdKbps"
                             )
 
-                            testActiveHealth(
-                                testId = testId,
-                                slowThresholdKbps = slowThresholdKbps
-                            )
+                            if (coordinationConfigId.isBlank()) {
+                                TestOutcome(
+                                    status = "INCONCLUSIVE",
+                                    reason = "Missing Active config ID; cross-process traffic guard was not acquired",
+                                    slowThresholdKbps = slowThresholdKbps
+                                )
+                            } else {
+                                ConfigTrafficGate.withRoleAndConfigLocks(
+                                    context = this@XrayTestService,
+                                    configId = coordinationConfigId,
+                                    owner = "FULL_ACTIVE_HEALTH",
+                                    roleLockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+                                ) {
+                                    testActiveHealth(
+                                        testId = testId,
+                                        slowThresholdKbps = slowThresholdKbps
+                                    )
+                                }
+                            }
 
                         } catch (e: TestCancelledException) {
 
@@ -4129,6 +4167,7 @@ class XrayTestService : VpnService() {
                 MSG_TEST_ACTIVE_SPEED -> {
 
                     val replyTo = msg.replyTo
+                    val coordinationConfigId = msg.data.getString(EXTRA_CONFIG_ID).orEmpty()
 
                     val slowThresholdKbps =
                         msg.data.getDouble(
@@ -4181,10 +4220,25 @@ class XrayTestService : VpnService() {
                                     "threshold=$slowThresholdKbps"
                             )
 
-                            testActiveSpeed(
-                                testId = testId,
-                                slowThresholdKbps = slowThresholdKbps
-                            )
+                            if (coordinationConfigId.isBlank()) {
+                                TestOutcome(
+                                    status = "INCONCLUSIVE",
+                                    reason = "Missing Active config ID; cross-process traffic guard was not acquired",
+                                    slowThresholdKbps = slowThresholdKbps
+                                )
+                            } else {
+                                ConfigTrafficGate.withRoleAndConfigLocks(
+                                    context = this@XrayTestService,
+                                    configId = coordinationConfigId,
+                                    owner = "FULL_ACTIVE_SPEED",
+                                    roleLockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+                                ) {
+                                    testActiveSpeed(
+                                        testId = testId,
+                                        slowThresholdKbps = slowThresholdKbps
+                                    )
+                                }
+                            }
 
                         } catch (e: TestCancelledException) {
 

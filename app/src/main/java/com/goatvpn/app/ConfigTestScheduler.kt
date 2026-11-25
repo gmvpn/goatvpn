@@ -420,7 +420,8 @@ class ConfigTestScheduler(
         if (configId.isNullOrBlank()) return false
         return synchronized(healthStateLock) {
             activeBlockedUntilChangeId != configId &&
-                activeFullTestInFlightId != configId
+                activeFullTestInFlightId != configId &&
+                !ConfigFullTestRegistry.isInFlight(configId)
         }
     }
 
@@ -428,7 +429,8 @@ class ConfigTestScheduler(
         if (configId.isNullOrBlank()) return false
         return synchronized(healthStateLock) {
             reserveBlockedUntilChangeId != configId &&
-                reserveFullTestInFlightId != configId
+                reserveFullTestInFlightId != configId &&
+                !ConfigFullTestRegistry.isInFlight(configId)
         }
     }
 

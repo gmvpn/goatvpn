@@ -177,21 +177,41 @@ class XrayHealthService : Service() {
 
                     worker.execute {
                         val result = try {
-                            if (role == "ACTIVE") {
-                                runProbe(role, configId, proxy = null)
-                            } else {
-                                ensureReserveCore(configId, shareLink)
-                                val port = reserveSocksPort
-                                    ?: throw IllegalStateException("Reserve Xray SOCKS core is unavailable")
-                                runProbe(
-                                    role,
-                                    configId,
-                                    proxy = Proxy(
-                                        Proxy.Type.SOCKS,
-                                        InetSocketAddress("127.0.0.1", port)
+                            val gatedResult = ConfigTrafficGate.tryWithRoleAndConfigLocks(
+                                context = applicationContext,
+                                configId = configId,
+                                owner = "LIGHTWEIGHT_$role",
+                                roleLockKey = if (role == "ACTIVE") {
+                                    ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+                                } else {
+                                    configId
+                                }
+                            ) {
+                                if (role == "ACTIVE") {
+                                    runProbe(role, configId, proxy = null)
+                                } else {
+                                    ensureReserveCore(configId, shareLink)
+                                    val port = reserveSocksPort
+                                        ?: throw IllegalStateException("Reserve Xray SOCKS core is unavailable")
+                                    runProbe(
+                                        role,
+                                        configId,
+                                        proxy = Proxy(
+                                            Proxy.Type.SOCKS,
+                                            InetSocketAddress("127.0.0.1", port)
+                                        )
                                     )
-                                )
+                                }
                             }
+                            gatedResult ?: ProbeResult(
+                                role,
+                                configId,
+                                "INCONCLUSIVE",
+                                null,
+                                null,
+                                "Probe skipped because a full test owns this config traffic slot",
+                                0
+                            )
                         } catch (error: Exception) {
                             Log.e(TAG, "HEALTH_PROBE_FAILED role=$role configId=$configId", error)
                             val direct = testDirectConnectivity()

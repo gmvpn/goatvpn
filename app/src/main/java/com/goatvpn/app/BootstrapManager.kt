@@ -327,6 +327,20 @@ class BootstrapManager(
         validateReserveAfterHealthy: Boolean = true
     ): XrayTestResult? {
         val activeId = service.activeConfigId
+        return if (activeId.isNullOrBlank()) {
+            checkActiveHealthGuarded(reason, validateReserveAfterHealthy)
+        } else {
+            ConfigFullTestRegistry.withGuard(activeId, "ACTIVE_HEALTH:$reason") {
+                checkActiveHealthGuarded(reason, validateReserveAfterHealthy)
+            }
+        }
+    }
+
+    private suspend fun checkActiveHealthGuarded(
+        reason: String,
+        validateReserveAfterHealthy: Boolean
+    ): XrayTestResult? {
+        val activeId = service.activeConfigId
         DiagnosticLogger.record(
             category = "ACTIVE", event = "ACTIVE_HEALTH_STARTED",
             module = "BootstrapManager",
@@ -356,7 +370,8 @@ class BootstrapManager(
         val activeComparisonThreshold = slowThreshold(active)
         val result = testClient.testActiveHealthDetailedAwait(
             timeoutMs = ACTIVE_HEALTH_TIMEOUT_MS,
-            slowThresholdKbps = activeComparisonThreshold
+            slowThresholdKbps = activeComparisonThreshold,
+            configId = activeId
         )
 
         if (service.activeConfigId != activeId) {
@@ -1380,6 +1395,29 @@ class BootstrapManager(
         reserveAfterSwitch: ConfigEntity?,
         fallbackActive: ConfigEntity?
     ): SwitchOutcome {
+        val previousActiveId = service.activeConfigId
+        val switchAndVerifyCandidate: suspend () -> SwitchOutcome = {
+            ConfigFullTestRegistry.withGuard(
+                candidate.id,
+                "POST_SWITCH_VERIFY"
+            ) {
+                switchAndVerifyGuarded(candidate, reserveAfterSwitch, fallbackActive)
+            }
+        }
+        return if (previousActiveId.isNullOrBlank() || previousActiveId == candidate.id) {
+            switchAndVerifyCandidate()
+        } else {
+            ConfigFullTestRegistry.withGuard(previousActiveId, "ACTIVE_SWITCH_OLD_ROLE") {
+                switchAndVerifyCandidate()
+            }
+        }
+    }
+
+    private suspend fun switchAndVerifyGuarded(
+        candidate: ConfigEntity,
+        reserveAfterSwitch: ConfigEntity?,
+        fallbackActive: ConfigEntity?
+    ): SwitchOutcome {
         val oldActiveId = service.activeConfigId
         DiagnosticLogger.record(
             category = "SWITCH", event = "ACTIVE_SWITCH_VERIFICATION_STARTED",
@@ -1412,7 +1450,8 @@ class BootstrapManager(
 
         val verification = testClient.testActiveHealthDetailedAwait(
             timeoutMs = ACTIVE_HEALTH_TIMEOUT_MS,
-            slowThresholdKbps = slowThreshold(candidate)
+            slowThresholdKbps = slowThreshold(candidate),
+            configId = candidate.id
         )
 
         if (service.activeConfigId != candidate.id) return SwitchOutcome.FAILED
@@ -1793,8 +1832,24 @@ class BootstrapManager(
         config: ConfigEntity,
         testType: String,
         fixedThreshold: Double?
+    ): XrayTestResult = ConfigFullTestRegistry.withGuard(
+        config.id,
+        "FULL_CONFIG:$testType"
+    ) {
+        testConfigWithBoundedRetryGuarded(config, testType, fixedThreshold)
+    }
+
+    private suspend fun testConfigWithBoundedRetryGuarded(
+        config: ConfigEntity,
+        testType: String,
+        fixedThreshold: Double?
     ): XrayTestResult {
         val threshold = fixedThreshold ?: slowThreshold(config)
+        val coordinationLockKey = if (service.activeConfigId == config.id) {
+            ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+        } else {
+            config.id
+        }
         val ready = testClient.connectAndAwaitReady()
         if (!ready) {
             return XrayTestResult(
@@ -1807,7 +1862,9 @@ class BootstrapManager(
             shareLink = config.config,
             testType = testType,
             isRetry = false,
-            slowThresholdKbps = threshold
+            slowThresholdKbps = threshold,
+            coordinationConfigId = config.id,
+            coordinationLockKey = coordinationLockKey
         )
 
         if (
@@ -1831,7 +1888,9 @@ class BootstrapManager(
             shareLink = config.config,
             testType = testType,
             isRetry = true,
-            slowThresholdKbps = threshold
+            slowThresholdKbps = threshold,
+            coordinationConfigId = config.id,
+            coordinationLockKey = coordinationLockKey
         )
     }
 
