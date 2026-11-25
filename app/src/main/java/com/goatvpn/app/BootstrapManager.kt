@@ -43,7 +43,8 @@ class BootstrapManager(
         // PASS and SLOW are both role-eligible; the 125 KB/s floor is
         // a classification threshold, not an Active/Reserve eligibility gate.
         val healthy: Boolean
-            get() = result.isPassed || result.isSlow
+            get() = (result.isPassed || result.isSlow) &&
+                result.downloadSpeedKbps?.let { it.isFinite() && it > 0.0 } == true
 
         val speed: Double
             get() = result.downloadSpeedKbps ?: 0.0
@@ -1871,7 +1872,8 @@ class BootstrapManager(
     // Role eligibility is status-based. SLOW remains usable even below
     // 125 KB/s; only FAIL and INCONCLUSIVE are ineligible for Active/Reserve.
     private fun isHealthy(result: XrayTestResult): Boolean =
-        result.isPassed || result.isSlow
+        (result.isPassed || result.isSlow) &&
+            result.downloadSpeedKbps?.let { it.isFinite() && it > 0.0 } == true
 
     private fun isNetworkUnavailable(result: XrayTestResult): Boolean =
         result.isInconclusive && result.directHealthy != true

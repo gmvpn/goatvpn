@@ -397,7 +397,9 @@ class ConfigTestScheduler(
     private fun isFullTestHealthy(result: XrayTestResult?): Boolean {
         // Eligibility is determined by the test status, not the SLOW
         // classification threshold. SLOW remains usable below 125 KB/s.
-        return result != null && (result.isPassed || result.isSlow)
+        return result != null &&
+            (result.isPassed || result.isSlow) &&
+            result.downloadSpeedKbps?.let { it.isFinite() && it > 0.0 } == true
     }
 
     private fun isActiveProbeAvailable(configId: String?): Boolean {

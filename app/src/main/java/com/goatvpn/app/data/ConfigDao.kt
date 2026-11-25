@@ -119,6 +119,7 @@ interface ConfigDao {
                 (
                     lastGeneralValidStatus IN ('PASS', 'SLOW')
                     AND lastGeneralDownloadSpeedKbps IS NOT NULL
+                    AND lastGeneralDownloadSpeedKbps > 0
                 )
             )
             AND consecutiveGeneralFailures < 3
