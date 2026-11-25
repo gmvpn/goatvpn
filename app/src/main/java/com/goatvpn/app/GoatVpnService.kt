@@ -53,7 +53,6 @@ class GoatVpnService : VpnService() {
         const val EXTRA_TOTAL_USAGE = "total_usage"
         const val EXTRA_DURATION = "duration"
 
-        private const val MINIMUM_SWITCH_SPEED_KBPS = 125.0
 
         @Volatile
         private var currentStatus: String = STATUS_DISCONNECTED
@@ -726,11 +725,11 @@ class GoatVpnService : VpnService() {
         val wasRunning = try {
             isXrayRunning()
         } catch (error: Exception) {
-            Log.e("GoatVPN", "XRAY_STOP_STATE_UNKNOWN", error)
-            return false
+            Log.e("GoatVPN", "XRAY_STOP_STATE_UNKNOWN; attemptingStrictStop=true", error)
+            null
         }
 
-        if (!wasRunning) return true
+        if (wasRunning == false) return true
 
         try {
             stopXrayStrict()
@@ -1327,7 +1326,7 @@ class GoatVpnService : VpnService() {
         val validSpeed =
             downloadSpeed != null &&
                 downloadSpeed.isFinite() &&
-                downloadSpeed >= 0.0
+                downloadSpeed > 0.0
 
         val normalEligibility =
             eligibleStatus && validSpeed
@@ -1589,12 +1588,22 @@ class GoatVpnService : VpnService() {
                     // Do not launch the old Core while the failed replacement
                     // may still be alive. Keep the runtime pointer aligned with
                     // the Core that is actually reported as running.
-                    activeConfig = latestConfig
-                    activeConfigId = latestConfig.id
+                    val observedCoreRunning = runCatching { isXrayRunning() }.getOrNull()
+                    when (observedCoreRunning) {
+                        true -> {
+                            activeConfig = latestConfig
+                            activeConfigId = latestConfig.id
+                        }
+                        false, null -> {
+                            activeConfig = null
+                            activeConfigId = null
+                        }
+                    }
                     broadcastStatus(STATUS_FAILED)
                     Log.e(
                         "GoatVPN",
-                        "ROLLBACK_ABORTED replacementCoreStopUnconfirmed=true activePointer=${latestConfig.id}"
+                        "ROLLBACK_ABORTED replacementCoreStopUnconfirmed=true " +
+                            "observedCoreRunning=$observedCoreRunning runtimeActive=$activeConfigId"
                     )
                     return@withLock false
                 }
