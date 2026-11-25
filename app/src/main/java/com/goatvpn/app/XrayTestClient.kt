@@ -1021,7 +1021,7 @@ class XrayTestClient(
 
             Log.d(
                 TAG,
-                "Active health test request sent:
+                "Active health test request sent: " +
                     "requestId=$requestId " +
                     "slowThreshold=$slowThresholdKbps"
             )
@@ -1144,7 +1144,7 @@ class XrayTestClient(
 
             Log.d(
                 TAG,
-                "Active speed test request sent:
+                "Active speed test request sent: " +
                     "requestId=$requestId " +
                     "slowThreshold=$slowThresholdKbps"
             )
