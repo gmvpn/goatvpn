@@ -1240,7 +1240,6 @@ class GoatVpnMaintenanceWorker(
         private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
         private const val RECENCY_HALF_LIFE_MS = 24L * 60L * 60L * 1_000L
         private const val DEFAULT_SLOW_THRESHOLD_KBPS = 125.0
-        private const val MINIMUM_SPEED_KBPS = 125.0
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
         private const val WORKER_TIME_BUDGET_MS = 7 * 60 * 1_000L
