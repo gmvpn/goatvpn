@@ -3871,7 +3871,7 @@ class XrayTestService : VpnService() {
                                 slowThresholdKbps = slowThresholdKbps
                             )
                         )
-                        return@Handler true
+                        return
                     }
 
                     if (!testRunning.compareAndSet(false, true)) {
@@ -4025,7 +4025,7 @@ class XrayTestService : VpnService() {
                                 slowThresholdKbps = slowThresholdKbps
                             )
                         )
-                        return@Handler true
+                        return
                     }
 
                     if (!testRunning.compareAndSet(false, true)) {
@@ -4145,7 +4145,7 @@ class XrayTestService : VpnService() {
                                 slowThresholdKbps = slowThresholdKbps
                             )
                         )
-                        return@Handler true
+                        return
                     }
 
                     if (!testRunning.compareAndSet(false, true)) {
@@ -4264,7 +4264,7 @@ class XrayTestService : VpnService() {
                                 reason = "Previous test Core shutdown is unconfirmed; restart the test service before retrying"
                             )
                         )
-                        return@Handler true
+                        return
                     }
 
                     if (!testRunning.compareAndSet(false, true)) {
