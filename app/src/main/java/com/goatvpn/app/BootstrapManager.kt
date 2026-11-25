@@ -421,15 +421,6 @@ class BootstrapManager(
                 }
             }
 
-            (result.isPassed || result.isSlow) && !isHealthy(result) -> {
-                persistLocalOutcome(activeId, result)
-                Log.e(
-                    TAG,
-                    "ACTIVE_HEALTH_BELOW_MINIMUM_SPEED id=$activeId speed=${result.downloadSpeedKbps} minimum=$MINIMUM_SPEED_KBPS"
-                )
-                recoverActive(activeId, "ACTIVE_HEALTH_BELOW_MINIMUM_SPEED")
-            }
-
             (result.isFailed || result.isInconclusive) &&
                 result.directHealthy == true -> {
                 persistLocalOutcome(activeId, result)
@@ -1333,20 +1324,44 @@ class BootstrapManager(
                 activeConfigId = finalActive.id, reserveConfigId = finalReserve?.id
             )
             if (!committed) {
+                // Another Health/Recovery/Bootstrap writer changed the role
+                // snapshot after our measurement. The Core switch may already
+                // have happened, so reconcile runtime to the latest persisted
+                // Active instead of leaving DB and Core on different configs.
                 val currentState = repository.getBootstrapState()
-                if (promoteWinner &&
-                    currentState.activeConfigId == roleSnapshot.activeConfigId &&
-                    currentState.reserveConfigId == roleSnapshot.reserveConfigId &&
-                    currentState.updatedAt == roleSnapshot.updatedAt &&
-                    service.activeConfigId == winner.config.id) {
-                    dao.getConfigById(activeId)?.let { formerActive ->
-                        service.switchActiveConfig(
-                            newConfig = formerActive, allowPersistedCandidate = true,
-                            allowFormerActiveAsReserve = false, persistBootstrapRoles = false
+                val persistedActiveId = currentState.activeConfigId
+                var runtimeReconciled = persistedActiveId == service.activeConfigId
+
+                if (!runtimeReconciled) {
+                    runtimeReconciled = if (persistedActiveId.isNullOrBlank()) {
+                        service.clearActiveForRecovery(
+                            reason = "OPTIMIZATION_ROLE_CAS_REJECTED_PERSISTED_ACTIVE_NULL"
                         )
+                    } else {
+                        val persistedActive = dao.getConfigById(persistedActiveId)
+                        if (persistedActive == null) {
+                            service.clearActiveForRecovery(
+                                reason = "OPTIMIZATION_ROLE_CAS_REJECTED_PERSISTED_ACTIVE_MISSING"
+                            )
+                        } else {
+                            service.switchActiveConfig(
+                                newConfig = persistedActive,
+                                allowPersistedCandidate = true,
+                                allowFormerActiveAsReserve = false
+                            )
+                        }
                     }
                 }
-                Log.w(TAG, "OPTIMIZATION_ROLE_COMMIT_REJECTED compareAndSet=false")
+
+                val stateAfterReconcile = repository.getBootstrapState()
+                val aligned = runtimeReconciled &&
+                    service.activeConfigId == stateAfterReconcile.activeConfigId
+                Log.w(
+                    TAG,
+                    "OPTIMIZATION_ROLE_COMMIT_REJECTED compareAndSet=false " +
+                        "persistedActive=$persistedActiveId runtimeActive=${service.activeConfigId} " +
+                        "runtimeReconciled=$runtimeReconciled aligned=$aligned"
+                )
                 return@withContext false
             }
             Log.i(TAG, "OPTIMIZATION_ROLES_COMMITTED active=${finalActive.id} reserve=${finalReserve?.id} general=${finalGeneral?.id} rankedWinner=${winner.config.id} promoted=$promoteWinner")
@@ -1933,7 +1948,6 @@ class BootstrapManager(
         private const val TEST_TYPE_OPTIMIZATION = "OPTIMIZATION"
         private const val TEST_TYPE_GENERAL = "GENERAL"
 
-        private const val MINIMUM_SPEED_KBPS = 125.0
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
         private const val BASE_SLOW_THRESHOLD_KBPS = 125.0

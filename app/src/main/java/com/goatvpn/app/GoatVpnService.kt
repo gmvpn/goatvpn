@@ -717,16 +717,38 @@ class GoatVpnService : VpnService() {
         invokeLibXray(method = "stopXray")
     }
 
-    private fun stopXraySafely() {
+    /**
+     * Best-effort shutdown with an authoritative postcondition check.
+     * A swallowed stop exception must never be treated as proof that the
+     * previous Core is gone; starting a rollback Core on top of it is unsafe.
+     */
+    private fun stopXraySafely(): Boolean {
+        val wasRunning = try {
+            isXrayRunning()
+        } catch (error: Exception) {
+            Log.e("GoatVPN", "XRAY_STOP_STATE_UNKNOWN", error)
+            return false
+        }
+
+        if (!wasRunning) return true
+
         try {
             stopXrayStrict()
-        } catch (e: Exception) {
-            Log.e(
-                "GoatVPN",
-                "Failed to stop Xray",
-                e
-            )
+        } catch (error: Exception) {
+            Log.e("GoatVPN", "XRAY_STOP_CALL_FAILED; verifyingActualState=true", error)
         }
+
+        val stopped = try {
+            !isXrayRunning()
+        } catch (error: Exception) {
+            Log.e("GoatVPN", "XRAY_STOP_VERIFY_FAILED", error)
+            false
+        }
+
+        if (!stopped) {
+            Log.e("GoatVPN", "XRAY_STOP_NOT_CONFIRMED; refusingToStartAnotherCore=true")
+        }
+        return stopped
     }
 
     // ---------------------------------------------------------
@@ -1300,10 +1322,12 @@ class GoatVpnService : VpnService() {
         val eligibleStatus =
             testStatus == "PASS" || testStatus == "SLOW"
 
+        // PASS/SLOW status is the eligibility gate. 125 KB/s classifies
+        // SLOW; it is not a minimum speed for using a healthy config.
         val validSpeed =
             downloadSpeed != null &&
                 downloadSpeed.isFinite() &&
-                downloadSpeed >= MINIMUM_SWITCH_SPEED_KBPS
+                downloadSpeed >= 0.0
 
         val normalEligibility =
             eligibleStatus && validSpeed
@@ -1511,7 +1535,11 @@ class GoatVpnService : VpnService() {
                     } catch (roleError: Exception) {
                         Log.e(
                             "GoatVPN",
-                            "BOOTSTRAP_ROLE_PERSIST_FAILED active=${latestConfig.id}",
+                            "BOOTSTRAP_ROLE_PERSIST_FAILED active=${latestConfig.id}; rollingBackCore=true",
+                            roleError
+                        )
+                        throw IllegalStateException(
+                            "Failed to persist Bootstrap roles for Active ${latestConfig.id}",
                             roleError
                         )
                     }
@@ -1556,7 +1584,20 @@ class GoatVpnService : VpnService() {
                     )
                 )
 
-                stopXraySafely()
+                val replacementStopped = stopXraySafely()
+                if (!replacementStopped) {
+                    // Do not launch the old Core while the failed replacement
+                    // may still be alive. Keep the runtime pointer aligned with
+                    // the Core that is actually reported as running.
+                    activeConfig = latestConfig
+                    activeConfigId = latestConfig.id
+                    broadcastStatus(STATUS_FAILED)
+                    Log.e(
+                        "GoatVPN",
+                        "ROLLBACK_ABORTED replacementCoreStopUnconfirmed=true activePointer=${latestConfig.id}"
+                    )
+                    return@withLock false
+                }
 
                 if (oldConfig != null) {
                     try {
@@ -1712,7 +1753,19 @@ class GoatVpnService : VpnService() {
                     }
                 } catch (error: Exception) {
                     Log.e("GoatVPN", "CLEAR_ACTIVE_CORE_STOP_ERROR old=$oldId", error)
-                    stopXraySafely()
+                    if (!stopXraySafely()) {
+                        Log.e(
+                            "GoatVPN",
+                            "CLEAR_ACTIVE_ABORTED coreStopUnconfirmed=true old=$oldId"
+                        )
+                        return@withLock false
+                    }
+                }
+
+                val coreStopped = runCatching { !isXrayRunning() }.getOrDefault(false)
+                if (!coreStopped) {
+                    Log.e("GoatVPN", "CLEAR_ACTIVE_ABORTED coreStillRunning=true old=$oldId")
+                    return@withLock false
                 }
 
                 activeConfig = null

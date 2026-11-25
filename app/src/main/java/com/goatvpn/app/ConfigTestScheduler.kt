@@ -292,13 +292,24 @@ class ConfigTestScheduler(
                     queueGeneralScan()
                 }
 
-                if (now >= nextIpv6ScanAt) {
-                    nextIpv6ScanAt = now + IPV6_SCAN_INTERVAL_MS
-                    loadIpv6Queue()
-                }
+                if (activeId.isNullOrBlank()) {
+                    // IPv6 capability tests are meaningful only while a usable
+                    // Active exists. Drop stale work and rescan immediately
+                    // after Bootstrap/Recovery assigns a new Active.
+                    if (ipv6Queue.isNotEmpty()) {
+                        Log.i(TAG, "IPV6_QUEUE_PAUSED activeMissing=true dropped=${ipv6Queue.size}")
+                        ipv6Queue.clear()
+                    }
+                    nextIpv6ScanAt = now
+                } else {
+                    if (now >= nextIpv6ScanAt) {
+                        nextIpv6ScanAt = now + IPV6_SCAN_INTERVAL_MS
+                        loadIpv6Queue()
+                    }
 
-                if (ipv6Queue.isNotEmpty()) {
-                    queueNextIpv6Test()
+                    if (ipv6Queue.isNotEmpty()) {
+                        queueNextIpv6Test()
+                    }
                 }
 
             } catch (cancelled: CancellationException) {
@@ -384,11 +395,9 @@ class ConfigTestScheduler(
     }
 
     private fun isFullTestHealthy(result: XrayTestResult?): Boolean {
-        if (result == null) return false
-        return (result.isPassed || result.isSlow) &&
-            result.downloadSpeedKbps?.let {
-                it.isFinite() && it >= 125.0
-            } == true
+        // Eligibility is determined by the test status, not the SLOW
+        // classification threshold. SLOW remains usable below 125 KB/s.
+        return result != null && (result.isPassed || result.isSlow)
     }
 
     private fun isActiveProbeAvailable(configId: String?): Boolean {
@@ -764,6 +773,13 @@ class ConfigTestScheduler(
             key = "IPV6_$configId",
             priority = TestCoordinator.Priority.IPV6
         ) {
+            // Re-check at execution time: Active may have disappeared after
+            // this low-priority task was queued.
+            if (service.activeConfigId.isNullOrBlank()) {
+                if (configId !in ipv6Queue) ipv6Queue.addFirst(configId)
+                Log.i(TAG, "IPV6_TEST_DEFERRED activeMissing=true id=$configId")
+                return@submitTask
+            }
             if (ipv6Queue.firstOrNull() == configId) {
                 ipv6Queue.removeFirst()
             }
@@ -1050,7 +1066,7 @@ class ConfigTestScheduler(
     // ---------------------------------------------------------
 
     private suspend fun loadIpv6Queue() {
-        if (!running) return
+        if (!running || service.activeConfigId.isNullOrBlank()) return
 
         val now = System.currentTimeMillis()
         val normalCutoff = now - IPV6_RETEST_INTERVAL_MS
@@ -1106,6 +1122,10 @@ class ConfigTestScheduler(
     }
 
     private suspend fun runIpv6Test(configId: String) {
+        if (service.activeConfigId.isNullOrBlank()) {
+            Log.i(TAG, "IPV6_TEST_SKIPPED activeMissing=true id=$configId")
+            return
+        }
         val config = dao.getConfigById(configId) ?: return
 
         val ready = testClient.connectAndAwaitReady()
@@ -1121,6 +1141,11 @@ class ConfigTestScheduler(
 
         if (result.isCancelled) {
             if (configId !in ipv6Queue) ipv6Queue.addFirst(configId)
+            return
+        }
+
+        if (service.activeConfigId.isNullOrBlank()) {
+            Log.i(TAG, "IPV6_TEST_RESULT_DISCARDED activeLostDuringTest=true id=$configId")
             return
         }
 
