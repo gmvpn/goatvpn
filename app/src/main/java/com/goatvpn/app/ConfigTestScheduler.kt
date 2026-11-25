@@ -114,6 +114,10 @@ class ConfigTestScheduler(
 
     fun start() {
         if (running) return
+        if (!scope.isActive) {
+            Log.w(TAG, "SCHEDULER_START_REJECTED reason=ALREADY_STOPPED")
+            return
+        }
         DiagnosticLogger.initialize(service.applicationContext)
         running = true
         synchronized(healthStateLock) {
@@ -214,7 +218,8 @@ class ConfigTestScheduler(
     }
 
     fun stop() {
-        if (!running) return
+        // Also shut down before start() if service destruction races scheduler
+        // initialization. All shutdown operations below are idempotent.
         running = false
 
         schedulerJob?.cancel()
