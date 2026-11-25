@@ -614,7 +614,13 @@ class BootstrapManager(
             !failedActiveId.isNullOrBlank() &&
             service.activeConfigId == failedActiveId
         ) {
-            service.clearActiveForRecovery(reason = "ACTIVE_AND_RESERVE_UNAVAILABLE_$reason")
+            val cleared = service.clearActiveForRecovery(
+                reason = "ACTIVE_AND_RESERVE_UNAVAILABLE_$reason"
+            )
+            if (!cleared) {
+                Log.e(TAG, "ACTIVE_RECOVERY_ABORTED runtimeClearOrPersistenceFailed=true active=$failedActiveId")
+                return false
+            }
             repository.setBootstrapRoles(
                 activeConfigId = null,
                 reserveConfigId = preservedReserve?.id
@@ -1468,9 +1474,13 @@ class BootstrapManager(
                 }
 
                 if (!rollbackSucceeded && service.activeConfigId == candidate.id) {
-                    service.clearActiveForRecovery(
+                    val cleared = service.clearActiveForRecovery(
                         reason = "POST_SWITCH_VERIFICATION_FAILED_${verification.status}"
                     )
+                    if (!cleared) {
+                        Log.e(TAG, "POST_SWITCH_CLEAR_ABORTED runtimeClearOrPersistenceFailed=true active=${candidate.id}")
+                        return SwitchOutcome.FAILED
+                    }
                     repository.setBootstrapRoles(
                         activeConfigId = null,
                         reserveConfigId = reserveAfterSwitch?.id
@@ -1750,7 +1760,7 @@ class BootstrapManager(
                     // Rotate failures oldest-first; do not repeatedly retry
                     // one just-failed config ahead of untouched candidates.
                     .thenBy {
-                        if (it.statusRank == 3) {
+                        if (it.statusRank == 2) {
                             it.testedAt ?: Long.MIN_VALUE
                         } else {
                             0L
