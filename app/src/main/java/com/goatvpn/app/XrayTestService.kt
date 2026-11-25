@@ -3851,10 +3851,10 @@ class XrayTestService : VpnService() {
                                 slowThresholdKbps = slowThresholdKbps
                             )
                         )
-                        return
+                        return@Handler true
                     }
 
-                    if (!testRunning.compareAndSet(false, true)) {
+                    if (!testRunning.compareAndSet(false, true) {
 
                         sendTestResult(
                             replyTo,
@@ -4005,10 +4005,10 @@ class XrayTestService : VpnService() {
                                 slowThresholdKbps = slowThresholdKbps
                             )
                         )
-                        return
+                        return@Handler true
                     }
 
-                    if (!testRunning.compareAndSet(false, true)) {
+                    if (!testRunning.compareAndSet(false, true) {
 
                         sendTestResult(
                             replyTo,
@@ -4125,10 +4125,10 @@ class XrayTestService : VpnService() {
                                 slowThresholdKbps = slowThresholdKbps
                             )
                         )
-                        return
+                        return@Handler true
                     }
 
-                    if (!testRunning.compareAndSet(false, true)) {
+                    if (!testRunning.compareAndSet(false, true) {
 
                         sendTestResult(
                             replyTo,
@@ -4244,10 +4244,10 @@ class XrayTestService : VpnService() {
                                 reason = "Previous test Core shutdown is unconfirmed; restart the test service before retrying"
                             )
                         )
-                        return
+                        return@Handler true
                     }
 
-                    if (!testRunning.compareAndSet(false, true)) {
+                    if (!testRunning.compareAndSet(false, true) {
 
                         sendTestResult(
                             replyTo,
