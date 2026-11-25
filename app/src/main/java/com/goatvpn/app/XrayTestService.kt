@@ -288,11 +288,6 @@ class XrayTestService : VpnService() {
     }
 
     private fun releaseTestSlot(worker: Thread) {
-        if (testCoreShutdownUnconfirmed.get()) {
-            Log.e(TAG, "TEST_SLOT_RELEASE_BLOCKED reason=CORE_SHUTDOWN_UNCONFIRMED")
-            return
-        }
-
         activeDownloadConnection.getAndSet(null)?.let {
             try {
                 it.disconnect()
@@ -307,6 +302,11 @@ class XrayTestService : VpnService() {
             } catch (e: Exception) {
                 Log.w(TAG, "Final IPv6 socket close failed", e)
             }
+        }
+
+        if (testCoreShutdownUnconfirmed.get()) {
+            Log.e(TAG, "TEST_SLOT_RELEASE_BLOCKED reason=CORE_SHUTDOWN_UNCONFIRMED")
+            return
         }
 
         synchronized(testStateLock) {
@@ -3854,7 +3854,7 @@ class XrayTestService : VpnService() {
                         return@Handler true
                     }
 
-                    if (!testRunning.compareAndSet(false, true) {
+                    if (!testRunning.compareAndSet(false, true)) {
 
                         sendTestResult(
                             replyTo,
@@ -4008,7 +4008,7 @@ class XrayTestService : VpnService() {
                         return@Handler true
                     }
 
-                    if (!testRunning.compareAndSet(false, true) {
+                    if (!testRunning.compareAndSet(false, true)) {
 
                         sendTestResult(
                             replyTo,
@@ -4128,7 +4128,7 @@ class XrayTestService : VpnService() {
                         return@Handler true
                     }
 
-                    if (!testRunning.compareAndSet(false, true) {
+                    if (!testRunning.compareAndSet(false, true)) {
 
                         sendTestResult(
                             replyTo,
@@ -4247,7 +4247,7 @@ class XrayTestService : VpnService() {
                         return@Handler true
                     }
 
-                    if (!testRunning.compareAndSet(false, true) {
+                    if (!testRunning.compareAndSet(false, true)) {
 
                         sendTestResult(
                             replyTo,
