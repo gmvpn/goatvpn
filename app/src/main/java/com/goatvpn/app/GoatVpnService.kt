@@ -2288,7 +2288,7 @@ class GoatVpnService : VpnService() {
         serviceJob.cancel()
         val teardownJobsStopped = try {
             runBlocking {
-                withTimeoutOrNull(2_500L) {
+                withTimeoutOrNull(1_000L) {
                     schedulerToStop?.awaitStopped()
                     serviceJob.join()
                     true
