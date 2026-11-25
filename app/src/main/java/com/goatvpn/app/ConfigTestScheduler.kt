@@ -734,11 +734,7 @@ class ConfigTestScheduler(
     }
 
     private fun queueGeneralScan() {
-        DiagnosticLogger.record(
-            category = "GENERAL", event = "GENERAL_SCAN_SCHEDULED",
-            module = "ConfigTestScheduler", fields = mapOf("nextGeneralAt" to nextGeneralAt)
-        )
-        submitTask(
+        val accepted = submitTask(
             key = "GENERAL_SCAN",
             priority = TestCoordinator.Priority.GENERAL
         ) {
@@ -783,6 +779,13 @@ class ConfigTestScheduler(
                 }
             }
         }
+        if (accepted) {
+            DiagnosticLogger.record(
+                category = "GENERAL", event = "GENERAL_SCAN_SCHEDULED",
+                module = "ConfigTestScheduler",
+                fields = mapOf("nextGeneralAt" to nextGeneralAt, "accepted" to true)
+            )
+        }
     }
 
     private fun queueNextIpv6Test() {
@@ -817,8 +820,8 @@ class ConfigTestScheduler(
         key: String,
         priority: TestCoordinator.Priority,
         action: suspend () -> Unit
-    ) {
-        if (!running) return
+    ): Boolean {
+        if (!running) return false
         val accepted = synchronized(schedulingLock) {
             if (key in scheduledKeys) {
                 false
@@ -827,7 +830,7 @@ class ConfigTestScheduler(
                 true
             }
         }
-        if (!accepted) return
+        if (!accepted) return false
 
         scope.launch {
             try {
@@ -856,6 +859,7 @@ class ConfigTestScheduler(
                 }
             }
         }
+        return true
     }
 
     private fun isScheduled(key: String): Boolean =
