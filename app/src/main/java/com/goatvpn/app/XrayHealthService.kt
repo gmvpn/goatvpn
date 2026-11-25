@@ -155,8 +155,8 @@ class XrayHealthService : Service() {
                 }
                 MSG_CLEAR_RESERVE -> {
                     worker.execute {
-                        stopReserveCore()
-                        Log.i(TAG, "RESERVE_CORE_CLEARED roleRemoved=true")
+                        val stopped = stopReserveCore()
+                        Log.i(TAG, "RESERVE_CORE_CLEAR_RESULT stopped=$stopped roleRemoved=$stopped")
                     }
                     true
                 }
@@ -469,7 +469,9 @@ class XrayHealthService : Service() {
                     "shareLinkChanged=${reserveShareLinkHash != shareLinkHash}"
             )
         }
-        stopReserveCore()
+        if (!stopReserveCore()) {
+            throw IllegalStateException("Previous Reserve Xray Core shutdown is unconfirmed; refusing to start another Core")
+        }
 
         ensureBridgeReady()
         ensureLibXrayInitialized()
@@ -535,7 +537,10 @@ class XrayHealthService : Service() {
                 fields = mapOf("configId" to configId, "socksPort" to port)
             )
         } catch (error: Exception) {
-            stopReserveCore()
+            val stopped = stopReserveCore()
+            if (!stopped) {
+                Log.e(TAG, "RESERVE_CORE_START_FAILURE_CLEANUP_UNCONFIRMED; future starts must remain blocked")
+            }
             throw error
         }
     }
@@ -556,11 +561,23 @@ class XrayHealthService : Service() {
         }
     }
 
-    private fun stopReserveCore() {
+    private fun stopReserveCore(): Boolean {
         if (reserveCoreRunning) {
+            val port = reserveSocksPort
+            if (port == null) {
+                Log.e(TAG, "RESERVE_CORE_STOP_UNCONFIRMED reason=SOCKS_PORT_UNKNOWN")
+                return false
+            }
             runCatching { invokeLibXray("stopXray") }
-                .onFailure { Log.e(TAG, "RESERVE_CORE_STOP_FAILED", it) }
+                .onFailure { Log.e(TAG, "RESERVE_CORE_STOP_CALL_FAILED", it) }
+
+            val listenerStillAlive = isReserveSocksListenerAlive(port)
+            if (listenerStillAlive) {
+                Log.e(TAG, "RESERVE_CORE_STOP_UNCONFIRMED socksPort=$port; retainingRuntimeState=true")
+                return false
+            }
         }
+
         reserveCoreRunning = false
         reserveConfigId = null
         reserveSocksPort = null
@@ -568,10 +585,15 @@ class XrayHealthService : Service() {
         reserveNetworkHandle = null
         reserveShareLinkHash = null
         if (reserveDnsConfigured) {
-            runCatching { LibXray.resetDNS() }
-                .onFailure { Log.e(TAG, "RESERVE_DNS_RESET_FAILED", it) }
+            try {
+                LibXray.resetDNS()
+                reserveDnsConfigured = false
+            } catch (error: Exception) {
+                Log.e(TAG, "RESERVE_DNS_RESET_FAILED; keepingDnsConfiguredFlag=true", error)
+                return false
+            }
         }
-        reserveDnsConfigured = false
+        return true
     }
 
     private fun convertShareLink(shareLink: String): JSONArray {
@@ -673,7 +695,10 @@ class XrayHealthService : Service() {
     override fun onDestroy() {
         activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
         worker.shutdownNow()
-        stopReserveCore()
+        val stopped = stopReserveCore()
+        if (!stopped) {
+            Log.e(TAG, "HEALTH_SERVICE_DESTROY_CORE_STOP_UNCONFIRMED")
+        }
         runCatching { unbindService(bridgeConnection) }
         pendingProtectRequests.values.forEach { it.complete(false) }
         pendingProtectRequests.clear()
