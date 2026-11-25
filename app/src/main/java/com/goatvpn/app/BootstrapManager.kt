@@ -1689,7 +1689,7 @@ class BootstrapManager(
                 testedAt != null &&
                     testedAt <= now &&
                     it.isFinite() &&
-                    it >= 0.0
+                    it > 0.0
             }
 
             Triple(config, status, testedAt) to measuredSpeed
