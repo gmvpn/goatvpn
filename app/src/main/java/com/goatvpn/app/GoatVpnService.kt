@@ -1787,15 +1787,6 @@ class GoatVpnService : VpnService() {
                     return@withLock false
                 }
 
-                activeConfig = null
-                activeConfigId = null
-                lastRxBytes = null
-                lastTxBytes = null
-                lastTunRxBytes = null
-                lastTunTxBytes = null
-                resetHealthTrafficCounters()
-                broadcastStats(0L, 0L)
-
                 try {
                     val state = configDao.getBootstrapState()
                     configDao.updateBootstrapRoles(
@@ -1804,9 +1795,18 @@ class GoatVpnService : VpnService() {
                         updatedAt = System.currentTimeMillis()
                     )
                 } catch (error: Exception) {
-                    Log.e("GoatVPN", "CLEAR_ACTIVE_ROLE_PERSIST_FAILED", error)
+                    Log.e("GoatVPN", "CLEAR_ACTIVE_ROLE_PERSIST_FAILED; runtimeStatePreserved=true", error)
+                    return@withLock false
                 }
 
+                activeConfig = null
+                activeConfigId = null
+                lastRxBytes = null
+                lastTxBytes = null
+                lastTunRxBytes = null
+                lastTunTxBytes = null
+                resetHealthTrafficCounters()
+                broadcastStats(0L, 0L)
                 broadcastStatus(STATUS_STARTING)
                 Log.w("GoatVPN", "ACTIVE_CORE_CLEARED_FOR_RECOVERY old=$oldId reason=$reason tunPreserved=true")
                 true
@@ -2253,9 +2253,17 @@ class GoatVpnService : VpnService() {
          * Keep activeInstance available until Core shutdown is attempted,
          * because its DialerController may still need VpnService.protect().
          */
-        stopXraySafely()
-
-        resetXrayDnsResolverSafely()
+        val coreStopped = stopXraySafely()
+        if (!coreStopped) {
+            Log.e(
+                "GoatVPN",
+                "VPN_DESTROY_CORE_STOP_UNCONFIRMED; refusingDnsResetAndRuntimeStateClear=true"
+            )
+            // Keep the resolver and runtime identity intact: a Core that may
+            // still be alive can depend on both while the process is winding down.
+        } else {
+            resetXrayDnsResolverSafely()
+        }
 
         if (activeInstance === this) {
             activeInstance = null
@@ -2263,8 +2271,10 @@ class GoatVpnService : VpnService() {
 
         releaseTunInterface()
 
-        activeConfig = null
-        activeConfigId = null
+        if (coreStopped) {
+            activeConfig = null
+            activeConfigId = null
+        }
 
         connectionStarted = false
 
