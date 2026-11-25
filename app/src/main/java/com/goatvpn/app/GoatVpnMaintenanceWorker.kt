@@ -644,8 +644,8 @@ class GoatVpnMaintenanceWorker(
             }
         }
 
-        val activeSpeed = active?.downloadSpeedKbps?.takeIf { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
-        val reserveSpeed = reserve?.downloadSpeedKbps?.takeIf { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
+        val activeSpeed = active?.downloadSpeedKbps?.takeIf { it.isFinite() && it > 0.0 }
+        val reserveSpeed = reserve?.downloadSpeedKbps?.takeIf { it.isFinite() && it > 0.0 }
 
         val activeHealthy = active != null &&
             activeResultNow in setOf("PASS", "SLOW") &&
@@ -1202,7 +1202,7 @@ class GoatVpnMaintenanceWorker(
     private fun isHealthy(result: XrayTestResult): Boolean =
         (result.isPassed || result.isSlow) &&
             result.downloadSpeedKbps?.let {
-                it.isFinite() && it >= MINIMUM_SPEED_KBPS
+                it.isFinite() && it > 0.0
             } == true
 
     private fun isNetworkUnknown(result: XrayTestResult): Boolean =
