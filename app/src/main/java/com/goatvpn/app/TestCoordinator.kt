@@ -88,6 +88,9 @@ class TestCoordinator(
         ProcessTestGate.preemptBelow(priority.order)
 
         synchronized(lock) {
+            if (!scope.isActive) {
+                throw CancellationException("Coordinator is already shut down")
+            }
             queue.add(task)
 
             val current = runningTask
