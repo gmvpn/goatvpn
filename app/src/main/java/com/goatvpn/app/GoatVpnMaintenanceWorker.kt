@@ -203,7 +203,8 @@ class GoatVpnMaintenanceWorker(
                         testType = "GENERAL",
                         isRetry = false,
                         slowThresholdKbps = DEFAULT_SLOW_THRESHOLD_KBPS,
-                        coordinationConfigId = config.id
+                        coordinationConfigId = config.id,
+                        coordinationLockKey = config.id
                     )
                 }
 
@@ -1011,7 +1012,8 @@ class GoatVpnMaintenanceWorker(
                 testType = type,
                 isRetry = false,
                 slowThresholdKbps = threshold,
-                coordinationConfigId = config.id
+                coordinationConfigId = config.id,
+                coordinationLockKey = config.id
             )
 
             if (GoatVpnService.isVpnServiceActive()) {

@@ -102,6 +102,7 @@ class XrayTestService : VpnService() {
 
         const val EXTRA_CONFIG = "config"
         const val EXTRA_CONFIG_ID = "config_id"
+        const val EXTRA_TRAFFIC_LOCK_KEY = "traffic_lock_key"
         const val EXTRA_SUCCESS = "success"
         const val EXTRA_RESULT = "result"
         const val EXTRA_ERROR = "error"
@@ -3850,6 +3851,8 @@ class XrayTestService : VpnService() {
 
                     val shareLink = msg.data.getString(EXTRA_CONFIG)
                     val coordinationConfigId = msg.data.getString(EXTRA_CONFIG_ID).orEmpty()
+                    val coordinationLockKey = msg.data.getString(EXTRA_TRAFFIC_LOCK_KEY)
+                        ?.takeIf { it.isNotBlank() } ?: coordinationConfigId
                     val replyTo = msg.replyTo
 
                     val testType =
@@ -3948,7 +3951,8 @@ class XrayTestService : VpnService() {
                                     ConfigTrafficGate.withLock(
                                         context = this@XrayTestService,
                                         configId = coordinationConfigId,
-                                        owner = "FULL_CONFIG:$testType"
+                                        owner = "FULL_CONFIG:$testType",
+                                        lockKey = coordinationLockKey
                                     ) {
                                         testConfig(
                                             shareLink = shareLink,

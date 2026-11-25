@@ -667,6 +667,7 @@ class XrayTestClient(
         isRetry: Boolean,
         slowThresholdKbps: Double,
         coordinationConfigId: String?,
+        coordinationLockKey: String?,
         callback: (XrayTestResult) -> Unit
     ) {
 
@@ -771,6 +772,10 @@ class XrayTestClient(
                 putString(
                     XrayTestService.EXTRA_CONFIG_ID,
                     coordinationConfigId.orEmpty()
+                )
+                putString(
+                    XrayTestService.EXTRA_TRAFFIC_LOCK_KEY,
+                    coordinationLockKey.orEmpty()
                 )
 
                 putString(
@@ -1242,7 +1247,8 @@ class XrayTestClient(
         testType: String = "GENERAL",
         isRetry: Boolean = false,
         slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS,
-        coordinationConfigId: String? = null
+        coordinationConfigId: String? = null,
+        coordinationLockKey: String? = null
     ): XrayTestResult {
 
         if (shareLink.isBlank()) {
@@ -1332,7 +1338,8 @@ class XrayTestClient(
                     testType = testType,
                     isRetry = isRetry,
                     slowThresholdKbps = slowThresholdKbps,
-                    coordinationConfigId = coordinationConfigId
+                    coordinationConfigId = coordinationConfigId,
+                    coordinationLockKey = coordinationLockKey
                 ) { testResult ->
 
                     if (continuation.isActive) {

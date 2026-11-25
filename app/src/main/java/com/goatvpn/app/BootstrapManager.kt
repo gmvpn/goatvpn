@@ -1845,6 +1845,11 @@ class BootstrapManager(
         fixedThreshold: Double?
     ): XrayTestResult {
         val threshold = fixedThreshold ?: slowThreshold(config)
+        val coordinationLockKey = if (service.activeConfigId == config.id) {
+            ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+        } else {
+            config.id
+        }
         val ready = testClient.connectAndAwaitReady()
         if (!ready) {
             return XrayTestResult(
@@ -1858,7 +1863,8 @@ class BootstrapManager(
             testType = testType,
             isRetry = false,
             slowThresholdKbps = threshold,
-            coordinationConfigId = config.id
+            coordinationConfigId = config.id,
+            coordinationLockKey = coordinationLockKey
         )
 
         if (
@@ -1883,7 +1889,8 @@ class BootstrapManager(
             testType = testType,
             isRetry = true,
             slowThresholdKbps = threshold,
-            coordinationConfigId = config.id
+            coordinationConfigId = config.id,
+            coordinationLockKey = coordinationLockKey
         )
     }
 
