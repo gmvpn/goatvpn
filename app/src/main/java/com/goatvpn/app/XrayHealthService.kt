@@ -745,16 +745,14 @@ class XrayHealthService : Service() {
         // Interrupt active work and discard queued requests, then wait for the
         // worker to leave all native/Xray operations before stopping Reserve.
         worker.shutdownNow()
-        val workerStopped = try {
-            worker.awaitTermination(8, TimeUnit.SECONDS)
-        } catch (interrupted: InterruptedException) {
-            Thread.currentThread().interrupt()
-            false
-        }
+        val workerStopped = worker.isTerminated
 
         if (workerStopped) {
             finishDestroyCleanup()
         } else {
+            // Never block the Android service main thread waiting for network
+            // or native work to unwind. Keep the Bridge binding alive until
+            // the worker exits, then stop Reserve and release the binding.
             Log.e(
                 TAG,
                 "HEALTH_WORKER_STILL_RUNNING; deferringReserveCoreStop=true " +
