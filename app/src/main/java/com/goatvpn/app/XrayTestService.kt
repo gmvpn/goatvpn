@@ -3070,26 +3070,46 @@ class XrayTestService : VpnService() {
 
         try {
             invokeLibXray("stopXray")
-        } catch (e: Exception) {
-            Log.e(TAG, "Temporary Xray stop call failed; checking listener state", e)
+        } catch (error: Exception) {
+            // A closed listener alone cannot prove the native Core stopped:
+            // it may have failed before binding its inbound.
+            Log.e(TAG, "TEMPORARY_XRAY_STOP_UNCONFIRMED reason=STOP_CALL_FAILED port=$port", error)
+            return false
         }
 
-        val stillListening = try {
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2)
+        while (System.nanoTime() < deadline) {
+            if (!isTemporarySocksListenerAlive(port)) {
+                Log.d(TAG, "Temporary Xray stop confirmed port=$port")
+                return true
+            }
+            try {
+                Thread.sleep(100L)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                Log.e(TAG, "TEMPORARY_XRAY_STOP_UNCONFIRMED reason=INTERRUPTED port=$port")
+                return false
+            }
+        }
+
+        Log.e(TAG, "TEMPORARY_XRAY_STOP_UNCONFIRMED reason=SOCKS_LISTENER_STILL_ALIVE port=$port")
+        return false
+    }
+
+    private fun isTemporarySocksListenerAlive(port: Int): Boolean {
+        return try {
             java.net.Socket().use { socket ->
                 socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 300)
-                true
+                socket.soTimeout = 300
+                socket.getOutputStream().write(byteArrayOf(0x05, 0x01, 0x00))
+                socket.getOutputStream().flush()
+                val version = socket.getInputStream().read()
+                val method = socket.getInputStream().read()
+                version == 0x05 && method == 0x00
             }
         } catch (_: Exception) {
             false
         }
-
-        if (stillListening) {
-            Log.e(TAG, "TEMPORARY_XRAY_STOP_UNCONFIRMED port=$port")
-            return false
-        }
-
-        Log.d(TAG, "Temporary Xray stopped and SOCKS listener closed port=$port")
-        return true
     }
 
     // ---------------------------------------------------------
