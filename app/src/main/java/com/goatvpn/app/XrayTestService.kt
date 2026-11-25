@@ -66,6 +66,9 @@ class XrayTestService : VpnService() {
     private val testRunning = AtomicBoolean(false)
     private val testCancelled = AtomicBoolean(false)
     private val testFinishing = AtomicBoolean(false)
+    // If native Core shutdown cannot be confirmed, keep the test slot poisoned.
+    // This prevents another test from starting in the same process over a possibly live Core.
+    private val testCoreShutdownUnconfirmed = AtomicBoolean(false)
 
     private val testStateLock = Any()
     private var activeTestType: String? = null
@@ -2661,6 +2664,7 @@ class XrayTestService : VpnService() {
             ensureTestNotCancelled()
 
             val port = getFreePort()
+            xrayPort = port
 
             ensureTestNotCancelled()
 
@@ -3049,13 +3053,34 @@ class XrayTestService : VpnService() {
         Log.d(TAG, "Temporary Xray started")
     }
 
-    private fun stopTemporaryXray() {
+    private fun stopTemporaryXray(port: Int?): Boolean {
+        if (port == null) {
+            Log.e(TAG, "Temporary Xray stop cannot be verified: SOCKS port is unknown")
+            return false
+        }
+
         try {
             invokeLibXray("stopXray")
-            Log.d(TAG, "Temporary Xray stopped")
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to stop temporary Xray", e)
+            Log.e(TAG, "Temporary Xray stop call failed; checking listener state", e)
         }
+
+        val stillListening = try {
+            java.net.Socket().use { socket ->
+                socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 300)
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+
+        if (stillListening) {
+            Log.e(TAG, "TEMPORARY_XRAY_STOP_UNCONFIRMED port=$port")
+            return false
+        }
+
+        Log.d(TAG, "Temporary Xray stopped and SOCKS listener closed port=$port")
+        return true
     }
 
     // ---------------------------------------------------------
@@ -3071,7 +3096,8 @@ class XrayTestService : VpnService() {
     ): TestOutcome {
 
         var dnsConfigured = false
-        var xrayStarted = false
+        var xrayStartAttempted = false
+        var xrayPort: Int? = null
 
         var currentStage = "INITIALIZATION"
 
@@ -3255,9 +3281,10 @@ class XrayTestService : VpnService() {
 
             stepStart = System.nanoTime()
 
+            // Mark before entering native startup: runXray can partially start
+            // and then throw, in which case cleanup must still stop it.
+            xrayStartAttempted = true
             startXrayForDownload(outbounds, port)
-
-            xrayStarted = true
 
             ensureTestNotCancelled()
 
@@ -3547,11 +3574,14 @@ class XrayTestService : VpnService() {
 
             Log.i(TAG, "TEST[$testId] CLEANUP_START")
 
-            if (xrayStarted) {
+            if (xrayStartAttempted) {
                 Log.i(TAG, "TEST[$testId] STOPPING_TEMPORARY_XRAY")
-                stopTemporaryXray()
+                if (!stopTemporaryXray(xrayPort)) {
+                    testCoreShutdownUnconfirmed.set(true)
+                    Log.e(TAG, "TEST[$testId] TEST_SLOT_POISONED coreShutdownUnconfirmed=true")
+                }
             } else {
-                Log.i(TAG, "TEST[$testId] XRAY_WAS_NOT_STARTED")
+                Log.i(TAG, "TEST[$testId] XRAY_START_NOT_ATTEMPTED")
             }
 
             if (dnsConfigured) {
@@ -3800,6 +3830,18 @@ class XrayTestService : VpnService() {
                             DEFAULT_SLOW_THRESHOLD_KBPS
                         )
 
+                    if (testCoreShutdownUnconfirmed.get()) {
+                        sendTestResult(
+                            replyTo,
+                            TestOutcome(
+                                status = "INCONCLUSIVE",
+                                reason = "Previous test Core shutdown is unconfirmed; restart the test service before retrying",
+                                slowThresholdKbps = slowThresholdKbps
+                            )
+                        )
+                        return
+                    }
+
                     if (!testRunning.compareAndSet(false, true)) {
 
                         sendTestResult(
@@ -3914,7 +3956,11 @@ class XrayTestService : VpnService() {
                             "TEST_FINAL_RESULT=${finalOutcome.toJson()}"
                         )
 
-                        releaseTestSlot(Thread.currentThread())
+                        if (testCoreShutdownUnconfirmed.get()) {
+                            Log.e(TAG, "TEST_SLOT_RELEASE_BLOCKED reason=CORE_SHUTDOWN_UNCONFIRMED")
+                        } else {
+                            releaseTestSlot(Thread.currentThread())
+                        }
 
                         sendTestResult(replyTo, finalOutcome)
                     }
