@@ -288,6 +288,10 @@ class XrayTestService : VpnService() {
     }
 
     private fun releaseTestSlot(worker: Thread) {
+        if (testCoreShutdownUnconfirmed.get()) {
+            Log.e(TAG, "TEST_SLOT_RELEASE_BLOCKED reason=CORE_SHUTDOWN_UNCONFIRMED")
+            return
+        }
 
         activeDownloadConnection.getAndSet(null)?.let {
             try {
@@ -3992,6 +3996,18 @@ class XrayTestService : VpnService() {
                             DEFAULT_SLOW_THRESHOLD_KBPS
                         )
 
+                    if (testCoreShutdownUnconfirmed.get()) {
+                        sendTestResult(
+                            replyTo,
+                            TestOutcome(
+                                status = "INCONCLUSIVE",
+                                reason = "Previous test Core shutdown is unconfirmed; restart the test service before retrying",
+                                slowThresholdKbps = slowThresholdKbps
+                            )
+                        )
+                        return
+                    }
+
                     if (!testRunning.compareAndSet(false, true)) {
 
                         sendTestResult(
@@ -4100,6 +4116,18 @@ class XrayTestService : VpnService() {
                             DEFAULT_SLOW_THRESHOLD_KBPS
                         )
 
+                    if (testCoreShutdownUnconfirmed.get()) {
+                        sendTestResult(
+                            replyTo,
+                            TestOutcome(
+                                status = "INCONCLUSIVE",
+                                reason = "Previous test Core shutdown is unconfirmed; restart the test service before retrying",
+                                slowThresholdKbps = slowThresholdKbps
+                            )
+                        )
+                        return
+                    }
+
                     if (!testRunning.compareAndSet(false, true)) {
 
                         sendTestResult(
@@ -4207,6 +4235,18 @@ class XrayTestService : VpnService() {
 
                     val shareLink = msg.data.getString(EXTRA_CONFIG)
                     val replyTo = msg.replyTo
+
+                    if (testCoreShutdownUnconfirmed.get()) {
+                        sendTestResult(
+                            replyTo,
+                            TestOutcome(
+                                status = "INCONCLUSIVE",
+                                reason = "Previous test Core shutdown is unconfirmed; restart the test service before retrying",
+                                slowThresholdKbps = slowThresholdKbps
+                            )
+                        )
+                        return
+                    }
 
                     if (!testRunning.compareAndSet(false, true)) {
 
