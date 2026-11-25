@@ -3948,11 +3948,11 @@ class XrayTestService : VpnService() {
                                         slowThresholdKbps = slowThresholdKbps
                                     )
                                 } else {
-                                    ConfigTrafficGate.withLock(
+                                    ConfigTrafficGate.withRoleAndConfigLocks(
                                         context = this@XrayTestService,
                                         configId = coordinationConfigId,
                                         owner = "FULL_CONFIG:$testType",
-                                        lockKey = coordinationLockKey
+                                        roleLockKey = coordinationLockKey
                                     ) {
                                         testConfig(
                                             shareLink = shareLink,
@@ -4091,11 +4091,11 @@ class XrayTestService : VpnService() {
                                     slowThresholdKbps = slowThresholdKbps
                                 )
                             } else {
-                                ConfigTrafficGate.withLock(
+                                ConfigTrafficGate.withRoleAndConfigLocks(
                                     context = this@XrayTestService,
                                     configId = coordinationConfigId,
                                     owner = "FULL_ACTIVE_HEALTH",
-                                    lockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+                                    roleLockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
                                 ) {
                                     testActiveHealth(
                                         testId = testId,
@@ -4227,11 +4227,11 @@ class XrayTestService : VpnService() {
                                     slowThresholdKbps = slowThresholdKbps
                                 )
                             } else {
-                                ConfigTrafficGate.withLock(
+                                ConfigTrafficGate.withRoleAndConfigLocks(
                                     context = this@XrayTestService,
                                     configId = coordinationConfigId,
                                     owner = "FULL_ACTIVE_SPEED",
-                                    lockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+                                    roleLockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
                                 ) {
                                     testActiveSpeed(
                                         testId = testId,

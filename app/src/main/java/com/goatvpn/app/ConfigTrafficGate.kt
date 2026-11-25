@@ -96,6 +96,45 @@ internal object ConfigTrafficGate {
         }
     }
 
+    /**
+     * Acquire a role-level lock first and then the config-level lock. The
+     * consistent order prevents deadlocks while draining a Reserve probe when
+     * that same config is promoted to Active.
+     */
+    fun <T> withRoleAndConfigLocks(
+        context: Context,
+        configId: String,
+        owner: String,
+        roleLockKey: String,
+        block: () -> T
+    ): T {
+        if (roleLockKey == configId) {
+            return withLock(context, configId, owner, lockKey = configId, block = block)
+        }
+        return withLock(context, configId, owner, lockKey = roleLockKey) {
+            withLock(context, configId, owner, lockKey = configId, block = block)
+        }
+    }
+
+    /**
+     * Non-blocking counterpart used by lightweight probes. If either lock is
+     * occupied, the probe skips this cycle and releases any lock it acquired.
+     */
+    fun <T> tryWithRoleAndConfigLocks(
+        context: Context,
+        configId: String,
+        owner: String,
+        roleLockKey: String,
+        block: () -> T
+    ): T? {
+        if (roleLockKey == configId) {
+            return tryWithLock(context, configId, owner, lockKey = configId, block = block)
+        }
+        return tryWithLock(context, configId, owner, lockKey = roleLockKey) {
+            tryWithLock(context, configId, owner, lockKey = configId, block = block)
+        }
+    }
+
     private fun lockFile(context: Context, key: String): File {
         val directory = File(context.applicationContext.noBackupFilesDir, DIRECTORY)
         if (!directory.exists() && !directory.mkdirs() && !directory.isDirectory) {

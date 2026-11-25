@@ -177,11 +177,11 @@ class XrayHealthService : Service() {
 
                     worker.execute {
                         val result = try {
-                            val gatedResult = ConfigTrafficGate.tryWithLock(
+                            val gatedResult = ConfigTrafficGate.tryWithRoleAndConfigLocks(
                                 context = applicationContext,
                                 configId = configId,
                                 owner = "LIGHTWEIGHT_$role",
-                                lockKey = if (role == "ACTIVE") {
+                                roleLockKey = if (role == "ACTIVE") {
                                     ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
                                 } else {
                                     configId
