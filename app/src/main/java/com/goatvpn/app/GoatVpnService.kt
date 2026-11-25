@@ -1467,6 +1467,10 @@ class GoatVpnService : VpnService() {
                 "old=${oldConfig?.id} new=${latestConfig.id}"
         )
 
+        // Track whether the replacement start was attempted so a stop failure
+        // cannot accidentally relabel the still-running old Core as the new one.
+        var replacementStartAttempted = false
+
         xrayStatsMutex.withLock {
             lastRxBytes = null
             lastTxBytes = null
@@ -1492,6 +1496,7 @@ class GoatVpnService : VpnService() {
                     )
                 }
 
+                replacementStartAttempted = true
                 startXray(newXrayJson)
 
                 if (!isXrayRunning()) {
@@ -1591,8 +1596,13 @@ class GoatVpnService : VpnService() {
                     val observedCoreRunning = runCatching { isXrayRunning() }.getOrNull()
                     when (observedCoreRunning) {
                         true -> {
-                            activeConfig = latestConfig
-                            activeConfigId = latestConfig.id
+                            val runningConfig = if (replacementStartAttempted) {
+                                latestConfig
+                            } else {
+                                oldConfig?.takeIf { oldCoreRunning }
+                            }
+                            activeConfig = runningConfig
+                            activeConfigId = runningConfig?.id
                         }
                         false, null -> {
                             activeConfig = null
