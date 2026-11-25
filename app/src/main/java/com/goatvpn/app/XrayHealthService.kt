@@ -506,18 +506,18 @@ class XrayHealthService : Service() {
                 .put("inbounds", JSONArray().put(inbound))
                 .put("outbounds", outbounds)
 
-            // Mark the start attempt before invoking native code so cleanup
-            // also calls stopXray if native startup fails part-way through.
+            // Persist the shutdown-verification context before invoking native
+            // code: runXray may partially start and then throw.
             reserveCoreRunning = true
-            invokeLibXray(
-                "runXray",
-                JSONObject().put("xrayJson", xrayJson.toString())
-            )
             reserveConfigId = configId
             reserveSocksPort = port
             reserveDnsServer = dns
             reserveNetworkHandle = networkHandle
             reserveShareLinkHash = shareLinkHash
+            invokeLibXray(
+                "runXray",
+                JSONObject().put("xrayJson", xrayJson.toString())
+            )
 
             val readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             var socksReady = false
