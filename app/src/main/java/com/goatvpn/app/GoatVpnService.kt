@@ -2115,7 +2115,12 @@ class GoatVpnService : VpnService() {
                         )
                     }
 
-                    broadcastStatus(STATUS_STARTING)
+                    // A successful persisted-Active restore already emitted CORE_RUNNING
+                    // from switchActiveConfig(). Do not overwrite that live state with
+                    // STARTING after the restore has completed.
+                    if (activeConfigId.isNullOrBlank() || currentStatus != STATUS_CORE_RUNNING) {
+                        broadcastStatus(STATUS_STARTING)
+                    }
 
                     startStatsMonitoring()
 
