@@ -666,6 +666,7 @@ class XrayTestClient(
         testType: String,
         isRetry: Boolean,
         slowThresholdKbps: Double,
+        coordinationConfigId: String?,
         callback: (XrayTestResult) -> Unit
     ) {
 
@@ -765,6 +766,11 @@ class XrayTestClient(
                 putString(
                     XrayTestService.EXTRA_CONFIG,
                     shareLink
+                )
+
+                putString(
+                    XrayTestService.EXTRA_CONFIG_ID,
+                    coordinationConfigId.orEmpty()
                 )
 
                 putString(
@@ -932,6 +938,7 @@ class XrayTestClient(
 
     private fun startActiveHealthWithReservedSlot(
         requestId: Long,
+        configId: String,
         slowThresholdKbps: Double,
         callback: (XrayTestResult) -> Unit
     ) {
@@ -996,6 +1003,7 @@ class XrayTestClient(
 
             message.data = Bundle().apply {
 
+                putString(XrayTestService.EXTRA_CONFIG_ID, configId)
                 putDouble(
                     EXTRA_MINIMUM_ACCEPTABLE_SPEED_KBPS,
                     slowThresholdKbps
@@ -1008,7 +1016,7 @@ class XrayTestClient(
 
             Log.d(
                 TAG,
-                "Active health test request sent: " +
+                "Active health test request sent:
                     "requestId=$requestId " +
                     "slowThreshold=$slowThresholdKbps"
             )
@@ -1034,6 +1042,7 @@ class XrayTestClient(
 
     private fun startActiveSpeedWithReservedSlot(
         requestId: Long,
+        configId: String,
         slowThresholdKbps: Double,
         callback: (XrayTestResult) -> Unit
     ) {
@@ -1117,6 +1126,7 @@ class XrayTestClient(
 
             message.data = Bundle().apply {
 
+                putString(XrayTestService.EXTRA_CONFIG_ID, configId)
                 putDouble(
                     EXTRA_MINIMUM_ACCEPTABLE_SPEED_KBPS,
                     slowThresholdKbps
@@ -1129,7 +1139,7 @@ class XrayTestClient(
 
             Log.d(
                 TAG,
-                "Active speed test request sent: " +
+                "Active speed test request sent:
                     "requestId=$requestId " +
                     "slowThreshold=$slowThresholdKbps"
             )
@@ -1231,7 +1241,8 @@ class XrayTestClient(
         timeoutMs: Long = 120_000L,
         testType: String = "GENERAL",
         isRetry: Boolean = false,
-        slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS
+        slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS,
+        coordinationConfigId: String? = null
     ): XrayTestResult {
 
         if (shareLink.isBlank()) {
@@ -1320,7 +1331,8 @@ class XrayTestClient(
                     shareLink = shareLink,
                     testType = testType,
                     isRetry = isRetry,
-                    slowThresholdKbps = slowThresholdKbps
+                    slowThresholdKbps = slowThresholdKbps,
+                    coordinationConfigId = coordinationConfigId
                 ) { testResult ->
 
                     if (continuation.isActive) {
@@ -1502,8 +1514,16 @@ class XrayTestClient(
 
     suspend fun testActiveHealthDetailedAwait(
         timeoutMs: Long = 120_000L,
-        slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS
+        slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS,
+        configId: String? = null
     ): XrayTestResult {
+
+        if (configId.isNullOrBlank()) {
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "Missing config ID; cross-process traffic guard cannot be acquired"
+            )
+        }
 
         if (
             !slowThresholdKbps.isFinite() ||
@@ -1561,6 +1581,7 @@ class XrayTestClient(
 
                 startActiveHealthWithReservedSlot(
                     requestId = requestId,
+                    configId = configId,
                     slowThresholdKbps = slowThresholdKbps
                 ) { testResult ->
 
@@ -1598,8 +1619,16 @@ class XrayTestClient(
 
     suspend fun testActiveSpeedDetailedAwait(
         timeoutMs: Long = 120_000L,
-        slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS
+        slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS,
+        configId: String? = null
     ): XrayTestResult {
+
+        if (configId.isNullOrBlank()) {
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "Missing config ID; cross-process traffic guard cannot be acquired"
+            )
+        }
 
         if (
             !slowThresholdKbps.isFinite() ||
@@ -1676,6 +1705,7 @@ class XrayTestClient(
 
                 startActiveSpeedWithReservedSlot(
                     requestId = requestId,
+                    configId = configId,
                     slowThresholdKbps = slowThresholdKbps
                 ) { testResult ->
 
