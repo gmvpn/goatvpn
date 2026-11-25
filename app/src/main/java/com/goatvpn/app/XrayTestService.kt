@@ -2582,6 +2582,7 @@ class XrayTestService : VpnService() {
 
         var dnsConfigured = false
         var xrayStartAttempted = false
+        var xrayShutdownConfirmed = true
         var xrayPort: Int? = null
 
         val testStartTime = System.nanoTime()
@@ -2875,12 +2876,15 @@ class XrayTestService : VpnService() {
                 }
             }
 
-            if (xrayStartAttempted && !stopTemporaryXray(xrayPort)) {
-                testCoreShutdownUnconfirmed.set(true)
-                Log.e(TAG, "IPV6_TEST[$testId] TEST_SLOT_POISONED coreShutdownUnconfirmed=true")
+            if (xrayStartAttempted) {
+                xrayShutdownConfirmed = stopTemporaryXray(xrayPort)
+                if (!xrayShutdownConfirmed) {
+                    testCoreShutdownUnconfirmed.set(true)
+                    Log.e(TAG, "IPV6_TEST[$testId] TEST_SLOT_POISONED coreShutdownUnconfirmed=true")
+                }
             }
 
-            if (dnsConfigured) {
+            if (dnsConfigured && xrayShutdownConfirmed) {
                 try {
                     LibXray.resetDNS()
                     Log.i(
@@ -3098,6 +3102,7 @@ class XrayTestService : VpnService() {
 
         var dnsConfigured = false
         var xrayStartAttempted = false
+        var xrayShutdownConfirmed = true
         var xrayPort: Int? = null
 
         var currentStage = "INITIALIZATION"
@@ -3578,7 +3583,8 @@ class XrayTestService : VpnService() {
 
             if (xrayStartAttempted) {
                 Log.i(TAG, "TEST[$testId] STOPPING_TEMPORARY_XRAY")
-                if (!stopTemporaryXray(xrayPort)) {
+                xrayShutdownConfirmed = stopTemporaryXray(xrayPort)
+                if (!xrayShutdownConfirmed) {
                     testCoreShutdownUnconfirmed.set(true)
                     Log.e(TAG, "TEST[$testId] TEST_SLOT_POISONED coreShutdownUnconfirmed=true")
                 }
@@ -3586,7 +3592,7 @@ class XrayTestService : VpnService() {
                 Log.i(TAG, "TEST[$testId] XRAY_START_NOT_ATTEMPTED")
             }
 
-            if (dnsConfigured) {
+            if (dnsConfigured && xrayShutdownConfirmed) {
                 try {
                     LibXray.resetDNS()
                     Log.i(TAG, "TEST[$testId] DNS_RESET_SUCCESS")
