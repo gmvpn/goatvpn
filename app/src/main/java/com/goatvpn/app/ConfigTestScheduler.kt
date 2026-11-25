@@ -241,6 +241,15 @@ class ConfigTestScheduler(
         )
     }
 
+    /**
+     * Waits for scheduler loops and any in-flight coordinator action to exit.
+     * Call stop() first; this is a teardown barrier, not a restart operation.
+     */
+    suspend fun awaitStopped() {
+        coordinator.awaitTermination()
+        scope.coroutineContext[Job]?.join()
+    }
+
     private suspend fun schedulerLoop() {
         try {
             bootstrapManager.initializeRoles()
