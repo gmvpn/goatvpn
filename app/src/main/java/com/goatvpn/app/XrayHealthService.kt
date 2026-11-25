@@ -586,11 +586,27 @@ class XrayHealthService : Service() {
                 Log.e(TAG, "RESERVE_CORE_STOP_UNCONFIRMED reason=SOCKS_PORT_UNKNOWN")
                 return false
             }
-            runCatching { invokeLibXray("stopXray") }
-                .onFailure { Log.e(TAG, "RESERVE_CORE_STOP_CALL_FAILED", it) }
+            try {
+                invokeLibXray("stopXray")
+            } catch (error: Exception) {
+                // An absent SOCKS listener does not prove that a partially
+                // started native Core has stopped.
+                Log.e(TAG, "RESERVE_CORE_STOP_UNCONFIRMED reason=STOP_CALL_FAILED; retainingRuntimeState=true", error)
+                return false
+            }
 
-            val listenerStillAlive = isReserveSocksListenerAlive(port)
-            if (listenerStillAlive) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (System.nanoTime() < deadline) {
+                if (!isReserveSocksListenerAlive(port)) break
+                try {
+                    Thread.sleep(100L)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    Log.e(TAG, "RESERVE_CORE_STOP_UNCONFIRMED reason=INTERRUPTED; retainingRuntimeState=true")
+                    return false
+                }
+            }
+            if (isReserveSocksListenerAlive(port)) {
                 Log.e(TAG, "RESERVE_CORE_STOP_UNCONFIRMED socksPort=$port; retainingRuntimeState=true")
                 return false
             }
