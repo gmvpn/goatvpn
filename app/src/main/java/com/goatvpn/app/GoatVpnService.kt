@@ -20,8 +20,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -2259,15 +2259,21 @@ class GoatVpnService : VpnService() {
             "CONFIG_TEST_SCHEDULER_STOPPED"
         )
 
-        // Stop and join every coroutine owned by this service before touching
-        // the native Core or TUN. In particular, startup/Bootstrap may be
-        // inside switchActiveConfig(); it must not race service destruction.
-        try {
+        // Cancel service-owned startup/Bootstrap work before touching the
+        // native Core. Wait only for a bounded interval on the main thread:
+        // if a native operation does not unwind promptly, do not race it with
+        // another stop call; retain the Core's TUN/protection resources below.
+        serviceJob.cancel()
+        val serviceJobsStopped = try {
             runBlocking {
-                serviceJob.cancelAndJoin()
+                withTimeoutOrNull(1_500L) {
+                    serviceJob.join()
+                    true
+                } ?: false
             }
         } catch (error: Exception) {
             Log.e("GoatVPN", "VPN_SERVICE_COROUTINES_JOIN_FAILED", error)
+            false
         }
 
         /*
@@ -2275,7 +2281,15 @@ class GoatVpnService : VpnService() {
          * Keep activeInstance available until Core shutdown is attempted,
          * because its DialerController may still need VpnService.protect().
          */
-        val coreStopped = stopXraySafely()
+        val coreStopped = if (serviceJobsStopped) {
+            stopXraySafely()
+        } else {
+            Log.e(
+                "GoatVPN",
+                "VPN_SERVICE_COROUTINES_STILL_RUNNING; skippingConcurrentCoreStop=true"
+            )
+            false
+        }
         if (!coreStopped) {
             Log.e(
                 "GoatVPN",
