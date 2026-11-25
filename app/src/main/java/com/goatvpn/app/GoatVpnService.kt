@@ -20,6 +20,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -2257,6 +2259,17 @@ class GoatVpnService : VpnService() {
             "CONFIG_TEST_SCHEDULER_STOPPED"
         )
 
+        // Stop and join every coroutine owned by this service before touching
+        // the native Core or TUN. In particular, startup/Bootstrap may be
+        // inside switchActiveConfig(); it must not race service destruction.
+        try {
+            runBlocking {
+                serviceJob.cancelAndJoin()
+            }
+        } catch (error: Exception) {
+            Log.e("GoatVPN", "VPN_SERVICE_COROUTINES_JOIN_FAILED", error)
+        }
+
         /*
          * Stop the main Core before restoring Go's previous resolver.
          * Keep activeInstance available until Core shutdown is attempted,
@@ -2296,9 +2309,6 @@ class GoatVpnService : VpnService() {
 
         statsJob?.cancel()
         statsJob = null
-
-        serviceScope.cancel()
-        serviceJob.cancel()
 
         Log.i(
             "GoatVPN",
