@@ -2274,23 +2274,25 @@ class GoatVpnService : VpnService() {
             resetXrayDnsResolverSafely()
         }
 
-        if (coreStopped && activeInstance === this) {
-            activeInstance = null
-        } else if (!coreStopped) {
-            // A possibly live Core may still call DialerController.protectFd().
-            // Retain the service instance until the process is torn down rather
-            // than leaving the Core with a detached protection callback.
-            Log.e("GoatVPN", "ACTIVE_INSTANCE_RETAINED reason=CORE_STOP_UNCONFIRMED")
-        }
-
-        releaseTunInterface()
-
         if (coreStopped) {
+            if (activeInstance === this) {
+                activeInstance = null
+            }
             activeConfig = null
             activeConfigId = null
+            releaseTunInterface()
+            connectionStarted = false
+        } else {
+            // The native Core may still be using both the TUN FD and the
+            // VpnService protection callback. Do not close either resource
+            // while shutdown is unconfirmed; the OS will reclaim them when
+            // the process itself exits.
+            Log.e(
+                "GoatVPN",
+                "VPN_DESTROY_RESOURCES_RETAINED reason=CORE_STOP_UNCONFIRMED " +
+                    "tunOpen=${tunInterface != null} activeId=$activeConfigId"
+            )
         }
-
-        connectionStarted = false
 
         statsJob?.cancel()
         statsJob = null
