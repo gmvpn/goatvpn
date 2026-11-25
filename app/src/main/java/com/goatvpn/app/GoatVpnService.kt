@@ -2203,13 +2203,34 @@ class GoatVpnService : VpnService() {
                         e
                     )
 
-                    configTestScheduler?.stop()
+                    val schedulerToStop = configTestScheduler
+                    schedulerToStop?.stop()
                     configTestScheduler = null
 
                     xrayTestClient?.disconnect()
                     xrayTestClient = null
 
-                    val coreStopped = stopXraySafely()
+                    val schedulerStopped = try {
+                        withTimeoutOrNull(2_500L) {
+                            schedulerToStop?.awaitStopped()
+                            true
+                        } ?: false
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (shutdownError: Exception) {
+                        Log.e("GoatVPN", "STARTUP_FAILURE_SCHEDULER_JOIN_FAILED", shutdownError)
+                        false
+                    }
+
+                    val coreStopped = if (schedulerStopped) {
+                        stopXraySafely()
+                    } else {
+                        Log.e(
+                            "GoatVPN",
+                            "STARTUP_FAILURE_SCHEDULER_STILL_RUNNING; skippingConcurrentCoreStop=true"
+                        )
+                        false
+                    }
                     if (coreStopped) {
                         resetXrayDnsResolverSafely()
                         releaseTunInterface()
