@@ -46,6 +46,8 @@ class GoatVpnService : VpnService() {
 
         const val STATUS_STARTING = "STARTING"
         const val STATUS_CORE_RUNNING = "CORE_RUNNING"
+        const val STATUS_STOPPING = "STOPPING"
+        const val STATUS_STOP_FAILED = "STOP_FAILED"
         const val STATUS_FAILED = "FAILED"
         const val STATUS_DISCONNECTED = "DISCONNECTED"
 
@@ -169,6 +171,16 @@ class GoatVpnService : VpnService() {
     private val serviceScope = CoroutineScope(
         serviceJob + Dispatchers.IO
     )
+
+    // Independent scope: serviceJob is cancelled during shutdown.
+    // Native Xray teardown must never block Android's main thread.
+    private val shutdownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var shutdownRequested = false
+
+    @Volatile
+    private var shutdownCompleted = false
 
     private val configDao: ConfigDao by lazy {
         DatabaseProvider.getDatabase(this).configDao()
@@ -1985,7 +1997,7 @@ class GoatVpnService : VpnService() {
                 category = "VPN", event = "VPN_STOP_REQUEST_RECEIVED",
                 module = "GoatVpnService", fields = mapOf("startId" to startId)
             )
-            stopSelf(startId)
+            requestGracefulShutdown(startId)
             return START_NOT_STICKY
         }
 
@@ -2253,6 +2265,112 @@ class GoatVpnService : VpnService() {
         }
 
         return START_NOT_STICKY
+    }
+
+    // ---------------------------------------------------------
+    // Controlled VPN shutdown
+    // ---------------------------------------------------------
+
+    private fun requestGracefulShutdown(startId: Int) {
+        if (shutdownCompleted) {
+            stopSelf(startId)
+            return
+        }
+        if (shutdownRequested) {
+            Log.i("GoatVPN", "VPN_SHUTDOWN_ALREADY_IN_PROGRESS")
+            return
+        }
+
+        shutdownRequested = true
+        broadcastStatus(STATUS_STOPPING)
+        DiagnosticLogger.record(
+            category = "VPN",
+            event = "VPN_GRACEFUL_SHUTDOWN_STARTED",
+            module = "GoatVpnService",
+            fields = mapOf("startId" to startId, "activeId" to activeConfigId)
+        )
+
+        shutdownScope.launch {
+            val schedulerToStop = configTestScheduler
+            try {
+                schedulerToStop?.stop()
+                serviceJob.cancel()
+
+                val workersStopped = withTimeoutOrNull(15_000L) {
+                    schedulerToStop?.awaitStopped()
+                    serviceJob.join()
+                    true
+                } ?: false
+
+                if (!workersStopped) {
+                    shutdownRequested = false
+                    Log.e("GoatVPN", "VPN_SHUTDOWN_ABORTED workersStillRunning=true; coreAndTunPreserved=true")
+                    DiagnosticLogger.record(
+                        category = "VPN", event = "VPN_SHUTDOWN_INCOMPLETE",
+                        level = "ERROR", module = "GoatVpnService",
+                        fields = mapOf("reason" to "WORKERS_STILL_RUNNING")
+                    )
+                    broadcastStatus(STATUS_STOP_FAILED)
+                    return@launch
+                }
+
+                val coreStopped = stopXraySafely()
+                if (!coreStopped) {
+                    shutdownRequested = false
+                    Log.e("GoatVPN", "VPN_SHUTDOWN_ABORTED coreStopUnconfirmed=true; tunAndProtectionPreserved=true")
+                    DiagnosticLogger.record(
+                        category = "VPN", event = "VPN_SHUTDOWN_INCOMPLETE",
+                        level = "ERROR", module = "GoatVpnService",
+                        fields = mapOf("reason" to "XRAY_STOP_UNCONFIRMED")
+                    )
+                    broadcastStatus(STATUS_STOP_FAILED)
+                    return@launch
+                }
+
+                resetXrayDnsResolverSafely()
+                if (activeInstance === this@GoatVpnService) {
+                    activeInstance = null
+                }
+                activeConfig = null
+                activeConfigId = null
+                releaseTunInterface()
+                connectionStarted = false
+
+                statsJob?.cancel()
+                statsJob = null
+                configTestScheduler = null
+                xrayTestClient?.disconnect()
+                xrayTestClient = null
+                configRepository = null
+
+                shutdownCompleted = true
+                shutdownRequested = false
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+
+                DiagnosticLogger.record(
+                    category = "VPN",
+                    event = "VPN_GRACEFUL_SHUTDOWN_COMPLETED",
+                    module = "GoatVpnService",
+                    fields = mapOf("coreStopped" to true, "tunReleased" to (tunInterface == null))
+                )
+                broadcastStatus(STATUS_DISCONNECTED)
+                stopSelf(startId)
+            } catch (cancelled: CancellationException) {
+                shutdownRequested = false
+                Log.w("GoatVPN", "VPN_GRACEFUL_SHUTDOWN_CANCELLED", cancelled)
+                broadcastStatus(STATUS_STOP_FAILED)
+                throw cancelled
+            } catch (error: Exception) {
+                shutdownRequested = false
+                Log.e("GoatVPN", "VPN_GRACEFUL_SHUTDOWN_FAILED", error)
+                DiagnosticLogger.error(
+                    category = "VPN", event = "VPN_GRACEFUL_SHUTDOWN_FAILED",
+                    module = "GoatVpnService", error = error
+                )
+                broadcastStatus(STATUS_STOP_FAILED)
+            }
+        }
     }
 
     // ---------------------------------------------------------
