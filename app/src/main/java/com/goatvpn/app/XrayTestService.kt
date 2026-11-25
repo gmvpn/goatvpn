@@ -2581,7 +2581,8 @@ class XrayTestService : VpnService() {
     ): TestOutcome {
 
         var dnsConfigured = false
-        var xrayStarted = false
+        var xrayStartAttempted = false
+        var xrayPort: Int? = null
 
         val testStartTime = System.nanoTime()
 
@@ -2668,12 +2669,11 @@ class XrayTestService : VpnService() {
 
             ensureTestNotCancelled()
 
+            xrayStartAttempted = true
             startXrayForDownload(
                 outbounds = outbounds,
                 port = port
             )
-
-            xrayStarted = true
 
             ensureTestNotCancelled()
 
@@ -2875,8 +2875,9 @@ class XrayTestService : VpnService() {
                 }
             }
 
-            if (xrayStarted) {
-                stopTemporaryXray()
+            if (xrayStartAttempted && !stopTemporaryXray(xrayPort)) {
+                testCoreShutdownUnconfirmed.set(true)
+                Log.e(TAG, "IPV6_TEST[$testId] TEST_SLOT_POISONED coreShutdownUnconfirmed=true")
             }
 
             if (dnsConfigured) {
@@ -3268,6 +3269,7 @@ class XrayTestService : VpnService() {
             stepStart = System.nanoTime()
 
             val port = getFreePort()
+            xrayPort = port
 
             ensureTestNotCancelled()
 
