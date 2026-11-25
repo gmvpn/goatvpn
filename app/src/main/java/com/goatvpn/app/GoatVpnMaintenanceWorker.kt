@@ -1111,7 +1111,7 @@ class GoatVpnMaintenanceWorker(
                 testedAt != null &&
                     testedAt <= now &&
                     it.isFinite() &&
-                    it >= MINIMUM_SPEED_KBPS
+                    it > 0.0
             }
 
             Triple(config, status, testedAt) to speed
@@ -1175,7 +1175,7 @@ class GoatVpnMaintenanceWorker(
                 .thenBy {
                     // Rotate failures oldest-first so one recent failure
                     // cannot monopolize the bounded background discovery batch.
-                    if (it.statusRank == 3) it.testedAt ?: Long.MIN_VALUE else 0L
+                    if (it.statusRank == 2) it.testedAt ?: Long.MIN_VALUE else 0L
                 }
                 .thenBy { it.config.backendRank ?: Int.MAX_VALUE }
                 .thenBy { it.config.addedAt }
@@ -1214,8 +1214,14 @@ class GoatVpnMaintenanceWorker(
         currentStatus: String?,
         currentSpeed: Double?
     ): Boolean {
-        if (candidateStatus !in setOf("PASS", "SLOW") || candidateSpeed == null) return false
-        if (currentStatus !in setOf("PASS", "SLOW") || currentSpeed == null) return true
+        if (
+            candidateStatus !in setOf("PASS", "SLOW") ||
+            candidateSpeed?.let { it.isFinite() && it > 0.0 } != true
+        ) return false
+        if (
+            currentStatus !in setOf("PASS", "SLOW") ||
+            currentSpeed?.let { it.isFinite() && it > 0.0 } != true
+        ) return true
         if (candidateStatus == "PASS" && currentStatus == "SLOW") return true
         if (candidateStatus == "SLOW" && currentStatus == "PASS") return false
         return candidateSpeed > currentSpeed
