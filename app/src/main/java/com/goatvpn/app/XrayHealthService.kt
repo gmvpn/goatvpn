@@ -379,7 +379,14 @@ class XrayHealthService : Service() {
         }
     }
 
-    /** Returns healthy, bytes read, and an explanatory reason. */
+    /**
+     * Direct control succeeds when either independent probe target completes
+     * the full 16 KiB response on any validated non-VPN network.
+     *
+     * Per network, Cloudflare is tried first and CacheFly is the fallback.
+     * A failure of one provider alone must not classify the device's direct
+     * internet as unhealthy.
+     */
     private fun testDirectConnectivity(): Triple<Boolean, Int, String?> {
         return try {
             val candidates = getDirectNetworks()
@@ -391,15 +398,26 @@ class XrayHealthService : Service() {
             val failures = mutableListOf<String>()
             for (candidate in candidates) {
                 val network = candidate.network ?: continue
-                val measurement = download16KiB(
-                    DOWNLOAD_URL_CACHEFLY,
-                    network = network
+                val targets = listOf(
+                    "CLOUDFLARE" to DOWNLOAD_URL_CLOUDFLARE,
+                    "CACHEFLY" to DOWNLOAD_URL_CACHEFLY
                 )
-                totalBytes += measurement.bytes
-                if (measurement.complete) {
-                    return Triple(true, totalBytes, null)
+
+                for ((targetName, targetUrl) in targets) {
+                    val measurement = download16KiB(
+                        targetUrl,
+                        network = network
+                    )
+                    totalBytes += measurement.bytes
+                    if (measurement.complete) {
+                        Log.i(
+                            TAG,
+                            "DIRECT_CONTROL_HEALTHY network=$network target=$targetName bytes=${measurement.bytes}"
+                        )
+                        return Triple(true, totalBytes, null)
+                    }
+                    failures += "network=$network target=$targetName reason=${measurement.reason}"
                 }
-                failures += "${network}: ${measurement.reason}"
             }
 
             Triple(false, totalBytes, failures.joinToString("; "))
