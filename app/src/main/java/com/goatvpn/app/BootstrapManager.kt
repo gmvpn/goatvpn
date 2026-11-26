@@ -2202,7 +2202,7 @@ class BootstrapManager(
         private const val COMPARISON_THRESHOLD_KBPS = 125.0
         private const val ACTIVE_HEALTH_TIMEOUT_MS = 120_000L
         private const val ACTIVE_TUN_EVIDENCE_MAX_BYTES = 16L * 1024L
-        private const val ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES = 128L
+        private const val ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES = 512L
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
         private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
         private const val RECENCY_HALF_LIFE_MS = 24L * 60L * 60L * 1_000L
