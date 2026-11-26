@@ -192,10 +192,17 @@ fun GoatVPNApp() {
     }
 
     var selectedPackages by remember {
-        mutableStateOf(
-            preferences.getStringSet("selected_apps", emptySet())
-                ?.toSet() ?: emptySet()
-        )
+        val storedSelection = preferences.getStringSet("selected_apps", emptySet())
+            ?.toSet() ?: emptySet()
+        val safeSelection = storedSelection
+            .filterNot { it == context.packageName }
+            .toSet()
+        if (safeSelection != storedSelection) {
+            preferences.edit()
+                .putStringSet("selected_apps", safeSelection)
+                .apply()
+        }
+        mutableStateOf(safeSelection)
     }
 
     BackHandler {
@@ -229,7 +236,9 @@ fun GoatVPNApp() {
                 PerAppScreen(
                     selectedPackages = selectedPackages,
                     onSelectionSave = { newSelection ->
-                        val committedSelection = newSelection.toSet()
+                        val committedSelection = newSelection
+                            .filterNot { it == context.packageName }
+                            .toSet()
                         preferences.edit()
                             .putStringSet("selected_apps", committedSelection)
                             .apply()
