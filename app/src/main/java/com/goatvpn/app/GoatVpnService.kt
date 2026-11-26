@@ -159,8 +159,11 @@ class GoatVpnService : VpnService() {
 
     data class ActiveTunnelTrafficSnapshot(
         val tunDownloadBytes: Long,
+        val tunUploadBytes: Long,
         val outboundDownloadBytes: Long,
+        val outboundUploadBytes: Long,
         val tunDownloadCounterAvailable: Boolean,
+        val tunUploadCounterAvailable: Boolean,
         val capturedAtElapsedMs: Long
     )
 
@@ -749,7 +752,8 @@ class GoatVpnService : VpnService() {
                 lastCoreState = isMainCoreRunning()
                 val snapshot = captureActiveTunnelTrafficSnapshot()
                 lastTunCountersAvailable =
-                    snapshot?.tunDownloadCounterAvailable == true
+                    snapshot?.tunDownloadCounterAvailable == true &&
+                        snapshot.tunUploadCounterAvailable
 
                 if (lastCoreState == true && lastTunCountersAvailable) {
                     Log.i(
@@ -815,8 +819,11 @@ class GoatVpnService : VpnService() {
 
             ActiveTunnelTrafficSnapshot(
                 tunDownloadBytes = snapshot.tunDownloadBytes,
+                tunUploadBytes = snapshot.tunUploadBytes,
                 outboundDownloadBytes = snapshot.downloadBytes,
+                outboundUploadBytes = snapshot.uploadBytes,
                 tunDownloadCounterAvailable = snapshot.tunDownloadCounterAvailable,
+                tunUploadCounterAvailable = snapshot.tunUploadCounterAvailable,
                 capturedAtElapsedMs = SystemClock.elapsedRealtime()
             )
         }
