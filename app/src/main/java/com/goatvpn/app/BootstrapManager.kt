@@ -603,10 +603,15 @@ class BootstrapManager(
             event = "ACTIVE_TUNNEL_TRAFFIC_EVIDENCE",
             level = if (tunnelTrafficConfirmed) "INFO" else "WARN",
             module = "BootstrapManager",
-            message = if (tunnelTrafficConfirmed) {
-                "Active Health traffic was observed at both TUN and Xray outbound boundaries"
-            } else {
-                "Active Health traffic could not be confirmed through the live TUN"
+            message = when {
+                vpnBoundOutcome && (downloadPathConfirmed || uploadPathConfirmed) ->
+                    "VPN-bound Active Health result is corroborated by TUN/Xray counter deltas"
+                vpnBoundOutcome ->
+                    "Active Health request was explicitly VPN-bound; counter deltas are diagnostic only"
+                tunnelTrafficConfirmed ->
+                    "Active Health traffic was observed at both TUN and Xray outbound boundaries"
+                else ->
+                    "Active Health traffic could not be confirmed through the live TUN"
             },
             fields = mapOf(
                 "activeId" to activeId,
