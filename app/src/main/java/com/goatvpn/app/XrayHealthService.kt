@@ -37,7 +37,7 @@ import java.util.concurrent.atomic.AtomicReference
 /**
  * Lightweight Active/Reserve monitor, isolated from the full-test process.
  *
- * Active probes use the device's normal routing (the active VPN tunnel).
+ * Active probes are explicitly bound to Android's live VPN Network.
  * Reserve probes use one persistent Xray instance owned by this process.
  * Full tests remain in XrayTestService/:xray_test and never enter this worker.
  */
@@ -87,7 +87,8 @@ class XrayHealthService : Service() {
         val directHealthy: Boolean?,
         val successfulTarget: String?,
         val reason: String?,
-        val bytesRead: Int
+        val bytesRead: Int,
+        val networkHandle: Long? = null
     ) {
         fun toJson(): String = JSONObject().apply {
             put("role", role)
@@ -98,6 +99,7 @@ class XrayHealthService : Service() {
             put("reason", reason ?: JSONObject.NULL)
             put("bytesRead", bytesRead)
             put("probeBytes", PROBE_BYTES)
+            put("networkHandle", networkHandle ?: JSONObject.NULL)
         }.toString()
     }
 
@@ -188,7 +190,25 @@ class XrayHealthService : Service() {
                                 }
                             ) {
                                 if (role == "ACTIVE") {
-                                    runProbe(role, configId, proxy = null)
+                                    val vpnNetwork = getActiveVpnNetwork()
+                    if (vpnNetwork == null) {
+                        ProbeResult(
+                            role,
+                            configId,
+                            "INCONCLUSIVE",
+                            null,
+                            null,
+                            "Android did not expose an active VPN Network; Active probe was not sent over the default route",
+                            0
+                        )
+                    } else {
+                        runProbe(
+                            role,
+                            configId,
+                            network = vpnNetwork,
+                            proxy = null
+                        )
+                    }
                                 } else {
                                     ensureReserveCore(configId, shareLink)
                                     val port = reserveSocksPort
@@ -282,7 +302,8 @@ class XrayHealthService : Service() {
                 "directHealthy" to result.directHealthy,
                 "successfulTarget" to result.successfulTarget,
                 "bytesRead" to result.bytesRead,
-                "probeBytes" to PROBE_BYTES
+                "probeBytes" to PROBE_BYTES,
+                "networkHandle" to result.networkHandle
             )
         )
         val response = Message.obtain(null, MSG_PROBE_RESULT).apply {
@@ -298,36 +319,60 @@ class XrayHealthService : Service() {
     private fun runProbe(
         role: String,
         configId: String,
-        proxy: Proxy?
+        network: Network? = null,
+        proxy: Proxy? = null
     ): ProbeResult {
-        val primary = download16KiB(DOWNLOAD_URL_CLOUDFLARE, proxy = proxy)
-        if (primary.complete) {
-            return ProbeResult(role, configId, "PASS", null, "CLOUDFLARE", null, primary.bytes)
+        require(network != null || proxy != null) {
+            "Active VPN Network or Reserve SOCKS proxy is required"
         }
 
-        val secondary = download16KiB(DOWNLOAD_URL_CACHEFLY, proxy = proxy)
+        fun withRoute(result: ProbeResult): ProbeResult =
+            result.copy(networkHandle = network?.networkHandle)
+
+        val primary = download16KiB(
+            DOWNLOAD_URL_CLOUDFLARE,
+            network = network,
+            proxy = proxy
+        )
+        if (primary.complete) {
+            return withRoute(
+                ProbeResult(role, configId, "PASS", null, "CLOUDFLARE", null, primary.bytes)
+            )
+        }
+
+        val secondary = download16KiB(
+            DOWNLOAD_URL_CACHEFLY,
+            network = network,
+            proxy = proxy
+        )
         if (secondary.complete) {
-            return ProbeResult(
-                role, configId, "PASS", null, "CACHEFLY",
-                "Cloudflare failed; CacheFly completed the probe",
-                primary.bytes + secondary.bytes
+            return withRoute(
+                ProbeResult(
+                    role, configId, "PASS", null, "CACHEFLY",
+                    "Cloudflare failed; CacheFly completed the probe",
+                    primary.bytes + secondary.bytes
+                )
             )
         }
 
         val direct = testDirectConnectivity()
         return if (direct.first) {
-            ProbeResult(
-                role, configId, "FAIL", true, null,
-                "Both proxy probe targets failed; direct 16 KiB download succeeded. " +
-                    "Cloudflare=${primary.reason}; CacheFly=${secondary.reason}",
-                primary.bytes + secondary.bytes + direct.second
+            withRoute(
+                ProbeResult(
+                    role, configId, "FAIL", true, null,
+                    "Both VPN probe targets failed; direct 16 KiB download succeeded. " +
+                        "Cloudflare=${primary.reason}; CacheFly=${secondary.reason}",
+                    primary.bytes + secondary.bytes + direct.second
+                )
             )
         } else {
-            ProbeResult(
-                role, configId, "INCONCLUSIVE", false, null,
-                "Both proxy probe targets and the direct control failed. " +
-                    "Cloudflare=${primary.reason}; CacheFly=${secondary.reason}; Direct=${direct.third}",
-                primary.bytes + secondary.bytes + direct.second
+            withRoute(
+                ProbeResult(
+                    role, configId, "INCONCLUSIVE", false, null,
+                    "Both VPN probe targets and the direct control failed. " +
+                        "Cloudflare=${primary.reason}; CacheFly=${secondary.reason}; Direct=${direct.third}",
+                    primary.bytes + secondary.bytes + direct.second
+                )
             )
         }
     }
@@ -474,6 +519,40 @@ class XrayHealthService : Service() {
             val endpoint = if (host.contains(":")) "[$host]:53" else "$host:53"
             DirectNetwork(network, endpoint, null)
         }
+    }
+
+    /**
+     * Resolve the Android Network representing the currently established VPN.
+     * Active health traffic must never silently fall back to the device's
+     * physical/default network, because that would test the wrong path.
+     */
+    private fun getActiveVpnNetwork(): Network? {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val vpnNetworks = manager.allNetworks.filter { network ->
+            val capabilities = manager.getNetworkCapabilities(network)
+            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        }
+        val selected = manager.activeNetwork
+            ?.takeIf { active -> vpnNetworks.any { it == active } }
+            ?: vpnNetworks.firstOrNull()
+
+        DiagnosticLogger.record(
+            category = "HEALTH",
+            event = "ACTIVE_VPN_NETWORK_SELECTED",
+            level = if (selected != null) "INFO" else "WARN",
+            module = "XrayHealthService",
+            fields = mapOf(
+                "selected" to (selected != null),
+                "networkHandle" to selected?.networkHandle,
+                "vpnNetworkCount" to vpnNetworks.size
+            )
+        )
+        Log.i(
+            TAG,
+            "ACTIVE_VPN_NETWORK_SELECTED selected=${selected != null} " +
+                "handle=${selected?.networkHandle} candidates=${vpnNetworks.size}"
+        )
+        return selected
     }
 
     private fun getDirectNetwork(): DirectNetwork =
