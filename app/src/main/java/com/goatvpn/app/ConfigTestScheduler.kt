@@ -371,15 +371,6 @@ class ConfigTestScheduler(
         if (!running || service.activeConfigId != activeId) return
 
         val now = System.currentTimeMillis()
-        if (
-            !force &&
-            lastActiveHealthAt != 0L &&
-            now - lastActiveHealthAt < ACTIVE_HEALTH_COOLDOWN_MS
-        ) {
-            Log.d(TAG, "ACTIVE_PROBE_SKIPPED_COOLDOWN active=$activeId reason=$reason")
-            return
-        }
-
         synchronized(healthStateLock) {
             if (
                 !force &&
