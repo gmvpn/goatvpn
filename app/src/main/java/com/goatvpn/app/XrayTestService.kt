@@ -633,6 +633,37 @@ class XrayTestService : VpnService() {
         )
     }
 
+    /**
+     * Returns the Android Network that represents the app's active VPN.
+     * Active Health must bind to this Network, not to an implicit process
+     * default route that could bypass the VPN after a Core switch.
+     */
+    private fun getActiveVpnNetwork(): Network? {
+        val connectivityManager =
+            getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+        val vpnNetworks = connectivityManager.allNetworks.filter { network ->
+            val capabilities = connectivityManager.getNetworkCapabilities(network)
+            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        }
+        val selected = connectivityManager.activeNetwork
+            ?.takeIf { active -> vpnNetworks.any { it == active } }
+            ?: vpnNetworks.firstOrNull()
+
+        DiagnosticLogger.record(
+            category = "ACTIVE",
+            event = "ACTIVE_HEALTH_VPN_NETWORK_LOOKUP",
+            level = if (selected != null) "INFO" else "WARN",
+            module = "XrayTestService",
+            fields = mapOf(
+                "selected" to (selected != null),
+                "networkHandle" to selected?.networkHandle,
+                "vpnNetworkCount" to vpnNetworks.size
+            )
+        )
+        return selected
+    }
+
     // ---------------------------------------------------------
     // Direct internet speed test
     // ---------------------------------------------------------
@@ -790,18 +821,23 @@ class XrayTestService : VpnService() {
     private fun downloadSpeed(
         urlString: String,
         network: Network? = null,
+        vpnNetwork: Network? = null,
         proxy: Proxy? = null
     ): DownloadMeasurement {
 
         var connection: java.net.HttpURLConnection? = null
         var targetHost = "unknown"
         val downloadPath = when {
+            vpnNetwork != null -> "VPN_NETWORK"
             network != null -> "DIRECT"
             proxy != null -> "PROXY"
             else -> "DEFAULT"
         }
 
-        val targetBytes = if (network != null) {
+        // A VPN-bound Active health download is still a proxy-path test.
+        // Only an explicitly selected physical network uses the smaller
+        // direct-control payload.
+        val targetBytes = if (network != null && vpnNetwork == null) {
             DIRECT_DOWNLOAD_SIZE_BYTES
         } else {
             PROXY_DOWNLOAD_SIZE_BYTES
@@ -882,6 +918,7 @@ class XrayTestService : VpnService() {
             targetHost = url.host
 
             val rawConnection = when {
+                vpnNetwork != null -> vpnNetwork.openConnection(url)
                 network != null -> network.openConnection(url)
                 proxy != null -> url.openConnection(proxy)
                 else -> url.openConnection()
@@ -915,7 +952,7 @@ class XrayTestService : VpnService() {
             Log.d(
                 TAG,
                 "DOWNLOAD_START url=$urlString targetBytes=$targetBytes " +
-                    "path=${if (network != null) "DIRECT" else if (proxy != null) "PROXY" else "DEFAULT"} " +
+                    "path=$downloadPath " +
                     "responseTimeout=${if (hasProxyTransferLimit) PROXY_RESPONSE_TIMEOUT_MS else "NONE"}ms " +
                     "transferTimeout=${if (hasProxyTransferLimit) PROXY_TRANSFER_TIMEOUT_MS else "NONE"}ms"
             )
@@ -1324,7 +1361,8 @@ class XrayTestService : VpnService() {
     private fun testTwoProxyDownloadTargets(
         proxy: Proxy?,
         slowThresholdKbps: Double,
-        testId: Long
+        testId: Long,
+        vpnNetwork: Network? = null
     ): ProxyDownloadEvaluation {
 
         Log.i(
@@ -1337,6 +1375,7 @@ class XrayTestService : VpnService() {
 
         val target1 = downloadSpeed(
             urlString = DOWNLOAD_URL_TARGET_1,
+            vpnNetwork = vpnNetwork,
             proxy = proxy
         )
 
@@ -1409,6 +1448,7 @@ class XrayTestService : VpnService() {
 
         val target2 = downloadSpeed(
             urlString = DOWNLOAD_URL_TARGET_2,
+            vpnNetwork = vpnNetwork,
             proxy = proxy
         )
 
@@ -1952,12 +1992,42 @@ class XrayTestService : VpnService() {
         try {
             ensureTestNotCancelled()
 
-            // Use the same evaluator as Bootstrap, but with no explicit Proxy:
-            // the Android default route must carry this request through the live TUN.
+            // Bind this health request to the Android VPN Network itself.
+            // An implicit default route can be affected by process/network
+            // binding and must never silently test the physical connection.
+            val vpnNetwork = getActiveVpnNetwork()
+            if (vpnNetwork == null) {
+                val reason = "Android did not expose an active VPN Network; Active Health was not sent over the default route"
+                Log.w(TAG, "ACTIVE_HEALTH[$testId] VPN_NETWORK_UNAVAILABLE")
+                DiagnosticLogger.record(
+                    category = "ACTIVE",
+                    event = "ACTIVE_HEALTH_VPN_NETWORK_UNAVAILABLE",
+                    level = "WARN",
+                    module = "XrayTestService",
+                    fields = mapOf("testId" to testId)
+                )
+                return TestOutcome(status = "INCONCLUSIVE", reason = reason)
+            }
+
+            Log.i(
+                TAG,
+                "ACTIVE_HEALTH[$testId] VPN_NETWORK_SELECTED handle=${vpnNetwork.networkHandle}"
+            )
+            DiagnosticLogger.record(
+                category = "ACTIVE",
+                event = "ACTIVE_HEALTH_VPN_NETWORK_SELECTED",
+                module = "XrayTestService",
+                fields = mapOf(
+                    "testId" to testId,
+                    "networkHandle" to vpnNetwork.networkHandle
+                )
+            )
+
             val proxyEvaluation = testTwoProxyDownloadTargets(
                 proxy = null,
                 slowThresholdKbps = slowThresholdKbps,
-                testId = testId
+                testId = testId,
+                vpnNetwork = vpnNetwork
             )
             activeBytes = proxyEvaluation.totalBytesRead
             measuredBestTarget = proxyEvaluation.bestMeasuredTarget
