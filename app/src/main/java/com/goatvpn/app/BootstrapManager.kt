@@ -529,7 +529,7 @@ class BootstrapManager(
             Log.w(TAG, "ACTIVE_TUNNEL_EVIDENCE_UNAVAILABLE id=$activeId trigger=$trigger")
             return result.copy(
                 status = "INCONCLUSIVE",
-                directHealthy = null,
+                directHealthy = result.directHealthy,
                 reason = reason
             )
         }
@@ -618,7 +618,7 @@ class BootstrapManager(
 
         return result.copy(
             status = "INCONCLUSIVE",
-            directHealthy = null,
+            directHealthy = result.directHealthy,
             reason = reason
         )
     }
