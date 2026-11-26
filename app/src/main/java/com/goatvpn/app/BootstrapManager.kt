@@ -494,7 +494,11 @@ class BootstrapManager(
         }
 
         val before = service.captureActiveTunnelTrafficSnapshot()
-        if (before == null || !before.tunDownloadCounterAvailable) {
+        if (
+            before == null ||
+            !before.tunDownloadCounterAvailable ||
+            !before.tunUploadCounterAvailable
+        ) {
             return XrayTestResult(
                 status = "INCONCLUSIVE",
                 reason = "Active TUN traffic counters are unavailable before the test; config was not judged"
@@ -515,7 +519,11 @@ class BootstrapManager(
         }
 
         val after = service.captureActiveTunnelTrafficSnapshot()
-        if (after == null || !after.tunDownloadCounterAvailable) {
+        if (
+            after == null ||
+            !after.tunDownloadCounterAvailable ||
+            !after.tunUploadCounterAvailable
+        ) {
             val reason = "Active TUN traffic counters became unavailable during verification; " +
                 "originalStatus=${result.status}; config was not judged"
             Log.w(TAG, "ACTIVE_TUNNEL_EVIDENCE_UNAVAILABLE id=$activeId trigger=$trigger")
@@ -554,8 +562,11 @@ class BootstrapManager(
         val uploadPathConfirmed =
             tunUploadDelta >= ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES &&
                 outboundUploadDelta >= ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES
-        val tunnelTrafficConfirmed =
-            downloadPathConfirmed || uploadPathConfirmed
+        val tunnelTrafficConfirmed = if (measuredProxyBytes > 0L) {
+            downloadPathConfirmed
+        } else {
+            uploadPathConfirmed
+        }
 
         DiagnosticLogger.record(
             category = "ACTIVE",
