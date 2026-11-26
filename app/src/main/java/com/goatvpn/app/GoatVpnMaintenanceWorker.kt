@@ -464,7 +464,9 @@ class GoatVpnMaintenanceWorker(
         if (!winnerIsBetter) {
             // Active is already rank 1. Assign the best remaining healthy
             // candidate to Reserve without changing the Active role.
-            val bestReserve = ranked.firstOrNull { it.first.id != activeId }?.first
+            val bestReserve = ranked.firstOrNull {
+                it.first.id != activeId && isHealthy(it.second)
+            }?.first
             if (!setBootstrapRolesWhileVpnOff(
                     repository = repository,
                     activeId = activeId,
@@ -482,7 +484,9 @@ class GoatVpnMaintenanceWorker(
             return@run true
         }
 
-        val second = ranked.firstOrNull { it.first.id != winner.first.id }?.first
+        val second = ranked.firstOrNull {
+            it.first.id != winner.first.id && isHealthy(it.second)
+        }?.first
         if (!setBootstrapRolesWhileVpnOff(
                 repository = repository,
                 activeId = winner.first.id,
