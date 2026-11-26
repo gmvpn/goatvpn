@@ -681,7 +681,11 @@ class ConfigTestScheduler(
         val uploadPathConfirmed =
             tunUploadDelta >= ACTIVE_PROBE_UPLOAD_EVIDENCE_MIN_BYTES &&
                 outboundUploadDelta >= ACTIVE_PROBE_UPLOAD_EVIDENCE_MIN_BYTES
-        val routeConfirmed = downloadPathConfirmed || uploadPathConfirmed
+        val routeConfirmed = if (successfulProxyProbe) {
+            downloadPathConfirmed
+        } else {
+            uploadPathConfirmed
+        }
 
         DiagnosticLogger.record(
             category = "HEALTH",
