@@ -1959,11 +1959,11 @@ class BootstrapManager(
         )
     }
 
-    // Role eligibility is status-based. SLOW remains usable even below
-    // 125 KB/s; only FAIL and INCONCLUSIVE are ineligible for Active/Reserve.
+    // Active/Reserve eligibility depends only on the final test status.
+    // Any result other than FAIL or INCONCLUSIVE is eligible; measured speed
+    // is used for ranking, never as an additional acceptance gate.
     private fun isHealthy(result: XrayTestResult): Boolean =
-        (result.isPassed || result.isSlow) &&
-            result.downloadSpeedKbps?.let { it.isFinite() && it > 0.0 } == true
+        !result.isFailed && !result.isInconclusive && !result.isCancelled
 
     private fun isNetworkUnavailable(result: XrayTestResult): Boolean =
         result.isInconclusive && result.directHealthy != true
