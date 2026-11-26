@@ -338,9 +338,6 @@ class GoatVpnMaintenanceWorker(
             throw CancellationException("Foreground VPN started before offline optimization")
         }
 
-        var activeFailed = false
-        var reserveFailed = false
-
         val optimized = ProcessTestGate.run(
             TestCoordinator.Priority.OPTIMIZATION.order
         ) {
@@ -405,38 +402,13 @@ class GoatVpnMaintenanceWorker(
 
             measured.add(config to result)
 
-            if (index == 0 && !isHealthy(result)) {
-                repository.recordTestResult(config.id, result, isGeneralTest = false)
-                if (!setBootstrapRolesWhileVpnOff(
-                        repository = repository,
-                        activeId = null,
-                        reserveId = reserveId,
-                        priority = TestCoordinator.Priority.ACTIVE_RECOVERY.order
-                    )
-                ) return@run false
-                activeFailed = true
-                Log.w(TAG, "OFFLINE_OPTIMIZATION_ACTIVE_FAILED id=$activeId")
-                return@run false
-            }
-
-            if (index == 1 && !isHealthy(result)) {
-                repository.recordTestResult(config.id, result, isGeneralTest = false)
-                if (!setBootstrapRolesWhileVpnOff(
-                        repository = repository,
-                        activeId = activeId,
-                        reserveId = null,
-                        priority = TestCoordinator.Priority.RESERVE_DISCOVERY.order
-                    )
-                ) return@run false
-                reserveFailed = true
-                Log.w(TAG, "OFFLINE_OPTIMIZATION_RESERVE_FAILED id=$reserveId")
-                return@run false
-            }
-
-            if (index == 2 && !isHealthy(result)) {
-                repository.recordTestResult(config.id, result, isGeneralTest = false)
-                Log.i(TAG, "OFFLINE_OPTIMIZATION_CANDIDATE_REJECTED id=$candidateId status=${result.status}")
-                return@run false
+            if (!isHealthy(result)) {
+                Log.w(
+                    TAG,
+                    "OFFLINE_OPTIMIZATION_MEASUREMENT_UNHEALTHY " +
+                        "role=${listOf("ACTIVE", "RESERVE", "GENERAL")[index]} " +
+                        "id=${config.id} status=${result.status}; continueComparison=true"
+                )
             }
         }
 
@@ -472,17 +444,22 @@ class GoatVpnMaintenanceWorker(
             }
         )
 
-        val winner = ranked.first()
+        val winner = ranked.firstOrNull { isHealthy(it.second) } ?: run {
+            Log.w(TAG, "OFFLINE_OPTIMIZATION_NO_HEALTHY_CANDIDATE allThreeUnhealthy=true")
+            return@run false
+        }
 
-        // Match foreground policy: retain a healthy Active unless another
-        // candidate is more than 10% faster. A failed Active is handled above.
+        // Match foreground policy: a healthy Active is replaced only when
+        // the winner is more than 10% faster. An unhealthy Active is replaced
+        // by the best healthy measurement without a percentage hurdle.
         val activeMeasurement = measured.firstOrNull { it.first.id == activeId } ?: return@run false
+        val activeHealthy = isHealthy(activeMeasurement.second)
         val activeSpeed = activeMeasurement.second.downloadSpeedKbps
-            ?.takeIf { it.isFinite() && it > 0.0 } ?: return@run false
+            ?.takeIf { it.isFinite() && it > 0.0 }
         val winnerSpeed = winner.second.downloadSpeedKbps
             ?.takeIf { it.isFinite() && it > 0.0 } ?: return@run false
         val winnerIsBetter = winner.first.id != activeId &&
-            winnerSpeed > activeSpeed * 1.10
+            (!activeHealthy || (activeSpeed != null && winnerSpeed > activeSpeed * 1.10))
 
         if (!winnerIsBetter) {
             // Active is already rank 1. Assign the best remaining healthy
@@ -519,18 +496,6 @@ class GoatVpnMaintenanceWorker(
             "OFFLINE_OPTIMIZATION_PROMOTION active=${winner.first.id} reserve=${second?.id} formerActive=$activeId"
         )
         true
-        }
-
-        // Emergency work is reacquired only after the comparison gate has
-        // been released; it must not be trapped behind Optimization priority.
-        if (activeFailed) {
-            ProcessTestGate.run(TestCoordinator.Priority.ACTIVE_RECOVERY.order) {
-                maintainActiveAndReserve(dao, repository, testClient)
-            }
-        } else if (reserveFailed) {
-            ProcessTestGate.run(TestCoordinator.Priority.RESERVE_DISCOVERY.order) {
-                maintainActiveAndReserve(dao, repository, testClient)
-            }
         }
 
         return optimized
