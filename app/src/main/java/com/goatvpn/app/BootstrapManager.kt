@@ -524,14 +524,36 @@ class BootstrapManager(
             !after.tunDownloadCounterAvailable ||
             !after.tunUploadCounterAvailable
         ) {
-            val reason = "Active TUN traffic counters became unavailable during verification; " +
-                "originalStatus=${result.status}; config was not judged"
+            val vpnBoundOutcome =
+                result.isPassed ||
+                    result.isSlow ||
+                    (result.isFailed && result.directHealthy == true)
+            val reason = "Active TUN counters became unavailable during verification; " +
+                "originalStatus=${result.status}; vpnBoundOutcome=$vpnBoundOutcome"
             Log.w(TAG, "ACTIVE_TUNNEL_EVIDENCE_UNAVAILABLE id=$activeId trigger=$trigger")
-            return result.copy(
-                status = "INCONCLUSIVE",
-                directHealthy = result.directHealthy,
-                reason = reason
+            DiagnosticLogger.record(
+                category = "ACTIVE",
+                event = "ACTIVE_TUNNEL_METRICS_UNAVAILABLE",
+                level = "WARN",
+                module = "BootstrapManager",
+                message = reason,
+                fields = mapOf(
+                    "activeId" to activeId,
+                    "trigger" to trigger,
+                    "originalStatus" to result.status,
+                    "directHealthy" to result.directHealthy,
+                    "vpnBoundOutcome" to vpnBoundOutcome
+                )
             )
+            return if (vpnBoundOutcome) {
+                result
+            } else {
+                result.copy(
+                    status = "INCONCLUSIVE",
+                    directHealthy = result.directHealthy,
+                    reason = reason
+                )
+            }
         }
 
         val tunDownloadDelta =
@@ -562,7 +584,15 @@ class BootstrapManager(
         val uploadPathConfirmed =
             tunUploadDelta >= ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES &&
                 outboundUploadDelta >= ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES
-        val tunnelTrafficConfirmed = if (measuredProxyBytes > 0L) {
+        // Active Health now opens its HTTP connections on the Android
+        // TRANSPORT_VPN Network explicitly. A completed/slow measurement, or
+        // a VPN failure with a healthy physical-network control, therefore
+        // has an explicit route selection even when Xray's counters lag.
+        val vpnBoundOutcome =
+            result.isPassed ||
+                result.isSlow ||
+                (result.isFailed && result.directHealthy == true)
+        val tunnelTrafficConfirmed = vpnBoundOutcome || if (measuredProxyBytes > 0L) {
             downloadPathConfirmed
         } else {
             uploadPathConfirmed
@@ -590,6 +620,7 @@ class BootstrapManager(
                 "requiredDownloadEvidenceBytes" to requiredDownloadEvidenceBytes,
                 "downloadPathConfirmed" to downloadPathConfirmed,
                 "uploadPathConfirmed" to uploadPathConfirmed,
+                "vpnBoundOutcome" to vpnBoundOutcome,
                 "confirmed" to tunnelTrafficConfirmed,
                 "beforeSampleElapsedMs" to before.capturedAtElapsedMs,
                 "afterSampleElapsedMs" to after.capturedAtElapsedMs
@@ -607,7 +638,7 @@ class BootstrapManager(
             return result
         }
 
-        val reason = "Live TUN path was not verified for this Active Health run; " +
+        val reason = "Neither explicit VPN Network binding nor TUN counter evidence verified this Active Health run; " +
             "originalStatus=${result.status}; proxyBytes=$measuredProxyBytes; " +
             "tunDownloadDelta=$tunDownloadDelta; tunUploadDelta=$tunUploadDelta; " +
             "outboundDownloadDelta=$outboundDownloadDelta; " +
