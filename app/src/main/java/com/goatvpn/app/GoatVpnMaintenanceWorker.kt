@@ -444,7 +444,8 @@ class GoatVpnMaintenanceWorker(
             }
         )
 
-        val winner = ranked.firstOrNull { isHealthy(it.second) } ?: run {
+        val winner = ranked.firstOrNull { isHealthy(it.second) }
+        if (winner == null) {
             Log.w(TAG, "OFFLINE_OPTIMIZATION_NO_HEALTHY_CANDIDATE allThreeUnhealthy=true")
             return@run false
         }
