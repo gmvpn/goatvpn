@@ -368,10 +368,10 @@ class BootstrapManager(
         }
 
         val activeComparisonThreshold = slowThreshold(active)
-        val result = testClient.testActiveHealthDetailedAwait(
-            timeoutMs = ACTIVE_HEALTH_TIMEOUT_MS,
+        val result = testActiveHealthWithTunnelVerification(
+            activeId = activeId,
             slowThresholdKbps = activeComparisonThreshold,
-            configId = activeId
+            trigger = reason
         )
 
         if (service.activeConfigId != activeId) {
@@ -466,6 +466,129 @@ class BootstrapManager(
         }
 
         return result
+    }
+
+    /**
+     * Active Health is meaningful only when the app's live TUN data plane
+     * is ready and the measured download is reflected by both the TUN inbound
+     * and Xray outbound counters. If that cannot be demonstrated, classify
+     * the test as environmental INCONCLUSIVE and never punish the config.
+     */
+    private suspend fun testActiveHealthWithTunnelVerification(
+        activeId: String,
+        slowThresholdKbps: Double,
+        trigger: String
+    ): XrayTestResult {
+        if (service.activeConfigId != activeId) {
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "Active changed before tunnel verification: expected=$activeId current=${service.activeConfigId}"
+            )
+        }
+
+        if (!service.awaitActiveTunnelReady()) {
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "Live TUN/Core data plane was not ready before Active Health; config was not judged"
+            )
+        }
+
+        val before = service.captureActiveTunnelTrafficSnapshot()
+        if (before == null || !before.tunDownloadCounterAvailable) {
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "Active TUN traffic counters are unavailable before the test; config was not judged"
+            )
+        }
+
+        val result = testClient.testActiveHealthDetailedAwait(
+            timeoutMs = ACTIVE_HEALTH_TIMEOUT_MS,
+            slowThresholdKbps = slowThresholdKbps,
+            configId = activeId
+        )
+
+        if (
+            result.isCancelled ||
+            service.activeConfigId != activeId
+        ) {
+            return result
+        }
+
+        val after = service.captureActiveTunnelTrafficSnapshot()
+        if (after == null || !after.tunDownloadCounterAvailable) {
+            val reason = "Active TUN traffic counters became unavailable during verification; " +
+                "originalStatus=${result.status}; config was not judged"
+            Log.w(TAG, "ACTIVE_TUNNEL_EVIDENCE_UNAVAILABLE id=$activeId trigger=$trigger")
+            return result.copy(
+                status = "INCONCLUSIVE",
+                directHealthy = null,
+                reason = reason
+            )
+        }
+
+        val tunDelta = (after.tunDownloadBytes - before.tunDownloadBytes).coerceAtLeast(0L)
+        val outboundDelta =
+            (after.outboundDownloadBytes - before.outboundDownloadBytes).coerceAtLeast(0L)
+        val measuredProxyBytes = result.proxyBytesRead
+        val requiredEvidenceBytes = if (measuredProxyBytes > 0L) {
+            minOf(
+                maxOf(measuredProxyBytes / 4L, 1L),
+                ACTIVE_TUN_EVIDENCE_MAX_BYTES
+            )
+        } else {
+            0L
+        }
+
+        val tunnelTrafficConfirmed =
+            measuredProxyBytes > 0L &&
+                tunDelta >= requiredEvidenceBytes &&
+                outboundDelta >= requiredEvidenceBytes
+
+        DiagnosticLogger.record(
+            category = "ACTIVE",
+            event = "ACTIVE_TUNNEL_TRAFFIC_EVIDENCE",
+            level = if (tunnelTrafficConfirmed) "INFO" else "WARN",
+            module = "BootstrapManager",
+            message = if (tunnelTrafficConfirmed) {
+                "Active Health traffic was observed at both TUN and Xray outbound boundaries"
+            } else {
+                "Active Health traffic could not be confirmed through the live TUN"
+            },
+            fields = mapOf(
+                "activeId" to activeId,
+                "trigger" to trigger,
+                "testStatus" to result.status,
+                "proxyBytesRead" to measuredProxyBytes,
+                "tunDownloadDelta" to tunDelta,
+                "outboundDownloadDelta" to outboundDelta,
+                "requiredEvidenceBytes" to requiredEvidenceBytes,
+                "confirmed" to tunnelTrafficConfirmed,
+                "beforeSampleElapsedMs" to before.capturedAtElapsedMs,
+                "afterSampleElapsedMs" to after.capturedAtElapsedMs
+            )
+        )
+
+        if (tunnelTrafficConfirmed) {
+            Log.i(
+                TAG,
+                "ACTIVE_TUNNEL_TRAFFIC_CONFIRMED id=$activeId trigger=$trigger " +
+                    "proxyBytes=$measuredProxyBytes tunDelta=$tunDelta " +
+                    "outboundDelta=$outboundDelta required=$requiredEvidenceBytes"
+            )
+            return result
+        }
+
+        val reason = "Live TUN path was not verified for this Active Health run; " +
+            "originalStatus=${result.status}; proxyBytes=$measuredProxyBytes; " +
+            "tunDelta=$tunDelta; outboundDelta=$outboundDelta; " +
+            "requiredEvidence=$requiredEvidenceBytes. Config was not judged."
+        Log.w(TAG, "ACTIVE_TUNNEL_TRAFFIC_NOT_CONFIRMED id=$activeId trigger=$trigger $reason")
+
+        return result.copy(
+            status = "INCONCLUSIVE",
+            directHealthy = null,
+            reason = reason
+        )
     }
 
     /**
@@ -1453,10 +1576,10 @@ class BootstrapManager(
             return SwitchOutcome.UNVERIFIED
         }
 
-        val verification = testClient.testActiveHealthDetailedAwait(
-            timeoutMs = ACTIVE_HEALTH_TIMEOUT_MS,
+        val verification = testActiveHealthWithTunnelVerification(
+            activeId = candidate.id,
             slowThresholdKbps = slowThreshold(candidate),
-            configId = candidate.id
+            trigger = "POST_SWITCH_VERIFY"
         )
 
         if (service.activeConfigId != candidate.id) return SwitchOutcome.FAILED
@@ -2046,6 +2169,7 @@ class BootstrapManager(
         private const val BASE_SLOW_THRESHOLD_KBPS = 125.0
         private const val COMPARISON_THRESHOLD_KBPS = 125.0
         private const val ACTIVE_HEALTH_TIMEOUT_MS = 120_000L
+        private const val ACTIVE_TUN_EVIDENCE_MAX_BYTES = 16L * 1024L
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
         private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
         private const val RECENCY_HALF_LIFE_MS = 24L * 60L * 60L * 1_000L
