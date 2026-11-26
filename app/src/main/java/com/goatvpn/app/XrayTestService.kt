@@ -1466,7 +1466,11 @@ class XrayTestService : VpnService() {
                 target1TtfbMs = target1.ttfbMs,
                 target2TtfbMs = target2.ttfbMs,
                 target1TransferElapsedMs = target1.transferElapsedMs,
-                target2TransferElapsedMs = target2.transferElapsedMs
+                target2TransferElapsedMs = target2.transferElapsedMs,
+                bestMeasuredTarget = when {
+                    target1Speed != null && target1Speed > (target2Speed ?: 0.0) -> "CLOUDFLARE"
+                    else -> "CACHEFLY"
+                }
             )
         }
 
@@ -1936,6 +1940,7 @@ class XrayTestService : VpnService() {
     ): TestOutcome {
         var directBytes = 0L
         var activeBytes = 0L
+        var measuredBestTarget: String? = null
         var directSpeed: Double? = null
         var directTtfbMs: Long? = null
         var directTransferElapsedMs: Long? = null
@@ -1955,6 +1960,7 @@ class XrayTestService : VpnService() {
                 testId = testId
             )
             activeBytes = proxyEvaluation.totalBytesRead
+            measuredBestTarget = proxyEvaluation.bestMeasuredTarget
 
             Log.i(
                 TAG,
@@ -2071,6 +2077,8 @@ class XrayTestService : VpnService() {
                 directSpeedKbps = directSpeed,
                 reason = reason,
                 directHealthy = directHealthy,
+                bestMeasuredTarget = measuredBestTarget,
+                proxyBytesRead = activeBytes,
                 slowThresholdKbps = slowThresholdKbps,
                 directTtfbMs = directTtfbMs,
                 directTransferElapsedMs = directTransferElapsedMs
@@ -3272,6 +3280,11 @@ class XrayTestService : VpnService() {
                             reason = directComparison.reason
                                 ?: "Direct internet health could not be independently confirmed",
                             directHealthy = false,
+                            target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
+                            target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
+                            successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                            bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                            proxyBytesRead = proxyEvaluation.totalBytesRead,
                             slowThresholdKbps = slowThresholdKbps,
                             directTtfbMs = measuredDirectTtfbMs,
                             directTransferElapsedMs = measuredDirectTransferElapsedMs
@@ -3427,6 +3440,9 @@ class XrayTestService : VpnService() {
                             proxyEvaluation.target1SpeedKbps,
                         target2SpeedKbps =
                             proxyEvaluation.target2SpeedKbps,
+                        successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                        bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                        proxyBytesRead = proxyEvaluation.totalBytesRead,
                         slowThresholdKbps = slowThresholdKbps,
                         target1TtfbMs = proxyEvaluation.target1TtfbMs,
                         target2TtfbMs = proxyEvaluation.target2TtfbMs,
@@ -3454,6 +3470,9 @@ class XrayTestService : VpnService() {
                             proxyEvaluation.target1SpeedKbps,
                         target2SpeedKbps =
                             proxyEvaluation.target2SpeedKbps,
+                        successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                        bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                        proxyBytesRead = proxyEvaluation.totalBytesRead,
                         slowThresholdKbps = slowThresholdKbps,
                         target1TtfbMs = proxyEvaluation.target1TtfbMs,
                         target2TtfbMs = proxyEvaluation.target2TtfbMs,
@@ -3504,6 +3523,7 @@ class XrayTestService : VpnService() {
                 reason =
                     "$currentStage: ${e.message ?: "Unknown test error"}",
                 directHealthy = null,
+                proxyBytesRead = measuredProxyBytes,
                 slowThresholdKbps = slowThresholdKbps,
                 directTtfbMs = measuredDirectTtfbMs,
                 directTransferElapsedMs =
