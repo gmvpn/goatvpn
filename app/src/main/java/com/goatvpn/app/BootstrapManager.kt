@@ -1462,6 +1462,22 @@ class BootstrapManager(
         if (service.activeConfigId != candidate.id) return SwitchOutcome.FAILED
 
         when {
+            verification.isCancelled -> {
+                // Cancellation is not evidence that the new Active is broken.
+                // Keep the running candidate and leave it eligible for a later
+                // health verification instead of rolling it back or clearing it.
+                repository.setBootstrapRoles(
+                    candidate.id,
+                    reserveAfterSwitch?.id
+                )
+                Log.w(
+                    TAG,
+                    "POST_SWITCH_VERIFY_CANCELLED active=${candidate.id}; " +
+                        "keepingCurrentCore=true verificationPending=true"
+                )
+                return SwitchOutcome.UNVERIFIED
+            }
+
             isHealthy(verification) -> {
                 persistLocalOutcome(candidate.id, verification)
                 repository.setBootstrapRoles(
