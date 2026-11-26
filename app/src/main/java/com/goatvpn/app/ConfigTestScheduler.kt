@@ -718,10 +718,15 @@ class ConfigTestScheduler(
             event = "ACTIVE_LIGHTWEIGHT_TUN_EVIDENCE",
             level = if (routeConfirmed) "INFO" else "WARN",
             module = "ConfigTestScheduler",
-            message = if (routeConfirmed) {
-                "Active lightweight probe traffic was observed at the TUN and Xray outbound boundaries"
-            } else {
-                "Active lightweight probe route could not be confirmed; result downgraded"
+            message = when {
+                explicitVpnRoute && (downloadPathConfirmed || uploadPathConfirmed) ->
+                    "VPN-bound Active probe completed and TUN/Xray counter deltas corroborate the route"
+                explicitVpnRoute ->
+                    "Active probe socket was explicitly bound to the VPN Network; counter deltas are diagnostic only"
+                routeConfirmed ->
+                    "Active lightweight probe traffic was observed at the TUN and Xray outbound boundaries"
+                else ->
+                    "Active lightweight probe route could not be confirmed; result downgraded"
             },
             fields = mapOf(
                 "activeId" to expectedActiveId,
