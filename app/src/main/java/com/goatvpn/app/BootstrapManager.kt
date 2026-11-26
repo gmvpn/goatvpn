@@ -2001,6 +2001,7 @@ class BootstrapManager(
                 }
                 .sorted()
                 .joinToString("|")
+                .takeIf { it.isNotBlank() }
         } catch (error: Exception) {
             Log.w(TAG, "NETWORK_FINGERPRINT_FAILED", error)
             null
