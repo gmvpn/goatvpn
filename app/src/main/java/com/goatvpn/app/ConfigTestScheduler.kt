@@ -45,6 +45,8 @@ class ConfigTestScheduler(
         private const val IPV6_INCONCLUSIVE_RETRY_MS = 3_600_000L
         private const val IPV6_TIMEOUT_MS = 90_000L
         private const val ACTIVE_HEALTH_COOLDOWN_MS = 60_000L
+        private const val ACTIVE_PROBE_EVIDENCE_MAX_BYTES = 4L * 1024L
+        private const val ACTIVE_PROBE_UPLOAD_EVIDENCE_MIN_BYTES = 128L
         private const val TRAFFIC_MISMATCH_HEALTH_COOLDOWN_MS = 60_000L
         
         // A traffic mismatch is meaningful only when there is real volume
@@ -515,7 +517,7 @@ class ConfigTestScheduler(
                         module = "ConfigTestScheduler",
                         fields = mapOf("activeId" to expectedId)
                     )
-                    val result = healthClient.probeActive(expectedId)
+                    val result = probeActiveWithTunnelVerification(expectedId)
                     if (service.activeConfigId != expectedId) {
                         Log.w(
                             TAG,
@@ -602,6 +604,119 @@ class ConfigTestScheduler(
         }
 
         Log.i(TAG, "LIGHTWEIGHT_HEALTH_MONITOR_STOPPED")
+    }
+
+    /**
+     * The lightweight Active probe uses the Android default route just like
+     * full Active Health. Confirm that its request crossed the live TUN before
+     * allowing a PASS or triggering a config-specific recovery from FAIL.
+     */
+    private suspend fun probeActiveWithTunnelVerification(
+        expectedActiveId: String
+    ): HealthProbeResult {
+        fun inconclusive(reason: String) = HealthProbeResult(
+            role = "ACTIVE",
+            configId = expectedActiveId,
+            status = "INCONCLUSIVE",
+            directHealthy = null,
+            successfulTarget = null,
+            reason = reason,
+            bytesRead = 0
+        )
+
+        if (!service.awaitActiveTunnelReady()) {
+            return inconclusive(
+                "Live TUN/Core data plane was not ready before lightweight Active probe"
+            )
+        }
+        if (service.activeConfigId != expectedActiveId) {
+            return inconclusive(
+                "Active changed before lightweight probe: expected=$expectedActiveId current=${service.activeConfigId}"
+            )
+        }
+
+        val before = service.captureActiveTunnelTrafficSnapshot()
+            ?: return inconclusive("Active TUN metrics unavailable before lightweight probe")
+        if (!before.tunDownloadCounterAvailable || !before.tunUploadCounterAvailable) {
+            return inconclusive("Active TUN counters unavailable before lightweight probe")
+        }
+
+        val result = healthClient.probeActive(expectedActiveId)
+        if (service.activeConfigId != expectedActiveId) return result
+
+        val after = service.captureActiveTunnelTrafficSnapshot()
+            ?: return result.copy(
+                status = "INCONCLUSIVE",
+                directHealthy = null,
+                reason = "Active TUN metrics became unavailable during lightweight probe; config was not judged"
+            )
+        if (!after.tunDownloadCounterAvailable || !after.tunUploadCounterAvailable) {
+            return result.copy(
+                status = "INCONCLUSIVE",
+                directHealthy = null,
+                reason = "Active TUN counters became unavailable during lightweight probe; config was not judged"
+            )
+        }
+
+        val tunDownloadDelta =
+            (after.tunDownloadBytes - before.tunDownloadBytes).coerceAtLeast(0L)
+        val tunUploadDelta =
+            (after.tunUploadBytes - before.tunUploadBytes).coerceAtLeast(0L)
+        val outboundDownloadDelta =
+            (after.outboundDownloadBytes - before.outboundDownloadBytes).coerceAtLeast(0L)
+        val outboundUploadDelta =
+            (after.outboundUploadBytes - before.outboundUploadBytes).coerceAtLeast(0L)
+
+        val successfulProxyProbe =
+            result.status == "PASS" && !result.successfulTarget.isNullOrBlank()
+        val requiredDownloadBytes = if (successfulProxyProbe) {
+            minOf(maxOf(result.bytesRead.toLong() / 4L, 1L), ACTIVE_PROBE_EVIDENCE_MAX_BYTES)
+        } else {
+            0L
+        }
+        val downloadPathConfirmed =
+            successfulProxyProbe &&
+                tunDownloadDelta >= requiredDownloadBytes &&
+                outboundDownloadDelta >= requiredDownloadBytes
+        val uploadPathConfirmed =
+            tunUploadDelta >= ACTIVE_PROBE_UPLOAD_EVIDENCE_MIN_BYTES &&
+                outboundUploadDelta >= ACTIVE_PROBE_UPLOAD_EVIDENCE_MIN_BYTES
+        val routeConfirmed = downloadPathConfirmed || uploadPathConfirmed
+
+        DiagnosticLogger.record(
+            category = "HEALTH",
+            event = "ACTIVE_LIGHTWEIGHT_TUN_EVIDENCE",
+            level = if (routeConfirmed) "INFO" else "WARN",
+            module = "ConfigTestScheduler",
+            message = if (routeConfirmed) {
+                "Active lightweight probe traffic was observed at the TUN and Xray outbound boundaries"
+            } else {
+                "Active lightweight probe route could not be confirmed; result downgraded"
+            },
+            fields = mapOf(
+                "activeId" to expectedActiveId,
+                "probeStatus" to result.status,
+                "successfulTarget" to result.successfulTarget,
+                "probeBytesRead" to result.bytesRead,
+                "tunDownloadDelta" to tunDownloadDelta,
+                "tunUploadDelta" to tunUploadDelta,
+                "outboundDownloadDelta" to outboundDownloadDelta,
+                "outboundUploadDelta" to outboundUploadDelta,
+                "requiredDownloadBytes" to requiredDownloadBytes,
+                "confirmed" to routeConfirmed
+            )
+        )
+
+        if (routeConfirmed) return result
+
+        return result.copy(
+            status = "INCONCLUSIVE",
+            directHealthy = null,
+            reason = "Live TUN route was not verified for lightweight Active probe; " +
+                "originalStatus=${result.status}; tunDownload=$tunDownloadDelta; " +
+                "tunUpload=$tunUploadDelta; outboundDownload=$outboundDownloadDelta; " +
+                "outboundUpload=$outboundUploadDelta. Config was not judged."
+        )
     }
 
     private fun launchActiveFullTest(activeId: String) {
