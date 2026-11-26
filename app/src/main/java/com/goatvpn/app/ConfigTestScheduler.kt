@@ -454,9 +454,12 @@ class ConfigTestScheduler(
                 val reserveId = repository.getBootstrapState().reserveConfigId
                 if (!reserveRoleInitialized || lastObservedReserveId != reserveId) {
                     // Release the old persistent Core as soon as the Reserve role changes.
+                    // Restart the dual-role cadence from Active so a newly assigned
+                    // Reserve is never probed ahead of the current Active.
                     healthClient.clearReserveCore()
                     lastObservedReserveId = reserveId
                     reserveRoleInitialized = true
+                    nextDualHealthRole = "ACTIVE"
                 }
 
                 synchronized(healthStateLock) {
