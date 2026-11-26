@@ -16,6 +16,10 @@ pluginManagement {
     repositories {
         google()
         mavenCentral()
+        // Keep the regional mirror as a last-resort fallback for local environments.
+        maven {
+            url = uri("https://maven.aliyun.com/repository/google")
+        }
         gradlePluginPortal()
     }
 }
@@ -25,6 +29,11 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        // Keep the regional mirror after canonical repositories to avoid
+        // transient mirror failures disabling normal dependency resolution.
+        maven {
+            url = uri("https://maven.aliyun.com/repository/google")
+        }
     }
 }
 
