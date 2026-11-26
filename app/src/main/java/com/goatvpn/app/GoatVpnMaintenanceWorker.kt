@@ -381,16 +381,14 @@ class GoatVpnMaintenanceWorker(
             )
 
             if (result.isCancelled) throw CancellationException(result.reason)
-            if (isNetworkUnknown(result)) {
-                Log.w(TAG, "OFFLINE_OPTIMIZATION_INVALID networkUnknown=true id=${config.id}")
-                throw CancellationException("Direct network unavailable during offline optimization")
+            if (result.directHealthy != true || isNetworkUnknown(result)) {
+                Log.w(
+                    TAG,
+                    "OFFLINE_OPTIMIZATION_INVALID directHealthUnconfirmed=true " +
+                        "id=${config.id} status=${result.status} directHealthy=${result.directHealthy}"
+                )
+                throw CancellationException("Direct network health unavailable during offline optimization")
             }
-
-            repository.recordTestResult(
-                configId = config.id,
-                result = result,
-                isGeneralTest = false
-            )
 
             val networkAfterCurrentTest = directNetworkFingerprint()
             if (
@@ -408,6 +406,7 @@ class GoatVpnMaintenanceWorker(
             measured.add(config to result)
 
             if (index == 0 && !isHealthy(result)) {
+                repository.recordTestResult(config.id, result, isGeneralTest = false)
                 if (!setBootstrapRolesWhileVpnOff(
                         repository = repository,
                         activeId = null,
@@ -421,6 +420,7 @@ class GoatVpnMaintenanceWorker(
             }
 
             if (index == 1 && !isHealthy(result)) {
+                repository.recordTestResult(config.id, result, isGeneralTest = false)
                 if (!setBootstrapRolesWhileVpnOff(
                         repository = repository,
                         activeId = activeId,
@@ -434,6 +434,7 @@ class GoatVpnMaintenanceWorker(
             }
 
             if (index == 2 && !isHealthy(result)) {
+                repository.recordTestResult(config.id, result, isGeneralTest = false)
                 Log.i(TAG, "OFFLINE_OPTIMIZATION_CANDIDATE_REJECTED id=$candidateId status=${result.status}")
                 return@run false
             }
@@ -447,6 +448,16 @@ class GoatVpnMaintenanceWorker(
         ) {
             Log.w(TAG, "OFFLINE_OPTIMIZATION_INVALID directNetworkChangedOrUnknown=true before=$networkBefore after=$networkAfter")
             throw CancellationException("Direct network changed during offline optimization")
+        }
+
+        // Persist only after all three results and the final network identity
+        // have been validated. Partial comparison data must not affect ranking.
+        for ((config, result) in measured) {
+            repository.recordTestResult(
+                configId = config.id,
+                result = result,
+                isGeneralTest = false
+            )
         }
 
         val ranked = measured.sortedWith(
@@ -463,9 +474,15 @@ class GoatVpnMaintenanceWorker(
 
         val winner = ranked.first()
 
-        // All three candidates were measured with the same test profile.
-        // The rank-1 candidate becomes Active without an extra percentage hurdle.
-        val winnerIsBetter = winner.first.id != activeId
+        // Match foreground policy: retain a healthy Active unless another
+        // candidate is more than 10% faster. A failed Active is handled above.
+        val activeMeasurement = measured.firstOrNull { it.first.id == activeId } ?: return@run false
+        val activeSpeed = activeMeasurement.second.downloadSpeedKbps
+            ?.takeIf { it.isFinite() && it > 0.0 } ?: return@run false
+        val winnerSpeed = winner.second.downloadSpeedKbps
+            ?.takeIf { it.isFinite() && it > 0.0 } ?: return@run false
+        val winnerIsBetter = winner.first.id != activeId &&
+            winnerSpeed > activeSpeed * 1.10
 
         if (!winnerIsBetter) {
             // Active is already rank 1. Assign the best remaining healthy
