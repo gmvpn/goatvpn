@@ -46,7 +46,7 @@ class ConfigTestScheduler(
         private const val IPV6_TIMEOUT_MS = 90_000L
         private const val ACTIVE_HEALTH_COOLDOWN_MS = 60_000L
         private const val ACTIVE_PROBE_EVIDENCE_MAX_BYTES = 4L * 1024L
-        private const val ACTIVE_PROBE_UPLOAD_EVIDENCE_MIN_BYTES = 128L
+        private const val ACTIVE_PROBE_UPLOAD_EVIDENCE_MIN_BYTES = 512L
         private const val TRAFFIC_MISMATCH_HEALTH_COOLDOWN_MS = 60_000L
         
         // A traffic mismatch is meaningful only when there is real volume
