@@ -526,11 +526,16 @@ class BootstrapManager(
             )
         }
 
-        val tunDelta = (after.tunDownloadBytes - before.tunDownloadBytes).coerceAtLeast(0L)
-        val outboundDelta =
+        val tunDownloadDelta =
+            (after.tunDownloadBytes - before.tunDownloadBytes).coerceAtLeast(0L)
+        val tunUploadDelta =
+            (after.tunUploadBytes - before.tunUploadBytes).coerceAtLeast(0L)
+        val outboundDownloadDelta =
             (after.outboundDownloadBytes - before.outboundDownloadBytes).coerceAtLeast(0L)
+        val outboundUploadDelta =
+            (after.outboundUploadBytes - before.outboundUploadBytes).coerceAtLeast(0L)
         val measuredProxyBytes = result.proxyBytesRead
-        val requiredEvidenceBytes = if (measuredProxyBytes > 0L) {
+        val requiredDownloadEvidenceBytes = if (measuredProxyBytes > 0L) {
             minOf(
                 maxOf(measuredProxyBytes / 4L, 1L),
                 ACTIVE_TUN_EVIDENCE_MAX_BYTES
@@ -539,10 +544,18 @@ class BootstrapManager(
             0L
         }
 
-        val tunnelTrafficConfirmed =
+        // A response proves the downlink path; when no response bytes arrive,
+        // paired upload counters can still prove that the test request crossed
+        // both the TUN and Xray outbound boundaries before the remote failure.
+        val downloadPathConfirmed =
             measuredProxyBytes > 0L &&
-                tunDelta >= requiredEvidenceBytes &&
-                outboundDelta >= requiredEvidenceBytes
+                tunDownloadDelta >= requiredDownloadEvidenceBytes &&
+                outboundDownloadDelta >= requiredDownloadEvidenceBytes
+        val uploadPathConfirmed =
+            tunUploadDelta >= ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES &&
+                outboundUploadDelta >= ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES
+        val tunnelTrafficConfirmed =
+            downloadPathConfirmed || uploadPathConfirmed
 
         DiagnosticLogger.record(
             category = "ACTIVE",
@@ -559,9 +572,13 @@ class BootstrapManager(
                 "trigger" to trigger,
                 "testStatus" to result.status,
                 "proxyBytesRead" to measuredProxyBytes,
-                "tunDownloadDelta" to tunDelta,
-                "outboundDownloadDelta" to outboundDelta,
-                "requiredEvidenceBytes" to requiredEvidenceBytes,
+                "tunDownloadDelta" to tunDownloadDelta,
+                "tunUploadDelta" to tunUploadDelta,
+                "outboundDownloadDelta" to outboundDownloadDelta,
+                "outboundUploadDelta" to outboundUploadDelta,
+                "requiredDownloadEvidenceBytes" to requiredDownloadEvidenceBytes,
+                "downloadPathConfirmed" to downloadPathConfirmed,
+                "uploadPathConfirmed" to uploadPathConfirmed,
                 "confirmed" to tunnelTrafficConfirmed,
                 "beforeSampleElapsedMs" to before.capturedAtElapsedMs,
                 "afterSampleElapsedMs" to after.capturedAtElapsedMs
@@ -572,16 +589,20 @@ class BootstrapManager(
             Log.i(
                 TAG,
                 "ACTIVE_TUNNEL_TRAFFIC_CONFIRMED id=$activeId trigger=$trigger " +
-                    "proxyBytes=$measuredProxyBytes tunDelta=$tunDelta " +
-                    "outboundDelta=$outboundDelta required=$requiredEvidenceBytes"
+                    "proxyBytes=$measuredProxyBytes tunDownload=$tunDownloadDelta " +
+                    "tunUpload=$tunUploadDelta outboundDownload=$outboundDownloadDelta " +
+                    "outboundUpload=$outboundUploadDelta"
             )
             return result
         }
 
         val reason = "Live TUN path was not verified for this Active Health run; " +
             "originalStatus=${result.status}; proxyBytes=$measuredProxyBytes; " +
-            "tunDelta=$tunDelta; outboundDelta=$outboundDelta; " +
-            "requiredEvidence=$requiredEvidenceBytes. Config was not judged."
+            "tunDownloadDelta=$tunDownloadDelta; tunUploadDelta=$tunUploadDelta; " +
+            "outboundDownloadDelta=$outboundDownloadDelta; " +
+            "outboundUploadDelta=$outboundUploadDelta; " +
+            "requiredDownloadEvidence=$requiredDownloadEvidenceBytes; " +
+            "requiredUploadEvidence=$ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES. Config was not judged."
         Log.w(TAG, "ACTIVE_TUNNEL_TRAFFIC_NOT_CONFIRMED id=$activeId trigger=$trigger $reason")
 
         return result.copy(
@@ -2170,6 +2191,7 @@ class BootstrapManager(
         private const val COMPARISON_THRESHOLD_KBPS = 125.0
         private const val ACTIVE_HEALTH_TIMEOUT_MS = 120_000L
         private const val ACTIVE_TUN_EVIDENCE_MAX_BYTES = 16L * 1024L
+        private const val ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES = 128L
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
         private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
         private const val RECENCY_HALF_LIFE_MS = 24L * 60L * 60L * 1_000L
