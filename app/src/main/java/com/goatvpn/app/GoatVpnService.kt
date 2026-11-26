@@ -772,10 +772,16 @@ class GoatVpnService : VpnService() {
         val addressSpaceEnd = 1L shl 32
 
         val excludedRanges = listOf(
+            // "This network", loopback, private LAN, link-local, multicast
+            // and reserved address space must never be forwarded into Xray.
+            0x00000000L..0x00FFFFFFL,
             0x0A000000L..0x0AFFFFFFL,
+            0x7F000000L..0x7FFFFFFFL,
+            0xA9FE0000L..0xA9FEFFFFL,
             0xAC100000L..0xAC1FFFFFL,
             0xC0A80000L..0xC0A8FFFFL,
-            0xA9FE0000L..0xA9FEFFFFL
+            0xE0000000L..0xEFFFFFFFL,
+            0xF0000000L..0xFFFFFFFFL
         ).sortedBy { it.first }
 
         var current = 0L
