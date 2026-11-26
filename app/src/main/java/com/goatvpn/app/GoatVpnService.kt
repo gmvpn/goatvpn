@@ -157,6 +157,13 @@ class GoatVpnService : VpnService() {
         val sampledAt: Long
     )
 
+    data class ActiveTunnelTrafficSnapshot(
+        val tunDownloadBytes: Long,
+        val outboundDownloadBytes: Long,
+        val tunDownloadCounterAvailable: Boolean,
+        val capturedAtElapsedMs: Long
+    )
+
     private data class XrayTrafficSnapshot(
         val downloadBytes: Long,
         val uploadBytes: Long,
@@ -728,6 +735,92 @@ class GoatVpnService : VpnService() {
         }.getOrNull()
     }
 
+    /**
+     * Wait until the live Core is running and its TUN counters can be read.
+     * A running native process alone is not proof that the VPN data plane is ready.
+     */
+    suspend fun awaitActiveTunnelReady(timeoutMs: Long = 8_000L): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(0L)
+        var lastCoreState: Boolean? = null
+        var lastTunCountersAvailable = false
+
+        do {
+            if (!activeConfigId.isNullOrBlank() && tunInterface != null) {
+                lastCoreState = isMainCoreRunning()
+                val snapshot = captureActiveTunnelTrafficSnapshot()
+                lastTunCountersAvailable =
+                    snapshot?.tunDownloadCounterAvailable == true
+
+                if (lastCoreState == true && lastTunCountersAvailable) {
+                    Log.i(
+                        "GoatVPN",
+                        "ACTIVE_TUNNEL_READY active=$activeConfigId " +
+                            "tunCountersAvailable=true"
+                    )
+                    DiagnosticLogger.record(
+                        category = "VPN",
+                        event = "ACTIVE_TUNNEL_READY",
+                        module = "GoatVpnService",
+                        fields = mapOf(
+                            "activeId" to activeConfigId,
+                            "coreRunning" to true,
+                            "tunCountersAvailable" to true
+                        )
+                    )
+                    return true
+                }
+            }
+
+            if (SystemClock.elapsedRealtime() >= deadline) break
+            delay(250L)
+        } while (true)
+
+        Log.w(
+            "GoatVPN",
+            "ACTIVE_TUNNEL_READY_TIMEOUT active=$activeConfigId " +
+                "coreRunning=$lastCoreState tunCountersAvailable=$lastTunCountersAvailable " +
+                "timeoutMs=$timeoutMs"
+        )
+        DiagnosticLogger.record(
+            category = "VPN",
+            event = "ACTIVE_TUNNEL_READY_TIMEOUT",
+            level = "WARN",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "activeId" to activeConfigId,
+                "coreRunning" to lastCoreState,
+                "tunCountersAvailable" to lastTunCountersAvailable,
+                "timeoutMs" to timeoutMs
+            )
+        )
+        return false
+    }
+
+    /**
+     * Takes an atomic snapshot of the main Core counters around an Active Health
+     * request. The TUN inbound and Xray outbound counters are independent
+     * observation points for confirming that the request crossed the VPN path.
+     */
+    suspend fun captureActiveTunnelTrafficSnapshot(): ActiveTunnelTrafficSnapshot? =
+        xrayStatsMutex.withLock {
+            if (!connectionStarted || tunInterface == null || activeConfigId.isNullOrBlank()) {
+                return@withLock null
+            }
+
+            val snapshot = runCatching {
+                getXrayTrafficSnapshot()
+            }.onFailure { error ->
+                Log.w("GoatVPN", "ACTIVE_TUNNEL_METRICS_SNAPSHOT_FAILED", error)
+            }.getOrNull() ?: return@withLock null
+
+            ActiveTunnelTrafficSnapshot(
+                tunDownloadBytes = snapshot.tunDownloadBytes,
+                outboundDownloadBytes = snapshot.downloadBytes,
+                tunDownloadCounterAvailable = snapshot.tunDownloadCounterAvailable,
+                capturedAtElapsedMs = SystemClock.elapsedRealtime()
+            )
+        }
+
     private fun stopXrayStrict() {
         invokeLibXray(method = "stopXray")
     }
@@ -1049,10 +1142,34 @@ class GoatVpnService : VpnService() {
             Context.MODE_PRIVATE
         )
 
-        val selectedApps = preferences.getStringSet(
+        val storedSelectedApps = preferences.getStringSet(
             "selected_apps",
             emptySet()
         )?.toSet() ?: emptySet()
+
+        // All processes declared by this package (including :xray_test and
+        // :xray_health) share the app UID. Never allow a stale setting to
+        // bypass the VPN for GoatVPN itself.
+        val selectedApps = storedSelectedApps
+            .filterNot { it == packageName }
+            .toSet()
+
+        if (selectedApps != storedSelectedApps) {
+            preferences.edit()
+                .putStringSet("selected_apps", selectedApps)
+                .apply()
+            Log.w(
+                "GoatVPN",
+                "SELF_PACKAGE_REMOVED_FROM_VPN_BYPASS package=$packageName"
+            )
+            DiagnosticLogger.record(
+                category = "VPN",
+                event = "SELF_PACKAGE_BYPASS_SANITIZED",
+                level = "WARN",
+                module = "GoatVpnService",
+                fields = mapOf("packageName" to packageName)
+            )
+        }
 
         // برنامه‌های انتخاب‌شده از VPN خارج می‌شوند.
         // سایر برنامه‌ها از VPN استفاده خواهند کرد.
