@@ -646,17 +646,37 @@ class ConfigTestScheduler(
         if (service.activeConfigId != expectedActiveId) return result
 
         val after = service.captureActiveTunnelTrafficSnapshot()
-            ?: return result.copy(
-                status = "INCONCLUSIVE",
-                directHealthy = result.directHealthy,
-                reason = "Active TUN metrics became unavailable during lightweight probe; config was not judged"
+        if (
+            after == null ||
+            !after.tunDownloadCounterAvailable ||
+            !after.tunUploadCounterAvailable
+        ) {
+            DiagnosticLogger.record(
+                category = "HEALTH",
+                event = "ACTIVE_LIGHTWEIGHT_TUN_METRICS_UNAVAILABLE",
+                level = "WARN",
+                module = "ConfigTestScheduler",
+                message = if (result.networkHandle != null) {
+                    "VPN Network-bound probe completed; counters unavailable and retained as diagnostic-only evidence"
+                } else {
+                    "VPN Network counters unavailable and the route could not be confirmed"
+                },
+                fields = mapOf(
+                    "activeId" to expectedActiveId,
+                    "probeStatus" to result.status,
+                    "networkHandle" to result.networkHandle,
+                    "vpnNetworkBound" to (result.networkHandle != null)
+                )
             )
-        if (!after.tunDownloadCounterAvailable || !after.tunUploadCounterAvailable) {
-            return result.copy(
-                status = "INCONCLUSIVE",
-                directHealthy = result.directHealthy,
-                reason = "Active TUN counters became unavailable during lightweight probe; config was not judged"
-            )
+            return if (result.networkHandle != null) {
+                result
+            } else {
+                result.copy(
+                    status = "INCONCLUSIVE",
+                    directHealthy = result.directHealthy,
+                    reason = "Active TUN metrics unavailable and no explicit VPN Network binding was reported; originalStatus=${result.status}"
+                )
+            }
         }
 
         val tunDownloadDelta =
@@ -682,7 +702,12 @@ class ConfigTestScheduler(
         val uploadPathConfirmed =
             tunUploadDelta >= ACTIVE_PROBE_UPLOAD_EVIDENCE_MIN_BYTES &&
                 outboundUploadDelta >= ACTIVE_PROBE_UPLOAD_EVIDENCE_MIN_BYTES
-        val routeConfirmed = if (successfulProxyProbe) {
+        // Network.openConnection() was created from a Network whose
+        // capabilities include TRANSPORT_VPN. A successful request on that
+        // Network is stronger route evidence than a possibly stale/missing
+        // Xray counter snapshot; keep counters as independent diagnostics.
+        val explicitVpnRoute = result.networkHandle != null
+        val routeConfirmed = explicitVpnRoute || if (successfulProxyProbe) {
             downloadPathConfirmed
         } else {
             uploadPathConfirmed
@@ -708,6 +733,8 @@ class ConfigTestScheduler(
                 "outboundDownloadDelta" to outboundDownloadDelta,
                 "outboundUploadDelta" to outboundUploadDelta,
                 "requiredDownloadBytes" to requiredDownloadBytes,
+                "vpnNetworkBound" to explicitVpnRoute,
+                "vpnNetworkHandle" to result.networkHandle,
                 "confirmed" to routeConfirmed
             )
         )
@@ -717,7 +744,7 @@ class ConfigTestScheduler(
         return result.copy(
             status = "INCONCLUSIVE",
             directHealthy = result.directHealthy,
-            reason = "Live TUN route was not verified for lightweight Active probe; " +
+            reason = "Neither explicit VPN Network binding nor TUN counter evidence verified the lightweight Active route; " +
                 "originalStatus=${result.status}; tunDownload=$tunDownloadDelta; " +
                 "tunUpload=$tunUploadDelta; outboundDownload=$outboundDownloadDelta; " +
                 "outboundUpload=$outboundUploadDelta. Config was not judged."
