@@ -607,9 +607,10 @@ class ConfigTestScheduler(
     }
 
     /**
-     * The lightweight Active probe uses the Android default route just like
-     * full Active Health. Confirm that its request crossed the live TUN before
-     * allowing a PASS or triggering a config-specific recovery from FAIL.
+     * The lightweight Active probe is explicitly bound to Android's VPN
+     * Network. Counter deltas provide a second diagnostic signal; when they
+     * are unavailable, preserve any independent direct-connectivity result
+     * rather than erasing evidence that can trigger a full Active check.
      */
     private suspend fun probeActiveWithTunnelVerification(
         expectedActiveId: String
@@ -647,13 +648,13 @@ class ConfigTestScheduler(
         val after = service.captureActiveTunnelTrafficSnapshot()
             ?: return result.copy(
                 status = "INCONCLUSIVE",
-                directHealthy = null,
+                directHealthy = result.directHealthy,
                 reason = "Active TUN metrics became unavailable during lightweight probe; config was not judged"
             )
         if (!after.tunDownloadCounterAvailable || !after.tunUploadCounterAvailable) {
             return result.copy(
                 status = "INCONCLUSIVE",
-                directHealthy = null,
+                directHealthy = result.directHealthy,
                 reason = "Active TUN counters became unavailable during lightweight probe; config was not judged"
             )
         }
@@ -715,7 +716,7 @@ class ConfigTestScheduler(
 
         return result.copy(
             status = "INCONCLUSIVE",
-            directHealthy = null,
+            directHealthy = result.directHealthy,
             reason = "Live TUN route was not verified for lightweight Active probe; " +
                 "originalStatus=${result.status}; tunDownload=$tunDownloadDelta; " +
                 "tunUpload=$tunUploadDelta; outboundDownload=$outboundDownloadDelta; " +
