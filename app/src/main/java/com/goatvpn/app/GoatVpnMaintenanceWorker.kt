@@ -528,7 +528,7 @@ class GoatVpnMaintenanceWorker(
                 }.sorted().joinToString(",")
 
                 "${network}:$transports"
-            }.sorted().joinToString("|")
+            }.sorted().joinToString("|").takeIf { it.isNotBlank() }
         } catch (error: Exception) {
             Log.w(TAG, "OFFLINE_NETWORK_FINGERPRINT_FAILED", error)
             null
