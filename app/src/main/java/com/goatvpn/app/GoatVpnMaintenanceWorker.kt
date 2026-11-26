@@ -1007,6 +1007,11 @@ class GoatVpnMaintenanceWorker(
                     "Foreground VPN started while offline test was running"
                 )
             }
+            if (result.isCancelled) {
+                throw CancellationException(
+                    result.reason ?: "Offline config test was cancelled"
+                )
+            }
             result
         }
 
