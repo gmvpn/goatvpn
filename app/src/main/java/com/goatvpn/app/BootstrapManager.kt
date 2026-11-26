@@ -1248,7 +1248,6 @@ class BootstrapManager(
                 Log.w(TAG, "OPTIMIZATION_INVALID directNetworkUnhealthyOrUnknown=true config=${config.id} status=${result.status} directHealthy=${result.directHealthy}")
                 return false
             }
-            persistLocalOutcome(config.id, result)
             val networkAfterCurrentTest = directNetworkFingerprint()
             if (networkAfterCurrentTest == null || networkAfterCurrentTest != networkBefore) {
                 Log.w(TAG, "OPTIMIZATION_INVALID networkChangedDuringSequence=true config=${config.id} before=$networkBefore after=$networkAfterCurrentTest")
@@ -1272,6 +1271,12 @@ class BootstrapManager(
         if (networkAfter == null || networkAfter != networkBefore) {
             Log.w(TAG, "OPTIMIZATION_INVALID directNetworkChangedOrUnknown=true before=$networkBefore after=$networkAfter")
             return false
+        }
+
+        // Persist only after every measurement and the final network identity
+        // have been validated. A partial comparison must not contaminate history.
+        for (measurement in measured) {
+            persistLocalOutcome(measurement.config.id, measurement.result)
         }
 
         // Healthy PASS/SLOW measurements rank first; failed/inconclusive and
