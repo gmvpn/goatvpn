@@ -3399,6 +3399,7 @@ class XrayTestService : VpnService() {
                 )
                 if (requiresIndependentDirectHealth) {
                     stage("DIRECT_COMPARISON_HEALTH_TEST")
+                    stepStart = System.nanoTime()
                     val directComparison = testDirectInternetSpeed(
                         preferredNetwork = directNetworkInfo.network
                     )
