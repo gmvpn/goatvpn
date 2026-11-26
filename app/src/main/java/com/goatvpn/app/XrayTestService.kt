@@ -3387,6 +3387,67 @@ class XrayTestService : VpnService() {
 
                 stageSuccess("PROXY_DOWNLOAD", stepStart)
 
+                // Three-way comparisons require independent direct-path
+                // validation even when the proxy download succeeds.
+                val requiresIndependentDirectHealth = testType.uppercase() in setOf(
+                    "ACTIVE_COMPARISON",
+                    "RESERVE_COMPARISON",
+                    "OPTIMIZATION",
+                    "ACTIVE_COMPARISON_OFFLINE",
+                    "RESERVE_COMPARISON_OFFLINE",
+                    "OPTIMIZATION_OFFLINE"
+                )
+                if (requiresIndependentDirectHealth) {
+                    stage("DIRECT_COMPARISON_HEALTH_TEST")
+                    val directComparison = testDirectInternetSpeed(
+                        preferredNetwork = directNetworkInfo.network
+                    )
+                    ensureTestNotCancelled()
+                    measuredDirectBytes = directComparison.bytesRead
+                    measuredDirectSpeed = directComparison.speedKbps
+                    measuredDirectTtfbMs = directComparison.ttfbMs
+                    measuredDirectTransferElapsedMs = directComparison.transferElapsedMs
+                    val directHealthy = measuredDirectSpeed != null &&
+                        measuredDirectSpeed.isFinite() &&
+                        measuredDirectSpeed >= MINIMUM_DIRECT_SPEED_KBPS
+                    stageSuccess("DIRECT_COMPARISON_HEALTH_TEST", stepStart)
+                    Log.i(
+                        TAG,
+                        "TEST[$testId] DIRECT_COMPARISON_HEALTH " +
+                            "healthy=$directHealthy speed=${measuredDirectSpeed}KB/s " +
+                            "minimum=${MINIMUM_DIRECT_SPEED_KBPS}KB/s reason=${directComparison.reason}"
+                    )
+                    if (!directHealthy) {
+                        return TestOutcome(
+                            status = "INCONCLUSIVE",
+                            directSpeedKbps = measuredDirectSpeed,
+                            reason = directComparison.reason
+                                ?: "Direct internet health could not be independently confirmed",
+                            directHealthy = false,
+                            slowThresholdKbps = slowThresholdKbps,
+                            directTtfbMs = measuredDirectTtfbMs,
+                            directTransferElapsedMs = measuredDirectTransferElapsedMs
+                        )
+                    }
+                    return TestOutcome(
+                        status = "PASS",
+                        directSpeedKbps = measuredDirectSpeed,
+                        downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
+                        reason = proxyEvaluation.reason,
+                        directHealthy = true,
+                        target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
+                        target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
+                        successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                        slowThresholdKbps = slowThresholdKbps,
+                        target1TtfbMs = proxyEvaluation.target1TtfbMs,
+                        target2TtfbMs = proxyEvaluation.target2TtfbMs,
+                        directTtfbMs = measuredDirectTtfbMs,
+                        target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
+                        target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs,
+                        directTransferElapsedMs = measuredDirectTransferElapsedMs
+                    )
+                }
+
                 val outcome = TestOutcome(
                     status = "PASS",
                     downloadSpeedKbps =
