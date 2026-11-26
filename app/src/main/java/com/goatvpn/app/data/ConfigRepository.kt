@@ -256,7 +256,9 @@ class ConfigRepository(context: Context) {
         return normalized.startsWith("vless://") ||
             normalized.startsWith("vmess://") ||
             normalized.startsWith("trojan://") ||
-            normalized.startsWith("ss://")
+            normalized.startsWith("ss://") ||
+            normalized.startsWith("hysteria2://") ||
+            normalized.startsWith("hy2://")
     }
 
     // --------------------------------------------------
