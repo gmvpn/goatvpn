@@ -276,6 +276,8 @@ class XrayTestService : VpnService() {
                 "target1SpeedKbps" to finalOutcome.target1SpeedKbps,
                 "target2SpeedKbps" to finalOutcome.target2SpeedKbps,
                 "successfulTarget" to finalOutcome.successfulDownloadTarget,
+                "bestMeasuredTarget" to finalOutcome.bestMeasuredTarget,
+                "proxyBytesRead" to finalOutcome.proxyBytesRead,
                 "thresholdKbps" to finalOutcome.slowThresholdKbps,
                 "pingMs" to finalOutcome.pingMs,
                 "target1TtfbMs" to finalOutcome.target1TtfbMs,
@@ -358,6 +360,8 @@ class XrayTestService : VpnService() {
         val target1SpeedKbps: Double? = null,
         val target2SpeedKbps: Double? = null,
         val successfulDownloadTarget: String? = null,
+        val bestMeasuredTarget: String? = null,
+        val proxyBytesRead: Long = 0L,
         val slowThresholdKbps: Double? = null,
         val target1TtfbMs: Long? = null,
         val target2TtfbMs: Long? = null,
@@ -381,6 +385,8 @@ class XrayTestService : VpnService() {
                     "successfulDownloadTarget",
                     successfulDownloadTarget ?: JSONObject.NULL
                 )
+                put("bestMeasuredTarget", bestMeasuredTarget ?: JSONObject.NULL)
+                put("proxyBytesRead", proxyBytesRead)
                 put(
                     "slowThresholdKbps",
                     slowThresholdKbps ?: JSONObject.NULL
@@ -1311,11 +1317,12 @@ class XrayTestService : VpnService() {
         val target1TtfbMs: Long?,
         val target2TtfbMs: Long?,
         val target1TransferElapsedMs: Long?,
-        val target2TransferElapsedMs: Long?
+        val target2TransferElapsedMs: Long?,
+        val bestMeasuredTarget: String? = successfulTarget
     )
 
     private fun testTwoProxyDownloadTargets(
-        proxy: Proxy,
+        proxy: Proxy?,
         slowThresholdKbps: Double,
         testId: Long
     ): ProxyDownloadEvaluation {
@@ -1481,13 +1488,24 @@ class XrayTestService : VpnService() {
 
                 else -> null
             }
+            val bestCompletedTarget = when {
+                target1.completed && target2.completed -> when {
+                    target1.speedKbps != null &&
+                        target2.speedKbps != null &&
+                        target1.speedKbps >= target2.speedKbps -> "CLOUDFLARE"
+                    else -> "CACHEFLY"
+                }
+                target1.completed -> "CLOUDFLARE"
+                target2.completed -> "CACHEFLY"
+                else -> null
+            }
 
             return ProxyDownloadEvaluation(
                 status = "SLOW",
                 selectedSpeedKbps = bestSpeed,
                 target1SpeedKbps = target1Speed,
                 target2SpeedKbps = target2Speed,
-                successfulTarget = bestTarget,
+                successfulTarget = bestCompletedTarget,
                 reason =
                     "Both proxy targets failed to reach " +
                         "$slowThresholdKbps KB/s",
@@ -1495,7 +1513,8 @@ class XrayTestService : VpnService() {
                 target1TtfbMs = target1.ttfbMs,
                 target2TtfbMs = target2.ttfbMs,
                 target1TransferElapsedMs = target1.transferElapsedMs,
-                target2TransferElapsedMs = target2.transferElapsedMs
+                target2TransferElapsedMs = target2.transferElapsedMs,
+                bestMeasuredTarget = bestTarget
             )
         }
 
@@ -1915,182 +1934,64 @@ class XrayTestService : VpnService() {
         testId: Long,
         slowThresholdKbps: Double
     ): TestOutcome {
-
         var directBytes = 0L
         var activeBytes = 0L
-
         var directSpeed: Double? = null
-        var activeSpeed: Double? = null
-
         var directTtfbMs: Long? = null
         var directTransferElapsedMs: Long? = null
-        var activeTtfbMs: Long? = null
-        var activeTransferElapsedMs: Long? = null
-        var target1Speed: Double? = null
-        var target2Speed: Double? = null
-        var successfulTarget: String? = null
-
         val testStartTime = System.nanoTime()
 
         Log.i(TAG, "========================================")
-        Log.i(
-            TAG,
-            "ACTIVE_HEALTH[$testId] START threshold=$slowThresholdKbps"
-        )
+        Log.i(TAG, "ACTIVE_HEALTH[$testId] START threshold=$slowThresholdKbps")
 
         try {
             ensureTestNotCancelled()
 
-            Log.i(TAG, "ACTIVE_HEALTH[$testId] PROXY_DOWNLOAD_START target=CLOUDFLARE")
-
-            val target1 = downloadSpeed(
-                urlString = DOWNLOAD_URL_TARGET_1
+            // Use the same evaluator as Bootstrap, but with no explicit Proxy:
+            // the Android default route must carry this request through the live TUN.
+            val proxyEvaluation = testTwoProxyDownloadTargets(
+                proxy = null,
+                slowThresholdKbps = slowThresholdKbps,
+                testId = testId
             )
-
-            ensureTestNotCancelled()
-
-            target1Speed = target1.speedKbps.takeIf {
-                (target1.completed || target1.transferTimedOut) &&
-                    it != null && it.isFinite()
-            }
-
-            activeBytes = target1.bytesRead
-            activeTtfbMs = target1.ttfbMs
-            activeTransferElapsedMs = target1.transferElapsedMs
+            activeBytes = proxyEvaluation.totalBytesRead
 
             Log.i(
                 TAG,
-                "ACTIVE_HEALTH[$testId] PROXY_RESULT " +
-                    "target=CLOUDFLARE speed=${target1Speed}KB/s " +
-                    "bytes=${target1.bytesRead} elapsed=${target1.elapsedMs}ms " +
-                    "ttfb=${target1.ttfbMs}ms transferElapsed=${target1.transferElapsedMs}ms " +
-                    "transferTimedOut=${target1.transferTimedOut} completed=${target1.completed} " +
-                    "reason=${target1.reason}"
+                "ACTIVE_HEALTH[$testId] PROXY_EVALUATION " +
+                    "status=${proxyEvaluation.status} " +
+                    "speed=${proxyEvaluation.selectedSpeedKbps} " +
+                    "bestMeasuredTarget=${proxyEvaluation.bestMeasuredTarget} " +
+                    "completedTarget=${proxyEvaluation.successfulTarget} " +
+                    "bytes=${proxyEvaluation.totalBytesRead} " +
+                    "target1Ttfb=${proxyEvaluation.target1TtfbMs}ms " +
+                    "target2Ttfb=${proxyEvaluation.target2TtfbMs}ms"
             )
 
-            val target1Passed =
-                target1.completed &&
-                    target1.speedKbps != null &&
-                    target1.speedKbps.isFinite() &&
-                    target1.speedKbps >= slowThresholdKbps
-
-            var target2: DownloadMeasurement? = null
-
-            if (target1Passed) {
-                activeSpeed = target1.speedKbps
-                successfulTarget = "CLOUDFLARE"
-            } else {
-                Log.i(
-                    TAG,
-                    "ACTIVE_HEALTH[$testId] PROXY_DOWNLOAD_START target=CACHEFLY reason=TARGET_1_NOT_PASS"
-                )
-
-                ensureTestNotCancelled()
-
-                target2 = downloadSpeed(
-                    urlString = DOWNLOAD_URL_TARGET_2
-                )
-
-                ensureTestNotCancelled()
-
-                target2Speed = target2.speedKbps.takeIf {
-                    (target2.completed || target2.transferTimedOut) &&
-                        it != null && it.isFinite()
-                }
-
-                activeBytes += target2.bytesRead
-
-                Log.i(
-                    TAG,
-                    "ACTIVE_HEALTH[$testId] PROXY_RESULT " +
-                        "target=CACHEFLY speed=${target2Speed}KB/s " +
-                        "bytes=${target2.bytesRead} elapsed=${target2.elapsedMs}ms " +
-                        "ttfb=${target2.ttfbMs}ms transferElapsed=${target2.transferElapsedMs}ms " +
-                        "transferTimedOut=${target2.transferTimedOut} completed=${target2.completed} " +
-                        "reason=${target2.reason}"
-                )
-
-                val target2Passed =
-                    target2.completed &&
-                        target2.speedKbps != null &&
-                        target2.speedKbps.isFinite() &&
-                        target2.speedKbps >= slowThresholdKbps
-
-                if (target2Passed) {
-                    activeSpeed = target2.speedKbps
-                    activeTtfbMs = target2.ttfbMs
-                    activeTransferElapsedMs = target2.transferElapsedMs
-                    successfulTarget = "CACHEFLY"
-                } else {
-                    val completedMeasurements = listOfNotNull(
-                        target1.takeIf { it.completed && it.speedKbps?.isFinite() == true },
-                        target2.takeIf { it.completed && it.speedKbps?.isFinite() == true }
-                    )
-
-                    val bestCompleted = completedMeasurements.maxByOrNull {
-                        it.speedKbps ?: 0.0
-                    }
-
-                    val bestMeasured = listOfNotNull(
-                        target1.takeIf { target1Speed != null },
-                        target2.takeIf { target2Speed != null }
-                    ).maxByOrNull {
-                        it.speedKbps ?: 0.0
-                    }
-
-                    activeSpeed = bestCompleted?.speedKbps ?: bestMeasured?.speedKbps
-                    if (bestCompleted != null) {
-                        val isFirst = bestCompleted === target1
-                        activeTtfbMs = bestCompleted.ttfbMs
-                        activeTransferElapsedMs = bestCompleted.transferElapsedMs
-                        successfulTarget = if (isFirst) "CLOUDFLARE" else "CACHEFLY"
-                    } else if (bestMeasured != null) {
-                        val isFirst = bestMeasured === target1
-                        activeTtfbMs = bestMeasured.ttfbMs
-                        activeTransferElapsedMs = bestMeasured.transferElapsedMs
-                        successfulTarget = if (isFirst) "CLOUDFLARE" else "CACHEFLY"
-                    }
-                }
-            }
-
-            if (
-                target1Passed ||
-                (
-                    target2 != null &&
-                    target2.completed &&
-                    target2.speedKbps != null &&
-                    target2.speedKbps.isFinite() &&
-                    target2.speedKbps >= slowThresholdKbps
-                )
-            ) {
-                Log.i(
-                    TAG,
-                    "ACTIVE_HEALTH[$testId] RESULT=PASS target=$successfulTarget speed=$activeSpeed"
-                )
-
+            if (proxyEvaluation.status == "PASS") {
                 return TestOutcome(
                     status = "PASS",
-                    downloadSpeedKbps = activeSpeed,
-                    target1SpeedKbps = target1Speed,
-                    target2SpeedKbps = target2Speed,
-                    successfulDownloadTarget = successfulTarget,
+                    downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
+                    target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
+                    target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
+                    successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                    bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                    proxyBytesRead = proxyEvaluation.totalBytesRead,
                     slowThresholdKbps = slowThresholdKbps,
-                    target1TtfbMs = target1.ttfbMs,
-                    target2TtfbMs = target2?.ttfbMs,
-                    target1TransferElapsedMs = target1.transferElapsedMs,
-                    target2TransferElapsedMs = target2?.transferElapsedMs
+                    target1TtfbMs = proxyEvaluation.target1TtfbMs,
+                    target2TtfbMs = proxyEvaluation.target2TtfbMs,
+                    target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
+                    target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs
                 )
             }
 
             Log.i(
                 TAG,
-                "ACTIVE_HEALTH[$testId] DIRECT_TEST_START reason=BOTH_PROXY_TARGETS_NOT_PASS"
+                "ACTIVE_HEALTH[$testId] DIRECT_TEST_START reason=PROXY_RESULT_${proxyEvaluation.status}"
             )
-
             ensureTestNotCancelled()
 
             val directResult = testDirectInternetSpeed()
-
             ensureTestNotCancelled()
 
             directBytes = directResult.bytesRead
@@ -2111,88 +2012,46 @@ class XrayTestService : VpnService() {
                     "transferElapsed=$directTransferElapsedMs reason=${directResult.reason}"
             )
 
-            if (!directHealthy) {
-                Log.w(
-                    TAG,
-                    "ACTIVE_HEALTH[$testId] RESULT=INCONCLUSIVE reason=DIRECT_INTERNET_NOT_HEALTHY"
-                )
-
-                return TestOutcome(
-                    status = "INCONCLUSIVE",
-                    directSpeedKbps = directSpeed,
-                    downloadSpeedKbps = activeSpeed,
-                    reason = directResult.reason ?: "Direct internet is not healthy",
-                    directHealthy = false,
-                    target1SpeedKbps = target1Speed,
-                    target2SpeedKbps = target2Speed,
-                    successfulDownloadTarget = successfulTarget,
-                    slowThresholdKbps = slowThresholdKbps,
-                    target1TtfbMs = target1.ttfbMs,
-                    target2TtfbMs = target2?.ttfbMs,
-                    directTtfbMs = directTtfbMs,
-                    target1TransferElapsedMs = target1.transferElapsedMs,
-                    target2TransferElapsedMs = target2?.transferElapsedMs,
-                    directTransferElapsedMs = directTransferElapsedMs
-                )
+            val finalStatus = when {
+                !directHealthy -> "INCONCLUSIVE"
+                proxyEvaluation.status == "SLOW" -> "SLOW"
+                else -> "FAIL"
+            }
+            val finalReason = when (finalStatus) {
+                "INCONCLUSIVE" -> directResult.reason
+                    ?: "Direct internet health could not be confirmed"
+                "SLOW" -> proxyEvaluation.reason
+                    ?: "Proxy traffic was measured below the slow threshold"
+                else -> "Both Active VPN download targets produced no usable measurement. " +
+                    "Cloudflare=${proxyEvaluation.reason}"
             }
 
-            val hasCompletedProxyMeasurement =
-                target1.completed || target2?.completed == true
-
-            if (hasCompletedProxyMeasurement && activeSpeed != null) {
-                Log.w(
-                    TAG,
-                    "ACTIVE_HEALTH[$testId] RESULT=SLOW proxySpeed=$activeSpeed threshold=$slowThresholdKbps directHealthy=true"
-                )
-
-                return TestOutcome(
-                    status = "SLOW",
-                    directSpeedKbps = directSpeed,
-                    downloadSpeedKbps = activeSpeed,
-                    reason = "Both proxy targets completed below the dynamic threshold",
-                    directHealthy = true,
-                    target1SpeedKbps = target1Speed,
-                    target2SpeedKbps = target2Speed,
-                    successfulDownloadTarget = successfulTarget,
-                    slowThresholdKbps = slowThresholdKbps,
-                    target1TtfbMs = target1.ttfbMs,
-                    target2TtfbMs = target2?.ttfbMs,
-                    directTtfbMs = directTtfbMs,
-                    target1TransferElapsedMs = target1.transferElapsedMs,
-                    target2TransferElapsedMs = target2?.transferElapsedMs,
-                    directTransferElapsedMs = directTransferElapsedMs
-                )
-            }
-
-            val failureReason =
-                "Both Active VPN download targets failed to complete. " +
-                    "Cloudflare=${target1.bytesRead}/$PROXY_DOWNLOAD_SIZE_BYTES " +
-                    "(${target1.reason}); CacheFly=${target2?.bytesRead ?: 0}/$PROXY_DOWNLOAD_SIZE_BYTES " +
-                    "(${target2?.reason})"
-
-            Log.e(
+            Log.i(
                 TAG,
-                "ACTIVE_HEALTH[$testId] RESULT=FAIL directHealthy=true reason=$failureReason"
+                "ACTIVE_HEALTH[$testId] RESULT=$finalStatus " +
+                    "directHealthy=$directHealthy proxyStatus=${proxyEvaluation.status} " +
+                    "proxyBytes=${proxyEvaluation.totalBytesRead} reason=$finalReason"
             )
 
             return TestOutcome(
-                status = "FAIL",
+                status = finalStatus,
                 directSpeedKbps = directSpeed,
-                downloadSpeedKbps = activeSpeed,
-                reason = failureReason,
-                directHealthy = true,
-                target1SpeedKbps = target1Speed,
-                target2SpeedKbps = target2Speed,
-                successfulDownloadTarget = successfulTarget,
+                downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
+                reason = finalReason,
+                directHealthy = directHealthy,
+                target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
+                target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
+                successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                proxyBytesRead = proxyEvaluation.totalBytesRead,
                 slowThresholdKbps = slowThresholdKbps,
-                target1TtfbMs = target1.ttfbMs,
-                target2TtfbMs = target2?.ttfbMs,
+                target1TtfbMs = proxyEvaluation.target1TtfbMs,
+                target2TtfbMs = proxyEvaluation.target2TtfbMs,
                 directTtfbMs = directTtfbMs,
-                target1TransferElapsedMs = target1.transferElapsedMs,
-                target2TransferElapsedMs = target2?.transferElapsedMs,
+                target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
+                target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs,
                 directTransferElapsedMs = directTransferElapsedMs
             )
-
         } catch (e: TestCancelledException) {
             throw e
         } catch (e: Exception) {
@@ -2202,7 +2061,6 @@ class XrayTestService : VpnService() {
 
             val reason = "${e.javaClass.simpleName}: ${e.message ?: "Unknown active health error"}"
             Log.e(TAG, "ACTIVE_HEALTH[$testId] EXCEPTION", e)
-
             val directHealthy =
                 directSpeed != null &&
                     directSpeed.isFinite() &&
@@ -2211,30 +2069,20 @@ class XrayTestService : VpnService() {
             return TestOutcome(
                 status = if (directHealthy) "FAIL" else "INCONCLUSIVE",
                 directSpeedKbps = directSpeed,
-                downloadSpeedKbps = activeSpeed,
                 reason = reason,
                 directHealthy = directHealthy,
-                target1SpeedKbps = target1Speed,
-                target2SpeedKbps = target2Speed,
-                successfulDownloadTarget = successfulTarget,
                 slowThresholdKbps = slowThresholdKbps,
-                target1TtfbMs = activeTtfbMs,
                 directTtfbMs = directTtfbMs,
-                target1TransferElapsedMs = activeTransferElapsedMs,
                 directTransferElapsedMs = directTransferElapsedMs
             )
         } finally {
             markTestFinishing()
-
-            val elapsed =
-                (System.nanoTime() - testStartTime) / 1_000_000L
-
+            val elapsed = (System.nanoTime() - testStartTime) / 1_000_000L
             Log.i(
                 TAG,
                 "ACTIVE_HEALTH[$testId] FINISHED elapsed=${elapsed}ms " +
                     "directBytes=$directBytes activeBytes=$activeBytes"
             )
-
             if (!testCancelled.get()) {
                 saveTestTrafficStats(
                     testType = "ACTIVE",
@@ -2245,7 +2093,6 @@ class XrayTestService : VpnService() {
             } else {
                 Log.w(TAG, "ACTIVE_HEALTH[$testId] CANCELLED_TRAFFIC_NOT_SAVED")
             }
-
             Log.i(TAG, "========================================")
         }
     }
@@ -3439,6 +3286,8 @@ class XrayTestService : VpnService() {
                         target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
                         target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
                         successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                        bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                        proxyBytesRead = proxyEvaluation.totalBytesRead,
                         slowThresholdKbps = slowThresholdKbps,
                         target1TtfbMs = proxyEvaluation.target1TtfbMs,
                         target2TtfbMs = proxyEvaluation.target2TtfbMs,
@@ -3461,6 +3310,8 @@ class XrayTestService : VpnService() {
                         proxyEvaluation.target2SpeedKbps,
                     successfulDownloadTarget =
                         proxyEvaluation.successfulTarget,
+                    bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                    proxyBytesRead = proxyEvaluation.totalBytesRead,
                     slowThresholdKbps = slowThresholdKbps,
                     target1TtfbMs = proxyEvaluation.target1TtfbMs,
                     target2TtfbMs = proxyEvaluation.target2TtfbMs,
@@ -3548,6 +3399,8 @@ class XrayTestService : VpnService() {
                             proxyEvaluation.target2SpeedKbps,
                         successfulDownloadTarget =
                             proxyEvaluation.successfulTarget,
+                        bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                        proxyBytesRead = proxyEvaluation.totalBytesRead,
                         slowThresholdKbps = slowThresholdKbps,
                         target1TtfbMs = proxyEvaluation.target1TtfbMs,
                         target2TtfbMs = proxyEvaluation.target2TtfbMs,
