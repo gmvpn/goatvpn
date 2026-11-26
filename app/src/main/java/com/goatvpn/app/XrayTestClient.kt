@@ -29,6 +29,8 @@ data class XrayTestResult(
     val target1SpeedKbps: Double? = null,
     val target2SpeedKbps: Double? = null,
     val successfulDownloadTarget: String? = null,
+    val bestMeasuredTarget: String? = null,
+    val proxyBytesRead: Long = 0L,
     val directHealthy: Boolean? = null,
     val slowThresholdKbps: Double? = null,
     val target1TtfbMs: Long? = null,
@@ -234,6 +236,12 @@ class XrayTestClient(
                                         "successfulDownloadTarget"
                                     ),
 
+                                bestMeasuredTarget =
+                                    json.optNullableString("bestMeasuredTarget"),
+
+                                proxyBytesRead = json.optLong("proxyBytesRead", 0L)
+                                    .coerceAtLeast(0L),
+
                                 directHealthy = json.optNullableBoolean(
                                     "directHealthy"
                                 ),
@@ -298,6 +306,8 @@ class XrayTestClient(
                                 "target1=${result.target1SpeedKbps}, " +
                                 "target2=${result.target2SpeedKbps}, " +
                                 "successfulTarget=${result.successfulDownloadTarget}, " +
+                                "bestMeasuredTarget=${result.bestMeasuredTarget}, " +
+                                "proxyBytesRead=${result.proxyBytesRead}, " +
                                 "target1Ttfb=${result.target1TtfbMs}ms, " +
                                 "target2Ttfb=${result.target2TtfbMs}ms, " +
                                 "directTtfb=${result.directTtfbMs}ms, " +
@@ -1980,6 +1990,9 @@ class XrayTestClient(
                 "directHealthy" to result.directHealthy,
                 "target1SpeedKbps" to result.target1SpeedKbps,
                 "target2SpeedKbps" to result.target2SpeedKbps,
+                "successfulTarget" to result.successfulDownloadTarget,
+                "bestMeasuredTarget" to result.bestMeasuredTarget,
+                "proxyBytesRead" to result.proxyBytesRead,
                 "thresholdKbps" to result.slowThresholdKbps
             )
         )
