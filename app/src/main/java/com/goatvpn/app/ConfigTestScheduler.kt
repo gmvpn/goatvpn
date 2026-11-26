@@ -380,8 +380,18 @@ class ConfigTestScheduler(
             return
         }
 
-        lastActiveHealthAt = now
-        forceActiveProbeRequested = true
+        synchronized(healthStateLock) {
+            if (
+                !force &&
+                lastActiveHealthAt != 0L &&
+                now - lastActiveHealthAt < ACTIVE_HEALTH_COOLDOWN_MS
+            ) {
+                Log.d(TAG, "ACTIVE_PROBE_SKIPPED_COOLDOWN active=$activeId reason=$reason")
+                return
+            }
+            lastActiveHealthAt = now
+            forceActiveProbeRequested = true
+        }
         DiagnosticLogger.record(
             category = "HEALTH",
             event = "ACTIVE_LIGHTWEIGHT_PROBE_REQUESTED",
@@ -482,8 +492,19 @@ class ConfigTestScheduler(
                 val activeAvailable = isActiveProbeAvailable(activeId)
                 val reserveAvailable = isReserveProbeAvailable(reserveId)
 
+                // Consume a forced Active probe atomically with the scheduler
+                // state lock. A request arriving after this point must remain set
+                // for the next cycle rather than being cleared by the current one.
+                val forceActiveProbe = synchronized(healthStateLock) {
+                    if (activeAvailable && forceActiveProbeRequested) {
+                        forceActiveProbeRequested = false
+                        true
+                    } else {
+                        false
+                    }
+                }
                 val role = when {
-                    activeAvailable && forceActiveProbeRequested -> "ACTIVE"
+                    activeAvailable && forceActiveProbe -> "ACTIVE"
                     activeAvailable && reserveAvailable -> nextDualHealthRole
                     activeAvailable -> "ACTIVE"
                     reserveAvailable -> "RESERVE"
@@ -496,7 +517,6 @@ class ConfigTestScheduler(
                 }
 
                 if (role == "ACTIVE") {
-                    forceActiveProbeRequested = false
                     val expectedId = activeId ?: continue
                     DiagnosticLogger.record(
                         category = "HEALTH",
