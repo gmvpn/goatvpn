@@ -25,7 +25,8 @@ data class HealthProbeResult(
     val directHealthy: Boolean?,
     val successfulTarget: String?,
     val reason: String?,
-    val bytesRead: Int
+    val bytesRead: Int,
+    val networkHandle: Long? = null
 ) {
     val isPassed: Boolean get() = status == "PASS"
     val isFailed: Boolean get() = status == "FAIL"
@@ -281,7 +282,12 @@ class XrayHealthClient(context: Context) {
                             .takeUnless { it.isBlank() || it == "null" },
                         reason = json.optString("reason")
                             .takeUnless { it.isBlank() || it == "null" },
-                        bytesRead = json.optInt("bytesRead", 0)
+                        bytesRead = json.optInt("bytesRead", 0),
+                        networkHandle = if (json.isNull("networkHandle")) {
+                            null
+                        } else {
+                            json.optLong("networkHandle")
+                        }
                     )
                 }.getOrElse { error ->
                     HealthProbeResult(
