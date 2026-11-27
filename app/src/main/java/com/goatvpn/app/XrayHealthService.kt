@@ -31,6 +31,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -110,6 +111,7 @@ class XrayHealthService : Service() {
     private val bridgeReady = CountDownLatch(1)
     private val bridgeRequestIds = AtomicInteger(1)
     private val bridgeMessenger = AtomicReference<Messenger?>(null)
+    private val bridgeBound = AtomicBoolean(false)
     private val pendingProtectRequests =
         ConcurrentHashMap<Int, CompletableFuture<Boolean>>()
 
@@ -271,11 +273,12 @@ class XrayHealthService : Service() {
             fields = mapOf("pid" to android.os.Process.myPid())
         )
 
-        val bound = bindService(
-            Intent(this, BridgeService::class.java),
+        val bound = applicationContext.bindService(
+            Intent(applicationContext, BridgeService::class.java),
             bridgeConnection,
             Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
         )
+        bridgeBound.set(bound)
         Log.i(TAG, "BRIDGE_BIND_REQUESTED bound=$bound")
 
         Log.i(TAG, "HEALTH_SERVICE_READY process=:xray_health probeBytes=$PROBE_BYTES")
@@ -832,8 +835,10 @@ class XrayHealthService : Service() {
         if (!stopped) {
             Log.e(TAG, "HEALTH_SERVICE_DESTROY_CORE_STOP_UNCONFIRMED")
         }
-        runCatching { unbindService(bridgeConnection) }
-            .onFailure { Log.w(TAG, "HEALTH_BRIDGE_UNBIND_FAILED", it) }
+        if (bridgeBound.compareAndSet(true, false)) {
+            runCatching { applicationContext.unbindService(bridgeConnection) }
+                .onFailure { Log.w(TAG, "HEALTH_BRIDGE_UNBIND_FAILED", it) }
+        }
         pendingProtectRequests.values.forEach { it.complete(false) }
         pendingProtectRequests.clear()
     }
