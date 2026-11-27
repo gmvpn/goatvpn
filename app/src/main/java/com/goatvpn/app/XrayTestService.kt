@@ -1,20 +1,14 @@
 package com.goatvpn.app
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Bundle
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
-import android.os.Message
-import android.os.Messenger
-import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.goatvpn.app.data.DatabaseProvider
 import kotlinx.coroutines.Dispatchers
@@ -37,12 +31,9 @@ import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
@@ -58,11 +49,7 @@ class XrayTestService : VpnService() {
     private lateinit var messenger: Messenger
 
     private val testIdCounter = AtomicLong(1)
-    private var bridgeMessenger: Messenger? = null
-
-    private val bridgeReady = CountDownLatch(1)
-    private val bridgeBound = AtomicBoolean(false)
-    private val requestIdCounter = AtomicInteger(1)
+    private val bridgeLeaseAcquired = AtomicBoolean(false)
 
     private val testRunning = AtomicBoolean(false)
     private val testCancelled = AtomicBoolean(false)
@@ -82,9 +69,6 @@ class XrayTestService : VpnService() {
     // سوکت مستقل تست IPv6 برای امکان لغو فوری توسط Active Health
     private val activeIpv6Socket =
         AtomicReference<Socket?>(null)
-
-    private val pendingRequests =
-        ConcurrentHashMap<Int, CompletableFuture<Boolean>>()
 
     companion object {
 
@@ -172,38 +156,6 @@ class XrayTestService : VpnService() {
             return protectThroughBridge(fd)
         }
     }
-
-    private val bridgeConnection = object : ServiceConnection {
-
-        override fun onServiceConnected(
-            name: ComponentName?,
-            service: IBinder?
-        ) {
-            bridgeMessenger = service?.let { Messenger(it) }
-            bridgeReady.countDown()
-            Log.d(TAG, "Bridge service connected")
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            bridgeMessenger = null
-            Log.e(TAG, "Bridge service disconnected")
-        }
-    }
-
-    private val bridgeReplyMessenger = Messenger(
-        Handler(Looper.getMainLooper()) { msg ->
-
-            if (msg.what == BridgeService.MSG_PROTECT_RESULT) {
-                val requestId = msg.arg1
-                val success = msg.arg2 == 1
-
-                pendingRequests.remove(requestId)?.complete(success)
-                true
-            } else {
-                false
-            }
-        }
-    )
 
     private class TestCancelledException :
         InterruptedException("Test cancelled by a higher-priority task")
@@ -427,57 +379,8 @@ class XrayTestService : VpnService() {
     // ---------------------------------------------------------
 
     private fun protectThroughBridge(fd: Long): Boolean {
-
-        if (!bridgeReady.await(5, TimeUnit.SECONDS)) {
-            Log.e(TAG, "Bridge connection timeout")
-            return false
-        }
-
-        val bridge = bridgeMessenger ?: return false
-        val requestId = requestIdCounter.getAndIncrement()
-
-        Log.d(TAG, "PROTECT_BRIDGE_REQUEST fd=$fd")
-
-        val future = CompletableFuture<Boolean>()
-        pendingRequests[requestId] = future
-
-        var pfd: ParcelFileDescriptor? = null
-
-        try {
-            pfd = ParcelFileDescriptor.fromFd(fd.toInt())
-
-            val message = Message.obtain(
-                null,
-                BridgeService.MSG_PROTECT_FD
-            ).apply {
-                arg1 = requestId
-                replyTo = bridgeReplyMessenger
-
-                data = Bundle().apply {
-                    putParcelable(BridgeService.EXTRA_FD, pfd)
-                }
-            }
-
-            bridge.send(message)
-
-            val result = future.get(10, TimeUnit.SECONDS)
-
-            Log.d(TAG, "PROTECT_BRIDGE_RESULT=$result")
-            return result
-
-        } catch (e: Exception) {
-            Log.e(TAG, "Protect through bridge failed", e)
-            return false
-
-        } finally {
-            pendingRequests.remove(requestId)
-
-            try {
-                pfd?.close()
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to close duplicated FD", e)
-            }
-        }
+        if (!bridgeLeaseAcquired.get()) return false
+        return BridgeConnectionManager.protect(fd)
     }
 
     // ---------------------------------------------------------
@@ -497,16 +400,9 @@ class XrayTestService : VpnService() {
             "PROCESS_CHECK pid=${android.os.Process.myPid()}"
         )
 
-        val bridgeIntent = Intent(applicationContext, BridgeService::class.java)
-
-        val bound = applicationContext.bindService(
-            bridgeIntent,
-            bridgeConnection,
-            Context.BIND_AUTO_CREATE
-        )
-        bridgeBound.set(bound)
-
-        Log.d(TAG, "Bridge bind requested: $bound")
+        val bound = BridgeConnectionManager.acquire(applicationContext)
+        bridgeLeaseAcquired.set(bound)
+        Log.d(TAG, "Bridge lease requested: $bound")
 
         LibXray.touch()
         LibXray.registerDialerController(dialerController)
@@ -4502,10 +4398,9 @@ class XrayTestService : VpnService() {
     // Destroy
     // ---------------------------------------------------------
 
-    private fun unbindBridgeIfBound() {
-        if (bridgeBound.compareAndSet(true, false)) {
-            runCatching { applicationContext.unbindService(bridgeConnection) }
-                .onFailure { Log.w(TAG, "Bridge unbind failed", it) }
+    private fun releaseBridgeLeaseIfSafe() {
+        if (bridgeLeaseAcquired.compareAndSet(true, false)) {
+            BridgeConnectionManager.release()
         }
     }
 
@@ -4528,26 +4423,32 @@ class XrayTestService : VpnService() {
         val workerToJoin = activeWorker.get()
         workerToJoin?.interrupt()
 
-        pendingRequests.values.forEach {
-            it.complete(false)
-        }
-
-        pendingRequests.clear()
-
-        // A ServiceConnection must be released before this Service returns
-        // from onDestroy(). A worker/native Core may outlive this callback, but
-        // it must not keep a binding owned by a destroyed Service alive.
-        unbindBridgeIfBound()
-        bridgeMessenger = null
-        bridgeReady.countDown()
-
+        // The process-scoped manager owns the binding, not this Service.
+        // Keep its lease until the worker/Core has actually stopped.
         if (testCoreShutdownUnconfirmed.get()) {
-            Log.e(
-                TAG,
-                "TEST_DESTROY_CORE_SHUTDOWN_UNCONFIRMED; bridgeUnbound=true"
-            )
-        } else if (workerToJoin != null && workerToJoin.isAlive) {
-            Log.w(TAG, "TEST_DESTROY_WORKER_STILL_RUNNING; bridgeUnbound=true")
+            Log.e(TAG, "TEST_DESTROY_CORE_SHUTDOWN_UNCONFIRMED; bridgeLeaseRetained=true")
+        } else if (workerToJoin == null || !workerToJoin.isAlive) {
+            releaseBridgeLeaseIfSafe()
+        } else {
+            Thread({
+                var interrupted = false
+                while (workerToJoin.isAlive) {
+                    try {
+                        workerToJoin.join()
+                    } catch (_: InterruptedException) {
+                        interrupted = true
+                    }
+                }
+                if (testCoreShutdownUnconfirmed.get()) {
+                    Log.e(TAG, "TEST_DESTROY_CORE_SHUTDOWN_UNCONFIRMED; bridgeLeaseRetained=true")
+                } else {
+                    releaseBridgeLeaseIfSafe()
+                }
+                if (interrupted) Thread.currentThread().interrupt()
+            }, "GoatVPN-TestDestroyCleanup").apply {
+                isDaemon = true
+                start()
+            }
         }
 
         super.onDestroy()
