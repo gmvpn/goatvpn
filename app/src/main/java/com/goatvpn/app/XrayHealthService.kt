@@ -835,10 +835,9 @@ class XrayHealthService : Service() {
         if (!stopped) {
             Log.e(TAG, "HEALTH_SERVICE_DESTROY_CORE_STOP_UNCONFIRMED")
         }
-        if (bridgeBound.compareAndSet(true, false)) {
-            runCatching { applicationContext.unbindService(bridgeConnection) }
-                .onFailure { Log.w(TAG, "HEALTH_BRIDGE_UNBIND_FAILED", it) }
-        }
+        // Bridge ownership ends in onDestroy(), not in this deferred worker
+        // cleanup. Keeping a ServiceConnection bound after this Service has
+        // entered destruction triggers ServiceConnectionLeaked.
         pendingProtectRequests.values.forEach { it.complete(false) }
         pendingProtectRequests.clear()
     }
@@ -846,22 +845,27 @@ class XrayHealthService : Service() {
     override fun onDestroy() {
         activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
 
-        // Interrupt active work and discard queued requests, then wait for the
-        // worker to leave all native/Xray operations before stopping Reserve.
+        // Release the ServiceConnection synchronously while this Service is
+        // still alive. Native/network cleanup must never defer unbinding beyond
+        // onDestroy(), otherwise Android reports ServiceConnectionLeaked.
+        if (bridgeBound.compareAndSet(true, false)) {
+            runCatching { applicationContext.unbindService(bridgeConnection) }
+                .onFailure { Log.w(TAG, "HEALTH_BRIDGE_UNBIND_FAILED", it) }
+        }
+        bridgeMessenger.set(null)
+        bridgeReady.countDown()
+        pendingProtectRequests.values.forEach { it.complete(false) }
+        pendingProtectRequests.clear()
+
+        // Stop accepting work immediately. If a native operation ignores
+        // interruption, finish core cleanup off the main thread; it no longer
+        // owns or retains a ServiceConnection.
         worker.shutdownNow()
         val workerStopped = worker.isTerminated
-
         if (workerStopped) {
             finishDestroyCleanup()
         } else {
-            // Never block the Android service main thread waiting for network
-            // or native work to unwind. Keep the Bridge binding alive until
-            // the worker exits, then stop Reserve and release the binding.
-            Log.e(
-                TAG,
-                "HEALTH_WORKER_STILL_RUNNING; deferringReserveCoreStop=true " +
-                    "bridgeRetainedUntilWorkerExit=true"
-            )
+            Log.e(TAG, "HEALTH_WORKER_STILL_RUNNING; deferredCoreCleanup=true bridgeUnbound=true")
             Thread({
                 var interrupted = false
                 while (!worker.isTerminated) {
