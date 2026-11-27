@@ -2401,7 +2401,10 @@ class GoatVpnService : VpnService() {
             }
         }
 
-        return START_NOT_STICKY
+        // If Android reclaims this foreground VPN process, ask it to
+        // recreate the service so the TUN/Core can be rebuilt from persisted roles.
+        // Explicit user disconnect still returns START_NOT_STICKY above.
+        return START_STICKY
     }
 
     // ---------------------------------------------------------
