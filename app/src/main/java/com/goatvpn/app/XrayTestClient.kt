@@ -643,27 +643,39 @@ class XrayTestClient(
             }
         }
 
-        if (ready == null) {
+        if (ready != true) {
 
-            Log.e(
-                TAG,
+            val reason = if (ready == null) {
                 "Test service connection timeout after ${timeoutMs}ms"
-            )
+            } else {
+                "Test service reported not ready"
+            }
+            Log.e(TAG, "$reason")
             DiagnosticLogger.record(
-                category = "TEST", event = "TEST_SERVICE_READY_TIMEOUT",
-                level = "ERROR", module = "XrayTestClient",
+                category = "TEST",
+                event = if (ready == null) {
+                    "TEST_SERVICE_READY_TIMEOUT"
+                } else {
+                    "TEST_SERVICE_NOT_READY"
+                },
+                level = "ERROR",
+                module = "XrayTestClient",
+                message = reason,
                 fields = mapOf("timeoutMs" to timeoutMs)
             )
 
+            // A dead remote process can leave the old binding registered.
+            // Clear it so the next request performs a fresh bindService().
+            disconnect()
             return false
         }
 
         DiagnosticLogger.record(
             category = "TEST", event = "TEST_SERVICE_READINESS_RESULT",
-            level = if (ready) "INFO" else "ERROR", module = "XrayTestClient",
-            fields = mapOf("ready" to ready, "timeoutMs" to timeoutMs)
+            level = "INFO", module = "XrayTestClient",
+            fields = mapOf("ready" to true, "timeoutMs" to timeoutMs)
         )
-        return ready
+        return true
     }
 
     // ---------------------------------------------------------
