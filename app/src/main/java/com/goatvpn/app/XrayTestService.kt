@@ -61,6 +61,7 @@ class XrayTestService : VpnService() {
     private var bridgeMessenger: Messenger? = null
 
     private val bridgeReady = CountDownLatch(1)
+    private val bridgeBound = AtomicBoolean(false)
     private val requestIdCounter = AtomicInteger(1)
 
     private val testRunning = AtomicBoolean(false)
@@ -496,13 +497,14 @@ class XrayTestService : VpnService() {
             "PROCESS_CHECK pid=${android.os.Process.myPid()}"
         )
 
-        val bridgeIntent = Intent(this, BridgeService::class.java)
+        val bridgeIntent = Intent(applicationContext, BridgeService::class.java)
 
-        val bound = bindService(
+        val bound = applicationContext.bindService(
             bridgeIntent,
             bridgeConnection,
             Context.BIND_AUTO_CREATE
         )
+        bridgeBound.set(bound)
 
         Log.d(TAG, "Bridge bind requested: $bound")
 
@@ -4500,6 +4502,13 @@ class XrayTestService : VpnService() {
     // Destroy
     // ---------------------------------------------------------
 
+    private fun unbindBridgeIfBound() {
+        if (bridgeBound.compareAndSet(true, false)) {
+            runCatching { applicationContext.unbindService(bridgeConnection) }
+                .onFailure { Log.w(TAG, "Bridge unbind failed", it) }
+        }
+    }
+
     override fun onDestroy() {
 
         synchronized(testStateLock) {
@@ -4516,19 +4525,36 @@ class XrayTestService : VpnService() {
             }
         }
 
-        activeWorker.get()?.interrupt()
-
-        try {
-            unbindService(bridgeConnection)
-        } catch (e: Exception) {
-            Log.e(TAG, "Bridge unbind failed", e)
-        }
+        val workerToJoin = activeWorker.get()
+        workerToJoin?.interrupt()
 
         pendingRequests.values.forEach {
             it.complete(false)
         }
 
         pendingRequests.clear()
+
+        // Keep the Bridge binding alive until an in-flight test worker exits:
+        // its native DialerController may still need VpnService.protect().
+        if (workerToJoin == null || !workerToJoin.isAlive) {
+            unbindBridgeIfBound()
+        } else {
+            Thread({
+                var interrupted = false
+                while (workerToJoin.isAlive) {
+                    try {
+                        workerToJoin.join()
+                    } catch (_: InterruptedException) {
+                        interrupted = true
+                    }
+                }
+                unbindBridgeIfBound()
+                if (interrupted) Thread.currentThread().interrupt()
+            }, "GoatVPN-TestDestroyCleanup").apply {
+                isDaemon = true
+                start()
+            }
+        }
 
         super.onDestroy()
     }
