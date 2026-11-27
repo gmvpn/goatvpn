@@ -1,20 +1,14 @@
 package com.goatvpn.app
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
 import android.app.Service
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
-import android.os.Message
-import android.os.Messenger
-import android.os.ParcelFileDescriptor
 import android.util.Log
 import libXray.LibXray
 import org.json.JSONArray
@@ -25,14 +19,10 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -108,12 +98,7 @@ class XrayHealthService : Service() {
         Thread(runnable, "GoatVPN-HealthProbe").apply { isDaemon = true }
     }
     private val activeConnection = AtomicReference<HttpURLConnection?>(null)
-    private val bridgeReady = CountDownLatch(1)
-    private val bridgeRequestIds = AtomicInteger(1)
-    private val bridgeMessenger = AtomicReference<Messenger?>(null)
-    private val bridgeBound = AtomicBoolean(false)
-    private val pendingProtectRequests =
-        ConcurrentHashMap<Int, CompletableFuture<Boolean>>()
+    private val bridgeLeaseAcquired = AtomicBoolean(false)
 
     @Volatile private var reserveConfigId: String? = null
     @Volatile private var reserveSocksPort: Int? = null
@@ -127,27 +112,6 @@ class XrayHealthService : Service() {
 
     private val dialerController = object : libXray.DialerController {
         override fun protectFd(fd: Long): Boolean = protectThroughBridge(fd)
-    }
-
-    private val bridgeReplyMessenger = Messenger(
-        Handler(Looper.getMainLooper()) { message ->
-            if (message.what != BridgeService.MSG_PROTECT_RESULT) return@Handler false
-            pendingProtectRequests.remove(message.arg1)?.complete(message.arg2 == 1)
-            true
-        }
-    )
-
-    private val bridgeConnection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-            bridgeMessenger.set(service?.let { Messenger(it) })
-            bridgeReady.countDown()
-            Log.i(TAG, "BRIDGE_CONNECTED")
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            bridgeMessenger.set(null)
-            Log.e(TAG, "BRIDGE_DISCONNECTED")
-        }
     }
 
     private val messenger by lazy {
@@ -273,13 +237,9 @@ class XrayHealthService : Service() {
             fields = mapOf("pid" to android.os.Process.myPid())
         )
 
-        val bound = applicationContext.bindService(
-            Intent(applicationContext, BridgeService::class.java),
-            bridgeConnection,
-            Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
-        )
-        bridgeBound.set(bound)
-        Log.i(TAG, "BRIDGE_BIND_REQUESTED bound=$bound")
+        val bound = BridgeConnectionManager.acquire(applicationContext)
+        bridgeLeaseAcquired.set(bound)
+        Log.i(TAG, "BRIDGE_LEASE_REQUESTED acquired=$bound")
 
         Log.i(TAG, "HEALTH_SERVICE_READY process=:xray_health probeBytes=$PROBE_BYTES")
     }
@@ -780,53 +740,17 @@ class XrayHealthService : Service() {
     }
 
     private fun ensureBridgeReady() {
-        if (!bridgeReady.await(10, TimeUnit.SECONDS)) {
-            throw IllegalStateException("Socket-protection bridge did not connect")
-        }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-        while (bridgeMessenger.get() == null && System.nanoTime() < deadline) {
-            Thread.sleep(50L)
-        }
-        if (bridgeMessenger.get() == null) {
+        if (!bridgeLeaseAcquired.get() || !BridgeConnectionManager.awaitReady()) {
             throw IllegalStateException("Socket-protection bridge is disconnected")
         }
     }
 
+
     private fun protectThroughBridge(fd: Long): Boolean {
-        if (!bridgeReady.await(5, TimeUnit.SECONDS)) {
-            Log.e(TAG, "PROTECT_BRIDGE_TIMEOUT")
-            return false
-        }
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-        var bridge = bridgeMessenger.get()
-        while (bridge == null && System.nanoTime() < deadline) {
-            Thread.sleep(50L)
-            bridge = bridgeMessenger.get()
-        }
-        if (bridge == null) return false
-        val requestId = bridgeRequestIds.getAndIncrement()
-        val future = CompletableFuture<Boolean>()
-        pendingProtectRequests[requestId] = future
-        var descriptor: ParcelFileDescriptor? = null
-        return try {
-            descriptor = ParcelFileDescriptor.fromFd(fd.toInt())
-            val request = Message.obtain(null, BridgeService.MSG_PROTECT_FD).apply {
-                arg1 = requestId
-                replyTo = bridgeReplyMessenger
-                data = Bundle().apply {
-                    putParcelable(BridgeService.EXTRA_FD, descriptor)
-                }
-            }
-            bridge.send(request)
-            future.get(10, TimeUnit.SECONDS)
-        } catch (error: Exception) {
-            Log.e(TAG, "PROTECT_BRIDGE_FAILED", error)
-            false
-        } finally {
-            pendingProtectRequests.remove(requestId)
-            runCatching { descriptor?.close() }
-        }
+        if (!bridgeLeaseAcquired.get()) return false
+        return BridgeConnectionManager.protect(fd)
     }
+
 
     private fun finishDestroyCleanup() {
         // This method is called only after the single-thread worker has
@@ -835,28 +759,16 @@ class XrayHealthService : Service() {
         if (!stopped) {
             Log.e(TAG, "HEALTH_SERVICE_DESTROY_CORE_STOP_UNCONFIRMED")
         }
-        // Bridge ownership ends in onDestroy(), not in this deferred worker
-        // cleanup. Keeping a ServiceConnection bound after this Service has
-        // entered destruction triggers ServiceConnectionLeaked.
-        pendingProtectRequests.values.forEach { it.complete(false) }
-        pendingProtectRequests.clear()
+        // Keep the process-scoped bridge lease until native shutdown is confirmed.
+        if (stopped && bridgeLeaseAcquired.compareAndSet(true, false)) {
+            BridgeConnectionManager.release()
+        }
     }
 
     override fun onDestroy() {
         activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
 
-        // Release the ServiceConnection synchronously while this Service is
-        // still alive. Native/network cleanup must never defer unbinding beyond
-        // onDestroy(), otherwise Android reports ServiceConnectionLeaked.
-        if (bridgeBound.compareAndSet(true, false)) {
-            runCatching { applicationContext.unbindService(bridgeConnection) }
-                .onFailure { Log.w(TAG, "HEALTH_BRIDGE_UNBIND_FAILED", it) }
-        }
-        bridgeMessenger.set(null)
-        bridgeReady.countDown()
-        pendingProtectRequests.values.forEach { it.complete(false) }
-        pendingProtectRequests.clear()
-
+        // BridgeConnectionManager owns the binding independently of this Service.
         // Stop accepting work immediately. If a native operation ignores
         // interruption, finish core cleanup off the main thread; it no longer
         // owns or retains a ServiceConnection.
