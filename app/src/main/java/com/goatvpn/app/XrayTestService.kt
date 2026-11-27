@@ -4534,34 +4534,20 @@ class XrayTestService : VpnService() {
 
         pendingRequests.clear()
 
-        // Keep the Bridge binding alive until an in-flight test worker exits:
-        // its native DialerController may still need VpnService.protect().
+        // A ServiceConnection must be released before this Service returns
+        // from onDestroy(). A worker/native Core may outlive this callback, but
+        // it must not keep a binding owned by a destroyed Service alive.
+        unbindBridgeIfBound()
+        bridgeMessenger = null
+        bridgeReady.countDown()
+
         if (testCoreShutdownUnconfirmed.get()) {
-            // A possibly live native Core may still need the protect callback.
-            // Retain the app-context binding until this process is reclaimed.
-            Log.e(TAG, "TEST_DESTROY_BRIDGE_RETAINED reason=CORE_SHUTDOWN_UNCONFIRMED")
-        } else if (workerToJoin == null || !workerToJoin.isAlive) {
-            unbindBridgeIfBound()
-        } else {
-            Thread({
-                var interrupted = false
-                while (workerToJoin.isAlive) {
-                    try {
-                        workerToJoin.join()
-                    } catch (_: InterruptedException) {
-                        interrupted = true
-                    }
-                }
-                if (testCoreShutdownUnconfirmed.get()) {
-                    Log.e(TAG, "TEST_DESTROY_BRIDGE_RETAINED reason=CORE_SHUTDOWN_UNCONFIRMED")
-                } else {
-                    unbindBridgeIfBound()
-                }
-                if (interrupted) Thread.currentThread().interrupt()
-            }, "GoatVPN-TestDestroyCleanup").apply {
-                isDaemon = true
-                start()
-            }
+            Log.e(
+                TAG,
+                "TEST_DESTROY_CORE_SHUTDOWN_UNCONFIRMED; bridgeUnbound=true"
+            )
+        } else if (workerToJoin != null && workerToJoin.isAlive) {
+            Log.w(TAG, "TEST_DESTROY_WORKER_STILL_RUNNING; bridgeUnbound=true")
         }
 
         super.onDestroy()
