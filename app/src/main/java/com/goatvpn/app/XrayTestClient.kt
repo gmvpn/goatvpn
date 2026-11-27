@@ -557,7 +557,7 @@ class XrayTestClient(
             val bound = appContext.bindService(
                 intent,
                 connection,
-                Context.BIND_AUTO_CREATE
+                Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
             )
 
             synchronized(stateLock) {
