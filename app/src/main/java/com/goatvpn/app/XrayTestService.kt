@@ -4536,7 +4536,11 @@ class XrayTestService : VpnService() {
 
         // Keep the Bridge binding alive until an in-flight test worker exits:
         // its native DialerController may still need VpnService.protect().
-        if (workerToJoin == null || !workerToJoin.isAlive) {
+        if (testCoreShutdownUnconfirmed.get()) {
+            // A possibly live native Core may still need the protect callback.
+            // Retain the app-context binding until this process is reclaimed.
+            Log.e(TAG, "TEST_DESTROY_BRIDGE_RETAINED reason=CORE_SHUTDOWN_UNCONFIRMED")
+        } else if (workerToJoin == null || !workerToJoin.isAlive) {
             unbindBridgeIfBound()
         } else {
             Thread({
@@ -4548,7 +4552,11 @@ class XrayTestService : VpnService() {
                         interrupted = true
                     }
                 }
-                unbindBridgeIfBound()
+                if (testCoreShutdownUnconfirmed.get()) {
+                    Log.e(TAG, "TEST_DESTROY_BRIDGE_RETAINED reason=CORE_SHUTDOWN_UNCONFIRMED")
+                } else {
+                    unbindBridgeIfBound()
+                }
                 if (interrupted) Thread.currentThread().interrupt()
             }, "GoatVPN-TestDestroyCleanup").apply {
                 isDaemon = true
