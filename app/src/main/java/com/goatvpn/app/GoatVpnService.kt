@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
+import android.util.Base64
 import com.goatvpn.app.data.ConfigDao
 import com.goatvpn.app.data.ConfigEntity
 import com.goatvpn.app.data.ConfigRepository
@@ -33,6 +34,7 @@ import java.math.BigInteger
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
+import java.net.URLEncoder
 
 class GoatVpnService : VpnService() {
 
@@ -1296,12 +1298,73 @@ class GoatVpnService : VpnService() {
         return config.toString()
     }
 
+    /**
+     * libXray's share-link parser accepts VMessAEAD URIs, but not the
+     * legacy vmess://Base64(JSON) format still emitted by many subscriptions.
+     * Convert legacy AEAD-compatible (aid=0) entries to the equivalent URI
+     * before handing the list to libXray. Non-zero alterId is rejected rather
+     * than silently changing authentication semantics.
+     */
+    private fun normalizeLegacyVmessLinks(links: String): String {
+        return links.lineSequence().map { rawLine ->
+            val line = rawLine.trim()
+            if (!line.startsWith("vmess://") || line.substringAfter("://").contains("@")) {
+                rawLine
+            } else {
+                val encoded = line.substringAfter("://").substringBefore("#")
+                val padded = encoded + "=".repeat((4 - encoded.length % 4) % 4)
+                val decoded = try {
+                    Base64.decode(padded, Base64.DEFAULT)
+                } catch (_: IllegalArgumentException) {
+                    Base64.decode(padded, Base64.URL_SAFE)
+                }
+                val node = JSONObject(String(decoded, Charsets.UTF_8))
+                val host = node.optString("add").trim()
+                val port = node.optString("port").trim()
+                val uuid = node.optString("id").trim()
+                val alterId = node.optInt("aid", 0)
+                require(host.isNotEmpty() && port.isNotEmpty() && uuid.isNotEmpty()) {
+                    "Legacy VMess link is missing server, port or UUID"
+                }
+                require(alterId == 0) {
+                    "Legacy VMess alterId=$alterId is not supported by this libXray share-link parser"
+                }
+
+                val query = mutableListOf<Pair<String, String>>()
+                query += "encryption" to "none"
+                val tls = node.optString("tls").ifBlank { node.optString("security") }
+                if (tls.isNotBlank() && tls != "none") query += "security" to tls
+                val network = node.optString("net").ifBlank { "tcp" }
+                query += "type" to network
+                listOf(
+                    "sni", "fp", "alpn", "host", "path", "serviceName",
+                    "mode", "authority", "pbk", "sid"
+                ).forEach { key ->
+                    val value = node.optString(key)
+                    if (value.isNotBlank() && value != "null") query += key to value
+                }
+                val queryText = query.joinToString("&") { (key, value) ->
+                    URLEncoder.encode(key, "UTF-8") + "=" +
+                        URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+                }
+                val remark = node.optString("ps")
+                val fragment = if (remark.isNotBlank() && remark != "null") {
+                    "#" + URLEncoder.encode(remark, "UTF-8").replace("+", "%20")
+                } else {
+                    ""
+                }
+                "vmess://$uuid@$host:$port?$queryText$fragment"
+            }
+        }.joinToString("\n")
+    }
+
     private fun convertShareLinksToOutbounds(
         links: String
     ): JSONArray {
 
+        val normalizedLinks = normalizeLegacyVmessLinks(links)
         val payload = JSONObject()
-            .put("text", links)
+            .put("text", normalizedLinks)
 
         val request = JSONObject()
             .put("apiVersion", 3)
