@@ -1313,11 +1313,12 @@ class GoatVpnService : VpnService() {
             } else {
                 val encoded = line.substringAfter("://").substringBefore("#")
                 val padded = encoded + "=".repeat((4 - encoded.length % 4) % 4)
-                val decoded = try {
-                    Base64.decode(padded, Base64.DEFAULT)
-                } catch (_: IllegalArgumentException) {
-                    Base64.decode(padded, Base64.URL_SAFE)
+                val base64Flags = if (encoded.any { it == '-' || it == '_' }) {
+                    Base64.URL_SAFE
+                } else {
+                    Base64.DEFAULT
                 }
+                val decoded = Base64.decode(padded, base64Flags)
                 val node = JSONObject(String(decoded, Charsets.UTF_8))
                 val host = node.optString("add").trim()
                 val port = node.optString("port").trim()
