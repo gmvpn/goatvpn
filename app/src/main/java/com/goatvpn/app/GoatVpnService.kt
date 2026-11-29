@@ -1308,10 +1308,10 @@ class GoatVpnService : VpnService() {
     private fun normalizeLegacyVmessLinks(links: String): String {
         return links.lineSequence().map { rawLine ->
             val line = rawLine.trim()
-            if (!line.startsWith("vmess://") || line.substringAfter("://").contains("@")) {
+            val encoded = line.substringAfter("://").substringBefore("#")
+            if (!line.startsWith("vmess://") || encoded.contains("@")) {
                 rawLine
             } else {
-                val encoded = line.substringAfter("://").substringBefore("#")
                 val padded = encoded + "=".repeat((4 - encoded.length % 4) % 4)
                 val base64Flags = if (encoded.any { it == '-' || it == '_' }) {
                     Base64.URL_SAFE
