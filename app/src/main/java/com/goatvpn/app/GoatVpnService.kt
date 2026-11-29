@@ -1323,10 +1323,12 @@ class GoatVpnService : VpnService() {
                 val host = node.optString("add").trim()
                 val port = node.optString("port").trim()
                 val uuid = node.optString("id").trim()
+                val portNumber = port.toIntOrNull()
                 val alterId = node.optInt("aid", 0)
-                require(host.isNotEmpty() && port.isNotEmpty() && uuid.isNotEmpty()) {
-                    "Legacy VMess link is missing server, port or UUID"
+                require(host.isNotEmpty() && portNumber != null && portNumber in 1..65535 && uuid.isNotEmpty()) {
+                    "Legacy VMess link is missing a valid server, port or UUID"
                 }
+                val uriHost = if (host.contains(":") && !host.startsWith("[")) "[$host]" else host
                 require(alterId == 0) {
                     "Legacy VMess alterId=$alterId is not supported by this libXray share-link parser"
                 }
@@ -1354,7 +1356,7 @@ class GoatVpnService : VpnService() {
                 } else {
                     ""
                 }
-                "vmess://$uuid@$host:$port?$queryText$fragment"
+                "vmess://$uuid@$uriHost:$port?$queryText$fragment"
             }
         }.joinToString("\n")
     }
