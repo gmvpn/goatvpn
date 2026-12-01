@@ -2481,7 +2481,10 @@ class XrayTestService : VpnService() {
 
             ensureTestNotCancelled()
 
-            val outbounds = convertShareLink(shareLink)
+            val outbounds = XrayConfigConverter.convertShareLinksToOutbounds(
+                links = shareLink,
+                logTag = TAG
+            )
 
             ensureTestNotCancelled()
 
@@ -2755,44 +2758,6 @@ class XrayTestService : VpnService() {
     // ---------------------------------------------------------
     // Xray conversion
     // ---------------------------------------------------------
-
-    private fun convertShareLink(
-        shareLink: String
-    ): JSONArray {
-
-        val payload = JSONObject()
-            .put("text", shareLink)
-
-        val request = JSONObject()
-            .put("apiVersion", 3)
-            .put("method", "convertShareLinksToXrayJson")
-            .put("payload", payload)
-
-        val response = JSONObject(
-            LibXray.invoke(request.toString())
-        )
-
-        if (!response.optBoolean("success")) {
-
-            val error = response.optString(
-                "error",
-                "Config conversion failed"
-            )
-
-            Log.e(
-                TAG,
-                "CONFIG_CONVERSION_FAILED error=$error"
-            )
-
-            throw IllegalStateException(error)
-        }
-
-        val data = response.optJSONObject("data")
-            ?: throw IllegalStateException("Missing conversion data")
-
-        return data.optJSONArray("outbounds")
-            ?: throw IllegalStateException("No outbounds returned")
-    }
 
     // ---------------------------------------------------------
     // libXray helper
@@ -3094,7 +3059,10 @@ class XrayTestService : VpnService() {
 
             ensureTestNotCancelled()
 
-            val outbounds = convertShareLink(shareLink)
+            val outbounds = XrayConfigConverter.convertShareLinksToOutbounds(
+                links = shareLink,
+                logTag = TAG
+            )
 
             ensureTestNotCancelled()
 
