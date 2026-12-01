@@ -60,6 +60,9 @@ class XrayTestService : VpnService() {
     // If native Core shutdown cannot be confirmed, keep the test slot poisoned.
     // This prevents another test from starting in the same process over a possibly live Core.
     private val testCoreShutdownUnconfirmed = AtomicBoolean(false)
+    // This service runs in its isolated :xray_test process. A poisoned native
+    // Core can only be safely cleared by terminating that process.
+    private val poisonedProcessRestartScheduled = AtomicBoolean(false)
 
     private val testStateLock = Any()
     private var activeTestType: String? = null
@@ -3740,6 +3743,25 @@ class XrayTestService : VpnService() {
                     }
 
                     workerToCancel?.interrupt()
+
+                    // If blocking network/native code ignores interruption,
+                    // restart only the isolated :xray_test process after a grace period.
+                    if (workerToCancel != null) {
+                        Thread({
+                            try {
+                                workerToCancel.join(10_000L)
+                            } catch (_: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                            }
+                            if (workerToCancel.isAlive) {
+                                Log.e(TAG, "CANCEL_WATCHDOG_PROCESS_RESTART worker=" + workerToCancel.name)
+                                android.os.Process.killProcess(android.os.Process.myPid())
+                            }
+                        }, "GoatVPN-TestCancelWatchdog").apply {
+                            isDaemon = true
+                            start()
+                        }
+                    }
                 }
 
                 MSG_PING -> {
@@ -4394,6 +4416,29 @@ class XrayTestService : VpnService() {
                 module = "XrayTestService", error = e,
                 fields = mapOf("status" to outcome.status)
             )
+        } finally {
+            restartPoisonedProcessIfNeeded()
+        }
+    }
+
+    /**
+     * Never reuse a process after native Core shutdown became unconfirmed.
+     * Queue the reply first, then terminate only the isolated test process.
+     */
+    private fun restartPoisonedProcessIfNeeded() {
+        if (!testCoreShutdownUnconfirmed.get() ||
+            !poisonedProcessRestartScheduled.compareAndSet(false, true)
+        ) return
+
+        Log.e(TAG, "POISONED_TEST_PROCESS_RESTART_SCHEDULED")
+        Thread({
+            try { Thread.sleep(300L) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }, "GoatVPN-TestProcessRecovery").apply {
+            isDaemon = true
+            start()
         }
     }
 
