@@ -1006,9 +1006,20 @@ class ConfigTestScheduler(
                     action = action
                 )
             } catch (cancelled: CancellationException) {
+                if (key == "GENERAL_SCAN" && running) {
+                    generalScanPending = false
+                    nextGeneralAt = System.currentTimeMillis() + GENERAL_RETRY_DELAY_MS
+                    Log.w(TAG, "GENERAL_SCAN_CANCELLED retryAt=$nextGeneralAt")
+                }
                 Log.i(TAG, "SCHEDULED_TASK_CANCELLED key=$key")
             } catch (error: Exception) {
-                Log.e(TAG, "SCHEDULED_TASK_FAILED key=$key", error)
+                if (key == "GENERAL_SCAN" && running) {
+                    generalScanPending = false
+                    nextGeneralAt = System.currentTimeMillis() + GENERAL_RETRY_DELAY_MS
+                    Log.e(TAG, "GENERAL_SCAN_FAILED retryAt=$nextGeneralAt", error)
+                } else {
+                    Log.e(TAG, "SCHEDULED_TASK_FAILED key=$key", error)
+                }
             } finally {
                 synchronized(schedulingLock) {
                     scheduledKeys.remove(key)
