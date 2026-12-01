@@ -918,7 +918,8 @@ class ConfigTestScheduler(
                     reserveBlockedUntilChangeId = if (blockUntilReplacement) reserveId else
                         reserveBlockedUntilChangeId.takeUnless { it == reserveId }
                     reserveFullTestRetryAtMs = when {
-                        isFullTestHealthy(fullResult) || blockUntilReplacement -> 0L
+                        isFullTestHealthy(fullResult) -> System.currentTimeMillis() + FULL_TEST_HEALTHY_RECHECK_MS
+                        blockUntilReplacement -> 0L
                         fullResult == null || fullResult?.isCancelled == true ->
                             System.currentTimeMillis() + FULL_TEST_TRANSIENT_RETRY_MS
                         else -> System.currentTimeMillis() +
