@@ -426,6 +426,10 @@ class ConfigTestScheduler(
             !result.isCancelled
     }
 
+    private fun isTestServiceBusy(result: XrayTestResult?): Boolean =
+        result?.isInconclusive == true &&
+            result.reason.orEmpty().contains("another test", ignoreCase = true)
+
     private fun isActiveProbeAvailable(configId: String?): Boolean {
         if (configId.isNullOrBlank()) return false
         return synchronized(healthStateLock) {
@@ -819,6 +823,7 @@ class ConfigTestScheduler(
                         service.activeConfigId == activeId &&
                             fullResult != null &&
                             fullResult?.isCancelled != true &&
+                            !isTestServiceBusy(fullResult) &&
                             !isFullTestHealthy(fullResult) &&
                             fullResult?.directHealthy == true
                     activeBlockedUntilChangeId = if (blockUntilReplacement) activeId else
@@ -829,9 +834,8 @@ class ConfigTestScheduler(
                         fullResult == null || fullResult?.isCancelled == true ->
                             System.currentTimeMillis() + FULL_TEST_TRANSIENT_RETRY_MS
                         else -> System.currentTimeMillis() +
-                            if (fullResult?.isInconclusive == true &&
-                                fullResult?.reason.orEmpty().contains("another test", ignoreCase = true)
-                            ) FULL_TEST_BUSY_RETRY_MS else FULL_TEST_TRANSIENT_RETRY_MS
+                            if (isTestServiceBusy(fullResult)) FULL_TEST_BUSY_RETRY_MS
+                            else FULL_TEST_TRANSIENT_RETRY_MS
                     }
                     persistBlockedHealthStateLocked()
                 }
@@ -849,7 +853,8 @@ class ConfigTestScheduler(
                             service.activeConfigId == activeId &&
                                 fullResult != null &&
                                 fullResult?.isCancelled != true &&
-                                !isFullTestHealthy(fullResult) &&
+                                !isTestServiceBusy(fullResult) &&
+                            !isFullTestHealthy(fullResult) &&
                                 fullResult?.directHealthy == true
                             )
                     )
@@ -913,6 +918,7 @@ class ConfigTestScheduler(
                         currentReserveId == reserveId &&
                             fullResult != null &&
                             fullResult?.isCancelled != true &&
+                            !isTestServiceBusy(fullResult) &&
                             !isFullTestHealthy(fullResult) &&
                             fullResult?.directHealthy == true
                     reserveBlockedUntilChangeId = if (blockUntilReplacement) reserveId else
@@ -923,9 +929,8 @@ class ConfigTestScheduler(
                         fullResult == null || fullResult?.isCancelled == true ->
                             System.currentTimeMillis() + FULL_TEST_TRANSIENT_RETRY_MS
                         else -> System.currentTimeMillis() +
-                            if (fullResult?.isInconclusive == true &&
-                                fullResult?.reason.orEmpty().contains("another test", ignoreCase = true)
-                            ) FULL_TEST_BUSY_RETRY_MS else FULL_TEST_TRANSIENT_RETRY_MS
+                            if (isTestServiceBusy(fullResult)) FULL_TEST_BUSY_RETRY_MS
+                            else FULL_TEST_TRANSIENT_RETRY_MS
                     }
                     persistBlockedHealthStateLocked()
                 }
@@ -943,7 +948,8 @@ class ConfigTestScheduler(
                             currentReserveId == reserveId &&
                                 fullResult != null &&
                                 fullResult?.isCancelled != true &&
-                                !isFullTestHealthy(fullResult) &&
+                                !isTestServiceBusy(fullResult) &&
+                            !isFullTestHealthy(fullResult) &&
                                 fullResult?.directHealthy == true
                             )
                     )
