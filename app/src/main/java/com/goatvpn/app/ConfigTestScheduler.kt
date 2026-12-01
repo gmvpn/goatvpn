@@ -46,6 +46,7 @@ class ConfigTestScheduler(
         private const val IPV6_TIMEOUT_MS = 90_000L
         private const val ACTIVE_HEALTH_COOLDOWN_MS = 60_000L
         private const val FULL_TEST_BUSY_RETRY_MS = 30_000L
+        private const val FULL_TEST_HEALTHY_RECHECK_MS = 60_000L
         private const val FULL_TEST_TRANSIENT_RETRY_MS = 60_000L
         private const val ACTIVE_PROBE_EVIDENCE_MAX_BYTES = 4L * 1024L
         private const val ACTIVE_PROBE_UPLOAD_EVIDENCE_MIN_BYTES = 512L
@@ -823,7 +824,8 @@ class ConfigTestScheduler(
                     activeBlockedUntilChangeId = if (blockUntilReplacement) activeId else
                         activeBlockedUntilChangeId.takeUnless { it == activeId }
                     activeFullTestRetryAtMs = when {
-                        isFullTestHealthy(fullResult) || blockUntilReplacement -> 0L
+                        isFullTestHealthy(fullResult) -> System.currentTimeMillis() + FULL_TEST_HEALTHY_RECHECK_MS
+                        blockUntilReplacement -> 0L
                         fullResult == null || fullResult?.isCancelled == true ->
                             System.currentTimeMillis() + FULL_TEST_TRANSIENT_RETRY_MS
                         else -> System.currentTimeMillis() +
