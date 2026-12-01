@@ -45,6 +45,8 @@ class ConfigTestScheduler(
         private const val IPV6_INCONCLUSIVE_RETRY_MS = 3_600_000L
         private const val IPV6_TIMEOUT_MS = 90_000L
         private const val ACTIVE_HEALTH_COOLDOWN_MS = 60_000L
+        private const val FULL_TEST_BUSY_RETRY_MS = 30_000L
+        private const val FULL_TEST_TRANSIENT_RETRY_MS = 60_000L
         private const val ACTIVE_PROBE_EVIDENCE_MAX_BYTES = 4L * 1024L
         private const val ACTIVE_PROBE_UPLOAD_EVIDENCE_MIN_BYTES = 512L
         private const val TRAFFIC_MISMATCH_HEALTH_COOLDOWN_MS = 60_000L
@@ -73,6 +75,10 @@ class ConfigTestScheduler(
     private val healthStateLock = Any()
     private var activeFullTestInFlightId: String? = null
     private var reserveFullTestInFlightId: String? = null
+    private var activeFullTestRetryConfigId: String? = null
+    private var reserveFullTestRetryConfigId: String? = null
+    private var activeFullTestRetryAtMs = 0L
+    private var reserveFullTestRetryAtMs = 0L
     private var activeBlockedUntilChangeId: String? = null
     private var reserveBlockedUntilChangeId: String? = null
     private var nextDualHealthRole = "ACTIVE"
@@ -412,11 +418,11 @@ class ConfigTestScheduler(
     }
 
     private fun isFullTestHealthy(result: XrayTestResult?): Boolean {
-        // Eligibility is determined by the test status, not the SLOW
-        // classification threshold. SLOW remains usable below 125 KB/s.
+        // Role eligibility is status-based; never reintroduce a speed floor.
         return result != null &&
-            (result.isPassed || result.isSlow) &&
-            result.downloadSpeedKbps?.let { it.isFinite() && it > 0.0 } == true
+            !result.isFailed &&
+            !result.isInconclusive &&
+            !result.isCancelled
     }
 
     private fun isActiveProbeAvailable(configId: String?): Boolean {
@@ -761,6 +767,19 @@ class ConfigTestScheduler(
             if (activeFullTestInFlightId == activeId ||
                 activeBlockedUntilChangeId == activeId
             ) return
+            if (activeFullTestRetryConfigId != activeId) {
+                activeFullTestRetryConfigId = activeId
+                activeFullTestRetryAtMs = 0L
+            }
+            val now = System.currentTimeMillis()
+            if (now < activeFullTestRetryAtMs) {
+                DiagnosticLogger.record(
+                    category = "HEALTH", event = "ACTIVE_FULL_TEST_BACKOFF",
+                    module = "ConfigTestScheduler",
+                    fields = mapOf("activeId" to activeId, "remainingMs" to (activeFullTestRetryAtMs - now))
+                )
+                return
+            }
             activeFullTestInFlightId = activeId
         }
 
@@ -777,7 +796,7 @@ class ConfigTestScheduler(
             try {
                 fullResult = coordinator.execute(
                     name = "ACTIVE_HEALTH_FULL_$activeId",
-                    priority = TestCoordinator.Priority.ACTIVE_RECOVERY
+                    priority = TestCoordinator.Priority.ACTIVE_HEALTH
                 ) {
                     if (service.activeConfigId == activeId) {
                         bootstrapManager.checkActiveHealth(
@@ -803,6 +822,15 @@ class ConfigTestScheduler(
                             fullResult?.directHealthy == true
                     activeBlockedUntilChangeId = if (blockUntilReplacement) activeId else
                         activeBlockedUntilChangeId.takeUnless { it == activeId }
+                    activeFullTestRetryAtMs = when {
+                        isFullTestHealthy(fullResult) || blockUntilReplacement -> 0L
+                        fullResult == null || fullResult?.isCancelled == true ->
+                            System.currentTimeMillis() + FULL_TEST_TRANSIENT_RETRY_MS
+                        else -> System.currentTimeMillis() +
+                            if (fullResult?.isInconclusive == true &&
+                                fullResult?.reason.orEmpty().contains("another test", ignoreCase = true)
+                            ) FULL_TEST_BUSY_RETRY_MS else FULL_TEST_TRANSIENT_RETRY_MS
+                    }
                     persistBlockedHealthStateLocked()
                 }
                 DiagnosticLogger.record(
@@ -833,6 +861,19 @@ class ConfigTestScheduler(
             if (reserveFullTestInFlightId == reserveId ||
                 reserveBlockedUntilChangeId == reserveId
             ) return
+            if (reserveFullTestRetryConfigId != reserveId) {
+                reserveFullTestRetryConfigId = reserveId
+                reserveFullTestRetryAtMs = 0L
+            }
+            val now = System.currentTimeMillis()
+            if (now < reserveFullTestRetryAtMs) {
+                DiagnosticLogger.record(
+                    category = "HEALTH", event = "RESERVE_FULL_TEST_BACKOFF",
+                    module = "ConfigTestScheduler",
+                    fields = mapOf("reserveId" to reserveId, "remainingMs" to (reserveFullTestRetryAtMs - now))
+                )
+                return
+            }
             reserveFullTestInFlightId = reserveId
         }
 
@@ -874,6 +915,15 @@ class ConfigTestScheduler(
                             fullResult?.directHealthy == true
                     reserveBlockedUntilChangeId = if (blockUntilReplacement) reserveId else
                         reserveBlockedUntilChangeId.takeUnless { it == reserveId }
+                    reserveFullTestRetryAtMs = when {
+                        isFullTestHealthy(fullResult) || blockUntilReplacement -> 0L
+                        fullResult == null || fullResult?.isCancelled == true ->
+                            System.currentTimeMillis() + FULL_TEST_TRANSIENT_RETRY_MS
+                        else -> System.currentTimeMillis() +
+                            if (fullResult?.isInconclusive == true &&
+                                fullResult?.reason.orEmpty().contains("another test", ignoreCase = true)
+                            ) FULL_TEST_BUSY_RETRY_MS else FULL_TEST_TRANSIENT_RETRY_MS
+                    }
                     persistBlockedHealthStateLocked()
                 }
                 DiagnosticLogger.record(

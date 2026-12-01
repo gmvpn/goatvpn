@@ -10,7 +10,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.PriorityQueue
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -25,7 +24,8 @@ class TestCoordinator(
 ) {
     enum class Priority(val order: Int) {
         ACTIVE_RECOVERY(0),
-        RESERVE_HEALTH(1),
+        ACTIVE_HEALTH(1),
+        RESERVE_HEALTH(2),
         RESERVE_DISCOVERY(2),
         OPTIMIZATION(3),
         GENERAL(4),
@@ -38,6 +38,7 @@ class TestCoordinator(
         val priority: Priority,
         val action: suspend () -> Any?,
         val result: CompletableDeferred<Any?>,
+        val submittedAtMs: Long,
         var cancelRequested: Boolean = false
     )
 
@@ -47,9 +48,8 @@ class TestCoordinator(
 
     private val lock = Any()
     private val ids = AtomicLong(0L)
-    private val queue = PriorityQueue<Task>(
-        compareBy<Task> { it.priority.order }.thenBy { it.id }
-    )
+    // Dynamic aging requires selecting by current effective priority.
+    private val queue = mutableListOf<Task>()
 
     private var drainJob: Job? = null
     private var runningTask: Task? = null
@@ -80,12 +80,14 @@ class TestCoordinator(
             name = name,
             priority = priority,
             action = { action() },
-            result = result
+            result = result,
+            submittedAtMs = System.currentTimeMillis()
         )
 
-        // A higher-priority request may preempt any lower-priority
-        // test, including an in-progress three-way comparison.
-        ProcessTestGate.preemptBelow(priority.order)
+        // Only genuine Active recovery may interrupt running work.
+        if (priority == Priority.ACTIVE_RECOVERY) {
+            ProcessTestGate.preemptBelow(priority.order)
+        }
 
         synchronized(lock) {
             if (!scope.isActive) {
@@ -95,8 +97,9 @@ class TestCoordinator(
 
             val current = runningTask
             if (
+                priority == Priority.ACTIVE_RECOVERY &&
                 current != null &&
-                current.priority.order > priority.order
+                current.priority != Priority.ACTIVE_RECOVERY
             ) {
                 Log.w(
                     TAG,
@@ -182,6 +185,29 @@ class TestCoordinator(
         scope.coroutineContext[Job]?.join()
     }
 
+
+    private fun effectivePriority(task: Task, nowMs: Long = System.currentTimeMillis()): Int {
+        // Low-priority maintenance gradually earns service time. Aging is
+        // capped at OPTIMIZATION so it never outranks Active/Reserve health.
+        if (task.priority.order < Priority.OPTIMIZATION.order) return task.priority.order
+        val ageSteps = ((nowMs - task.submittedAtMs).coerceAtLeast(0L) /
+            LOW_PRIORITY_AGING_INTERVAL_MS).toInt()
+        return (task.priority.order - ageSteps).coerceAtLeast(Priority.OPTIMIZATION.order)
+    }
+
+    /** Must be called while holding lock. */
+    private fun selectNextTaskLocked(): Task? {
+        if (queue.isEmpty()) return null
+        val now = System.currentTimeMillis()
+        val next = queue.minWithOrNull(
+            compareBy<Task> { effectivePriority(it, now) }
+                .thenBy { it.submittedAtMs }
+                .thenBy { it.id }
+        ) ?: return null
+        queue.remove(next)
+        return next
+    }
+
     private fun scheduleDrainLocked() {
         if (drainJob?.isActive == true) return
         drainJob = scope.launch {
@@ -192,7 +218,7 @@ class TestCoordinator(
     private suspend fun drainQueue() {
         while (scope.isActive) {
             val task = synchronized(lock) {
-                val next = queue.poll()
+                val next = selectNextTaskLocked()
                 if (next == null) {
                     drainJob = null
                     return
@@ -207,6 +233,8 @@ class TestCoordinator(
                         "taskId" to next.id,
                         "taskName" to next.name,
                         "priority" to next.priority.name,
+                        "effectivePriority" to effectivePriority(next),
+                        "queueWaitMs" to (System.currentTimeMillis() - next.submittedAtMs),
                         "queueRemaining" to queue.size
                     )
                 )
@@ -249,10 +277,12 @@ class TestCoordinator(
                         CancellationException("Caller no longer owns task: ${task.name}")
                     )
                 }
-                val waitingEmergency = queue.peek()
+                val waitingEmergency = queue.firstOrNull {
+                    it.priority == Priority.ACTIVE_RECOVERY
+                }
                 if (
                     waitingEmergency != null &&
-                    waitingEmergency.priority.order < task.priority.order
+                    task.priority != Priority.ACTIVE_RECOVERY
                 ) {
                     actionJob.cancel(
                         CancellationException("Preempted by ${waitingEmergency.name}")
@@ -294,5 +324,6 @@ class TestCoordinator(
 
     companion object {
         private const val TAG = "TestCoordinator"
+        private const val LOW_PRIORITY_AGING_INTERVAL_MS = 30_000L
     }
 }
