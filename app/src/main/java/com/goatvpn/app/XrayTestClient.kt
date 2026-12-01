@@ -1306,16 +1306,7 @@ class XrayTestClient(
             )
         }
 
-        val requestId = withTimeoutOrNull(timeoutMs) {
-
-            testSlotMutex.lock()
-
-            val id = REQUEST_ID_COUNTER.getAndIncrement()
-            synchronized(stateLock) {
-                activeSlotRequestId = id
-            }
-            id
-        }
+        val requestId = acquireTestSlot(timeoutMs)
 
         if (requestId == null) {
 
@@ -1436,16 +1427,7 @@ class XrayTestClient(
             )
         }
 
-        val requestId = withTimeoutOrNull(timeoutMs) {
-
-            testSlotMutex.lock()
-
-            val id = REQUEST_ID_COUNTER.getAndIncrement()
-            synchronized(stateLock) {
-                activeSlotRequestId = id
-            }
-            id
-        }
+        val requestId = acquireTestSlot(timeoutMs)
 
         if (requestId == null) {
 
@@ -1567,16 +1549,7 @@ class XrayTestClient(
 
         cancelLowerPriorityTestForActiveHealth()
 
-        val requestId = withTimeoutOrNull(timeoutMs) {
-
-            testSlotMutex.lock()
-
-            val id = REQUEST_ID_COUNTER.getAndIncrement()
-            synchronized(stateLock) {
-                activeSlotRequestId = id
-            }
-            id
-        }
+        val requestId = acquireTestSlot(timeoutMs)
 
         if (requestId == null) {
 
@@ -1684,16 +1657,7 @@ class XrayTestClient(
             )
         }
 
-        val requestId = withTimeoutOrNull(timeoutMs) {
-
-            testSlotMutex.lock()
-
-            val id = REQUEST_ID_COUNTER.getAndIncrement()
-            synchronized(stateLock) {
-                activeSlotRequestId = id
-            }
-            id
-        }
+        val requestId = acquireTestSlot(timeoutMs)
 
         if (requestId == null) {
 
@@ -1764,6 +1728,27 @@ class XrayTestClient(
         }
 
         return result
+    }
+
+    /**
+     * Acquires the process-local slot and transfers ownership to a request.
+     * If cancellation wins immediately after lock acquisition, release it.
+     */
+    private suspend fun acquireTestSlot(timeoutMs: Long): Long? {
+        return withTimeoutOrNull(timeoutMs) {
+            testSlotMutex.lock()
+            var ownershipTransferred = false
+            try {
+                val requestId = REQUEST_ID_COUNTER.getAndIncrement()
+                synchronized(stateLock) {
+                    activeSlotRequestId = requestId
+                }
+                ownershipTransferred = true
+                requestId
+            } finally {
+                if (!ownershipTransferred) testSlotMutex.unlock()
+            }
+        }
     }
 
     // ---------------------------------------------------------
