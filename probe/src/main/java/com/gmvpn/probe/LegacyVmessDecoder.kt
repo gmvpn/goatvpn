@@ -78,12 +78,9 @@ internal object LegacyVmessDecoder {
         query += "type" to network
 
         val security = config.optString("tls").trim().lowercase()
-        if (security == "tls" || security == "true" || security == "1") {
-            query += "security" to "tls"
-        } else {
-            require(security.isEmpty() || security == "none" || security == "false" || security == "0") {
-                "Unsupported legacy VMess security mode: $security"
-            }
+        require(security.isEmpty() || security == "tls" || security == "true" ||
+            security == "1" || security == "none" || security == "false" || security == "0") {
+            "Unsupported legacy VMess security mode: $security"
         }
 
         val host = config.optString("host").trim()
@@ -112,6 +109,10 @@ internal object LegacyVmessDecoder {
                 if (host.isNotEmpty()) query += "host" to host
                 if (path.isNotEmpty()) query += "path" to path
             }
+        }
+
+        if (security == "tls" || security == "true" || security == "1") {
+            query += "security" to "tls"
         }
 
         val sni = config.optString("sni").trim().ifBlank {
