@@ -330,21 +330,32 @@ class ProbeTestRunner(
 
     private fun startXray(shareLink: String): CoreSession {
         requireCellularReady()
-        // libXray v1.261031.0 deliberately rejects legacy vmess://Base64(JSON)
-        // QR links. Normalize those links in Probe, then keep the same pinned
-        // libXray converter and Xray 26.10.31 for every protocol.
-        val normalizedShareLink = LegacyVmessDecoder.normalizeShareText(shareLink)
-        val convertRequest = JSONObject()
-            .put("apiVersion", API_VERSION)
-            .put("method", "convertShareLinksToXrayJson")
-            .put("payload", JSONObject().put("text", normalizedShareLink))
-        val converted = JSONObject(LibXray.invoke(convertRequest.toString()))
-        if (!converted.optBoolean("success")) {
-            throw IllegalArgumentException(converted.optString("error", "Xray rejected share link"))
+        // Match the backend's VMess path: decode the legacy QR JSON and build
+        // a native Xray outbound rather than feeding it to libXray's URI parser.
+        // It is still executed by the same pinned libXray/Xray core.
+        val legacyVmessOutbound = LegacyVmessDecoder.buildLegacyVmessOutbound(shareLink)
+        val outbounds = if (legacyVmessOutbound != null) {
+            Log.i(TAG, "LEGACY_VMESS_NATIVE_OUTBOUND_READY")
+            JSONArray().put(legacyVmessOutbound)
+        } else {
+            // Modern URI links and non-VMess protocols keep the standard
+            // libXray share conversion path used by the main application.
+            val normalizedShareLink = LegacyVmessDecoder.normalizeShareText(shareLink)
+            val convertRequest = JSONObject()
+                .put("apiVersion", API_VERSION)
+                .put("method", "convertShareLinksToXrayJson")
+                .put("payload", JSONObject().put("text", normalizedShareLink))
+            val converted = JSONObject(LibXray.invoke(convertRequest.toString()))
+            if (!converted.optBoolean("success")) {
+                throw IllegalArgumentException(converted.optString("error", "Xray rejected share link"))
+            }
+            val convertedOutbounds = converted.optJSONObject("data")?.optJSONArray("outbounds")
+                ?: throw IllegalStateException("Xray converter returned no outbounds")
+            if (convertedOutbounds.length() == 0) {
+                throw IllegalArgumentException("No Xray outbound was produced")
+            }
+            convertedOutbounds
         }
-        val outbounds = converted.optJSONObject("data")?.optJSONArray("outbounds")
-            ?: throw IllegalStateException("Xray converter returned no outbounds")
-        if (outbounds.length() == 0) throw IllegalArgumentException("No Xray outbound was produced")
 
         val portResponse = invokeLibXray("getFreePorts", JSONObject().put("count", 1))
         val ports = portResponse.optJSONObject("data")?.optJSONArray("ports")
