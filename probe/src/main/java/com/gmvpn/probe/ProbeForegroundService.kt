@@ -95,9 +95,26 @@ class ProbeForegroundService : Service() {
                     Log.e(TAG, "LIBXRAY_LOAD_FAILED", error)
                     broadcastStatus(false, "libXray load failed: ${error.javaClass.simpleName}")
                     updateNotification("Xray core unavailable")
+                    pendingTest = null
                     return@requestCellular
                 }
                 runPendingTest()
+            } else if (pendingTest != null &&
+                (message.contains("unavailable", ignoreCase = true) ||
+                    message.contains("not verified", ignoreCase = true) ||
+                    message.contains("failed", ignoreCase = true))
+            ) {
+                val request = pendingTest
+                pendingTest = null
+                if (request != null) {
+                    broadcastResult(
+                        ProbeTestRunner.Result(
+                            request.type, "INCONCLUSIVE", false, null, null, null,
+                            null, null, 0, null,
+                            "Cellular network verification failed: $message"
+                        )
+                    )
+                }
             }
         }
     }
