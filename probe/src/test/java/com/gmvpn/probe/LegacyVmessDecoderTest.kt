@@ -130,7 +130,7 @@ class LegacyVmessDecoderTest {
         val legacyLink = legacy(
             """{"add":"edge.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"tcp"}"""
         )
-        assertTrue(LegacyVmessDecoder.normalizeShareText("header\r\n\$legacyLink").contains("type=raw"))
+        assertTrue(LegacyVmessDecoder.normalizeShareText("header\r\n$legacyLink").contains("type=raw"))
     }
 
     @Test
