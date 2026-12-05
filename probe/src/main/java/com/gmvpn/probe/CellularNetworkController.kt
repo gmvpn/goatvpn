@@ -31,11 +31,16 @@ class CellularNetworkController(context: Context) {
     private var callback: ConnectivityManager.NetworkCallback? = null
 
     fun requestCellular(onState: (Boolean, String) -> Unit) {
+        if (isReady()) {
+            onState(true, "IranCell verified (PLMN 43235); cellular network already bound")
+            return
+        }
         if (callback != null) return
 
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             .build()
 
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -47,9 +52,12 @@ class CellularNetworkController(context: Context) {
                 val hasInternet = caps?.hasCapability(
                     NetworkCapabilities.NET_CAPABILITY_INTERNET
                 ) == true
+                val isValidated = caps?.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_VALIDATED
+                ) == true
 
-                if (!isCellular || !hasInternet) {
-                    onState(false, "Rejected non-cellular or non-internet network")
+                if (!isCellular || !hasInternet || !isValidated) {
+                    onState(false, "Rejected non-cellular, unvalidated, or non-internet network")
                     return
                 }
 
@@ -131,6 +139,7 @@ class CellularNetworkController(context: Context) {
         val caps = connectivity.getNetworkCapabilities(network) ?: return false
         val stillCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
         val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
         val processStillBound = connectivity.boundNetworkForProcess == network
         val permissionGranted = appContext.checkSelfPermission(
             Manifest.permission.READ_PHONE_STATE
@@ -147,7 +156,7 @@ class CellularNetworkController(context: Context) {
             ""
         }
         val carrierVerified = operator == IRANCELL_PLMN
-        if (!stillCellular || !hasInternet || !processStillBound || !carrierVerified) {
+        if (!stillCellular || !hasInternet || !isValidated || !processStillBound || !carrierVerified) {
             ready = false
             return false
         }
