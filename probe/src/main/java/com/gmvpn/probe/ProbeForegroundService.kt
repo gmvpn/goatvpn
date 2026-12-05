@@ -216,7 +216,7 @@ class ProbeForegroundService : Service() {
                     .put("health_status", health?.status ?: "INCONCLUSIVE")
                     .put("speed_status", speed?.status ?: "SKIPPED")
                     .put("speed_kbps", speed?.speedKbps ?: JSONObject.NULL)
-                    .put("direct_speed_kbps", speed?.directSpeedKbps ?: JSONObject.NULL)
+                    .put("direct_speed_kbps", speed?.directSpeedKbps ?: health?.directSpeedKbps ?: JSONObject.NULL)
                     .put("health_ttfb_ms", health?.ttfbMs ?: JSONObject.NULL)
                     .put("speed_ttfb_ms", speed?.ttfbMs ?: JSONObject.NULL)
                     .put("duration_ms", duration)
