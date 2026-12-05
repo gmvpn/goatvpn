@@ -13,7 +13,6 @@ import java.util.Date
 import java.util.Locale
 import java.security.MessageDigest
 import java.util.TimeZone
-import java.time.Instant
 
 class ProbeGitHubQueueClient(context: Context) {
     data class Job(
@@ -68,7 +67,10 @@ class ProbeGitHubQueueClient(context: Context) {
                 configLink = configLink,
                 leaseSeconds = payload.optLong("lease_seconds", 900L).coerceIn(120L, 3600L),
                 queuedAtEpochMs = runCatching {
-                    Instant.parse(issue.optString("created_at")).toEpochMilli()
+                    SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssX", Locale.US)
+                        .apply { timeZone = TimeZone.getTimeZone("UTC") }
+                        .parse(issue.optString("created_at"))?.time
+                        ?: System.currentTimeMillis()
                 }.getOrDefault(System.currentTimeMillis())
             )
 
