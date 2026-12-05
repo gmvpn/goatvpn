@@ -74,8 +74,9 @@ class ProbeTestRunner(
         private const val HEALTH_BYTES = 8L * 1024L
         private const val PROXY_SPEED_BYTES = 256L * 1024L
         private const val DIRECT_SPEED_BYTES = 128L * 1024L
-        private const val CONNECT_TIMEOUT_MS = 10_000
-        private const val RESPONSE_TIMEOUT_MS = 8_000
+        private const val CONNECT_TIMEOUT_MS = 5_000
+        private const val HEALTH_CONNECT_TIMEOUT_MS = 3_000
+        private const val RESPONSE_TIMEOUT_MS = 5_000
         private const val TRANSFER_TIMEOUT_MS = 5_000
         private const val HARD_STAGE_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_CLOUDFLARE =
@@ -428,7 +429,7 @@ class ProbeTestRunner(
                 url.openConnection()
             }
             connection = raw as HttpURLConnection
-            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.connectTimeout = HEALTH_CONNECT_TIMEOUT_MS
             connection.readTimeout = RESPONSE_TIMEOUT_MS
             connection.requestMethod = "GET"
             connection.useCaches = false
