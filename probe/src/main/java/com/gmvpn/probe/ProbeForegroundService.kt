@@ -190,6 +190,7 @@ class ProbeForegroundService : Service() {
                 var health: ProbeTestRunner.Result? = null
                 var speed: ProbeTestRunner.Result? = null
                 var failure: String? = null
+                var healthProcessBound = false
                 try {
                     if (!controller.isReady()) {
                         throw IllegalStateException("IranCell network is not ready")
@@ -199,7 +200,8 @@ class ProbeForegroundService : Service() {
                             (configDeadlineNs - System.nanoTime()).coerceAtLeast(1L)
                         )
                     ) ?: throw IllegalStateException("Probe runner is unavailable")
-                    if (health.status == "PASS" && controller.isReady()) {
+                    healthProcessBound = controller.isReady()
+                    if (health.status == "PASS" && healthProcessBound) {
                         val remainingMillis = TimeUnit.NANOSECONDS.toMillis(
                             configDeadlineNs - System.nanoTime()
                         )
@@ -247,7 +249,9 @@ class ProbeForegroundService : Service() {
                     .put("network", JSONObject()
                         .put("transport", "CELLULAR")
                         .put("plmn", "43235")
-                        .put("process_bound", controller.isReady()))
+                        // This records the verified binding immediately after
+                        // Health, not a later state after the optional Speed run.
+                        .put("process_bound", healthProcessBound))
                     .put("submitted_at", isoTime(System.currentTimeMillis()))
 
                 try {
