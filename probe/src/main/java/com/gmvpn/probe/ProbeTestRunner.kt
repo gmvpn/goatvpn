@@ -478,7 +478,12 @@ class ProbeTestRunner(
         }
     }
 
-    private fun download(urlString: String, targetBytes: Long, socksPort: Int?): Measurement {
+    private fun download(
+        urlString: String,
+        targetBytes: Long,
+        socksPort: Int?,
+        useRange: Boolean = false
+    ): Measurement {
         requireCellularReady()
         var connection: HttpURLConnection? = null
         var bytes = 0L
@@ -502,8 +507,14 @@ class ProbeTestRunner(
             connection.useCaches = false
             connection.instanceFollowRedirects = true
             connection.setRequestProperty("User-Agent", "GMVPN-Probe/1.0")
+            connection.setRequestProperty("Cache-Control", "no-cache")
             connection.setRequestProperty("Accept", "*/*")
-            connection.setRequestProperty("Range", "bytes=0-${targetBytes - 1}")
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            // Match backend behavior: Cloudflare uses the exact-size query;
+            // CacheFly uses a bounded Range request.
+            if (useRange) {
+                connection.setRequestProperty("Range", "bytes=0-${targetBytes - 1}")
+            }
 
             requireCellularReady()
             val response = connection.responseCode
@@ -516,11 +527,14 @@ class ProbeTestRunner(
 
             val transferStarted = System.nanoTime()
             transferStartedNs = transferStarted
-            val deadline = transferStarted + TimeUnit.MILLISECONDS.toNanos(TRANSFER_TIMEOUT_MS.toLong())
+            // Backend's 5s timeout is an inactivity timeout per body read,
+            // not a 5s total-transfer deadline. Keep reading while bytes arrive,
+            // bounded by the existing 120s per-config hard timeout.
             connection.readTimeout = TRANSFER_TIMEOUT_MS
+            connection.setRequestProperty("Connection", "close")
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16 * 1024)
-                while (bytes < targetBytes && System.nanoTime() < deadline) {
+                while (bytes < targetBytes) {
                     requireCellularReady()
                     val count = input.read(buffer, 0, minOf(buffer.size.toLong(), targetBytes - bytes).toInt())
                     if (count < 0) break
@@ -528,7 +542,8 @@ class ProbeTestRunner(
                 }
             }
             transferMs = ((System.nanoTime() - transferStarted) / 1_000_000L).coerceAtLeast(1L)
-            val speed = if (bytes > 0) bytes / 1024.0 / (transferMs / 1000.0) else null
+            // Backend reports decimal KB/s (bytes / 1000 / seconds).
+            val speed = if (bytes > 0) bytes / 1000.0 / (transferMs / 1000.0) else null
             val complete = bytes >= targetBytes
             return Measurement(
                 complete, bytes, speed, ttfb, transferMs,
@@ -538,8 +553,11 @@ class ProbeTestRunner(
             val elapsedTransfer = if (transferStartedNs > 0L) {
                 ((System.nanoTime() - transferStartedNs) / 1_000_000L).coerceAtLeast(1L)
             } else null
-            val speed = if (bytes > 0 && elapsedTransfer != null) {
-                bytes / 1024.0 / (elapsedTransfer / 1000.0)
+            val speedWindowMs = if (
+                bytes > 0 && error is java.net.SocketTimeoutException
+            ) TRANSFER_TIMEOUT_MS.toLong() else elapsedTransfer
+            val speed = if (bytes > 0 && speedWindowMs != null) {
+                bytes / 1000.0 / (speedWindowMs / 1000.0)
             } else null
             return Measurement(
                 false, bytes, speed, ttfb, elapsedTransfer,
