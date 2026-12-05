@@ -9,6 +9,7 @@ on:
   pull_request:
     branches:
       - feature/probe-github-job-queue
+      - feature/probe-vpn-isolation
       - feature/probe-verdict-rules
   workflow_dispatch:
 
