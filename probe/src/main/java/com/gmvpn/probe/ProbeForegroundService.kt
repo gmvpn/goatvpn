@@ -169,10 +169,13 @@ class ProbeForegroundService : Service() {
             updateNotification("GitHub Probe token required")
             return
         }
+        // Idle queue polling stays at 30 seconds. When a job completes, the
+        // worker explicitly schedules an immediate poll so the next queued
+        // config does not wait for the next idle interval.
         queueTask = queueScheduler.scheduleWithFixedDelay(
             { pollGitHubQueueOnce() }, 0, 30, TimeUnit.SECONDS
         )
-        broadcastStatus(true, "Connected to GitHub Probe queue; polling every 30 seconds")
+        broadcastStatus(true, "Connected to GitHub Probe queue; immediate after each result, 30s when idle")
         updateNotification("Connected to GitHub Probe queue")
     }
 
@@ -205,27 +208,39 @@ class ProbeForegroundService : Service() {
             broadcastStatus(true, "Claimed GitHub job ${job.jobId}; running Health then Speed")
             testWorker.execute {
                 val started = System.nanoTime()
+                val queueWaitMs = (System.currentTimeMillis() - job.queuedAtEpochMs).coerceAtLeast(0L)
                 val configDeadlineNs = started + TimeUnit.SECONDS.toNanos(120)
                 var health: ProbeTestRunner.Result? = null
                 var speed: ProbeTestRunner.Result? = null
+                var healthDurationMs: Long? = null
+                var speedDurationMs: Long? = null
                 var failure: String? = null
                 var healthProcessBound = false
                 try {
                     if (!controller.isReady()) {
                         throw IllegalStateException("IranCell network is not ready")
                     }
+                    val healthStartedNs = System.nanoTime()
                     health = runner?.run(
                         "HEALTH", job.configLink, TimeUnit.NANOSECONDS.toMillis(
                             (configDeadlineNs - System.nanoTime()).coerceAtLeast(1L)
                         )
                     ) ?: throw IllegalStateException("Probe runner is unavailable")
+                    healthDurationMs = TimeUnit.NANOSECONDS.toMillis(
+                        (System.nanoTime() - healthStartedNs).coerceAtLeast(0L)
+                    )
                     healthProcessBound = controller.isReady()
                     if (health.status == "PASS" && healthProcessBound) {
                         val remainingMillis = TimeUnit.NANOSECONDS.toMillis(
                             configDeadlineNs - System.nanoTime()
                         )
                         speed = if (remainingMillis > 0L) {
-                            runner?.run("SPEED", job.configLink, remainingMillis)
+                            val speedStartedNs = System.nanoTime()
+                            runner?.run("SPEED", job.configLink, remainingMillis).also {
+                                speedDurationMs = TimeUnit.NANOSECONDS.toMillis(
+                                    (System.nanoTime() - speedStartedNs).coerceAtLeast(0L)
+                                )
+                            }
                         } else {
                             ProbeTestRunner.Result(
                                 "SPEED", "INCONCLUSIVE", null, null, null, null,
@@ -263,6 +278,9 @@ class ProbeForegroundService : Service() {
                     .put("direct_speed_kbps", speed?.directSpeedKbps ?: health?.directSpeedKbps ?: JSONObject.NULL)
                     .put("health_ttfb_ms", health?.ttfbMs ?: JSONObject.NULL)
                     .put("speed_ttfb_ms", speed?.ttfbMs ?: JSONObject.NULL)
+                    .put("queue_wait_ms", queueWaitMs)
+                    .put("health_duration_ms", healthDurationMs ?: JSONObject.NULL)
+                    .put("speed_duration_ms", speedDurationMs ?: JSONObject.NULL)
                     .put("duration_ms", duration)
                     .put("failure_reason", if (failureReason.isBlank()) JSONObject.NULL else failureReason)
                     .put("network", JSONObject()
@@ -300,7 +318,19 @@ class ProbeForegroundService : Service() {
                 } else {
                     updateNotification("GitHub job ${job.jobId}: $overall")
                 }
+                Log.i(
+                    TAG,
+                    "PROBE_STAGE_TIMING job=${job.jobId} queue_wait_ms=${queueWaitMs} " +
+                        "health_ms=${healthDurationMs} speed_ms=${speedDurationMs} total_ms=${duration}"
+                )
                 Log.i(TAG, "PROBE_JOB_FINISHED ${resultPayload}")
+                if (runner?.canRunTests() == true && queuePollingEnabled && !isServiceStopping) {
+                    try {
+                        queueScheduler.execute { pollGitHubQueueOnce() }
+                    } catch (_: java.util.concurrent.RejectedExecutionException) {
+                        // Service is shutting down; the normal scheduler is cancelled.
+                    }
+                }
             }
         } catch (error: Exception) {
             Log.e(TAG, "PROBE_QUEUE_POLL_FAILED", error)

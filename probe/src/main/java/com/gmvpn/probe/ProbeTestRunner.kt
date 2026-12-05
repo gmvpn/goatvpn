@@ -202,8 +202,9 @@ class ProbeTestRunner(
     }
 
     private fun runHealth(port: Int): Result {
-        val proxy204 = health204(HEALTH_URL_PRIMARY, port) ||
-            health204(HEALTH_URL_SECONDARY, port)
+        val proxy204TtfbMs = health204Latency(HEALTH_URL_PRIMARY, port)
+            ?: health204Latency(HEALTH_URL_SECONDARY, port)
+        val proxy204 = proxy204TtfbMs != null
         requireCellularReady()
         if (!proxy204) {
             val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
@@ -231,17 +232,17 @@ class ProbeTestRunner(
         if (primary.complete) {
             return Result(
                 "HEALTH", "PASS", null, "CLOUDFLARE", null, null,
-                null, null, primary.bytes, primary.ttfbMs,
+                null, null, primary.bytes, proxy204TtfbMs,
                 "Proxied HTTP 204 and complete 8 KiB health transfer succeeded"
             )
         }
 
         requireCellularReady()
-        val secondary = download(DOWNLOAD_CACHEFLY, HEALTH_BYTES, port)
+        val secondary = download(DOWNLOAD_CACHEFLY, HEALTH_BYTES, port, useRange = true)
         if (secondary.complete) {
             return Result(
                 "HEALTH", "PASS", null, "CACHEFLY", null, null,
-                null, null, primary.bytes + secondary.bytes, secondary.ttfbMs,
+                null, null, primary.bytes + secondary.bytes, proxy204TtfbMs,
                 "Proxied HTTP 204 and CacheFly completed the 8 KiB health transfer"
             )
         }
@@ -258,7 +259,7 @@ class ProbeTestRunner(
             target1SpeedKbps = null,
             target2SpeedKbps = null,
             bytesRead = primary.bytes + secondary.bytes,
-            ttfbMs = null,
+            ttfbMs = proxy204TtfbMs,
             reason = if (directHealthy) {
                 "Proxied HTTP 204 succeeded but neither proxy completed the 8 KiB health transfer; direct IranCell control succeeded"
             } else {
@@ -277,7 +278,7 @@ class ProbeTestRunner(
         }
 
         requireCellularReady()
-        val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port)
+        val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port, useRange = true)
         if (secondary.complete) {
             return Result(
                 "SPEED", "PASS", null, "CACHEFLY", secondary.speedKbps, null,
@@ -292,7 +293,7 @@ class ProbeTestRunner(
         // only and must never turn a failed proxy speed test into PASS.
         val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
             health204(HEALTH_URL_SECONDARY, null)
-        val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null)
+        val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null, useRange = true)
         val direct = if (directPrimary.speedKbps?.let { it.isFinite() && it > 0.0 } == true) {
             directPrimary
         } else {
@@ -447,9 +448,17 @@ class ProbeTestRunner(
         return response
     }
 
-    private fun health204(urlString: String, socksPort: Int?): Boolean {
+    private fun health204(urlString: String, socksPort: Int?): Boolean =
+        health204Latency(urlString, socksPort) != null
+
+    /**
+     * Returns response-header latency for an HTTP 204, matching the backend's
+     * probe_latency_ms metric. Null means the endpoint did not pass.
+     */
+    private fun health204Latency(urlString: String, socksPort: Int?): Long? {
         requireCellularReady()
         var connection: HttpURLConnection? = null
+        val started = System.nanoTime()
         return try {
             val url = URL(urlString)
             val raw = if (socksPort != null) {
@@ -468,17 +477,22 @@ class ProbeTestRunner(
             connection.setRequestProperty("Cache-Control", "no-cache")
             val passed = connection.responseCode == HttpURLConnection.HTTP_NO_CONTENT
             requireCellularReady()
-            passed
+            if (passed) elapsedMs(started) else null
         } catch (error: Exception) {
             requireCellularReady()
             Log.w(TAG, "HEALTH_204_FAILED url=$urlString", error)
-            false
+            null
         } finally {
             runCatching { connection?.disconnect() }
         }
     }
 
-    private fun download(urlString: String, targetBytes: Long, socksPort: Int?): Measurement {
+    private fun download(
+        urlString: String,
+        targetBytes: Long,
+        socksPort: Int?,
+        useRange: Boolean = false
+    ): Measurement {
         requireCellularReady()
         var connection: HttpURLConnection? = null
         var bytes = 0L
@@ -502,25 +516,31 @@ class ProbeTestRunner(
             connection.useCaches = false
             connection.instanceFollowRedirects = true
             connection.setRequestProperty("User-Agent", "GMVPN-Probe/1.0")
+            connection.setRequestProperty("Cache-Control", "no-cache")
             connection.setRequestProperty("Accept", "*/*")
-            connection.setRequestProperty("Range", "bytes=0-${targetBytes - 1}")
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            // Match backend behavior: Cloudflare uses the exact-size query;
+            // CacheFly uses a bounded Range request.
+            if (useRange) {
+                connection.setRequestProperty("Range", "bytes=0-${targetBytes - 1}")
+            }
 
             requireCellularReady()
             val response = connection.responseCode
             ttfb = elapsedMs(started)
-            if (response != HttpURLConnection.HTTP_OK &&
-                response != HttpURLConnection.HTTP_PARTIAL
-            ) {
+            if (response !in 200..299) {
                 return Measurement(false, 0, null, ttfb, null, "HTTP $response")
             }
 
             val transferStarted = System.nanoTime()
             transferStartedNs = transferStarted
-            val deadline = transferStarted + TimeUnit.MILLISECONDS.toNanos(TRANSFER_TIMEOUT_MS.toLong())
+            // Backend's 5s timeout is an inactivity timeout per body read,
+            // not a 5s total-transfer deadline. Keep reading while bytes arrive,
+            // bounded by the existing 120s per-config hard timeout.
             connection.readTimeout = TRANSFER_TIMEOUT_MS
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16 * 1024)
-                while (bytes < targetBytes && System.nanoTime() < deadline) {
+                while (bytes < targetBytes) {
                     requireCellularReady()
                     val count = input.read(buffer, 0, minOf(buffer.size.toLong(), targetBytes - bytes).toInt())
                     if (count < 0) break
@@ -528,7 +548,8 @@ class ProbeTestRunner(
                 }
             }
             transferMs = ((System.nanoTime() - transferStarted) / 1_000_000L).coerceAtLeast(1L)
-            val speed = if (bytes > 0) bytes / 1024.0 / (transferMs / 1000.0) else null
+            // Backend reports decimal KB/s (bytes / 1000 / seconds).
+            val speed = if (bytes > 0) bytes / 1000.0 / (transferMs / 1000.0) else null
             val complete = bytes >= targetBytes
             return Measurement(
                 complete, bytes, speed, ttfb, transferMs,
@@ -538,8 +559,11 @@ class ProbeTestRunner(
             val elapsedTransfer = if (transferStartedNs > 0L) {
                 ((System.nanoTime() - transferStartedNs) / 1_000_000L).coerceAtLeast(1L)
             } else null
-            val speed = if (bytes > 0 && elapsedTransfer != null) {
-                bytes / 1024.0 / (elapsedTransfer / 1000.0)
+            val speedWindowMs = if (
+                bytes > 0 && error is java.net.SocketTimeoutException
+            ) TRANSFER_TIMEOUT_MS.toLong() else elapsedTransfer
+            val speed = if (bytes > 0 && speedWindowMs != null) {
+                bytes / 1000.0 / (speedWindowMs / 1000.0)
             } else null
             return Measurement(
                 false, bytes, speed, ttfb, elapsedTransfer,
