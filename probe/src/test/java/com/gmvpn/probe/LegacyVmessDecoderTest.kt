@@ -26,9 +26,14 @@ class LegacyVmessDecoderTest {
         val input = legacy(
             """{"add":"2001:db8::1","port":8443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"tcp","type":"http","host":"cdn.example.com","path":"/"}"""
         ).replace('+', '-').replace('/', '_').trimEnd('=')
+        val actual = try {
+            LegacyVmessDecoder.normalizeVmessLink(input)
+        } catch (error: IllegalArgumentException) {
+            throw AssertionError("Legacy VMess numeric/URL-safe decode failed: ${error.message}", error)
+        }
         assertEquals(
             "vmess://123e4567-e89b-12d3-a456-426614174000@[2001:db8::1]:8443?encryption=auto&type=tcp&headerType=http&host=cdn.example.com&path=%2F",
-            LegacyVmessDecoder.normalizeVmessLink(input)
+            actual
         )
     }
 
