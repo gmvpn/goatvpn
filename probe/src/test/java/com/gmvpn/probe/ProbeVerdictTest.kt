@@ -1,0 +1,32 @@
+package com.gmvpn.probe
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class ProbeVerdictTest {
+    @Test
+    fun healthPassRemainsOverallPassWhenSpeedFails() {
+        assertEquals("PASS", ProbeVerdict.overall("PASS"))
+        assertEquals("FAIL", ProbeVerdict.speed("PASS", "FAIL"))
+    }
+
+    @Test
+    fun healthPassRemainsOverallPassWhenSpeedTimesOut() {
+        assertEquals("PASS", ProbeVerdict.overall("PASS"))
+        assertEquals("INCONCLUSIVE", ProbeVerdict.speed("PASS", null))
+    }
+
+    @Test
+    fun speedIsSkippedWhenHealthDoesNotPass() {
+        assertEquals("FAIL", ProbeVerdict.overall("FAIL"))
+        assertEquals("SKIPPED", ProbeVerdict.speed("FAIL", null))
+        assertEquals("INCONCLUSIVE", ProbeVerdict.overall("INCONCLUSIVE"))
+        assertEquals("SKIPPED", ProbeVerdict.speed("INCONCLUSIVE", null))
+    }
+
+    @Test
+    fun unknownHealthOrSpeedVerdictFailsClosed() {
+        assertEquals("INCONCLUSIVE", ProbeVerdict.overall("UNKNOWN"))
+        assertEquals("INCONCLUSIVE", ProbeVerdict.speed("PASS", "UNKNOWN"))
+    }
+}
