@@ -5,6 +5,10 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.telephony.SubscriptionManager
+import android.telephony.TelephonyManager
+import android.Manifest
+import android.content.pm.PackageManager
 import android.util.Log
 
 /**
@@ -14,8 +18,9 @@ import android.util.Log
  * On cellular loss, the controller does not rebind to the default network.
  */
 class CellularNetworkController(context: Context) {
+    private val appContext = context.applicationContext
     private val connectivity =
-        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
     @Volatile
     private var cellularNetwork: Network? = null
@@ -48,12 +53,39 @@ class CellularNetworkController(context: Context) {
                     return
                 }
 
+                if (appContext.checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
+                    != PackageManager.PERMISSION_GRANTED) {
+                    ready = false
+                    cellularNetwork = null
+                    onState(false, "NOT READY: grant Phone permission to verify IranCell")
+                    return
+                }
+
+                val dataSubscriptionId = SubscriptionManager.getDefaultDataSubscriptionId()
+                if (dataSubscriptionId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                    ready = false
+                    cellularNetwork = null
+                    onState(false, "NOT READY: Android has no default mobile-data SIM")
+                    return
+                }
+
+                val telephony = appContext.getSystemService(TelephonyManager::class.java)
+                    .createForSubscriptionId(dataSubscriptionId)
+                val operator = runCatching { telephony.networkOperator.orEmpty() }
+                    .getOrDefault("")
+                if (operator != IRANCELL_PLMN) {
+                    ready = false
+                    cellularNetwork = null
+                    onState(false, "NOT READY: active data operator is not verified as IranCell (PLMN=$operator)")
+                    return
+                }
+
                 val bound = connectivity.bindProcessToNetwork(network)
                 if (bound) {
                     cellularNetwork = network
                     ready = true
                     Log.i(TAG, "CELLULAR_PROCESS_BIND_SUCCESS")
-                    onState(true, "Cellular network bound; Probe networking enabled")
+                    onState(true, "IranCell verified (PLMN 43235); cellular network bound")
                 } else {
                     ready = false
                     cellularNetwork = null
@@ -110,5 +142,6 @@ class CellularNetworkController(context: Context) {
 
     companion object {
         private const val TAG = "GMVPNProbeNetwork"
+        private const val IRANCELL_PLMN = "43235"
     }
 }
