@@ -202,11 +202,10 @@ class ProbeForegroundService : Service() {
                                 "INCONCLUSIVE: total per-config hard timeout after 120 seconds; Speed stage not started"
                             )
                         }
+                    } else if (health.status == "PASS") {
+                        failure = "IranCell network was lost before Speed stage"
                     } else {
                         failure = health.reason ?: "Health stage did not pass; Speed stage skipped"
-                    }
-                    if (speed == null && health.status == "PASS" && failure == null) {
-                        failure = "IranCell network was lost before Speed stage"
                     }
                 } catch (error: Exception) {
                     failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
