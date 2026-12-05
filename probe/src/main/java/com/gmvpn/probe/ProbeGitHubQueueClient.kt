@@ -8,7 +8,10 @@ import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.charset.StandardCharsets
-import java.time.Instant
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 
 class ProbeGitHubQueueClient(context: Context) {
     data class Job(
@@ -59,11 +62,10 @@ class ProbeGitHubQueueClient(context: Context) {
             if (!ownsClaim) continue
             request("DELETE", "/issues/$issueNumber/labels/probe%3Aqueued", token)
 
-            val leaseUntil = Instant.now().plusSeconds(job.leaseSeconds).toString()
             val claim = JSONObject()
                 .put("probe_id", store.probeId())
-                .put("lease_until", leaseUntil)
-                .put("claimed_at", Instant.now().toString())
+                .put("lease_until", isoTime(System.currentTimeMillis() + job.leaseSeconds * 1000L))
+                .put("claimed_at", isoTime(System.currentTimeMillis()))
             request(
                 "POST", "/issues/$issueNumber/comments", token,
                 JSONObject().put("body", CLAIM_MARKER + claim.toString())
@@ -97,6 +99,12 @@ class ProbeGitHubQueueClient(context: Context) {
         store.clearPendingReport()
         Log.i(TAG, "PROBE_RESULT_SUBMITTED issue=$issueNumber")
         return true
+    }
+
+    private fun isoTime(epochMs: Long): String {
+        val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        format.timeZone = TimeZone.getTimeZone("UTC")
+        return format.format(Date(epochMs))
     }
 
     private fun parseJobPayload(body: String): JSONObject? {
