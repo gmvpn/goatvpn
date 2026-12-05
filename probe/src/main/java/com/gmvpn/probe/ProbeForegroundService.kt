@@ -206,10 +206,9 @@ class ProbeForegroundService : Service() {
             if (!testRunning.compareAndSet(false, true)) return
             updateNotification("Claimed Probe job ${job.jobId}; running Health then Speed")
             broadcastStatus(true, "Claimed GitHub job ${job.jobId}; running Health then Speed")
-            val claimedAtNs = System.nanoTime()
             testWorker.execute {
                 val started = System.nanoTime()
-                val queueWaitMs = TimeUnit.NANOSECONDS.toMillis((started - claimedAtNs).coerceAtLeast(0L))
+                val queueWaitMs = (System.currentTimeMillis() - job.queuedAtEpochMs).coerceAtLeast(0L)
                 val configDeadlineNs = started + TimeUnit.SECONDS.toNanos(120)
                 var health: ProbeTestRunner.Result? = null
                 var speed: ProbeTestRunner.Result? = null
