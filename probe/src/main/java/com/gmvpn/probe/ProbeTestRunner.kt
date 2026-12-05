@@ -260,7 +260,7 @@ class ProbeTestRunner(
                 "SPEED", "PASS", null, "CACHEFLY", secondary.speedKbps, null,
                 primary.speedKbps, secondary.speedKbps,
                 primary.bytes + secondary.bytes, secondary.ttfbMs,
-                "Cloudflare did not complete; CacheFly completed the 512 KiB speed test"
+                "Cloudflare did not complete; CacheFly completed the 256 KiB speed test"
             )
         }
 
@@ -300,7 +300,7 @@ class ProbeTestRunner(
             reason = when (selected) {
                 "INCONCLUSIVE" -> "Proxy targets did not complete and direct cellular control could not be verified: ${direct.reason}"
                 
-                else -> "Neither proxy target completed the required 512 KiB transfer while direct cellular internet was healthy; partial throughput is diagnostic only"
+                else -> "Neither proxy target completed the required 256 KiB transfer while direct cellular internet was healthy; partial throughput is diagnostic only"
             }
         )
     }
