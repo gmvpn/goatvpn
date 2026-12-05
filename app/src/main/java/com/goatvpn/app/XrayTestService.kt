@@ -123,8 +123,7 @@ class XrayTestService : VpnService() {
         private const val PROXY_DOWNLOAD_SIZE_BYTES = 512L * 1024L
         private const val DIRECT_DOWNLOAD_SIZE_BYTES = 128L * 1024L
 
-        private const val MINIMUM_DIRECT_SPEED_KBPS = 125.0
-        private const val DEFAULT_SLOW_THRESHOLD_KBPS = 125.0
+        private const val DEFAULT_SLOW_THRESHOLD_KBPS = 0.0
 
         private const val DOWNLOAD_CONNECT_TIMEOUT = 10_000
         private const val DOWNLOAD_READ_TIMEOUT = 15_000
@@ -1292,7 +1291,7 @@ class XrayTestService : VpnService() {
             target1.completed &&
                 target1.speedKbps != null &&
                 target1.speedKbps.isFinite() &&
-                target1.speedKbps >= slowThresholdKbps
+                target1.speedKbps >= 0.0
 
         val target1Speed = if (target1Measured) {
             target1.speedKbps
@@ -1309,7 +1308,7 @@ class XrayTestService : VpnService() {
                 "status=${when {
                     target1Passed -> "PASS"
                     target1.transferTimedOut && target1Measured -> "TIME_LIMIT_MEASURED"
-                    target1Measured -> "MEASURED_BELOW_THRESHOLD"
+                    target1Measured -> "MEASURED_INCOMPLETE"
                     else -> "INCOMPLETE"
                 }} " +
                 "speed=$target1Speed " +
@@ -1367,7 +1366,7 @@ class XrayTestService : VpnService() {
             target2.completed &&
                 target2.speedKbps != null &&
                 target2.speedKbps.isFinite() &&
-                target2.speedKbps >= slowThresholdKbps
+                target2.speedKbps >= 0.0
 
         val target2Speed = if (target2Measured) {
             target2.speedKbps
@@ -1382,7 +1381,7 @@ class XrayTestService : VpnService() {
                 "status=${when {
                     target2Passed -> "PASS"
                     target2.transferTimedOut && target2Measured -> "TIME_LIMIT_MEASURED"
-                    target2Measured -> "MEASURED_BELOW_THRESHOLD"
+                    target2Measured -> "MEASURED_INCOMPLETE"
                     else -> "INCOMPLETE"
                 }} " +
                 "speed=$target2Speed " +
@@ -1402,7 +1401,7 @@ class XrayTestService : VpnService() {
                 target2SpeedKbps = target2Speed,
                 successfulTarget = "CACHEFLY",
                 reason = if (target1Measured) {
-                    "CacheFly passed after Cloudflare was below threshold"
+                    "CacheFly passed after Cloudflare transfer did not complete"
                 } else {
                     "CacheFly passed after Cloudflare download failed"
                 },
@@ -1454,9 +1453,7 @@ class XrayTestService : VpnService() {
                 target1SpeedKbps = target1Speed,
                 target2SpeedKbps = target2Speed,
                 successfulTarget = bestCompletedTarget,
-                reason =
-                    "Both proxy targets failed to reach " +
-                        "$slowThresholdKbps KB/s",
+                reason = "Proxy transfers did not complete; partial throughput was measured",
                 totalBytesRead = target1.bytesRead + target2.bytesRead,
                 target1TtfbMs = target1.ttfbMs,
                 target2TtfbMs = target2.ttfbMs,
@@ -1546,7 +1543,7 @@ class XrayTestService : VpnService() {
                 target1.completed &&
                     target1.speedKbps != null &&
                     target1.speedKbps.isFinite() &&
-                    target1.speedKbps >= slowThresholdKbps
+                    target1.speedKbps >= 0.0
 
             if (target1Measured) {
                 target1Speed = target1.speedKbps
@@ -1615,7 +1612,7 @@ class XrayTestService : VpnService() {
                 target2.completed &&
                     target2.speedKbps != null &&
                     target2.speedKbps.isFinite() &&
-                    target2.speedKbps >= slowThresholdKbps
+                    target2.speedKbps >= 0.0
 
             if (target2Measured) {
                 target2Speed = target2.speedKbps
@@ -1698,7 +1695,7 @@ class XrayTestService : VpnService() {
             val directHealthy =
                 directSpeed != null &&
                     directSpeed.isFinite() &&
-                    directSpeed >= MINIMUM_DIRECT_SPEED_KBPS
+                    directSpeed > 0.0
 
             Log.i(
                 TAG,
@@ -1756,7 +1753,7 @@ class XrayTestService : VpnService() {
                     directSpeedKbps = directSpeed,
                     downloadSpeedKbps = selectedSpeed,
                     reason =
-                        "Both proxy targets were below threshold; " +
+                        "No proxy target completed; " +
                             "highest measured proxy speed selected",
                     directHealthy = true,
                     target1SpeedKbps = target1Speed,
@@ -1982,7 +1979,7 @@ class XrayTestService : VpnService() {
             val directHealthy =
                 directSpeed != null &&
                     directSpeed.isFinite() &&
-                    directSpeed >= MINIMUM_DIRECT_SPEED_KBPS
+                    directSpeed > 0.0
 
             Log.i(
                 TAG,
@@ -2044,7 +2041,7 @@ class XrayTestService : VpnService() {
             val directHealthy =
                 directSpeed != null &&
                     directSpeed.isFinite() &&
-                    directSpeed >= MINIMUM_DIRECT_SPEED_KBPS
+                    directSpeed > 0.0
 
             return TestOutcome(
                 status = if (directHealthy) "FAIL" else "INCONCLUSIVE",
@@ -3207,13 +3204,13 @@ class XrayTestService : VpnService() {
                     measuredDirectTransferElapsedMs = directComparison.transferElapsedMs
                     val directHealthy = measuredDirectSpeed != null &&
                         measuredDirectSpeed.isFinite() &&
-                        measuredDirectSpeed >= MINIMUM_DIRECT_SPEED_KBPS
+                        measuredDirectSpeed > 0.0
                     stageSuccess("DIRECT_COMPARISON_HEALTH_TEST", stepStart)
                     Log.i(
                         TAG,
                         "TEST[$testId] DIRECT_COMPARISON_HEALTH " +
                             "healthy=$directHealthy speed=${measuredDirectSpeed}KB/s " +
-                            "minimum=${MINIMUM_DIRECT_SPEED_KBPS}KB/s reason=${directComparison.reason}"
+                            "positiveMeasuredSpeedRequired=true reason=${directComparison.reason}"
                     )
                     if (!directHealthy) {
                         return TestOutcome(
@@ -3313,7 +3310,7 @@ class XrayTestService : VpnService() {
             val directHealthy =
                 measuredDirectSpeed != null &&
                     measuredDirectSpeed.isFinite() &&
-                    measuredDirectSpeed >= MINIMUM_DIRECT_SPEED_KBPS
+                    measuredDirectSpeed > 0.0
 
             Log.i(
                 TAG,
