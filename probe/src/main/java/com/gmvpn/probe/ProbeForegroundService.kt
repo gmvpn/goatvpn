@@ -193,6 +193,9 @@ class ProbeForegroundService : Service() {
                     else -> speed.status
                 }
                 val duration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+                val failureReason = listOfNotNull(
+                    failure, health?.reason, speed?.reason
+                ).distinct().joinToString(" | ")
                 val resultPayload = JSONObject()
                     .put("schema_version", 1)
                     .put("job_id", job.jobId)
@@ -206,9 +209,7 @@ class ProbeForegroundService : Service() {
                     .put("health_ttfb_ms", health?.ttfbMs ?: JSONObject.NULL)
                     .put("speed_ttfb_ms", speed?.ttfbMs ?: JSONObject.NULL)
                     .put("duration_ms", duration)
-                    .put("failure_reason", listOfNotNull(
-                        failure, health?.reason, speed?.reason
-                    ).distinct().joinToString(" | ").ifBlank { JSONObject.NULL })
+                    .put("failure_reason", if (failureReason.isBlank()) JSONObject.NULL else failureReason)
                     .put("network", JSONObject()
                         .put("transport", "CELLULAR")
                         .put("plmn", "43235")
