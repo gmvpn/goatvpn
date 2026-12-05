@@ -159,10 +159,10 @@ internal object LegacyVmessDecoder {
         if (fingerprint.isNotEmpty()) query += "fp" to fingerprint
 
         val authority = if (address.contains(':') && !address.startsWith("[")) "[$address]" else address
-        val queryText = query.joinToString("&") { (key, value) -> "\${encode(key)}=\${encode(value)}" }
+        val queryText = query.joinToString("&") { (key, value) -> "${encode(key)}=${encode(value)}" }
         val remark = node.optString("ps").trim()
-        val fragment = if (remark.isEmpty()) "" else "#\${encode(remark)}"
-        return "vmess://\${uuid}@\${authority}:\${port}?\${queryText}\${fragment}"
+        val fragment = if (remark.isEmpty()) "" else "#${encode(remark)}"
+        return "vmess://${uuid}@${authority}:${port}?${queryText}${fragment}"
     }
 
     private fun decodeLegacyNode(payload: String): JSONObject {
