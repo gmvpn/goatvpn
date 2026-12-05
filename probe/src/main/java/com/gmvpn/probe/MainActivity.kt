@@ -19,6 +19,7 @@ import org.json.JSONObject
 class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var configInput: EditText
+    private lateinit var tokenInput: EditText
     private var receiverRegistered = false
 
     private val statusReceiver = object : BroadcastReceiver() {
@@ -68,9 +69,43 @@ class MainActivity : Activity() {
             setPadding(18, 14, 18, 14)
         }
 
+        tokenInput = EditText(this).apply {
+            hint = "Fine-grained GitHub token (Issues: Read and write only)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            singleLine = true
+            setPadding(18, 14, 18, 14)
+        }
+        val saveToken = Button(this).apply {
+            text = "Save encrypted GitHub Probe token"
+            setOnClickListener {
+                val token = tokenInput.text?.toString()?.trim().orEmpty()
+                if (token.isBlank()) {
+                    status.text = "Enter the limited Issues-only token first."
+                } else {
+                    runCatching { ProbeSecureStore(this@MainActivity).saveToken(token) }
+                        .onSuccess {
+                            tokenInput.text?.clear()
+                            status.text = "Probe token encrypted and saved in Android Keystore."
+                        }
+                        .onFailure {
+                            status.text = "Could not save Probe token: ${it.message}"
+                        }
+                }
+            }
+        }
         val start = Button(this).apply {
             text = "Start Probe — IranCell only"
             setOnClickListener { startProbeService(ProbeForegroundService.ACTION_START) }
+        }
+        val queue = Button(this).apply {
+            text = "Connect to GitHub job queue"
+            setOnClickListener {
+                if (!ProbeGitHubQueueClient(this@MainActivity).hasCredential()) {
+                    status.text = "Save the limited GitHub Probe token before connecting."
+                } else {
+                    startProbeService(ProbeForegroundService.ACTION_QUEUE_START)
+                }
+            }
         }
         val health = Button(this).apply {
             text = "Run Health Test (16 KiB)"
@@ -96,8 +131,11 @@ class MainActivity : Activity() {
 
         layout.addView(title)
         layout.addView(status)
+        layout.addView(tokenInput)
+        layout.addView(saveToken)
         layout.addView(configInput)
         layout.addView(start)
+        layout.addView(queue)
         layout.addView(health)
         layout.addView(speed)
         layout.addView(stop)
@@ -138,6 +176,7 @@ class MainActivity : Activity() {
         status.text = when (action) {
             ProbeForegroundService.ACTION_TEST_HEALTH -> "Starting Xray Health test over IranCell…"
             ProbeForegroundService.ACTION_TEST_SPEED -> "Starting Xray Speed test over IranCell…"
+            ProbeForegroundService.ACTION_QUEUE_START -> "Connecting to GitHub Probe queue over IranCell…"
             ProbeForegroundService.ACTION_STOP -> "Stopping Probe…"
             else -> "Starting cellular-only Probe service…"
         }
