@@ -1,6 +1,5 @@
 package com.gmvpn.probe
 
-import java.util.Base64
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -144,19 +143,26 @@ internal object LegacyVmessDecoder {
     }
 
     private fun decodeLegacyPayload(payload: String): String {
-        val normalized = payload.replace('-', '+').replace('_', '/')
-        val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
-        val decoded = try {
-            Base64.getDecoder().decode(padded)
-        } catch (_: Exception) {
-            try {
-                Base64.getUrlDecoder().decode(padded)
-            } catch (_: Exception) {
-                throw IllegalArgumentException("Invalid legacy VMess Base64 payload")
+        val normalized = payload.trimEnd('=').replace('-', '+').replace('_', '/')
+        require(normalized.length % 4 != 1 && normalized.all { it in BASE64_ALPHABET }) {
+            "Invalid legacy VMess Base64 payload"
+        }
+        val output = ByteArray((normalized.length * 3) / 4 + 3)
+        var accumulator = 0
+        var bitCount = 0
+        var outputSize = 0
+        for (character in normalized) {
+            accumulator = (accumulator shl 6) or BASE64_ALPHABET.indexOf(character)
+            bitCount += 6
+            if (bitCount >= 8) {
+                bitCount -= 8
+                output[outputSize++] = (accumulator shr bitCount).toByte()
             }
         }
-        return String(decoded, StandardCharsets.UTF_8).trim()
+        return String(output.copyOf(outputSize), StandardCharsets.UTF_8).trim()
     }
+
+    private const val BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
     private fun encode(value: String): String =
         URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
