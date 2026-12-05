@@ -140,6 +140,8 @@ class ProbeTestRunner(
         }
     }
 
+    fun canRunTests(): Boolean = !corePoisoned
+
     private fun runInternal(type: String, shareLink: String): Result {
         val normalizedType = type.uppercase()
         require(normalizedType == "HEALTH" || normalizedType == "SPEED") {
