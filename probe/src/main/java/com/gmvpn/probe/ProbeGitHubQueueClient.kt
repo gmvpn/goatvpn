@@ -70,6 +70,33 @@ class ProbeGitHubQueueClient(context: Context) {
                 "POST", "/issues/$issueNumber/comments", token,
                 JSONObject().put("body", CLAIM_MARKER + claim.toString())
             )
+            // If more than one phone races for the same issue, the earliest
+            // still-valid claim comment wins. This prevents both phones from
+            // executing the same job after their label updates overlap.
+            val comments = request(
+                "GET", "/issues/$issueNumber/comments?per_page=100", token
+            ) as? JSONArray ?: continue
+            val activeClaims = mutableListOf<Pair<String, String>>()
+            val now = isoTime(System.currentTimeMillis())
+            for (commentIndex in 0 until comments.length()) {
+                val comment = comments.optJSONObject(commentIndex) ?: continue
+                val commentBody = comment.optString("body")
+                if (!commentBody.startsWith(CLAIM_MARKER)) continue
+                val claimData = runCatching {
+                    JSONObject(commentBody.removePrefix(CLAIM_MARKER))
+                }.getOrNull() ?: continue
+                val lease = claimData.optString("lease_until")
+                if (lease > now) {
+                    activeClaims.add(
+                        comment.optString("created_at") to claimData.optString("probe_id")
+                    )
+                }
+            }
+            val winner = activeClaims.minByOrNull { it.first }?.second
+            if (winner != store.probeId()) {
+                Log.i(TAG, "PROBE_JOB_CLAIM_LOST issue=$issueNumber")
+                continue
+            }
             Log.i(TAG, "PROBE_JOB_CLAIMED issue=$issueNumber job=${job.jobId}")
             return job
         }
