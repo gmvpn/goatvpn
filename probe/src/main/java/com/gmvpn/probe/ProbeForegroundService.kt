@@ -36,6 +36,8 @@ class ProbeForegroundService : Service() {
         }
     @Volatile private var queuePollingEnabled = false
     @Volatile private var queueTask: ScheduledFuture<*>? = null
+    @Volatile private var cellularRetryTask: ScheduledFuture<*>? = null
+    @Volatile private var cellularRetryAttempt = 0
 
     @Volatile
     private var pendingTest: PendingTest? = null
@@ -58,6 +60,9 @@ class ProbeForegroundService : Service() {
         val action = intent?.action
         when (action) {
             ACTION_STOP -> {
+                isServiceStopping = true
+                cellularRetryTask?.cancel(false)
+                cellularRetryTask = null
                 queuePollingEnabled = false
                 ProbeSecureStore(this).setQueueEnabled(false)
                 stopSelf()
@@ -111,6 +116,9 @@ class ProbeForegroundService : Service() {
             broadcastStatus(ready, message)
             updateNotification(message)
             if (ready) {
+                cellularRetryAttempt = 0
+                cellularRetryTask?.cancel(false)
+                cellularRetryTask = null
                 runCatching {
                     LibXray.touch()
                     Log.i(TAG, "LIBXRAY_26_10_31_LOADED")
@@ -123,7 +131,10 @@ class ProbeForegroundService : Service() {
                 }
                 runPendingTest()
                 if (queuePollingEnabled) startQueuePolling()
-            } else if (pendingTest != null &&
+            } else {
+                scheduleCellularRetry()
+            }
+            if (!ready && pendingTest != null &&
                 (message.contains("unavailable", ignoreCase = true) ||
                     message.contains("not verified", ignoreCase = true) ||
                     message.contains("failed", ignoreCase = true))
@@ -140,6 +151,29 @@ class ProbeForegroundService : Service() {
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * Reacquire only the explicit cellular NetworkRequest after a loss or
+     * unavailable callback. Never clear the process binding to the default
+     * network and never use Wi-Fi/VPN as a fallback.
+     */
+    @Synchronized
+    private fun scheduleCellularRetry() {
+        if (cellularRetryTask != null || isServiceStopping) return
+        val delaySeconds = minOf(5L shl cellularRetryAttempt.coerceAtMost(3), 60L)
+        cellularRetryAttempt = (cellularRetryAttempt + 1).coerceAtMost(4)
+        cellularRetryTask = try {
+            queueScheduler.schedule({
+                cellularRetryTask = null
+                if (isServiceStopping || networkController == null) return@schedule
+                if (!networkController!!.isReady()) {
+                    ensureCellularNetwork()
+                }
+            }, delaySeconds, TimeUnit.SECONDS)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            null
         }
     }
 
@@ -345,7 +379,12 @@ class ProbeForegroundService : Service() {
         }
     }
 
+    @Volatile private var isServiceStopping = false
+
     override fun onDestroy() {
+        isServiceStopping = true
+        cellularRetryTask?.cancel(true)
+        cellularRetryTask = null
         queuePollingEnabled = false
         queueTask?.cancel(true)
         queueTask = null
