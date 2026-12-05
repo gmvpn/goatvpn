@@ -3341,7 +3341,7 @@ class XrayTestService : VpnService() {
                         reason = if (directHealthy) {
                             proxyEvaluation.reason
                         } else {
-                            "Proxy speed measured below threshold; " +
+                            "Proxy download did not complete; partial throughput was measured; " +
                                 "direct internet could not be confirmed healthy"
                         },
                         directHealthy = directHealthy,
