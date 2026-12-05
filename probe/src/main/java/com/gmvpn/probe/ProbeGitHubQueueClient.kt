@@ -11,6 +11,7 @@ import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.security.MessageDigest
 import java.util.TimeZone
 
 class ProbeGitHubQueueClient(context: Context) {
@@ -43,14 +44,28 @@ class ProbeGitHubQueueClient(context: Context) {
             val payload = parseJobPayload(issue.optString("body")) ?: continue
             val issueNumber = issue.optInt("number", -1)
             if (issueNumber <= 0) continue
+            val jobId = payload.optString("job_id")
+            val linkHash = payload.optString("link_hash")
+            val configLink = payload.optString("config_link")
+            val requiredTests = payload.optJSONArray("required_tests")
+            if (payload.optInt("schema_version", -1) != 1 ||
+                jobId.isBlank() || linkHash.isBlank() || configLink.isBlank() ||
+                payload.optString("protocol").isBlank() ||
+                requiredTests == null || requiredTests.length() != 2 ||
+                requiredTests.optString(0) != "HEALTH" ||
+                requiredTests.optString(1) != "SPEED" ||
+                md5(configLink) != linkHash
+            ) {
+                Log.w(TAG, "PROBE_JOB_REJECTED_INVALID_PAYLOAD issue=$issueNumber")
+                continue
+            }
             val job = Job(
                 issueNumber = issueNumber,
-                jobId = payload.optString("job_id"),
-                linkHash = payload.optString("link_hash"),
-                configLink = payload.optString("config_link"),
+                jobId = jobId,
+                linkHash = linkHash,
+                configLink = configLink,
                 leaseSeconds = payload.optLong("lease_seconds", 900L).coerceIn(120L, 3600L)
             )
-            if (job.jobId.isBlank() || job.linkHash.isBlank() || job.configLink.isBlank()) continue
 
             val claimedLabels = request(
                 "POST", "/issues/$issueNumber/labels", token,
@@ -114,10 +129,20 @@ class ProbeGitHubQueueClient(context: Context) {
         val token = store.loadToken() ?: return false
         val issueNumber = pending.first
         val comment = pending.second
-        request(
-            "POST", "/issues/$issueNumber/comments", token,
-            JSONObject().put("body", comment)
-        )
+        val existingComments = request(
+            "GET", "/issues/$issueNumber/comments?per_page=100", token
+        ) as? JSONArray
+        val alreadyPosted = existingComments?.let { comments ->
+            (0 until comments.length()).any {
+                comments.optJSONObject(it)?.optString("body") == comment
+            }
+        } == true
+        if (!alreadyPosted) {
+            request(
+                "POST", "/issues/$issueNumber/comments", token,
+                JSONObject().put("body", comment)
+            )
+        }
         request(
             "POST", "/issues/$issueNumber/labels", token,
             JSONObject().put("labels", JSONArray().put("probe:completed"))
@@ -126,6 +151,11 @@ class ProbeGitHubQueueClient(context: Context) {
         store.clearPendingReport()
         Log.i(TAG, "PROBE_RESULT_SUBMITTED issue=$issueNumber")
         return true
+    }
+
+    private fun md5(value: String): String {
+        val digest = MessageDigest.getInstance("MD5").digest(value.toByteArray(StandardCharsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(Locale.US, it) }
     }
 
     private fun isoTime(epochMs: Long): String {
