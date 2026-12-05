@@ -232,7 +232,11 @@ class ProbeTestRunner(
             target1SpeedKbps = primary.speedKbps,
             target2SpeedKbps = secondary.speedKbps,
             bytesRead = primary.bytes + secondary.bytes + direct.bytes,
-            ttfbMs = null,
+            ttfbMs = when {
+                partialSpeed == null -> direct.ttfbMs
+                primary.speedKbps != null && primary.speedKbps == partialSpeed -> primary.ttfbMs
+                else -> secondary.ttfbMs
+            },
             reason = when (selected) {
                 "INCONCLUSIVE" -> "Proxy targets did not complete and direct cellular speed could not be measured: ${direct.reason}"
                 "SLOW" -> "Neither proxy target completed 512 KiB; partial throughput was measured and direct cellular internet is healthy"
