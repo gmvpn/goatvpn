@@ -176,6 +176,7 @@ class ProbeForegroundService : Service() {
             broadcastStatus(true, "Claimed GitHub job ${job.jobId}; running Health then Speed")
             testWorker.execute {
                 val started = System.nanoTime()
+                val configDeadlineNs = started + TimeUnit.SECONDS.toNanos(120)
                 var health: ProbeTestRunner.Result? = null
                 var speed: ProbeTestRunner.Result? = null
                 var failure: String? = null
@@ -183,10 +184,24 @@ class ProbeForegroundService : Service() {
                     if (!controller.isReady()) {
                         throw IllegalStateException("IranCell network is not ready")
                     }
-                    health = runner?.run("HEALTH", job.configLink)
-                        ?: throw IllegalStateException("Probe runner is unavailable")
+                    health = runner?.run(
+                        "HEALTH", job.configLink, TimeUnit.NANOSECONDS.toMillis(
+                            (configDeadlineNs - System.nanoTime()).coerceAtLeast(1L)
+                        )
+                    ) ?: throw IllegalStateException("Probe runner is unavailable")
                     if (health.status == "PASS" && controller.isReady()) {
-                        speed = runner?.run("SPEED", job.configLink)
+                        val remainingMillis = TimeUnit.NANOSECONDS.toMillis(
+                            configDeadlineNs - System.nanoTime()
+                        )
+                        speed = if (remainingMillis > 0L) {
+                            runner?.run("SPEED", job.configLink, remainingMillis)
+                        } else {
+                            ProbeTestRunner.Result(
+                                "SPEED", "INCONCLUSIVE", null, null, null, null,
+                                null, null, 0, null,
+                                "INCONCLUSIVE: total per-config hard timeout after 120 seconds; Speed stage not started"
+                            )
+                        }
                     } else {
                         failure = health.reason ?: "Health stage did not pass; Speed stage skipped"
                     }
