@@ -126,7 +126,6 @@ class ProbeTestRunner(
                 isDaemon = true
                 start()
             }
-            Thread.currentThread().interrupt()
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
                 null, null, 0, null,
