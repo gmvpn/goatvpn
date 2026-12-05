@@ -25,6 +25,7 @@ class ProbeTestRunner(
     private val isCellularReady: () -> Boolean
 ) {
     private val appContext = context.applicationContext
+    @Volatile private var corePoisoned = false
 
     data class Result(
         val type: String,
@@ -87,24 +88,28 @@ class ProbeTestRunner(
         }
         require(shareLink.isNotBlank()) { "Paste a proxy share link first" }
         requireCellularReady()
+        if (corePoisoned) {
+            return Result(
+                normalizedType, "INCONCLUSIVE", null, null, null, null,
+                null, null, 0, null,
+                "Previous Xray shutdown could not be verified; refusing to start another core"
+            )
+        }
 
         var core: CoreSession? = null
+        var result: Result
         try {
             Log.i(TAG, "PROBE_TEST_START type=$normalizedType")
             core = startXray(shareLink)
             requireCellularReady()
-            val result = if (normalizedType == "HEALTH") {
+            result = if (normalizedType == "HEALTH") {
                 runHealth(core.port)
             } else {
                 runSpeed(core.port)
             }
-            Log.i(TAG, "PROBE_TEST_RESULT type=$normalizedType status=${result.status} " +
-                "target=${result.selectedTarget} bytes=${result.bytesRead} " +
-                "speedKbps=${result.speedKbps} reason=${result.reason}")
-            return result
         } catch (error: Exception) {
             Log.e(TAG, "PROBE_TEST_ERROR type=$normalizedType", error)
-            return Result(
+            result = Result(
                 type = normalizedType,
                 status = if (isCellularReady()) "FAIL" else "INCONCLUSIVE",
                 directHealthy = null,
@@ -117,14 +122,22 @@ class ProbeTestRunner(
                 ttfbMs = null,
                 reason = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
             )
-        } finally {
-            if (core != null) {
-                val stopped = stopXray(core)
-                if (!stopped) {
-                    Log.e(TAG, "XRAY_STOP_UNCONFIRMED port=${core.port}; next tests must not start")
-                }
-            }
         }
+
+        if (core != null && !stopXray(core)) {
+            corePoisoned = true
+            result = result.copy(
+                status = "INCONCLUSIVE",
+                reason = listOfNotNull(
+                    result.reason,
+                    "Xray shutdown could not be verified; further tests are blocked"
+                ).joinToString("; ")
+            )
+        }
+        Log.i(TAG, "PROBE_TEST_RESULT type=$normalizedType status=${result.status} " +
+            "target=${result.selectedTarget} bytes=${result.bytesRead} " +
+            "speedKbps=${result.speedKbps} reason=${result.reason}")
+        return result
     }
 
     private fun runHealth(port: Int): Result {
@@ -192,7 +205,12 @@ class ProbeTestRunner(
             )
         }
 
-        val direct = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null)
+        val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null)
+        val direct = if (directPrimary.speedKbps?.let { it.isFinite() && it > 0.0 } == true) {
+            directPrimary
+        } else {
+            download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
+        }
         val directHealthy = direct.speedKbps?.let { it.isFinite() && it > 0.0 } == true
         val partialSpeed = listOfNotNull(primary.speedKbps, secondary.speedKbps).maxOrNull()
         val selected = when {
@@ -259,17 +277,28 @@ class ProbeTestRunner(
             .put("inbounds", JSONArray().put(inbound))
             .put("outbounds", outbounds)
 
-        // Mark startup as attempted before native invocation; runXray may
-        // partially initialize before returning an error.
+        // runXray may partially initialize before returning an error, so
+        // every failed startup attempts an explicit native shutdown.
         val session = CoreSession(port)
-        invokeLibXray("runXray", JSONObject().put("xrayJson", xrayConfig.toString()))
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
-        while (System.nanoTime() < deadline) {
-            requireCellularReady()
-            if (isSocksReady(port)) return session
-            Thread.sleep(100L)
+        try {
+            invokeLibXray("runXray", JSONObject().put("xrayJson", xrayConfig.toString()))
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+            while (System.nanoTime() < deadline) {
+                requireCellularReady()
+                if (isSocksReady(port)) return session
+                Thread.sleep(100L)
+            }
+            throw IllegalStateException("Xray did not open a working SOCKS5 listener on port $port")
+        } catch (error: Exception) {
+            if (!stopXray(session)) {
+                corePoisoned = true
+                throw IllegalStateException(
+                    "Xray startup failed and native shutdown is unconfirmed; refusing further starts",
+                    error
+                )
+            }
+            throw error
         }
-        throw IllegalStateException("Xray did not open a working SOCKS5 listener on port $port")
     }
 
     private fun stopXray(session: CoreSession): Boolean {
@@ -323,6 +352,7 @@ class ProbeTestRunner(
         var bytes = 0L
         var ttfb: Long? = null
         var transferMs: Long? = null
+        var transferStartedNs = 0L
         val started = System.nanoTime()
         try {
             val url = URL(urlString)
@@ -353,6 +383,7 @@ class ProbeTestRunner(
             }
 
             val transferStarted = System.nanoTime()
+            transferStartedNs = transferStarted
             val deadline = transferStarted + TimeUnit.MILLISECONDS.toNanos(TRANSFER_TIMEOUT_MS.toLong())
             connection.readTimeout = TRANSFER_TIMEOUT_MS
             connection.inputStream.use { input ->
@@ -372,8 +403,8 @@ class ProbeTestRunner(
                 if (complete) null else "Incomplete body: $bytes/$targetBytes bytes"
             )
         } catch (error: Exception) {
-            val elapsedTransfer = if (ttfb != null) {
-                ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+            val elapsedTransfer = if (transferStartedNs > 0L) {
+                ((System.nanoTime() - transferStartedNs) / 1_000_000L).coerceAtLeast(1L)
             } else null
             val speed = if (bytes > 0 && elapsedTransfer != null) {
                 bytes / 1024.0 / (elapsedTransfer / 1000.0)
