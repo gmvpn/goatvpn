@@ -78,7 +78,7 @@ class ProbeTestRunner(
         private const val HEALTH_CONNECT_TIMEOUT_MS = 3_000
         private const val RESPONSE_TIMEOUT_MS = 5_000
         private const val TRANSFER_TIMEOUT_MS = 5_000
-        private const val HARD_STAGE_TIMEOUT_SECONDS = 120L
+        private const val HARD_CONFIG_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_CLOUDFLARE =
             "https://speed.cloudflare.com/__down?bytes=262144"
         private const val HEALTH_DOWNLOAD_CLOUDFLARE =
@@ -89,7 +89,7 @@ class ProbeTestRunner(
             "https://cachefly.cachefly.net/1mb.test"
     }
 
-    fun run(type: String, shareLink: String, timeoutMillis: Long = TimeUnit.SECONDS.toMillis(HARD_STAGE_TIMEOUT_SECONDS)): Result {
+    fun run(type: String, shareLink: String, timeoutMillis: Long = TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)): Result {
         val normalizedType = type.uppercase()
         val task = FutureTask { runInternal(normalizedType, shareLink) }
         Thread(task, "GMVPN-Probe-$normalizedType").apply {
@@ -98,7 +98,7 @@ class ProbeTestRunner(
         }
         return try {
             val boundedTimeoutMillis = timeoutMillis.coerceIn(
-                1L, TimeUnit.SECONDS.toMillis(HARD_STAGE_TIMEOUT_SECONDS)
+                1L, TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)
             )
             task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
