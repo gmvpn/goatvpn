@@ -54,9 +54,9 @@ class CellularNetworkController(context: Context) {
                 val hasInternet = caps?.hasCapability(
                     NetworkCapabilities.NET_CAPABILITY_INTERNET
                 ) == true
-                val isNotVpn = caps?.hasCapability(
-                    NetworkCapabilities.NET_CAPABILITY_NOT_VPN
-                ) == true && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN).not()
+                val isNotVpn = caps != null &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                 if (!isCellular || !hasInternet || !isNotVpn) {
                     onState(false, "Rejected network: Probe requires direct cellular internet, not a VPN transport")
                     return
