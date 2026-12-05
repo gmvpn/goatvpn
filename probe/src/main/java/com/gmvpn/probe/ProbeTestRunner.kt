@@ -287,17 +287,16 @@ class ProbeTestRunner(
             )
         }
 
+        // Both proxy speed targets failed, so always attempt an independent
+        // direct-cellular speed measurement. The direct result is diagnostic
+        // only and must never turn a failed proxy speed test into PASS.
         val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
             health204(HEALTH_URL_SECONDARY, null)
-        val direct = if (directHealthy) {
-            val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null)
-            if (directPrimary.speedKbps?.let { it.isFinite() && it > 0.0 } == true) {
-                directPrimary
-            } else {
-                download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
-            }
+        val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null)
+        val direct = if (directPrimary.speedKbps?.let { it.isFinite() && it > 0.0 } == true) {
+            directPrimary
         } else {
-            Measurement(false, 0, null, null, null, "Direct HTTP 204 control failed")
+            download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
         }
         val partialSpeed = listOfNotNull(primary.speedKbps, secondary.speedKbps).maxOrNull()
         val selected = if (directHealthy) "FAIL" else "INCONCLUSIVE"
