@@ -16,7 +16,7 @@ pluginManagement {
     repositories {
         google()
         mavenCentral()
-        // Keep the regional mirror as a last-resort fallback for local environments.
+        // Regional mirror is a last-resort fallback, not the primary source.
         maven {
             url = uri("https://maven.aliyun.com/repository/google")
         }
@@ -29,8 +29,6 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        // Keep the regional mirror after canonical repositories to avoid
-        // transient mirror failures disabling normal dependency resolution.
         maven {
             url = uri("https://maven.aliyun.com/repository/google")
         }
@@ -38,4 +36,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "GoatVPN"
-include(":app")
+include(":app", ":probe")
