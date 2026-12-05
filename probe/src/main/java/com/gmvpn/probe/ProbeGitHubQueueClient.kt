@@ -1,0 +1,175 @@
+package com.gmvpn.probe
+
+import android.content.Context
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.nio.charset.StandardCharsets
+import java.time.Instant
+
+class ProbeGitHubQueueClient(context: Context) {
+    data class Job(
+        val issueNumber: Int,
+        val jobId: String,
+        val linkHash: String,
+        val configLink: String,
+        val leaseSeconds: Long
+    )
+
+    private val appContext = context.applicationContext
+    private val store = ProbeSecureStore(appContext)
+    private val repository = "gmvpn/gmvpn-backend"
+
+    fun hasCredential(): Boolean = !store.loadToken().isNullOrBlank()
+
+    fun pollAndClaim(): Job? {
+        val token = store.loadToken() ?: throw IllegalStateException(
+            "Configure a limited GitHub Probe token first"
+        )
+        val issues = request(
+            "GET",
+            "/issues?state=open&labels=probe%3Aqueued%2Cprobe%3Ajob&per_page=5",
+            token
+        ) as? JSONArray ?: return null
+
+        for (index in 0 until issues.length()) {
+            val issue = issues.optJSONObject(index) ?: continue
+            val payload = parseJobPayload(issue.optString("body")) ?: continue
+            val issueNumber = issue.optInt("number", -1)
+            if (issueNumber <= 0) continue
+            val job = Job(
+                issueNumber = issueNumber,
+                jobId = payload.optString("job_id"),
+                linkHash = payload.optString("link_hash"),
+                configLink = payload.optString("config_link"),
+                leaseSeconds = payload.optLong("lease_seconds", 900L).coerceIn(120L, 3600L)
+            )
+            if (job.jobId.isBlank() || job.linkHash.isBlank() || job.configLink.isBlank()) continue
+
+            val claimed = request(
+                "PATCH", "/issues/$issueNumber", token,
+                JSONObject().put("labels", JSONArray()
+                    .put("probe:claimed").put("probe:job")
+                )
+            ) as? JSONObject ?: continue
+            val labels = claimed.optJSONArray("labels") ?: JSONArray()
+            val ownsClaim = (0 until labels.length()).any {
+                labels.optJSONObject(it)?.optString("name") == "probe:claimed"
+            }
+            if (!ownsClaim) continue
+
+            val leaseUntil = Instant.now().plusSeconds(job.leaseSeconds).toString()
+            val claim = JSONObject()
+                .put("probe_id", store.probeId())
+                .put("lease_until", leaseUntil)
+                .put("claimed_at", Instant.now().toString())
+            request(
+                "POST", "/issues/$issueNumber/comments", token,
+                JSONObject().put("body", CLAIM_MARKER + claim.toString())
+            )
+            Log.i(TAG, "PROBE_JOB_CLAIMED issue=$issueNumber job=${job.jobId}")
+            return job
+        }
+        return null
+    }
+
+    fun persistAndSubmit(issueNumber: Int, result: JSONObject): Boolean {
+        val comment = RESULT_MARKER + result.toString()
+        store.savePendingReport(issueNumber, comment)
+        return retryPendingReport()
+    }
+
+    fun retryPendingReport(): Boolean {
+        val pending = store.loadPendingReport() ?: return true
+        val token = store.loadToken() ?: return false
+        val issueNumber = pending.first
+        val comment = pending.second
+        request(
+            "POST", "/issues/$issueNumber/comments", token,
+            JSONObject().put("body", comment)
+        )
+        request(
+            "PATCH", "/issues/$issueNumber", token,
+            JSONObject().put("labels", JSONArray()
+                .put("probe:completed").put("probe:job")
+            )
+        )
+        store.clearPendingReport()
+        Log.i(TAG, "PROBE_RESULT_SUBMITTED issue=$issueNumber")
+        return true
+    }
+
+    private fun parseJobPayload(body: String): JSONObject? {
+        val marker = "<!-- GMVPN_PROBE_JOB "
+        val start = body.indexOf(marker)
+        if (start < 0) return null
+        val jsonStart = start + marker.length
+        val end = body.indexOf(" -->", jsonStart)
+        if (end < 0) return null
+        return runCatching { JSONObject(body.substring(jsonStart, end)) }.getOrNull()
+    }
+
+    private fun request(
+        method: String,
+        path: String,
+        token: String,
+        body: JSONObject? = null
+    ): Any? {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = URL("https://api.github.com/repos/$repository$path")
+                .openConnection() as HttpURLConnection
+            connection.requestMethod = method
+            connection.connectTimeout = 12_000
+            connection.readTimeout = 15_000
+            connection.useCaches = false
+            connection.setRequestProperty("Accept", "application/vnd.github+json")
+            connection.setRequestProperty("Authorization", "Bearer $token")
+            connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            connection.setRequestProperty("User-Agent", "GMVPN-Probe/1.0")
+            if (body != null) {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                connection.outputStream.use {
+                    it.write(body.toString().toByteArray(StandardCharsets.UTF_8))
+                }
+            }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) {
+                connection.inputStream
+            } else {
+                connection.errorStream
+            }
+            val response = stream?.use { input ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                }
+                output.toString("UTF-8")
+            }.orEmpty()
+            if (status !in 200..299) {
+                throw IllegalStateException("GitHub API HTTP $status: ${response.take(300)}")
+            }
+            if (response.isBlank()) return null
+            return if (response.trimStart().startsWith("[")) {
+                JSONArray(response)
+            } else {
+                JSONObject(response)
+            }
+        } finally {
+            runCatching { connection?.disconnect() }
+        }
+    }
+
+    companion object {
+        private const val TAG = "GMVPNProbeQueue"
+        private const val RESULT_MARKER = "GMVPN_PROBE_RESULT "
+        private const val CLAIM_MARKER = "GMVPN_PROBE_CLAIM "
+    }
+}
