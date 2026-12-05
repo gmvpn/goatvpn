@@ -72,7 +72,7 @@ class MainActivity : Activity() {
         tokenInput = EditText(this).apply {
             hint = "Fine-grained GitHub token (Issues: Read and write only)"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            singleLine = true
+            setSingleLine(true)
             setPadding(18, 14, 18, 14)
         }
         val saveToken = Button(this).apply {
