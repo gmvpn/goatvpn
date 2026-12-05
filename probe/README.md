@@ -27,11 +27,17 @@ Paste the token into Probe and select **Save encrypted GitHub Probe token**. Pro
 
 1. Probe polls the issue queue every 30 seconds while the foreground service is connected to IranCell.
 2. It claims one issue and posts a 15-minute lease comment.
-3. It runs Health; Speed runs only after Health passes. Xray is started/stopped for each stage.
-4. Probe posts one structured result comment with statuses, speed, TTFB, duration, failure reason, probe ID, and cellular metadata.
-5. The result is encrypted locally before upload. If upload fails, it remains pending and is retried on later queue polls.
-6. Backend imports the result into its separate `probe_results` table. It does not overwrite the Backend Xray test record.
-7. Backend requeues an expired/abandoned claim.
+3. It runs Health; Speed runs only after Health passes. Xray is started/stopped for each stage. Each stage has a strict 120-second hard timeout; timeout or unverified Xray shutdown is INCONCLUSIVE and blocks another core start.
+4. Verdicts are tri-state and match Backend semantics:
+   - **PASS**: Health's proxied HTTP 204 and complete 8 KiB transfer both succeed. This is the acceptance verdict.
+   - **FAIL**: both independent proxy targets fail while the direct IranCell control succeeds.
+   - **INCONCLUSIVE**: direct connectivity/path cannot be verified, a stage times out, or Xray infrastructure/shutdown is uncertain.
+   - Speed is a separate metric: a complete 512 KiB proxy transfer is Speed PASS; incomplete/failed proxy transfers with healthy direct control are Speed FAIL; an unavailable direct control is Speed INCONCLUSIVE. There is no minimum-speed threshold.
+   - A confirmed Health PASS remains the overall PASS even if Speed fails or times out; its Speed verdict is retained separately. Speed is SKIPPED only when Health did not PASS.
+5. Probe posts one structured result comment with overall/Health/Speed verdicts, speed, TTFB, duration, failure reason, probe ID, and cellular metadata.
+6. The result is encrypted locally before upload. If upload fails, it remains pending and is retried on later queue polls.
+7. Backend validates the verdict combination and imports the result into its separate `probe_results` table. It does not overwrite the Backend Xray test record.
+8. Backend requeues an expired/abandoned claim.
 
 ## Build
 
