@@ -136,7 +136,7 @@ internal object LegacyVmessDecoder {
                 if (mode.isNotEmpty()) query += "mode" to mode
             }
             "raw" -> {
-                val headerType = node.optString("headerType").trim().ifBlank { node.optString("type").trim() }
+                val headerType = node.optString("headerType").trim()
                 if (headerType.isNotEmpty() && !headerType.equals("none", true)) {
                     query += "headerType" to headerType
                 }
@@ -206,7 +206,7 @@ internal object LegacyVmessDecoder {
                     .ifBlank { node.optString("path").trim().trimStart('/') }
                 require(serviceName.isNotEmpty()) { "VMess gRPC config is missing serviceName" }
                 val grpc = JSONObject().put("serviceName", serviceName)
-                val authority = node.optString("authority").trim().ifBlank { node.optString("host").trim() }
+                val authority = node.optString("authority").trim()
                 if (authority.isNotEmpty()) grpc.put("authority", authority)
                 val mode = node.optString("mode").trim()
                 if (mode.isNotEmpty()) grpc.put("multiMode", mode.equals("multi", true))
@@ -227,8 +227,7 @@ internal object LegacyVmessDecoder {
                 settings.put("xhttpSettings", xhttp)
             }
             "raw" -> {
-                val headerType = node.optString("headerType").trim()
-                    .ifBlank { node.optString("type").trim() }.lowercase()
+                val headerType = node.optString("headerType").trim().lowercase()
                 if (headerType.isNotEmpty() && headerType != "none") {
                     if (headerType != "http") {
                         throw UnsupportedVmessFeatureException("Unsupported VMess RAW header type: $headerType")
@@ -276,7 +275,9 @@ internal object LegacyVmessDecoder {
                 .mapNotNull { value.optString(it).trim().takeIf { item -> item.isNotEmpty() } }
             else -> value.toString().split(',').map(String::trim).filter(String::isNotEmpty)
         }
-        return JSONArray(items)
+        val result = JSONArray()
+        items.forEach { result.put(it) }
+        return result
     }
 
     private fun decodeLegacyPayload(payload: String): String {
