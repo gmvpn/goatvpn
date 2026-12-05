@@ -237,7 +237,7 @@ class ProbeTestRunner(
         }
 
         requireCellularReady()
-        val secondary = download(DOWNLOAD_CACHEFLY, HEALTH_BYTES, port)
+        val secondary = download(DOWNLOAD_CACHEFLY, HEALTH_BYTES, port, useRange = true)
         if (secondary.complete) {
             return Result(
                 "HEALTH", "PASS", null, "CACHEFLY", null, null,
@@ -277,7 +277,7 @@ class ProbeTestRunner(
         }
 
         requireCellularReady()
-        val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port)
+        val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port, useRange = true)
         if (secondary.complete) {
             return Result(
                 "SPEED", "PASS", null, "CACHEFLY", secondary.speedKbps, null,
@@ -292,7 +292,7 @@ class ProbeTestRunner(
         // only and must never turn a failed proxy speed test into PASS.
         val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
             health204(HEALTH_URL_SECONDARY, null)
-        val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null)
+        val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null, useRange = true)
         val direct = if (directPrimary.speedKbps?.let { it.isFinite() && it > 0.0 } == true) {
             directPrimary
         } else {
