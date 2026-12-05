@@ -51,17 +51,21 @@ class ProbeForegroundService : Service() {
         )
         networkController = CellularNetworkController(this)
         runner = ProbeTestRunner(this) { networkController?.isReady() == true }
+        queuePollingEnabled = ProbeSecureStore(this).isQueueEnabled()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         when (action) {
             ACTION_STOP -> {
+                queuePollingEnabled = false
+                ProbeSecureStore(this).setQueueEnabled(false)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_QUEUE_START -> {
                 queuePollingEnabled = true
+                ProbeSecureStore(this).setQueueEnabled(true)
                 ensureCellularNetwork()
             }
             ACTION_TEST_HEALTH, ACTION_TEST_SPEED -> {
@@ -155,9 +159,13 @@ class ProbeForegroundService : Service() {
 
     private fun pollGitHubQueueOnce() {
         val controller = networkController ?: return
-        if (!queuePollingEnabled || !controller.isReady() ||
-            testRunning.get() || pendingTest != null
-        ) return
+        if (!queuePollingEnabled || testRunning.get() || pendingTest != null) return
+        if (!controller.isReady()) {
+            // Re-request the mobile network after a disconnect. The controller
+            // remains fail-closed and never binds the default/Wi-Fi/VPN route.
+            ensureCellularNetwork()
+            return
+        }
 
         val client = ProbeGitHubQueueClient(this)
         try {
