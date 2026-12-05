@@ -6,6 +6,8 @@ on:
       - feature/probe-github-job-queue
       - feature/probe-vpn-isolation
       - feature/probe-verdict-rules
+      - feature/probe-subscription-gate
+      - feature/probe-subscription-gate
   pull_request:
     branches:
       - feature/probe-github-job-queue
