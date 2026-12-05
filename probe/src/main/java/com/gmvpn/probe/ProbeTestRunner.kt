@@ -11,7 +11,9 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * Runs real Xray-backed Health and Speed checks.
@@ -75,6 +77,7 @@ class ProbeTestRunner(
         private const val CONNECT_TIMEOUT_MS = 10_000
         private const val RESPONSE_TIMEOUT_MS = 8_000
         private const val TRANSFER_TIMEOUT_MS = 5_000
+        private const val HARD_STAGE_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_CLOUDFLARE =
             "https://speed.cloudflare.com/__down?bytes=524288"
         private const val DOWNLOAD_CACHEFLY =
@@ -82,6 +85,39 @@ class ProbeTestRunner(
     }
 
     fun run(type: String, shareLink: String): Result {
+        val normalizedType = type.uppercase()
+        val task = FutureTask { runInternal(normalizedType, shareLink) }
+        Thread(task, "GMVPN-Probe-$normalizedType").apply {
+            isDaemon = true
+            start()
+        }
+        return try {
+            task.get(HARD_STAGE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        } catch (_: TimeoutException) {
+            corePoisoned = true
+            task.cancel(true)
+            Thread({
+                runCatching { invokeLibXray("stopXray") }
+                    .onFailure { Log.e(TAG, "XRAY_TIMEOUT_STOP_FAILED", it) }
+            }, "GMVPN-Probe-Timeout-Cleanup").apply {
+                isDaemon = true
+                start()
+            }
+            Result(
+                normalizedType, "INCONCLUSIVE", null, null, null, null,
+                null, null, 0, null,
+                "Per-stage hard timeout after $HARD_STAGE_TIMEOUT_SECONDS seconds; Xray shutdown requested"
+            )
+        } catch (error: Exception) {
+            Result(
+                normalizedType, "INCONCLUSIVE", null, null, null, null,
+                null, null, 0, null,
+                "Probe stage worker failed: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+            )
+        }
+    }
+
+    private fun runInternal(type: String, shareLink: String): Result {
         val normalizedType = type.uppercase()
         require(normalizedType == "HEALTH" || normalizedType == "SPEED") {
             "Unsupported Probe test type: $type"
@@ -111,7 +147,7 @@ class ProbeTestRunner(
             Log.e(TAG, "PROBE_TEST_ERROR type=$normalizedType", error)
             result = Result(
                 type = normalizedType,
-                status = if (isCellularReady()) "FAIL" else "INCONCLUSIVE",
+                status = if (isCellularReady() && error is IllegalArgumentException) "FAIL" else "INCONCLUSIVE",
                 directHealthy = null,
                 selectedTarget = null,
                 speedKbps = null,
@@ -213,11 +249,7 @@ class ProbeTestRunner(
         }
         val directHealthy = direct.speedKbps?.let { it.isFinite() && it > 0.0 } == true
         val partialSpeed = listOfNotNull(primary.speedKbps, secondary.speedKbps).maxOrNull()
-        val selected = when {
-            !directHealthy -> "INCONCLUSIVE"
-            partialSpeed != null -> "SLOW"
-            else -> "FAIL"
-        }
+        val selected = if (directHealthy) "FAIL" else "INCONCLUSIVE"
         return Result(
             type = "SPEED",
             status = selected,
@@ -238,9 +270,9 @@ class ProbeTestRunner(
                 else -> secondary.ttfbMs
             },
             reason = when (selected) {
-                "INCONCLUSIVE" -> "Proxy targets did not complete and direct cellular speed could not be measured: ${direct.reason}"
-                "SLOW" -> "Neither proxy target completed 512 KiB; partial throughput was measured and direct cellular internet is healthy"
-                else -> "Both proxy targets failed without measurable throughput while direct cellular internet is healthy"
+                "INCONCLUSIVE" -> "Proxy targets did not complete and direct cellular control could not be verified: ${direct.reason}"
+                
+                else -> "Neither proxy target completed the required 512 KiB transfer while direct cellular internet was healthy; partial throughput is diagnostic only"
             }
         )
     }
