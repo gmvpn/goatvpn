@@ -13,7 +13,9 @@ The private `gmvpn/gmvpn-backend` repository is the queue transport. The schedul
 
 Each issue contains a machine-readable payload with `job_id`, `link_hash`, `config_link`, `protocol`, and required stages `HEALTH` then `SPEED`.
 
-The Probe process must first bind to the verified IranCell mobile-data network (PLMN 43235). All GitHub queue calls and Xray tests then use that process-bound network. The app does not fall back to Wi-Fi or the personal VPN.
+The Probe process must first bind to the verified IranCell mobile-data network (PLMN 43235), explicitly requiring Android's `NET_CAPABILITY_NOT_VPN`. The controller rejects VPN transports, verifies the process is still bound to that exact cellular `Network`, and checks the binding/carrier before each probe request and transfer. All GitHub queue calls, libXray native sockets, and Xray tests then use that process-bound underlying cellular network rather than the personal VPN tunnel. The app does not fall back to Wi-Fi, the default route, or a VPN.
+
+If cellular is lost, the controller keeps the process fail-closed, clears the stale network callback so a new cellular request can be made, and blocks testing until a fresh direct IranCell network is acquired and verified. It never calls `bindProcessToNetwork(null)` during a network-loss recovery (that would restore the default route). The process binding is released only after the Probe service and its worker threads have stopped.
 
 ## Credential setup
 

@@ -30,16 +30,27 @@ class CellularNetworkController(context: Context) {
 
     private var callback: ConnectivityManager.NetworkCallback? = null
 
+    @Synchronized
     fun requestCellular(onState: (Boolean, String) -> Unit) {
         if (isReady()) {
-            onState(true, "IranCell verified (PLMN 43235); cellular network already bound")
+            onState(true, "IranCell verified (PLMN 43235); direct cellular network already bound (VPN bypass)")
             return
         }
-        if (callback != null) return
+        if (callback != null) {
+            // A callback with no selected Network is still an in-flight request.
+            // If a previously selected Network no longer passes verification,
+            // discard that stale binding/callback and request a fresh one.
+            if (cellularNetwork == null) return
+            ready = false
+            cellularNetwork = null
+            clearCallback()
+        }
 
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            // Explicitly request the underlying network, never a VpnService tunnel.
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
 
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -51,8 +62,11 @@ class CellularNetworkController(context: Context) {
                 val hasInternet = caps?.hasCapability(
                     NetworkCapabilities.NET_CAPABILITY_INTERNET
                 ) == true
-                if (!isCellular || !hasInternet) {
-                    onState(false, "Rejected non-cellular or non-internet network")
+                val isNotVpn = caps != null &&
+                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                if (!isCellular || !hasInternet || !isNotVpn) {
+                    onState(false, "Rejected network: Probe requires direct cellular internet, not a VPN transport")
                     return
                 }
 
@@ -89,7 +103,13 @@ class CellularNetworkController(context: Context) {
                 val bound = connectivity.bindProcessToNetwork(network)
                 if (bound) {
                     cellularNetwork = network
-                    ready = true
+                    ready = connectivity.boundNetworkForProcess == network
+                    if (!ready) {
+                        cellularNetwork = null
+                        onState(false, "Cellular bind could not be verified; refusing VPN/default route")
+                        clearCallback()
+                        return
+                    }
                     Log.i(TAG, "CELLULAR_PROCESS_BIND_SUCCESS")
                     onState(true, "IranCell verified (PLMN 43235); cellular network bound")
                 } else {
@@ -107,7 +127,10 @@ class CellularNetworkController(context: Context) {
                     // Deliberately do not bind to null here: that could restore
                     // the default route (including the personal VPN).
                     Log.w(TAG, "CELLULAR_NETWORK_LOST_FAIL_CLOSED")
-                    onState(false, "Cellular network lost; tests are blocked")
+                    // Release the dead callback so a later request can acquire a
+                    // fresh cellular Network. Never bind to null on loss.
+                    clearCallback()
+                    onState(false, "Cellular network lost; tests are blocked until direct cellular is reacquired")
                 }
             }
 
@@ -134,6 +157,8 @@ class CellularNetworkController(context: Context) {
         val caps = connectivity.getNetworkCapabilities(network) ?: return false
         val stillCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
         val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        val isNotVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         val processStillBound = connectivity.boundNetworkForProcess == network
         val permissionGranted = appContext.checkSelfPermission(
             Manifest.permission.READ_PHONE_STATE
@@ -150,13 +175,14 @@ class CellularNetworkController(context: Context) {
             ""
         }
         val carrierVerified = operator == IRANCELL_PLMN
-        if (!stillCellular || !hasInternet || !processStillBound || !carrierVerified) {
+        if (!stillCellular || !hasInternet || !isNotVpn || !processStillBound || !carrierVerified) {
             ready = false
             return false
         }
         return ready
     }
 
+    @Synchronized
     private fun clearCallback() {
         callback?.let {
             runCatching { connectivity.unregisterNetworkCallback(it) }
@@ -164,6 +190,7 @@ class CellularNetworkController(context: Context) {
         callback = null
     }
 
+    @Synchronized
     fun stop() {
         ready = false
         cellularNetwork = null
