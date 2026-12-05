@@ -259,7 +259,7 @@ class ProbeTestRunner(
             target1SpeedKbps = null,
             target2SpeedKbps = null,
             bytesRead = primary.bytes + secondary.bytes,
-            ttfbMs = null,
+            ttfbMs = proxy204TtfbMs,
             reason = if (directHealthy) {
                 "Proxied HTTP 204 succeeded but neither proxy completed the 8 KiB health transfer; direct IranCell control succeeded"
             } else {
