@@ -4,9 +4,6 @@ on:
   push:
     branches:
       - feature/probe-github-job-queue
-  pull_request:
-    branches:
-      - feature/probe-health-speed-xray-26.10.31
   workflow_dispatch:
 
 permissions:
