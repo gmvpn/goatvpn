@@ -33,10 +33,18 @@ class CellularNetworkController(context: Context) {
     @Synchronized
     fun requestCellular(onState: (Boolean, String) -> Unit) {
         if (isReady()) {
-            onState(true, "IranCell verified (PLMN 43235); cellular network already bound")
+            onState(true, "IranCell verified (PLMN 43235); direct cellular network already bound (VPN bypass)")
             return
         }
-        if (callback != null) return
+        if (callback != null) {
+            // A callback with no selected Network is still an in-flight request.
+            // If a previously selected Network no longer passes verification,
+            // discard that stale binding/callback and request a fresh one.
+            if (cellularNetwork == null) return
+            ready = false
+            cellularNetwork = null
+            clearCallback()
+        }
 
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
