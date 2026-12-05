@@ -13,6 +13,7 @@ import java.util.Date
 import java.util.Locale
 import java.security.MessageDigest
 import java.util.TimeZone
+import java.time.Instant
 
 class ProbeGitHubQueueClient(context: Context) {
     data class Job(
@@ -20,7 +21,8 @@ class ProbeGitHubQueueClient(context: Context) {
         val jobId: String,
         val linkHash: String,
         val configLink: String,
-        val leaseSeconds: Long
+        val leaseSeconds: Long,
+        val queuedAtEpochMs: Long
     )
 
     private val appContext = context.applicationContext
@@ -64,7 +66,10 @@ class ProbeGitHubQueueClient(context: Context) {
                 jobId = jobId,
                 linkHash = linkHash,
                 configLink = configLink,
-                leaseSeconds = payload.optLong("lease_seconds", 900L).coerceIn(120L, 3600L)
+                leaseSeconds = payload.optLong("lease_seconds", 900L).coerceIn(120L, 3600L),
+                queuedAtEpochMs = runCatching {
+                    Instant.parse(issue.optString("created_at")).toEpochMilli()
+                }.getOrDefault(System.currentTimeMillis())
             )
 
             val claimedLabels = request(
