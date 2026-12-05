@@ -52,9 +52,21 @@ jobs:
       - name: Assemble isolated Probe APK
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon :probe:testDebugUnitTest :probe:assembleDebug
+          ./gradlew --no-daemon --stacktrace --info :probe:testDebugUnitTest :probe:assembleDebug
+
+      - name: Upload Probe test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gmvpn-probe-test-reports
+          path: |
+            probe/build/reports/tests/testDebugUnitTest/
+            probe/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Upload Probe APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: gmvpn-probe-debug
