@@ -32,7 +32,7 @@ Paste the token into Probe and select **Save encrypted GitHub Probe token**. Pro
    - **PASS**: Health's proxied HTTP 204 and complete 8 KiB transfer both succeed. This is the acceptance verdict.
    - **FAIL**: both independent proxy targets fail while the direct IranCell control succeeds.
    - **INCONCLUSIVE**: direct connectivity/path cannot be verified, a stage times out, or Xray infrastructure/shutdown is uncertain.
-   - Speed is a separate metric: a complete 512 KiB proxy transfer is Speed PASS; incomplete/failed proxy transfers with healthy direct control are Speed FAIL; an unavailable direct control is Speed INCONCLUSIVE. There is no minimum-speed threshold.
+   - Speed is a separate metric: a complete 256 KiB proxy transfer is Speed PASS; incomplete/failed proxy transfers with healthy direct control are Speed FAIL; an unavailable direct control is Speed INCONCLUSIVE. There is no minimum-speed threshold.
    - A confirmed Health PASS remains the overall PASS even if Speed fails or times out; its Speed verdict is retained separately. Speed is SKIPPED only when Health did not PASS.
 5. Probe posts one structured result comment with overall/Health/Speed verdicts, speed, TTFB, duration, failure reason, probe ID, and cellular metadata.
 6. The result is encrypted locally before upload. If upload fails, it remains pending and is retried on later queue polls.
