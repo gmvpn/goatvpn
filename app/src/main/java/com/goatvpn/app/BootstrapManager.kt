@@ -2213,7 +2213,7 @@ class BootstrapManager(
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
         private const val BASE_SLOW_THRESHOLD_KBPS = 0.0
-        private const val COMPARISON_THRESHOLD_KBPS = 125.0
+        private const val COMPARISON_THRESHOLD_KBPS = 0.0
         private const val ACTIVE_HEALTH_TIMEOUT_MS = 120_000L
         private const val ACTIVE_TUN_EVIDENCE_MAX_BYTES = 16L * 1024L
         private const val ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES = 512L
