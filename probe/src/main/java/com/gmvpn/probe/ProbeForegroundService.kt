@@ -41,14 +41,15 @@ class ProbeForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        val action = intent?.action
+        when (action) {
             ACTION_STOP -> {
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_TEST_HEALTH, ACTION_TEST_SPEED -> {
-                val type = if (intent.action == ACTION_TEST_HEALTH) "HEALTH" else "SPEED"
-                val shareLink = intent.getStringExtra(EXTRA_CONFIG).orEmpty().trim()
+                val type = if (action == ACTION_TEST_HEALTH) "HEALTH" else "SPEED"
+                val shareLink = intent?.getStringExtra(EXTRA_CONFIG).orEmpty().trim()
                 if (shareLink.isBlank()) {
                     broadcastResult(
                         ProbeTestRunner.Result(
@@ -173,8 +174,8 @@ class ProbeForegroundService : Service() {
         // still unwinding. Release the cellular binding after the worker exits.
         Thread({
             try {
-                if (!testWorker.awaitTermination(20, TimeUnit.SECONDS)) {
-                    Log.e(TAG, "PROBE_WORKER_SHUTDOWN_TIMEOUT")
+                while (!testWorker.isTerminated) {
+                    testWorker.awaitTermination(1, TimeUnit.SECONDS)
                 }
             } catch (error: InterruptedException) {
                 Thread.currentThread().interrupt()
