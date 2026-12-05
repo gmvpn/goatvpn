@@ -322,6 +322,11 @@ class ProbeForegroundService : Service() {
         // still unwinding. Release the cellular binding after the worker exits.
         Thread({
             try {
+                // Wait for both queue HTTP calls and Xray/test work to finish
+                // before releasing the process-wide cellular network binding.
+                while (!queueScheduler.isTerminated) {
+                    queueScheduler.awaitTermination(1, TimeUnit.SECONDS)
+                }
                 while (!testWorker.isTerminated) {
                     testWorker.awaitTermination(1, TimeUnit.SECONDS)
                 }
