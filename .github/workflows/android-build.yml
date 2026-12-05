@@ -36,6 +36,19 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Verify shared Xray pin
+        run: |
+          set -eu
+          . toolchain/xray-version.env
+          tag_commit="$(git ls-remote https://github.com/XTLS/Xray-core.git "refs/tags/v${XRAY_CORE_VERSION}^{}" | awk '{print $1}')"
+          if [ -z "$tag_commit" ]; then
+            tag_commit="$(git ls-remote https://github.com/XTLS/Xray-core.git "refs/tags/v${XRAY_CORE_VERSION}" | awk '{print $1}')"
+          fi
+          test "$tag_commit" = "$XRAY_CORE_COMMIT"
+          grep -F "Xray Core version: ${XRAY_CORE_VERSION}" app/libs/libXray.version
+          grep -F "Xray Core commit: ${XRAY_CORE_COMMIT}" app/libs/libXray.version
+          grep -F "libXray tag: ${LIBXRAY_TAG}" app/libs/libXray.version
+
       - name: Assemble GoatVPN and Probe debug APKs
         run: |
           chmod +x ./gradlew
