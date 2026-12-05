@@ -139,9 +139,7 @@ class ProbeForegroundService : Service() {
         }
     }
 
-    private fun startQueuePolling()        }
-    }
-
+    private fun startQueuePolling() {
     /**
      * Reacquire only the explicit cellular NetworkRequest after a loss or
      * unavailable callback. Never clear the process binding to the default
