@@ -155,7 +155,7 @@ class ProbeGitHubQueueClient(context: Context) {
 
     private fun md5(value: String): String {
         val digest = MessageDigest.getInstance("MD5").digest(value.toByteArray(StandardCharsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(Locale.US, it) }
+        return digest.joinToString("") { "%02x".format(Locale.US, it.toInt() and 0xff) }
     }
 
     private fun isoTime(epochMs: Long): String {
