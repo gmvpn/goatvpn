@@ -42,13 +42,18 @@ class MainActivity : Activity() {
             textSize = 24f
         }
         status = TextView(this).apply {
-            text = "Stopped. Start Probe to bind this app process to IranCell."
+            text = "Stopped. Start Probe to verify IranCell and bind this app process to its mobile network."
             textSize = 16f
             setPadding(0, 28, 0, 28)
         }
         val start = Button(this).apply {
             text = "Start Probe"
             setOnClickListener {
+                if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(arrayOf(Manifest.permission.READ_PHONE_STATE), REQUEST_PHONE_STATE)
+                    status.text = "Grant Phone permission, then press Start Probe again."
+                    return@setOnClickListener
+                }
                 val intent = Intent(this@MainActivity, ProbeForegroundService::class.java)
                     .setAction(ProbeForegroundService.ACTION_START)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -67,7 +72,7 @@ class MainActivity : Activity() {
             }
         }
         val note = TextView(this).apply {
-            text = "Probe currently performs network binding and libXray load verification only. No config tests or GitHub jobs run in this foundation build."
+            text = "Foundation only: verifies IranCell (PLMN 43235), binds to cellular, and loads libXray. Config tests and GitHub job polling are not implemented yet."
             textSize = 13f
             setPadding(0, 24, 0, 0)
         }
@@ -114,5 +119,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_NOTIFICATIONS = 100
+        private const val REQUEST_PHONE_STATE = 101
     }
 }
