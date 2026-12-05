@@ -50,7 +50,10 @@ internal object LegacyVmessDecoder {
             "Invalid legacy VMess server address"
         }
 
-        val port = config.optString("port").toIntOrNull()
+        // optString() behavior differs between Android's platform JSON and the
+        // standalone org.json test dependency for numeric JSON values. Read the
+        // raw value and stringify it so both string and numeric ports/aid work.
+        val port = config.opt("port")?.toString()?.toIntOrNull()
             ?: throw IllegalArgumentException("Invalid legacy VMess port")
         require(port in 1..65535) { "Legacy VMess port is out of range" }
 
@@ -61,7 +64,7 @@ internal object LegacyVmessDecoder {
             throw IllegalArgumentException("Invalid legacy VMess UUID")
         }
 
-        val alterId = config.optString("aid", "0").toIntOrNull()
+        val alterId = (config.opt("aid")?.toString() ?: "0").toIntOrNull()
             ?: throw IllegalArgumentException("Invalid legacy VMess alterId")
         require(alterId == 0) {
             "Legacy VMess alterId=$alterId is not supported by the pinned Xray 26.10.31 core; regenerate this node with alterId 0"
