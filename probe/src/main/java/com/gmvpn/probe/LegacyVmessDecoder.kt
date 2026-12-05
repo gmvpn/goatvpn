@@ -157,6 +157,7 @@ internal object LegacyVmessDecoder {
             if (bitCount >= 8) {
                 bitCount -= 8
                 output[outputSize++] = (accumulator shr bitCount).toByte()
+                accumulator = accumulator and ((1 shl bitCount) - 1)
             }
         }
         return String(output.copyOf(outputSize), StandardCharsets.UTF_8).trim()
