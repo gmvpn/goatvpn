@@ -49,6 +49,9 @@ jobs:
           grep -F "Xray Core version: ${XRAY_CORE_VERSION}" app/libs/libXray.version
           grep -F "Xray Core commit: ${XRAY_CORE_COMMIT}" app/libs/libXray.version
           grep -F "libXray tag: ${LIBXRAY_TAG}" app/libs/libXray.version
+          grep -F "AAR Git blob SHA-1: ${LIBXRAY_AAR_GIT_BLOB}" app/libs/libXray.version
+          actual_aar_blob="$(git rev-parse HEAD:app/libs/libXray.aar)"
+          test "$actual_aar_blob" = "$LIBXRAY_AAR_GIT_BLOB"
 
       - name: Assemble GoatVPN and Probe debug APKs
         run: |
