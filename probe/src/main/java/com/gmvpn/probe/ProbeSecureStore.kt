@@ -55,6 +55,12 @@ class ProbeSecureStore(context: Context) {
         prefs.edit().remove(KEY_PENDING_REPORT).apply()
     }
 
+    fun setQueueEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_QUEUE_ENABLED, enabled).apply()
+    }
+
+    fun isQueueEnabled(): Boolean = prefs.getBoolean(KEY_QUEUE_ENABLED, false)
+
     private fun encrypt(value: String): String {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
@@ -101,6 +107,7 @@ class ProbeSecureStore(context: Context) {
         private const val KEY_TOKEN = "encrypted_github_issues_token"
         private const val KEY_PROBE_ID = "probe_device_id"
         private const val KEY_PENDING_REPORT = "encrypted_pending_probe_report"
+        private const val KEY_QUEUE_ENABLED = "queue_enabled"
         private const val ANDROID_KEY_STORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_IV_BYTES = 12
