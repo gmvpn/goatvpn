@@ -31,6 +31,10 @@ class CellularNetworkController(context: Context) {
     private var callback: ConnectivityManager.NetworkCallback? = null
 
     fun requestCellular(onState: (Boolean, String) -> Unit) {
+        if (isReady()) {
+            onState(true, "IranCell verified (PLMN 43235); cellular network already bound")
+            return
+        }
         if (callback != null) return
 
         val request = NetworkRequest.Builder()
@@ -47,7 +51,6 @@ class CellularNetworkController(context: Context) {
                 val hasInternet = caps?.hasCapability(
                     NetworkCapabilities.NET_CAPABILITY_INTERNET
                 ) == true
-
                 if (!isCellular || !hasInternet) {
                     onState(false, "Rejected non-cellular or non-internet network")
                     return

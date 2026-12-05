@@ -10,48 +10,184 @@ import android.os.Build
 import android.os.IBinder
 import android.util.Log
 import libXray.LibXray
+import org.json.JSONObject
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ProbeForegroundService : Service() {
     private var networkController: CellularNetworkController? = null
+    private var runner: ProbeTestRunner? = null
+    private val testWorker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "GMVPN-Probe-Test").apply { isDaemon = true }
+    }
+    private val testRunning = AtomicBoolean(false)
+
+    @Volatile
+    private var pendingTest: PendingTest? = null
+
+    private data class PendingTest(val type: String, val shareLink: String)
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        startForeground(NOTIFICATION_ID, buildNotification("Waiting for IranCell mobile network"))
+        startForeground(
+            NOTIFICATION_ID,
+            buildNotification("Waiting for verified IranCell mobile network")
+        )
         networkController = CellularNetworkController(this)
+        runner = ProbeTestRunner(this) { networkController?.isReady() == true }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        val action = intent?.action
+        when (action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_TEST_HEALTH, ACTION_TEST_SPEED -> {
+                val type = if (action == ACTION_TEST_HEALTH) "HEALTH" else "SPEED"
+                val shareLink = intent?.getStringExtra(EXTRA_CONFIG).orEmpty().trim()
+                if (shareLink.isBlank()) {
+                    broadcastResult(
+                        ProbeTestRunner.Result(
+                            type, "INCONCLUSIVE", null, null, null, null,
+                            null, null, 0, null, "Paste a proxy share link before testing"
+                        )
+                    )
+                    return START_STICKY
+                }
+                if (pendingTest != null || testRunning.get()) {
+                    broadcastResult(
+                        ProbeTestRunner.Result(
+                            type, "INCONCLUSIVE", null, null, null, null,
+                            null, null, 0, null, "Another Probe test is already running"
+                        )
+                    )
+                    return START_STICKY
+                }
+                pendingTest = PendingTest(type, shareLink)
+                ensureCellularNetwork()
+            }
+            else -> ensureCellularNetwork()
+        }
+        return START_STICKY
+    }
+
+    private fun ensureCellularNetwork() {
+        val controller = networkController ?: return
+        if (controller.isReady()) {
+            broadcastStatus(true, "IranCell verified; Probe process remains bound to cellular")
+            updateNotification("IranCell verified — ready for Health and Speed tests")
+            runPendingTest()
+            return
         }
 
-        val controller = networkController ?: CellularNetworkController(this).also {
-            networkController = it
-        }
         controller.requestCellular { ready, message ->
+            broadcastStatus(ready, message)
+            updateNotification(message)
             if (ready) {
                 runCatching {
-                    // Confirms that the pinned libXray AAR loads in this process.
                     LibXray.touch()
+                    Log.i(TAG, "LIBXRAY_26_10_31_LOADED")
                 }.onFailure { error ->
                     Log.e(TAG, "LIBXRAY_LOAD_FAILED", error)
                     broadcastStatus(false, "libXray load failed: ${error.javaClass.simpleName}")
                     updateNotification("Xray core unavailable")
+                    pendingTest = null
                     return@requestCellular
                 }
+                runPendingTest()
+            } else if (pendingTest != null &&
+                (message.contains("unavailable", ignoreCase = true) ||
+                    message.contains("not verified", ignoreCase = true) ||
+                    message.contains("failed", ignoreCase = true))
+            ) {
+                val request = pendingTest
+                pendingTest = null
+                if (request != null) {
+                    broadcastResult(
+                        ProbeTestRunner.Result(
+                            request.type, "INCONCLUSIVE", false, null, null, null,
+                            null, null, 0, null,
+                            "Cellular network verification failed: $message"
+                        )
+                    )
+                }
             }
-            broadcastStatus(ready, message)
-            updateNotification(message)
         }
+    }
 
-        return START_STICKY
+    private fun runPendingTest() {
+        val request = pendingTest ?: return
+        val controller = networkController ?: return
+        if (!controller.isReady()) {
+            pendingTest = null
+            broadcastResult(
+                ProbeTestRunner.Result(
+                    request.type, "INCONCLUSIVE", false, null, null, null,
+                    null, null, 0, null,
+                    "IranCell network is not ready; no test was sent through another network"
+                )
+            )
+            return
+        }
+        if (!testRunning.compareAndSet(false, true)) return
+        pendingTest = null
+        updateNotification("Running Xray ${request.type} test over IranCell")
+        testWorker.execute {
+            val result = try {
+                if (!controller.isReady()) {
+                    ProbeTestRunner.Result(
+                        request.type, "INCONCLUSIVE", false, null, null, null,
+                        null, null, 0, null, "IranCell binding was lost before test start"
+                    )
+                } else {
+                    runner?.run(request.type, request.shareLink)
+                        ?: ProbeTestRunner.Result(
+                            request.type, "INCONCLUSIVE", null, null, null, null,
+                            null, null, 0, null, "Probe runner is unavailable"
+                        )
+                }
+            } catch (error: Exception) {
+                Log.e(TAG, "PROBE_WORKER_FAILED", error)
+                ProbeTestRunner.Result(
+                    request.type, "INCONCLUSIVE", null, null, null, null,
+                    null, null, 0, null,
+                    "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+                )
+            } finally {
+                testRunning.set(false)
+            }
+            broadcastResult(result)
+            updateNotification("${result.type}: ${result.status}")
+            Log.i(TAG, "PROBE_TEST_FINISHED ${result.toJson()}")
+        }
     }
 
     override fun onDestroy() {
-        networkController?.stop()
+        testWorker.shutdownNow()
+        val controller = networkController
+        // Do not unbind the process while a native Xray call or download is
+        // still unwinding. Release the cellular binding after the worker exits.
+        Thread({
+            try {
+                while (!testWorker.isTerminated) {
+                    testWorker.awaitTermination(1, TimeUnit.SECONDS)
+                }
+            } catch (error: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } finally {
+                controller?.stop()
+            }
+        }, "GMVPN-Probe-Shutdown").apply {
+            isDaemon = true
+            start()
+        }
         networkController = null
+        runner = null
         broadcastStatus(false, "Probe service stopped")
         super.onDestroy()
     }
@@ -107,12 +243,26 @@ class ProbeForegroundService : Service() {
         )
     }
 
+    private fun broadcastResult(result: ProbeTestRunner.Result) {
+        sendBroadcast(
+            Intent(ACTION_STATUS)
+                .setPackage(packageName)
+                .putExtra(EXTRA_READY, networkController?.isReady() == true)
+                .putExtra(EXTRA_MESSAGE, "${result.type}: ${result.status}")
+                .putExtra(EXTRA_RESULT, result.toJson())
+        )
+    }
+
     companion object {
         const val ACTION_START = "com.gmvpn.probe.START"
         const val ACTION_STOP = "com.gmvpn.probe.STOP"
+        const val ACTION_TEST_HEALTH = "com.gmvpn.probe.TEST_HEALTH"
+        const val ACTION_TEST_SPEED = "com.gmvpn.probe.TEST_SPEED"
         const val ACTION_STATUS = "com.gmvpn.probe.STATUS"
+        const val EXTRA_CONFIG = "config"
         const val EXTRA_READY = "ready"
         const val EXTRA_MESSAGE = "message"
+        const val EXTRA_RESULT = "result"
         private const val CHANNEL_ID = "gmvpn_probe_service"
         private const val NOTIFICATION_ID = 2101
         private const val TAG = "GMVPNProbeService"
