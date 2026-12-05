@@ -270,11 +270,10 @@ class ProbeForegroundService : Service() {
                 )
                 broadcastResult(display)
                 if (runner?.canRunTests() == false) {
-                    queuePollingEnabled = false
-                    queueTask?.cancel(false)
-                    queueTask = null
-                    broadcastStatus(false, "Probe queue paused: Xray shutdown is not verified; restart the Probe process before resuming")
-                    updateNotification("Probe queue paused — Xray state is uncertain")
+                    // Keep one final queue poll so any encrypted pending report
+                    // is retried before the poisoned runner stops claiming jobs.
+                    broadcastStatus(false, "Xray state is uncertain; saved report retry will run before the queue pauses")
+                    updateNotification("Probe result saved — queue will pause after report retry")
                 } else {
                     updateNotification("GitHub job ${job.jobId}: $overall")
                 }
