@@ -1,152 +1,286 @@
 package com.gmvpn.probe
 
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
-import java.util.UUID
 
 /**
- * Restores compatibility with the legacy vmess://Base64(JSON) share format.
- *
- * The pinned libXray converter intentionally accepts only URI-style VMess links.
- * This adapter converts the legacy representation into that supported URI
- * without changing the bundled Xray/libXray version.
+ * Parses legacy vmess://Base64(JSON) exactly as the backend does and builds
+ * the Xray VMess outbound directly. The outbound is still executed by the
+ * pinned Xray 26.10.31 core through libXray.runXray.
  */
 internal object LegacyVmessDecoder {
     fun normalizeShareText(rawText: String): String {
         val text = rawText.replace("\r\n", "\n").trim()
         if (text.isEmpty()) return text
-
         return text.split('\n').joinToString("\n") { rawLine ->
             val line = rawLine.trim()
-            if (!line.startsWith("vmess://", ignoreCase = true)) {
-                rawLine
-            } else {
-                normalizeVmessLink(line)
-            }
+            if (!line.startsWith("vmess://", ignoreCase = true)) rawLine
+            else normalizeVmessLink(line)
         }
     }
 
-    fun normalizeVmessLink(link: String): String {
-        require(link.startsWith("vmess://", ignoreCase = true)) {
-            "Not a VMess share link"
-        }
-        val payload = link.substringAfter("://").trim()
+    /**
+     * Build the same native Xray outbound as backend/app/tester.py.
+     * Returns null for non-legacy links so they use libXray's share converter.
+     */
+    fun buildLegacyVmessOutbound(linkText: String): JSONObject? {
+        val lines = linkText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        if (lines.size != 1) return null
+        val link = lines.single()
+        if (!link.startsWith("vmess://", ignoreCase = true)) return null
+
+        val payload = link.substringAfter("://").substringBefore("#").trim()
         require(payload.isNotEmpty()) { "Empty VMess payload" }
+        if (payload.contains('@')) return null
 
-        // New URI-style links are already supported by the pinned libXray.
-        if (payload.contains('@')) return link
-
-        val jsonText = decodeLegacyPayload(payload)
-        val config = try {
-            JSONObject(jsonText)
-        } catch (_: Exception) {
-            throw IllegalArgumentException("Invalid legacy VMess Base64 JSON payload")
-        }
-
-        val address = config.optString("add").trim()
+        val node = decodeLegacyNode(payload)
+        val address = normalizeServer(node.optString("add"))
         require(address.isNotEmpty()) { "Legacy VMess link is missing server address (add)" }
-        require(!address.contains("/") && !address.contains("@")) {
-            "Invalid legacy VMess server address"
-        }
-
-        // optString() behavior differs between Android's platform JSON and the
-        // standalone org.json test dependency for numeric JSON values. Read the
-        // raw value and stringify it so both string and numeric ports/aid work.
-        val port = config.opt("port")?.toString()?.toIntOrNull()
+        val port = node.opt("port")?.toString()?.toIntOrNull()
             ?: throw IllegalArgumentException("Invalid legacy VMess port")
         require(port in 1..65535) { "Legacy VMess port is out of range" }
 
-        val id = config.optString("id").trim()
-        val uuid = try {
-            UUID.fromString(id)
-        } catch (_: Exception) {
-            throw IllegalArgumentException("Invalid legacy VMess UUID")
-        }
-
-        val alterId = (config.opt("aid")?.toString() ?: "0").toIntOrNull()
+        val uuid = node.optString("id").trim().lowercase()
+        require(uuid.isNotEmpty()) { "Legacy VMess link is missing UUID (id)" }
+        val alterId = (node.opt("aid")?.toString() ?: "0").toIntOrNull()
             ?: throw IllegalArgumentException("Invalid legacy VMess alterId")
-        require(alterId == 0) {
-            "Legacy VMess alterId=$alterId is not supported by the pinned Xray 26.10.31 core; regenerate this node with alterId 0"
+        if (alterId != 0) {
+            throw UnsupportedVmessFeatureException(
+                "Legacy VMess alterId=$alterId is not supported by Xray 26.10.31"
+            )
         }
 
+        val cipher = node.optString("scy").trim().ifBlank { "auto" }
+        val rawNetwork = node.optString("net").trim().lowercase().ifBlank { "tcp" }
+        val network = mapNetwork(rawNetwork)
+        val streamSettings = buildStreamSettings(node, address, network)
+
+        return JSONObject()
+            .put("protocol", "vmess")
+            .put("tag", "proxy-out")
+            .put(
+                "settings",
+                JSONObject().put(
+                    "vnext",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("address", address)
+                            .put("port", port)
+                            .put(
+                                "users",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("id", uuid)
+                                        .put("alterId", alterId)
+                                        .put("security", cipher)
+                                )
+                            )
+                    )
+                )
+            )
+            .put("streamSettings", streamSettings)
+    }
+
+    /**
+     * Kept for legacy links embedded in multi-link text. The usual one-link
+     * Probe path uses buildLegacyVmessOutbound and bypasses share-link parsing.
+     */
+    fun normalizeVmessLink(link: String): String {
+        require(link.startsWith("vmess://", ignoreCase = true)) { "Not a VMess share link" }
+        val payload = link.substringAfter("://").substringBefore("#").trim()
+        require(payload.isNotEmpty()) { "Empty VMess payload" }
+        if (payload.contains('@')) return link
+
+        val node = decodeLegacyNode(payload)
+        val address = normalizeServer(node.optString("add"))
+        require(address.isNotEmpty()) { "Legacy VMess link is missing server address (add)" }
+        val port = node.opt("port")?.toString()?.toIntOrNull()
+            ?: throw IllegalArgumentException("Invalid legacy VMess port")
+        require(port in 1..65535) { "Legacy VMess port is out of range" }
+        val uuid = node.optString("id").trim().lowercase()
+        require(uuid.isNotEmpty()) { "Legacy VMess link is missing UUID (id)" }
+
+        val alterId = (node.opt("aid")?.toString() ?: "0").toIntOrNull()
+            ?: throw IllegalArgumentException("Invalid legacy VMess alterId")
+        if (alterId != 0) {
+            throw UnsupportedVmessFeatureException(
+                "Legacy VMess alterId=$alterId is not supported by Xray 26.10.31"
+            )
+        }
+
+        val rawNetwork = node.optString("net").trim().lowercase().ifBlank { "tcp" }
+        val network = mapNetwork(rawNetwork)
         val query = mutableListOf<Pair<String, String>>()
-        val rawNetwork = config.optString("net", "tcp").trim().lowercase()
-            .ifBlank { "tcp" }
-        // Older v2rayNG exports use "http" for the HTTP/2 transport.
-        val network = if (rawNetwork == "http") "h2" else rawNetwork
-        val allowedNetworks = setOf("tcp", "ws", "grpc", "h2", "httpupgrade", "kcp")
-        require(network in allowedNetworks) {
-            "Legacy VMess transport '$network' is not supported by this Probe adapter"
-        }
         query += "type" to network
+        query += "encryption" to node.optString("scy").trim().ifBlank { "auto" }
 
-        val security = config.optString("tls").trim().lowercase()
-        require(security.isEmpty() || security == "tls" || security == "true" ||
-            security == "1" || security == "none" || security == "false" || security == "0") {
-            "Unsupported legacy VMess security mode: $security"
-        }
-
-        val host = config.optString("host").trim()
-        val path = config.optString("path").trim()
+        val host = node.optString("host").trim()
+        val path = node.optString("path").trim()
         when (network) {
             "ws", "httpupgrade" -> {
                 if (host.isNotEmpty()) query += "host" to host
                 if (path.isNotEmpty()) query += "path" to path
             }
             "grpc" -> {
-                val serviceName = path.trimStart('/')
+                val serviceName = node.optString("serviceName").trim().ifBlank { path.trimStart('/') }
                 if (serviceName.isNotEmpty()) query += "serviceName" to serviceName
-                val authority = host
-                if (authority.isNotEmpty()) query += "authority" to authority
-                if (config.optString("mode").equals("multi", true)) query += "mode" to "multi"
+                if (host.isNotEmpty()) query += "authority" to host
+                if (node.optString("mode").equals("multi", true)) query += "mode" to "multi"
             }
-            "h2" -> {
+            "xhttp" -> {
                 if (host.isNotEmpty()) query += "host" to host
                 if (path.isNotEmpty()) query += "path" to path
+                val mode = node.optString("mode").trim()
+                if (mode.isNotEmpty()) query += "mode" to mode
             }
-            "tcp" -> {
-                val headerType = config.optString("type").trim()
+            "raw" -> {
+                val headerType = node.optString("headerType").trim().ifBlank { node.optString("type").trim() }
                 if (headerType.isNotEmpty() && !headerType.equals("none", true)) {
                     query += "headerType" to headerType
                 }
-                if (host.isNotEmpty()) query += "host" to host
-                if (path.isNotEmpty()) query += "path" to path
+            }
+            "kcp" -> {
+                val seed = node.optString("seed").trim()
+                if (seed.isNotEmpty()) query += "seed" to seed
+                val headerType = node.optString("headerType").trim()
+                if (headerType.isNotEmpty()) query += "headerType" to headerType
             }
         }
 
-        if (security == "tls" || security == "true" || security == "1") {
-            query += "security" to "tls"
-        }
-
-        val sni = config.optString("sni").trim().ifBlank {
-            if (security == "tls" || security == "true" || security == "1") host else ""
-        }
+        val tlsMode = node.optString("tls").trim().lowercase()
+        if (tlsMode == "tls") query += "security" to "tls"
+        val sni = node.optString("sni").trim().ifBlank { if (tlsMode == "tls") address else "" }
         if (sni.isNotEmpty()) query += "sni" to sni
-
-        val alpn = config.optString("alpn").trim()
+        val alpn = node.optString("alpn").trim()
         if (alpn.isNotEmpty()) query += "alpn" to alpn
-
-        val fingerprint = config.optString("fp").trim()
+        val fingerprint = node.optString("fp").trim()
         if (fingerprint.isNotEmpty()) query += "fp" to fingerprint
 
-        val encryption = config.optString("scy").trim().ifBlank { "auto" }
-        require(encryption in setOf("auto", "none", "zero", "aes-128-gcm", "chacha20-poly1305")) {
-            "Unsupported legacy VMess encryption: $encryption"
+        val authority = if (address.contains(':') && !address.startsWith("[")) "[$address]" else address
+        val queryText = query.joinToString("&") { (key, value) -> "\${encode(key)}=\${encode(value)}" }
+        val remark = node.optString("ps").trim()
+        val fragment = if (remark.isEmpty()) "" else "#\${encode(remark)}"
+        return "vmess://\${uuid}@\${authority}:\${port}?\${queryText}\${fragment}"
+    }
+
+    private fun decodeLegacyNode(payload: String): JSONObject {
+        val jsonText = decodeLegacyPayload(payload)
+        return try {
+            JSONObject(jsonText)
+        } catch (error: Exception) {
+            throw IllegalArgumentException("Invalid legacy VMess JSON payload", error)
+        }
+    }
+
+    private fun buildStreamSettings(node: JSONObject, serverAddress: String, network: String): JSONObject {
+        val settings = JSONObject().put("network", network).put("security", "none")
+        val tlsMode = node.optString("tls").trim().lowercase()
+        if (tlsMode == "reality") {
+            throw UnsupportedVmessFeatureException(
+                "Legacy VMess Reality settings are not supported by the backend-compatible VMess parser"
+            )
+        }
+        if (tlsMode == "tls") {
+            val tls = JSONObject().put(
+                "serverName",
+                normalizeServer(node.optString("sni")).ifBlank { serverAddress }
+            )
+            val alpn = splitAlpn(node.opt("alpn"))
+            if (alpn.length() > 0) tls.put("alpn", alpn)
+            val fingerprint = node.optString("fp").trim().lowercase()
+            if (fingerprint.isNotEmpty()) tls.put("fingerprint", fingerprint)
+            settings.put("security", "tls").put("tlsSettings", tls)
         }
 
-        val authority = if (address.contains(':') && !address.startsWith("[")) "[$address]" else address
-        val queryString = (listOf("encryption" to encryption) + query)
-            .joinToString("&") { (key, value) ->
-                "${key}=${encode(value)}"
+        when (network) {
+            "ws" -> {
+                val ws = JSONObject().put("path", node.optString("path").ifBlank { "/" })
+                val host = node.optString("host").trim()
+                if (host.isNotEmpty()) ws.put("headers", JSONObject().put("Host", host))
+                settings.put("wsSettings", ws)
             }
-        val remark = config.optString("ps").trim()
-        val fragment = if (remark.isEmpty()) "" else "#${encode(remark)}"
-        return "vmess://${uuid}@${authority}:${port}?${queryString}${fragment}"
+            "grpc" -> {
+                val serviceName = node.optString("serviceName").trim()
+                    .ifBlank { node.optString("path").trim().trimStart('/') }
+                require(serviceName.isNotEmpty()) { "VMess gRPC config is missing serviceName" }
+                val grpc = JSONObject().put("serviceName", serviceName)
+                val authority = node.optString("authority").trim().ifBlank { node.optString("host").trim() }
+                if (authority.isNotEmpty()) grpc.put("authority", authority)
+                val mode = node.optString("mode").trim()
+                if (mode.isNotEmpty()) grpc.put("multiMode", mode.equals("multi", true))
+                settings.put("grpcSettings", grpc)
+            }
+            "httpupgrade" -> {
+                val upgrade = JSONObject().put("path", node.optString("path").ifBlank { "/" })
+                val host = node.optString("host").trim()
+                if (host.isNotEmpty()) upgrade.put("host", host)
+                settings.put("httpupgradeSettings", upgrade)
+            }
+            "xhttp" -> {
+                val xhttp = JSONObject().put("path", node.optString("path").ifBlank { "/" })
+                val host = node.optString("host").trim()
+                if (host.isNotEmpty()) xhttp.put("host", host)
+                val mode = node.optString("mode").trim()
+                if (mode.isNotEmpty()) xhttp.put("mode", mode)
+                settings.put("xhttpSettings", xhttp)
+            }
+            "raw" -> {
+                val headerType = node.optString("headerType").trim()
+                    .ifBlank { node.optString("type").trim() }.lowercase()
+                if (headerType.isNotEmpty() && headerType != "none") {
+                    if (headerType != "http") {
+                        throw UnsupportedVmessFeatureException("Unsupported VMess RAW header type: $headerType")
+                    }
+                    settings.put("rawSettings", JSONObject().put("header", JSONObject().put("type", "http")))
+                }
+            }
+            "kcp" -> {
+                val kcp = JSONObject()
+                    .put("mtu", 1350)
+                    .put("tti", 20)
+                    .put("uplinkCapacity", 5)
+                    .put("downlinkCapacity", 20)
+                    .put("congestion", false)
+                    .put("readBufferSize", 2)
+                    .put("writeBufferSize", 2)
+                val seed = node.optString("seed").trim()
+                if (seed.isNotEmpty()) kcp.put("seed", seed)
+                val headerType = node.optString("headerType").trim()
+                if (headerType.isNotEmpty()) kcp.put("header", JSONObject().put("type", headerType))
+                settings.put("kcpSettings", kcp)
+            }
+        }
+        return settings
+    }
+
+    private fun mapNetwork(raw: String): String = when (raw) {
+        "tcp", "none" -> "raw"
+        "websocket" -> "ws"
+        "mkcp" -> "kcp"
+        "splithttp" -> "xhttp"
+        "http", "h2" -> throw UnsupportedVmessFeatureException(
+            "Legacy HTTP/2 transport is not supported by Xray 26.10.31; use XHTTP only when the server supports it"
+        )
+        "raw", "ws", "grpc", "httpupgrade", "xhttp", "kcp" -> raw
+        else -> throw UnsupportedVmessFeatureException("Unsupported Xray transport: $raw")
+    }
+
+    private fun normalizeServer(value: String): String = value.trim().trimEnd('.').lowercase()
+
+    private fun splitAlpn(value: Any?): JSONArray {
+        val items = when (value) {
+            null, JSONObject.NULL -> emptyList()
+            is JSONArray -> (0 until value.length())
+                .mapNotNull { value.optString(it).trim().takeIf { item -> item.isNotEmpty() } }
+            else -> value.toString().split(',').map(String::trim).filter(String::isNotEmpty)
+        }
+        return JSONArray(items)
     }
 
     private fun decodeLegacyPayload(payload: String): String {
-        val normalized = payload.trimEnd('=').replace('-', '+').replace('_', '/')
+        val normalized = payload.trim().trimEnd('=').replace('-', '+').replace('_', '/')
         require(normalized.length % 4 != 1 && normalized.all { it in BASE64_ALPHABET }) {
             "Invalid legacy VMess Base64 payload"
         }
@@ -166,8 +300,11 @@ internal object LegacyVmessDecoder {
         return String(output.copyOf(outputSize), StandardCharsets.UTF_8).trim()
     }
 
-    private const val BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    private const val BASE64_ALPHABET =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 
     private fun encode(value: String): String =
         URLEncoder.encode(value, StandardCharsets.UTF_8.name()).replace("+", "%20")
 }
+
+internal class UnsupportedVmessFeatureException(message: String) : IllegalStateException(message)
