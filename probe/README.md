@@ -27,7 +27,7 @@ Paste the token into Probe and select **Save encrypted GitHub Probe token**. Pro
 
 1. Probe polls the issue queue every 30 seconds while the foreground service is connected to IranCell.
 2. It claims one issue and posts a 15-minute lease comment.
-3. It runs Health; Speed runs only after Health passes. Xray is started/stopped for each stage. Each stage has a strict 120-second hard timeout; timeout or unverified Xray shutdown is INCONCLUSIVE and blocks another core start.
+3. It runs Health; Speed runs only after Health passes. Xray is started/stopped for each stage. The complete Health+Speed sequence has a strict 120-second per-config hard timeout; timeout or unverified Xray shutdown is INCONCLUSIVE and blocks another core start.
 4. Verdicts are tri-state and match Backend semantics:
    - **PASS**: Health's proxied HTTP 204 and complete 8 KiB transfer both succeed. This is the acceptance verdict.
    - **FAIL**: both independent proxy targets fail while the direct IranCell control succeeds.
