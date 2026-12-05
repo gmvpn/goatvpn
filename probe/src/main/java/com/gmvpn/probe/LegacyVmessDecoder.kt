@@ -1,6 +1,6 @@
 package com.gmvpn.probe
 
-import android.util.Base64
+import java.util.Base64
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -145,9 +145,13 @@ internal object LegacyVmessDecoder {
         val normalized = payload.replace('-', '+').replace('_', '/')
         val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
         val decoded = try {
-            Base64.decode(padded, Base64.DEFAULT)
+            Base64.getDecoder().decode(padded)
         } catch (_: Exception) {
-            throw IllegalArgumentException("Invalid legacy VMess Base64 payload")
+            try {
+                Base64.getUrlDecoder().decode(padded)
+            } catch (_: Exception) {
+                throw IllegalArgumentException("Invalid legacy VMess Base64 payload")
+            }
         }
         return String(decoded, StandardCharsets.UTF_8).trim()
     }
