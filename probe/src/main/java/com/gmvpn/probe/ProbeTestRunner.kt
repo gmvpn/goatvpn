@@ -86,7 +86,7 @@ class ProbeTestRunner(
             "https://cachefly.cachefly.net/50mb.test"
     }
 
-    fun run(type: String, shareLink: String): Result {
+    fun run(type: String, shareLink: String, timeoutMillis: Long = TimeUnit.SECONDS.toMillis(HARD_STAGE_TIMEOUT_SECONDS)): Result {
         val normalizedType = type.uppercase()
         val task = FutureTask { runInternal(normalizedType, shareLink) }
         Thread(task, "GMVPN-Probe-$normalizedType").apply {
@@ -94,7 +94,10 @@ class ProbeTestRunner(
             start()
         }
         return try {
-            task.get(HARD_STAGE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+            val boundedTimeoutMillis = timeoutMillis.coerceIn(
+                1L, TimeUnit.SECONDS.toMillis(HARD_STAGE_TIMEOUT_SECONDS)
+            )
+            task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
             corePoisoned = true
             task.cancel(true)
@@ -108,7 +111,7 @@ class ProbeTestRunner(
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
                 null, null, 0, null,
-                "Per-stage hard timeout after $HARD_STAGE_TIMEOUT_SECONDS seconds; Xray shutdown requested"
+                "Per-config Health+Speed hard timeout reached; Xray shutdown requested"
             )
         } catch (error: Exception) {
             Result(
