@@ -12,7 +12,10 @@ import android.util.Log
 import libXray.LibXray
 import org.json.JSONObject
 import org.json.JSONArray
-import java.time.Instant
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
@@ -214,7 +217,7 @@ class ProbeForegroundService : Service() {
                         .put("transport", "CELLULAR")
                         .put("plmn", "43235")
                         .put("process_bound", controller.isReady()))
-                    .put("submitted_at", Instant.now().toString())
+                    .put("submitted_at", isoTime(System.currentTimeMillis()))
 
                 try {
                     client.persistAndSubmit(job.issueNumber, resultPayload)
@@ -232,7 +235,7 @@ class ProbeForegroundService : Service() {
                     "JOB", overall, null, null, speed?.speedKbps, null,
                     null, null, (health?.bytesRead ?: 0L) + (speed?.bytesRead ?: 0L),
                     health?.ttfbMs, listOfNotNull(failure, health?.reason, speed?.reason)
-                        .distinct().joinToString(" | ").ifBlank { null }
+                        .distinct().joinToString(" | ").let { if (it.isBlank()) null else it }
                 )
                 broadcastResult(display)
                 updateNotification("GitHub job ${job.jobId}: $overall")
@@ -245,6 +248,12 @@ class ProbeForegroundService : Service() {
                 "GitHub queue unavailable; retrying: ${error.javaClass.simpleName}"
             )
         }
+    }
+
+    private fun isoTime(epochMs: Long): String {
+        val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        format.timeZone = TimeZone.getTimeZone("UTC")
+        return format.format(Date(epochMs))
     }
 
     private fun runPendingTest() {
