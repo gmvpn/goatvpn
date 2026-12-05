@@ -134,23 +134,8 @@ class ProbeForegroundService : Service() {
             } else {
                 scheduleCellularRetry()
             }
-            if (!ready && pendingTest != null &&
-                (message.contains("unavailable", ignoreCase = true) ||
-                    message.contains("not verified", ignoreCase = true) ||
-                    message.contains("failed", ignoreCase = true))
-            ) {
-                val request = pendingTest
-                pendingTest = null
-                if (request != null) {
-                    broadcastResult(
-                        ProbeTestRunner.Result(
-                            request.type, "INCONCLUSIVE", false, null, null, null,
-                            null, null, 0, null,
-                            "Cellular network verification failed: $message"
-                        )
-                    )
-                }
-            }
+            // Keep a user-requested test pending across transient cellular loss.
+            // It starts only after the same strict IranCell verification succeeds.
         }
     }
 
