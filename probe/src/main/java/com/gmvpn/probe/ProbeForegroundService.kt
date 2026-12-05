@@ -197,9 +197,12 @@ class ProbeForegroundService : Service() {
                     failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
                 }
 
-                val overall = when {
-                    health == null -> "INCONCLUSIVE"
-                    health.status != "PASS" -> health.status
+                // Health is the acceptance gate. Once Health has passed,
+                // a Speed failure/timeout only affects the metric and never
+                // erases the already-confirmed Health PASS.
+                val overall = health?.status ?: "INCONCLUSIVE"
+                val speedStatus = when {
+                    health?.status != "PASS" -> "SKIPPED"
                     speed == null -> "INCONCLUSIVE"
                     else -> speed.status
                 }
@@ -214,7 +217,7 @@ class ProbeForegroundService : Service() {
                     .put("probe_id", ProbeSecureStore(this).probeId())
                     .put("status", overall)
                     .put("health_status", health?.status ?: "INCONCLUSIVE")
-                    .put("speed_status", speed?.status ?: "SKIPPED")
+                    .put("speed_status", speedStatus)
                     .put("speed_kbps", speed?.speedKbps ?: JSONObject.NULL)
                     .put("direct_speed_kbps", speed?.directSpeedKbps ?: health?.directSpeedKbps ?: JSONObject.NULL)
                     .put("health_ttfb_ms", health?.ttfbMs ?: JSONObject.NULL)
