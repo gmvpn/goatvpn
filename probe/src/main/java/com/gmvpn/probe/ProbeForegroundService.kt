@@ -167,6 +167,15 @@ class ProbeForegroundService : Service() {
             return
         }
 
+        if (runner?.canRunTests() != true) {
+            queuePollingEnabled = false
+            queueTask?.cancel(false)
+            queueTask = null
+            broadcastStatus(false, "Probe queue paused: Xray shutdown is not verified; restart the Probe process before resuming")
+            updateNotification("Probe queue paused — Xray state is uncertain")
+            return
+        }
+
         val client = ProbeGitHubQueueClient(this)
         try {
             if (!client.retryPendingReport()) return
@@ -259,7 +268,15 @@ class ProbeForegroundService : Service() {
                         .distinct().joinToString(" | ").let { if (it.isBlank()) null else it }
                 )
                 broadcastResult(display)
-                updateNotification("GitHub job ${job.jobId}: $overall")
+                if (runner?.canRunTests() == false) {
+                    queuePollingEnabled = false
+                    queueTask?.cancel(false)
+                    queueTask = null
+                    broadcastStatus(false, "Probe queue paused: Xray shutdown is not verified; restart the Probe process before resuming")
+                    updateNotification("Probe queue paused — Xray state is uncertain")
+                } else {
+                    updateNotification("GitHub job ${job.jobId}: $overall")
+                }
                 Log.i(TAG, "PROBE_JOB_FINISHED ${resultPayload}")
             }
         } catch (error: Exception) {
