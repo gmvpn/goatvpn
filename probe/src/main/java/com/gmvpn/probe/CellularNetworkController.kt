@@ -1,0 +1,114 @@
+package com.gmvpn.probe
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
+import android.util.Log
+
+/**
+ * Fail-closed process-wide cellular binding for the Probe process.
+ *
+ * No test or GitHub request may be started until [isReady] is true.
+ * On cellular loss, the controller does not rebind to the default network.
+ */
+class CellularNetworkController(context: Context) {
+    private val connectivity =
+        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+    @Volatile
+    private var cellularNetwork: Network? = null
+
+    @Volatile
+    private var ready = false
+
+    private var callback: ConnectivityManager.NetworkCallback? = null
+
+    fun requestCellular(onState: (Boolean, String) -> Unit) {
+        if (callback != null) return
+
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+
+        val networkCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val caps = connectivity.getNetworkCapabilities(network)
+                val isCellular = caps?.hasTransport(
+                    NetworkCapabilities.TRANSPORT_CELLULAR
+                ) == true
+                val hasInternet = caps?.hasCapability(
+                    NetworkCapabilities.NET_CAPABILITY_INTERNET
+                ) == true
+
+                if (!isCellular || !hasInternet) {
+                    onState(false, "Rejected non-cellular or non-internet network")
+                    return
+                }
+
+                val bound = connectivity.bindProcessToNetwork(network)
+                if (bound) {
+                    cellularNetwork = network
+                    ready = true
+                    Log.i(TAG, "CELLULAR_PROCESS_BIND_SUCCESS")
+                    onState(true, "Cellular network bound; Probe networking enabled")
+                } else {
+                    ready = false
+                    cellularNetwork = null
+                    onState(false, "Could not bind Probe process to cellular network")
+                }
+            }
+
+            override fun onLost(network: Network) {
+                if (cellularNetwork == network) {
+                    ready = false
+                    cellularNetwork = null
+                    // Deliberately do not bind to null here: that could restore
+                    // the default route (including the personal VPN).
+                    Log.w(TAG, "CELLULAR_NETWORK_LOST_FAIL_CLOSED")
+                    onState(false, "Cellular network lost; tests are blocked")
+                }
+            }
+
+            override fun onUnavailable() {
+                ready = false
+                cellularNetwork = null
+                onState(false, "No cellular internet network available")
+            }
+        }
+
+        callback = networkCallback
+        try {
+            connectivity.requestNetwork(request, networkCallback)
+        } catch (error: Exception) {
+            callback = null
+            ready = false
+            onState(false, "Cellular request failed: ${error.javaClass.simpleName}")
+        }
+    }
+
+    fun isReady(): Boolean {
+        val network = cellularNetwork ?: return false
+        val caps = connectivity.getNetworkCapabilities(network) ?: return false
+        val stillCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+        val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        return ready && stillCellular && hasInternet
+    }
+
+    fun stop() {
+        ready = false
+        cellularNetwork = null
+        callback?.let {
+            runCatching { connectivity.unregisterNetworkCallback(it) }
+        }
+        callback = null
+        // Only called when the Probe service itself is stopped.
+        connectivity.bindProcessToNetwork(null)
+    }
+
+    companion object {
+        private const val TAG = "GMVPNProbeNetwork"
+    }
+}
