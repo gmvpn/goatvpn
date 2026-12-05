@@ -167,18 +167,19 @@ class ProbeForegroundService : Service() {
             return
         }
 
-        if (runner?.canRunTests() != true) {
-            queuePollingEnabled = false
-            queueTask?.cancel(false)
-            queueTask = null
-            broadcastStatus(false, "Probe queue paused: Xray shutdown is not verified; restart the Probe process before resuming")
-            updateNotification("Probe queue paused — Xray state is uncertain")
-            return
-        }
-
         val client = ProbeGitHubQueueClient(this)
         try {
+            // Always retry a previously saved result before pausing a poisoned
+            // runner; do not claim another config when Xray state is uncertain.
             if (!client.retryPendingReport()) return
+            if (runner?.canRunTests() != true) {
+                queuePollingEnabled = false
+                queueTask?.cancel(false)
+                queueTask = null
+                broadcastStatus(false, "Probe queue paused: Xray shutdown is not verified; restart the Probe process before resuming")
+                updateNotification("Probe queue paused — Xray state is uncertain")
+                return
+            }
             val job = client.pollAndClaim() ?: return
             if (!testRunning.compareAndSet(false, true)) return
             updateNotification("Claimed Probe job ${job.jobId}; running Health then Speed")
