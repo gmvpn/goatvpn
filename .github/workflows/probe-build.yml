@@ -5,9 +5,12 @@ on:
     branches:
       - feature/probe-github-job-queue
       - feature/probe-vpn-isolation
+      - feature/probe-verdict-rules
   pull_request:
     branches:
       - feature/probe-github-job-queue
+      - feature/probe-vpn-isolation
+      - feature/probe-verdict-rules
   workflow_dispatch:
 
 permissions:
@@ -47,7 +50,7 @@ jobs:
       - name: Assemble isolated Probe APK
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon :probe:assembleDebug
+          ./gradlew --no-daemon :probe:testDebugUnitTest :probe:assembleDebug
 
       - name: Upload Probe APK
         uses: actions/upload-artifact@v4

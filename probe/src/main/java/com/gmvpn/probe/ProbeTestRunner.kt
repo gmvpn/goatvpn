@@ -11,7 +11,9 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
+import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /**
  * Runs real Xray-backed Health and Speed checks.
@@ -69,19 +71,78 @@ class ProbeTestRunner(
     companion object {
         private const val TAG = "GMVPNProbeRunner"
         private const val API_VERSION = 3
-        private const val HEALTH_BYTES = 16L * 1024L
-        private const val PROXY_SPEED_BYTES = 512L * 1024L
+        private const val HEALTH_BYTES = 8L * 1024L
+        private const val PROXY_SPEED_BYTES = 256L * 1024L
         private const val DIRECT_SPEED_BYTES = 128L * 1024L
-        private const val CONNECT_TIMEOUT_MS = 10_000
-        private const val RESPONSE_TIMEOUT_MS = 8_000
+        private const val CONNECT_TIMEOUT_MS = 5_000
+        private const val HEALTH_CONNECT_TIMEOUT_MS = 3_000
+        private const val RESPONSE_TIMEOUT_MS = 5_000
         private const val TRANSFER_TIMEOUT_MS = 5_000
+        private const val HARD_CONFIG_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_CLOUDFLARE =
-            "https://speed.cloudflare.com/__down?bytes=524288"
+            "https://speed.cloudflare.com/__down?bytes=262144"
+        private const val HEALTH_DOWNLOAD_CLOUDFLARE =
+            "https://speed.cloudflare.com/__down?bytes=8192"
+        private const val HEALTH_URL_PRIMARY = "https://www.gstatic.com/generate_204"
+        private const val HEALTH_URL_SECONDARY = "https://cp.cloudflare.com/generate_204"
         private const val DOWNLOAD_CACHEFLY =
-            "https://cachefly.cachefly.net/50mb.test"
+            "https://cachefly.cachefly.net/1mb.test"
     }
 
-    fun run(type: String, shareLink: String): Result {
+    fun run(type: String, shareLink: String, timeoutMillis: Long = TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)): Result {
+        val normalizedType = type.uppercase()
+        val task = FutureTask { runInternal(normalizedType, shareLink) }
+        Thread(task, "GMVPN-Probe-$normalizedType").apply {
+            isDaemon = true
+            start()
+        }
+        return try {
+            val boundedTimeoutMillis = timeoutMillis.coerceIn(
+                1L, TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)
+            )
+            task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            corePoisoned = true
+            task.cancel(true)
+            Thread({
+                runCatching { invokeLibXray("stopXray") }
+                    .onFailure { Log.e(TAG, "XRAY_TIMEOUT_STOP_FAILED", it) }
+            }, "GMVPN-Probe-Timeout-Cleanup").apply {
+                isDaemon = true
+                start()
+            }
+            Result(
+                normalizedType, "INCONCLUSIVE", null, null, null, null,
+                null, null, 0, null,
+                "Per-config Health+Speed hard timeout reached; Xray shutdown requested"
+            )
+        } catch (_: InterruptedException) {
+            corePoisoned = true
+            task.cancel(true)
+            Thread({
+                runCatching { invokeLibXray("stopXray") }
+                    .onFailure { Log.e(TAG, "XRAY_INTERRUPT_STOP_FAILED", it) }
+            }, "GMVPN-Probe-Interrupt-Cleanup").apply {
+                isDaemon = true
+                start()
+            }
+            Result(
+                normalizedType, "INCONCLUSIVE", null, null, null, null,
+                null, null, 0, null,
+                "Probe stage was interrupted; Xray shutdown requested"
+            )
+        } catch (error: Exception) {
+            Result(
+                normalizedType, "INCONCLUSIVE", null, null, null, null,
+                null, null, 0, null,
+                "Probe stage worker failed: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+            )
+        }
+    }
+
+    fun canRunTests(): Boolean = !corePoisoned
+
+    private fun runInternal(type: String, shareLink: String): Result {
         val normalizedType = type.uppercase()
         require(normalizedType == "HEALTH" || normalizedType == "SPEED") {
             "Unsupported Probe test type: $type"
@@ -111,7 +172,7 @@ class ProbeTestRunner(
             Log.e(TAG, "PROBE_TEST_ERROR type=$normalizedType", error)
             result = Result(
                 type = normalizedType,
-                status = if (isCellularReady()) "FAIL" else "INCONCLUSIVE",
+                status = if (isCellularReady() && error is IllegalArgumentException) "FAIL" else "INCONCLUSIVE",
                 directHealthy = null,
                 selectedTarget = null,
                 speedKbps = null,
@@ -141,11 +202,37 @@ class ProbeTestRunner(
     }
 
     private fun runHealth(port: Int): Result {
-        val primary = download(DOWNLOAD_CLOUDFLARE, HEALTH_BYTES, port)
+        val proxy204 = health204(HEALTH_URL_PRIMARY, port) ||
+            health204(HEALTH_URL_SECONDARY, port)
+        requireCellularReady()
+        if (!proxy204) {
+            val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
+                health204(HEALTH_URL_SECONDARY, null)
+            return Result(
+                type = "HEALTH",
+                status = if (directHealthy) "FAIL" else "INCONCLUSIVE",
+                directHealthy = directHealthy,
+                selectedTarget = null,
+                speedKbps = null,
+                directSpeedKbps = null,
+                target1SpeedKbps = null,
+                target2SpeedKbps = null,
+                bytesRead = 0,
+                ttfbMs = null,
+                reason = if (directHealthy) {
+                    "Both proxied HTTP 204 health endpoints failed while direct IranCell HTTP 204 succeeded"
+                } else {
+                    "Proxy and direct IranCell HTTP 204 controls could not be verified"
+                }
+            )
+        }
+
+        val primary = download(HEALTH_DOWNLOAD_CLOUDFLARE, HEALTH_BYTES, port)
         if (primary.complete) {
             return Result(
                 "HEALTH", "PASS", null, "CLOUDFLARE", null, null,
-                null, null, primary.bytes, primary.ttfbMs, null
+                null, null, primary.bytes, primary.ttfbMs,
+                "Proxied HTTP 204 and complete 8 KiB health transfer succeeded"
             )
         }
 
@@ -155,32 +242,27 @@ class ProbeTestRunner(
             return Result(
                 "HEALTH", "PASS", null, "CACHEFLY", null, null,
                 null, null, primary.bytes + secondary.bytes, secondary.ttfbMs,
-                "Cloudflare failed; CacheFly completed the 16 KiB health probe"
+                "Proxied HTTP 204 and CacheFly completed the 8 KiB health transfer"
             )
         }
 
-        val direct = download(DOWNLOAD_CLOUDFLARE, HEALTH_BYTES, null)
-            .takeIf { it.complete }
-            ?: download(DOWNLOAD_CACHEFLY, HEALTH_BYTES, null)
-        val directHealthy = direct.complete
+        val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
+            health204(HEALTH_URL_SECONDARY, null)
         return Result(
             type = "HEALTH",
             status = if (directHealthy) "FAIL" else "INCONCLUSIVE",
             directHealthy = directHealthy,
             selectedTarget = null,
             speedKbps = null,
-            directSpeedKbps = direct.speedKbps,
+            directSpeedKbps = null,
             target1SpeedKbps = null,
             target2SpeedKbps = null,
-            bytesRead = primary.bytes + secondary.bytes + direct.bytes,
+            bytesRead = primary.bytes + secondary.bytes,
             ttfbMs = null,
             reason = if (directHealthy) {
-                "Both Xray proxy targets failed; direct cellular control succeeded. " +
-                    "Cloudflare=${primary.reason}; CacheFly=${secondary.reason}"
+                "Proxied HTTP 204 succeeded but neither proxy completed the 8 KiB health transfer; direct IranCell control succeeded"
             } else {
-                "Proxy and direct cellular controls failed. " +
-                    "Cloudflare=${primary.reason}; CacheFly=${secondary.reason}; " +
-                    "Direct=${direct.reason}"
+                "Proxy health transfer failed and direct IranCell HTTP 204 control could not be verified"
             }
         )
     }
@@ -201,23 +283,24 @@ class ProbeTestRunner(
                 "SPEED", "PASS", null, "CACHEFLY", secondary.speedKbps, null,
                 primary.speedKbps, secondary.speedKbps,
                 primary.bytes + secondary.bytes, secondary.ttfbMs,
-                "Cloudflare did not complete; CacheFly completed the 512 KiB speed test"
+                "Cloudflare did not complete; CacheFly completed the 256 KiB speed test"
             )
         }
 
-        val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null)
-        val direct = if (directPrimary.speedKbps?.let { it.isFinite() && it > 0.0 } == true) {
-            directPrimary
+        val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
+            health204(HEALTH_URL_SECONDARY, null)
+        val direct = if (directHealthy) {
+            val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null)
+            if (directPrimary.speedKbps?.let { it.isFinite() && it > 0.0 } == true) {
+                directPrimary
+            } else {
+                download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
+            }
         } else {
-            download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
+            Measurement(false, 0, null, null, null, "Direct HTTP 204 control failed")
         }
-        val directHealthy = direct.speedKbps?.let { it.isFinite() && it > 0.0 } == true
         val partialSpeed = listOfNotNull(primary.speedKbps, secondary.speedKbps).maxOrNull()
-        val selected = when {
-            !directHealthy -> "INCONCLUSIVE"
-            partialSpeed != null -> "SLOW"
-            else -> "FAIL"
-        }
+        val selected = if (directHealthy) "FAIL" else "INCONCLUSIVE"
         return Result(
             type = "SPEED",
             status = selected,
@@ -238,9 +321,9 @@ class ProbeTestRunner(
                 else -> secondary.ttfbMs
             },
             reason = when (selected) {
-                "INCONCLUSIVE" -> "Proxy targets did not complete and direct cellular speed could not be measured: ${direct.reason}"
-                "SLOW" -> "Neither proxy target completed 512 KiB; partial throughput was measured and direct cellular internet is healthy"
-                else -> "Both proxy targets failed without measurable throughput while direct cellular internet is healthy"
+                "INCONCLUSIVE" -> "Proxy targets did not complete and direct cellular control could not be verified: ${direct.reason}"
+                
+                else -> "Neither proxy target completed the required 256 KiB transfer while direct cellular internet was healthy; partial throughput is diagnostic only"
             }
         )
     }
@@ -348,6 +431,37 @@ class ProbeTestRunner(
             throw IllegalStateException(response.optString("error", "$method failed"))
         }
         return response
+    }
+
+    private fun health204(urlString: String, socksPort: Int?): Boolean {
+        requireCellularReady()
+        var connection: HttpURLConnection? = null
+        return try {
+            val url = URL(urlString)
+            val raw = if (socksPort != null) {
+                url.openConnection(
+                    Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
+                )
+            } else {
+                url.openConnection()
+            }
+            connection = raw as HttpURLConnection
+            connection.connectTimeout = HEALTH_CONNECT_TIMEOUT_MS
+            connection.readTimeout = RESPONSE_TIMEOUT_MS
+            connection.requestMethod = "GET"
+            connection.useCaches = false
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("Cache-Control", "no-cache")
+            val passed = connection.responseCode == HttpURLConnection.HTTP_NO_CONTENT
+            requireCellularReady()
+            passed
+        } catch (error: Exception) {
+            requireCellularReady()
+            Log.w(TAG, "HEALTH_204_FAILED url=$urlString", error)
+            false
+        } finally {
+            runCatching { connection?.disconnect() }
+        }
     }
 
     private fun download(urlString: String, targetBytes: Long, socksPort: Int?): Measurement {

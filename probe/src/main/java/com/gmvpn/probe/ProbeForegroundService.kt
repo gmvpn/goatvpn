@@ -169,13 +169,24 @@ class ProbeForegroundService : Service() {
 
         val client = ProbeGitHubQueueClient(this)
         try {
+            // Always retry a previously saved result before pausing a poisoned
+            // runner; do not claim another config when Xray state is uncertain.
             if (!client.retryPendingReport()) return
+            if (runner?.canRunTests() != true) {
+                queuePollingEnabled = false
+                queueTask?.cancel(false)
+                queueTask = null
+                broadcastStatus(false, "Probe queue paused: Xray shutdown is not verified; restart the Probe process before resuming")
+                updateNotification("Probe queue paused — Xray state is uncertain")
+                return
+            }
             val job = client.pollAndClaim() ?: return
             if (!testRunning.compareAndSet(false, true)) return
             updateNotification("Claimed Probe job ${job.jobId}; running Health then Speed")
             broadcastStatus(true, "Claimed GitHub job ${job.jobId}; running Health then Speed")
             testWorker.execute {
                 val started = System.nanoTime()
+                val configDeadlineNs = started + TimeUnit.SECONDS.toNanos(120)
                 var health: ProbeTestRunner.Result? = null
                 var speed: ProbeTestRunner.Result? = null
                 var failure: String? = null
@@ -183,26 +194,38 @@ class ProbeForegroundService : Service() {
                     if (!controller.isReady()) {
                         throw IllegalStateException("IranCell network is not ready")
                     }
-                    health = runner?.run("HEALTH", job.configLink)
-                        ?: throw IllegalStateException("Probe runner is unavailable")
+                    health = runner?.run(
+                        "HEALTH", job.configLink, TimeUnit.NANOSECONDS.toMillis(
+                            (configDeadlineNs - System.nanoTime()).coerceAtLeast(1L)
+                        )
+                    ) ?: throw IllegalStateException("Probe runner is unavailable")
                     if (health.status == "PASS" && controller.isReady()) {
-                        speed = runner?.run("SPEED", job.configLink)
+                        val remainingMillis = TimeUnit.NANOSECONDS.toMillis(
+                            configDeadlineNs - System.nanoTime()
+                        )
+                        speed = if (remainingMillis > 0L) {
+                            runner?.run("SPEED", job.configLink, remainingMillis)
+                        } else {
+                            ProbeTestRunner.Result(
+                                "SPEED", "INCONCLUSIVE", null, null, null, null,
+                                null, null, 0, null,
+                                "INCONCLUSIVE: total per-config hard timeout after 120 seconds; Speed stage not started"
+                            )
+                        }
+                    } else if (health.status == "PASS") {
+                        failure = "IranCell network was lost before Speed stage"
                     } else {
                         failure = health.reason ?: "Health stage did not pass; Speed stage skipped"
-                    }
-                    if (speed == null && health.status == "PASS" && failure == null) {
-                        failure = "IranCell network was lost before Speed stage"
                     }
                 } catch (error: Exception) {
                     failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
                 }
 
-                val overall = when {
-                    health == null -> "INCONCLUSIVE"
-                    health.status != "PASS" -> health.status
-                    speed == null -> "INCONCLUSIVE"
-                    else -> speed.status
-                }
+                // Health is the acceptance gate. Once Health has passed,
+                // a Speed failure/timeout only affects the metric and never
+                // erases the already-confirmed Health PASS.
+                val overall = ProbeVerdict.overall(health?.status)
+                val speedStatus = ProbeVerdict.speed(health?.status, speed?.status)
                 val duration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
                 val failureReason = listOfNotNull(
                     failure, health?.reason, speed?.reason
@@ -214,7 +237,7 @@ class ProbeForegroundService : Service() {
                     .put("probe_id", ProbeSecureStore(this).probeId())
                     .put("status", overall)
                     .put("health_status", health?.status ?: "INCONCLUSIVE")
-                    .put("speed_status", speed?.status ?: "SKIPPED")
+                    .put("speed_status", speedStatus)
                     .put("speed_kbps", speed?.speedKbps ?: JSONObject.NULL)
                     .put("direct_speed_kbps", speed?.directSpeedKbps ?: health?.directSpeedKbps ?: JSONObject.NULL)
                     .put("health_ttfb_ms", health?.ttfbMs ?: JSONObject.NULL)
@@ -246,7 +269,14 @@ class ProbeForegroundService : Service() {
                         .distinct().joinToString(" | ").let { if (it.isBlank()) null else it }
                 )
                 broadcastResult(display)
-                updateNotification("GitHub job ${job.jobId}: $overall")
+                if (runner?.canRunTests() == false) {
+                    // Keep one final queue poll so any encrypted pending report
+                    // is retried before the poisoned runner stops claiming jobs.
+                    broadcastStatus(false, "Xray state is uncertain; saved report retry will run before the queue pauses")
+                    updateNotification("Probe result saved — queue will pause after report retry")
+                } else {
+                    updateNotification("GitHub job ${job.jobId}: $overall")
+                }
                 Log.i(TAG, "PROBE_JOB_FINISHED ${resultPayload}")
             }
         } catch (error: Exception) {

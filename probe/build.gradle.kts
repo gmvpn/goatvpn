@@ -28,4 +28,5 @@ android {
 dependencies {
     // Reuse the exact same libXray AAR as GoatVPN; do not package a second core.
     implementation(files("../app/libs/libXray.aar"))
+    testImplementation("junit:junit:4.13.2")
 }
