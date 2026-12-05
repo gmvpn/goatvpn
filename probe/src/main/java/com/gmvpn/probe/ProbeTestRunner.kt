@@ -370,8 +370,8 @@ class ProbeTestRunner(
             .put("protocol", "socks")
             .put("settings", JSONObject()
                 .put("auth", "noauth")
-                .put("udp", false)
-                .put("ip", "127.0.0.1"))
+                .put("udp", true)
+                .put("userLevel", 0))
 
         val logFile = File(appContext.filesDir, "probe-xray-error.log").absolutePath
         val xrayConfig = JSONObject()
