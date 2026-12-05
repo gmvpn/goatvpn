@@ -330,10 +330,14 @@ class ProbeTestRunner(
 
     private fun startXray(shareLink: String): CoreSession {
         requireCellularReady()
+        // libXray v1.261031.0 deliberately rejects legacy vmess://Base64(JSON)
+        // QR links. Normalize those links in Probe, then keep the same pinned
+        // libXray converter and Xray 26.10.31 for every protocol.
+        val normalizedShareLink = LegacyVmessDecoder.normalizeShareText(shareLink)
         val convertRequest = JSONObject()
             .put("apiVersion", API_VERSION)
             .put("method", "convertShareLinksToXrayJson")
-            .put("payload", JSONObject().put("text", shareLink))
+            .put("payload", JSONObject().put("text", normalizedShareLink))
         val converted = JSONObject(LibXray.invoke(convertRequest.toString()))
         if (!converted.optBoolean("success")) {
             throw IllegalArgumentException(converted.optString("error", "Xray rejected share link"))
