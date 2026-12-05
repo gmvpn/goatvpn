@@ -1,6 +1,6 @@
 package com.gmvpn.probe
 
-import android.util.Base64
+import java.util.Base64
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -8,7 +8,7 @@ import java.nio.charset.StandardCharsets
 
 class LegacyVmessDecoderTest {
     private fun legacy(json: String): String =
-        "vmess://" + Base64.encodeToString(json.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
+        "vmess://" + Base64.getEncoder().withoutPadding().encodeToString(json.toByteArray(StandardCharsets.UTF_8))
 
     @Test
     fun decodesLegacyWebSocketTlsWithStringAndNumericFields() {
