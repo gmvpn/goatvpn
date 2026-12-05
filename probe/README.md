@@ -36,7 +36,7 @@ Paste the token into Probe and select **Save encrypted GitHub Probe token**. Pro
    - A confirmed Health PASS remains the overall PASS even if Speed fails or times out; its Speed verdict is retained separately. Speed is SKIPPED only when Health did not PASS.
 5. Probe posts one structured result comment with overall/Health/Speed verdicts, speed, TTFB, duration, failure reason, probe ID, and cellular metadata.
 6. The result is encrypted locally before upload. If upload fails, it remains pending and is retried on later queue polls.
-7. Backend validates the verdict combination and imports the result into its separate `probe_results` table. It does not overwrite the Backend Xray test record.
+7. Backend validates the job/config hash, winning claim and Probe ID, schema version, verdict combination, result timestamp, and verified process-bound IranCell metadata before importing the result into `probe_results`. The result does not overwrite the Backend Xray test record. Only a fresh Probe Health PASS associated with the latest Backend Xray PASS can authorize subscription publication; Speed remains an independent metric.
 8. Backend requeues an expired/abandoned claim.
 
 ## Build
