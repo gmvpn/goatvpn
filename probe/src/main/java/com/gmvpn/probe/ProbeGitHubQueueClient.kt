@@ -49,17 +49,15 @@ class ProbeGitHubQueueClient(context: Context) {
             )
             if (job.jobId.isBlank() || job.linkHash.isBlank() || job.configLink.isBlank()) continue
 
-            val claimed = request(
-                "PATCH", "/issues/$issueNumber", token,
-                JSONObject().put("labels", JSONArray()
-                    .put("probe:claimed").put("probe:job")
-                )
-            ) as? JSONObject ?: continue
-            val labels = claimed.optJSONArray("labels") ?: JSONArray()
-            val ownsClaim = (0 until labels.length()).any {
-                labels.optJSONObject(it)?.optString("name") == "probe:claimed"
+            val claimedLabels = request(
+                "POST", "/issues/$issueNumber/labels", token,
+                JSONObject().put("labels", JSONArray().put("probe:claimed"))
+            ) as? JSONArray ?: continue
+            val ownsClaim = (0 until claimedLabels.length()).any {
+                claimedLabels.optJSONObject(it)?.optString("name") == "probe:claimed"
             }
             if (!ownsClaim) continue
+            request("DELETE", "/issues/$issueNumber/labels/probe%3Aqueued", token)
 
             val leaseUntil = Instant.now().plusSeconds(job.leaseSeconds).toString()
             val claim = JSONObject()
@@ -92,11 +90,10 @@ class ProbeGitHubQueueClient(context: Context) {
             JSONObject().put("body", comment)
         )
         request(
-            "PATCH", "/issues/$issueNumber", token,
-            JSONObject().put("labels", JSONArray()
-                .put("probe:completed").put("probe:job")
-            )
+            "POST", "/issues/$issueNumber/labels", token,
+            JSONObject().put("labels", JSONArray().put("probe:completed"))
         )
+        request("DELETE", "/issues/$issueNumber/labels/probe%3Aclaimed", token)
         store.clearPendingReport()
         Log.i(TAG, "PROBE_RESULT_SUBMITTED issue=$issueNumber")
         return true
