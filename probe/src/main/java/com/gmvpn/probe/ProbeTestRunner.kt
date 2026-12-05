@@ -80,10 +80,12 @@ class ProbeTestRunner(
         private const val HARD_STAGE_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_CLOUDFLARE =
             "https://speed.cloudflare.com/__down?bytes=262144"
+        private const val HEALTH_DOWNLOAD_CLOUDFLARE =
+            "https://speed.cloudflare.com/__down?bytes=8192"
         private const val HEALTH_URL_PRIMARY = "https://www.gstatic.com/generate_204"
         private const val HEALTH_URL_SECONDARY = "https://cp.cloudflare.com/generate_204"
         private const val DOWNLOAD_CACHEFLY =
-            "https://cachefly.cachefly.net/50mb.test"
+            "https://cachefly.cachefly.net/1mb.test"
     }
 
     fun run(type: String, shareLink: String, timeoutMillis: Long = TimeUnit.SECONDS.toMillis(HARD_STAGE_TIMEOUT_SECONDS)): Result {
@@ -207,7 +209,7 @@ class ProbeTestRunner(
             )
         }
 
-        val primary = download(DOWNLOAD_CLOUDFLARE, HEALTH_BYTES, port)
+        val primary = download(HEALTH_DOWNLOAD_CLOUDFLARE, HEALTH_BYTES, port)
         if (primary.complete) {
             return Result(
                 "HEALTH", "PASS", null, "CLOUDFLARE", null, null,
