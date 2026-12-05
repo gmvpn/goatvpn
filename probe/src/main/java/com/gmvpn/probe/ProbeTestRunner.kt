@@ -116,6 +116,22 @@ class ProbeTestRunner(
                 null, null, 0, null,
                 "Per-config Health+Speed hard timeout reached; Xray shutdown requested"
             )
+        } catch (_: InterruptedException) {
+            corePoisoned = true
+            task.cancel(true)
+            Thread({
+                runCatching { invokeLibXray("stopXray") }
+                    .onFailure { Log.e(TAG, "XRAY_INTERRUPT_STOP_FAILED", it) }
+            }, "GMVPN-Probe-Interrupt-Cleanup").apply {
+                isDaemon = true
+                start()
+            }
+            Thread.currentThread().interrupt()
+            Result(
+                normalizedType, "INCONCLUSIVE", null, null, null, null,
+                null, null, 0, null,
+                "Probe stage was interrupted; Xray shutdown requested"
+            )
         } catch (error: Exception) {
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
