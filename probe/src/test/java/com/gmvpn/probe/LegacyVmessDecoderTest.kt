@@ -3,6 +3,7 @@ package com.gmvpn.probe
 import java.util.Base64
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.charset.StandardCharsets
 
@@ -23,16 +24,19 @@ class LegacyVmessDecoderTest {
 
     @Test
     fun decodesUrlSafeBase64AndNumericPort() {
-        val input = legacy(
-            """{"add":"2001:db8::1","port":8443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"tcp","type":"http","host":"cdn.example.com","path":"/"}"""
-        ).replace('+', '-').replace('/', '_').trimEnd('=')
-        val actual = try {
-            LegacyVmessDecoder.normalizeVmessLink(input)
-        } catch (error: IllegalArgumentException) {
-            throw AssertionError("Legacy VMess numeric/URL-safe decode failed: ${error.message}", error)
-        }
+        // U+0BFF makes the UTF-8 Base64 fixture contain both '+' and '/'.
+        val legacyLink = legacy(
+            """{"add":"2001:db8::1","port":8443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"tcp","type":"http","host":"cdn.example.com","path":"/","ps":"௿"}"""
+        )
+        val payload = legacyLink.removePrefix("vmess://")
+        assertTrue("Fixture must exercise standard Base64 '+'", payload.contains('+'))
+        assertTrue("Fixture must exercise standard Base64 '/'", payload.contains('/'))
+        // Transform only the Base64 payload; never mutate the vmess:// scheme.
+        val input = "vmess://" + payload.replace('+', '-').replace('/', '_').trimEnd('=')
+
+        val actual = LegacyVmessDecoder.normalizeVmessLink(input)
         assertEquals(
-            "vmess://123e4567-e89b-12d3-a456-426614174000@[2001:db8::1]:8443?encryption=auto&type=tcp&headerType=http&host=cdn.example.com&path=%2F",
+            "vmess://123e4567-e89b-12d3-a456-426614174000@[2001:db8::1]:8443?encryption=auto&type=tcp&headerType=http&host=cdn.example.com&path=%2F#%E0%AF%BF",
             actual
         )
     }
