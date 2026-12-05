@@ -69,9 +69,11 @@ internal object LegacyVmessDecoder {
         }
 
         val query = mutableListOf<Pair<String, String>>()
-        val network = config.optString("net", "tcp").trim().lowercase()
+        val rawNetwork = config.optString("net", "tcp").trim().lowercase()
             .ifBlank { "tcp" }
-        val allowedNetworks = setOf("tcp", "ws", "grpc", "h2", "httpupgrade")
+        // Older v2rayNG exports use "http" for the HTTP/2 transport.
+        val network = if (rawNetwork == "http") "h2" else rawNetwork
+        val allowedNetworks = setOf("tcp", "ws", "grpc", "h2", "httpupgrade", "kcp")
         require(network in allowedNetworks) {
             "Legacy VMess transport '$network' is not supported by this Probe adapter"
         }
