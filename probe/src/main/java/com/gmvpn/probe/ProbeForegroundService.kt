@@ -200,12 +200,8 @@ class ProbeForegroundService : Service() {
                 // Health is the acceptance gate. Once Health has passed,
                 // a Speed failure/timeout only affects the metric and never
                 // erases the already-confirmed Health PASS.
-                val overall = health?.status ?: "INCONCLUSIVE"
-                val speedStatus = when {
-                    health?.status != "PASS" -> "SKIPPED"
-                    speed == null -> "INCONCLUSIVE"
-                    else -> speed.status
-                }
+                val overall = ProbeVerdict.overall(health?.status)
+                val speedStatus = ProbeVerdict.speed(health?.status, speed?.status)
                 val duration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
                 val failureReason = listOfNotNull(
                     failure, health?.reason, speed?.reason
