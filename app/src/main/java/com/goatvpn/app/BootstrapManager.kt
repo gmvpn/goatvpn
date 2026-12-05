@@ -40,21 +40,16 @@ class BootstrapManager(
         val config: ConfigEntity,
         val result: XrayTestResult
     ) {
-        // PASS and SLOW are both role-eligible; the 125 KB/s floor is
-        // a classification threshold, not an Active/Reserve eligibility gate.
+        // Only FAIL, INCONCLUSIVE and CANCELLED are ineligible.
+        // Throughput is used for ranking, never as an acceptance gate.
         val healthy: Boolean
-            get() = (result.isPassed || result.isSlow) &&
-                result.downloadSpeedKbps?.let { it.isFinite() && it > 0.0 } == true
+            get() = !result.isFailed && !result.isInconclusive && !result.isCancelled
 
         val speed: Double
             get() = result.downloadSpeedKbps ?: 0.0
 
         val statusRank: Int
-            get() = when {
-                result.isPassed -> 0
-                result.isSlow -> 1
-                else -> 2
-            }
+            get() = if (healthy) 0 else 1
     }
 
     /**
@@ -1791,7 +1786,7 @@ class BootstrapManager(
             }
             BackendScore(
                 config = config,
-                statusRank = if (status == "PASS") 0 else 1,
+                statusRank = if (status == "PASS" || status == "SLOW") 0 else 1,
                 speed = speed,
                 testedAt = testedAt,
                 freshness = freshness,
@@ -1843,11 +1838,7 @@ class BootstrapManager(
             }
             .sortedWith(
                 compareBy<ConfigEntity> {
-                    when (it.lastGeneralValidStatus) {
-                        "PASS" -> 0
-                        "SLOW" -> 1
-                        else -> 2
-                    }
+                    if (it.lastGeneralValidStatus in setOf("PASS", "SLOW")) 0 else 2
                 }.thenByDescending { it.lastGeneralDownloadSpeedKbps ?: 0.0 }
                     .thenByDescending { it.lastGeneralValidAt ?: 0L }
             )
@@ -1858,23 +1849,15 @@ class BootstrapManager(
         general: ConfigEntity,
         measured: XrayTestResult
     ): Boolean {
-        val generalStatusRank = when (general.lastGeneralValidStatus) {
-            "PASS" -> 0
-            "SLOW" -> 1
-            else -> 2
-        }
-        val measuredStatusRank = when {
-            measured.isPassed -> 0
-            measured.isSlow -> 1
-            else -> 2
-        }
-        if (generalStatusRank != measuredStatusRank) {
-            return generalStatusRank < measuredStatusRank
-        }
-        val generalSpeed = general.lastGeneralDownloadSpeedKbps ?: return false
-        val measuredSpeed = measured.downloadSpeedKbps ?: return false
-        return generalSpeed.isFinite() && measuredSpeed.isFinite() &&
-            generalSpeed > measuredSpeed
+        val generalHealthy = general.lastGeneralValidStatus in setOf("PASS", "SLOW")
+        val measuredHealthy = !measured.isFailed && !measured.isInconclusive &&
+            !measured.isCancelled
+        if (!generalHealthy || !measuredHealthy) return false
+        val generalSpeed = general.lastGeneralDownloadSpeedKbps
+            ?.takeIf { it.isFinite() && it > 0.0 } ?: return false
+        val measuredSpeed = measured.downloadSpeedKbps
+            ?.takeIf { it.isFinite() && it >= 0.0 } ?: return false
+        return generalSpeed > measuredSpeed * 1.10
     }
 
     private suspend fun rankedCandidates(
@@ -2165,22 +2148,17 @@ class BootstrapManager(
     ): Boolean {
         if (!isHealthy(candidate) || !isHealthy(active)) return false
 
-        // PASS outranks SLOW independent of the measured speed.
-        if (candidate.isPassed && active.isSlow) return true
-        if (candidate.isSlow && active.isPassed) return false
-
-        val candidateSpeed = candidate.downloadSpeedKbps ?: return false
-        val activeSpeed = active.downloadSpeedKbps ?: return false
-        return candidateSpeed > activeSpeed
+        val candidateSpeed = candidate.downloadSpeedKbps
+            ?.takeIf { it.isFinite() && it >= 0.0 } ?: return false
+        val activeSpeed = active.downloadSpeedKbps
+            ?.takeIf { it.isFinite() && it > 0.0 } ?: return candidateSpeed > 0.0
+        return candidateSpeed > activeSpeed * 1.10
     }
 
     private suspend fun slowThreshold(config: ConfigEntity): Double {
-        // Health classification uses the fixed acceptance floor. Historical
-        // speed affects candidate ranking only, never the PASS/SLOW boundary.
-        Log.d(
-            TAG,
-            "FIXED_SLOW_THRESHOLD id=${config.id} threshold=$BASE_SLOW_THRESHOLD_KBPS"
-        )
+        // No minimum proxy throughput is required for acceptance.
+        // Completed transfers are PASS; partial measured transfers are SLOW.
+        Log.d(TAG, "NO_PROXY_SPEED_ACCEPTANCE_FLOOR id=${config.id}")
         return BASE_SLOW_THRESHOLD_KBPS
     }
 
@@ -2234,7 +2212,7 @@ class BootstrapManager(
 
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
-        private const val BASE_SLOW_THRESHOLD_KBPS = 125.0
+        private const val BASE_SLOW_THRESHOLD_KBPS = 0.0
         private const val COMPARISON_THRESHOLD_KBPS = 125.0
         private const val ACTIVE_HEALTH_TIMEOUT_MS = 120_000L
         private const val ACTIVE_TUN_EVIDENCE_MAX_BYTES = 16L * 1024L
