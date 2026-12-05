@@ -2,5 +2,6 @@ Xray Core version: 26.10.31
 Xray Core commit: a4a3dff5b20c2faae567b742c172c7b95e75c083
 libXray tag: v1.261031.0
 Source: https://github.com/XTLS/libXray/tree/v1.261031.0
+AAR Git blob SHA-1: 63865acb8680c05295039addb43151e400c94e70
 
 The checked-in app/libs/libXray.aar must be rebuilt from this exact libXray tag whenever the pin changes.
