@@ -126,7 +126,8 @@ internal object LegacyVmessDecoder {
             "grpc" -> {
                 val serviceName = node.optString("serviceName").trim().ifBlank { path.trimStart('/') }
                 if (serviceName.isNotEmpty()) query += "serviceName" to serviceName
-                if (host.isNotEmpty()) query += "authority" to host
+                val authority = node.optString("authority").trim()
+                if (authority.isNotEmpty()) query += "authority" to authority
                 if (node.optString("mode").equals("multi", true)) query += "mode" to "multi"
             }
             "xhttp" -> {
