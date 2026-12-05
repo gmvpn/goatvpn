@@ -11,8 +11,15 @@ import android.os.IBinder
 import android.util.Log
 import libXray.LibXray
 import org.json.JSONObject
+import org.json.JSONArray
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -23,6 +30,12 @@ class ProbeForegroundService : Service() {
         Thread(runnable, "GMVPN-Probe-Test").apply { isDaemon = true }
     }
     private val testRunning = AtomicBoolean(false)
+    private val queueScheduler: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "GMVPN-Probe-Queue").apply { isDaemon = true }
+        }
+    @Volatile private var queuePollingEnabled = false
+    @Volatile private var queueTask: ScheduledFuture<*>? = null
 
     @Volatile
     private var pendingTest: PendingTest? = null
@@ -38,14 +51,22 @@ class ProbeForegroundService : Service() {
         )
         networkController = CellularNetworkController(this)
         runner = ProbeTestRunner(this) { networkController?.isReady() == true }
+        queuePollingEnabled = ProbeSecureStore(this).isQueueEnabled()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         when (action) {
             ACTION_STOP -> {
+                queuePollingEnabled = false
+                ProbeSecureStore(this).setQueueEnabled(false)
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_QUEUE_START -> {
+                queuePollingEnabled = true
+                ProbeSecureStore(this).setQueueEnabled(true)
+                ensureCellularNetwork()
             }
             ACTION_TEST_HEALTH, ACTION_TEST_SPEED -> {
                 val type = if (action == ACTION_TEST_HEALTH) "HEALTH" else "SPEED"
@@ -82,6 +103,7 @@ class ProbeForegroundService : Service() {
             broadcastStatus(true, "IranCell verified; Probe process remains bound to cellular")
             updateNotification("IranCell verified — ready for Health and Speed tests")
             runPendingTest()
+            if (queuePollingEnabled) startQueuePolling()
             return
         }
 
@@ -100,6 +122,7 @@ class ProbeForegroundService : Service() {
                     return@requestCellular
                 }
                 runPendingTest()
+                if (queuePollingEnabled) startQueuePolling()
             } else if (pendingTest != null &&
                 (message.contains("unavailable", ignoreCase = true) ||
                     message.contains("not verified", ignoreCase = true) ||
@@ -118,6 +141,127 @@ class ProbeForegroundService : Service() {
                 }
             }
         }
+    }
+
+    private fun startQueuePolling() {
+        if (!queuePollingEnabled || queueTask != null) return
+        if (!ProbeGitHubQueueClient(this).hasCredential()) {
+            broadcastStatus(false, "GitHub Probe token is missing; configure an Issues-only token")
+            updateNotification("GitHub Probe token required")
+            return
+        }
+        queueTask = queueScheduler.scheduleWithFixedDelay(
+            { pollGitHubQueueOnce() }, 0, 30, TimeUnit.SECONDS
+        )
+        broadcastStatus(true, "Connected to GitHub Probe queue; polling every 30 seconds")
+        updateNotification("Connected to GitHub Probe queue")
+    }
+
+    private fun pollGitHubQueueOnce() {
+        val controller = networkController ?: return
+        if (!queuePollingEnabled || testRunning.get() || pendingTest != null) return
+        if (!controller.isReady()) {
+            // Re-request the mobile network after a disconnect. The controller
+            // remains fail-closed and never binds the default/Wi-Fi/VPN route.
+            ensureCellularNetwork()
+            return
+        }
+
+        val client = ProbeGitHubQueueClient(this)
+        try {
+            if (!client.retryPendingReport()) return
+            val job = client.pollAndClaim() ?: return
+            if (!testRunning.compareAndSet(false, true)) return
+            updateNotification("Claimed Probe job ${job.jobId}; running Health then Speed")
+            broadcastStatus(true, "Claimed GitHub job ${job.jobId}; running Health then Speed")
+            testWorker.execute {
+                val started = System.nanoTime()
+                var health: ProbeTestRunner.Result? = null
+                var speed: ProbeTestRunner.Result? = null
+                var failure: String? = null
+                try {
+                    if (!controller.isReady()) {
+                        throw IllegalStateException("IranCell network is not ready")
+                    }
+                    health = runner?.run("HEALTH", job.configLink)
+                        ?: throw IllegalStateException("Probe runner is unavailable")
+                    if (health.status == "PASS" && controller.isReady()) {
+                        speed = runner?.run("SPEED", job.configLink)
+                    } else {
+                        failure = health.reason ?: "Health stage did not pass; Speed stage skipped"
+                    }
+                    if (speed == null && health.status == "PASS" && failure == null) {
+                        failure = "IranCell network was lost before Speed stage"
+                    }
+                } catch (error: Exception) {
+                    failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+                }
+
+                val overall = when {
+                    health == null -> "INCONCLUSIVE"
+                    health.status != "PASS" -> health.status
+                    speed == null -> "INCONCLUSIVE"
+                    else -> speed.status
+                }
+                val duration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+                val failureReason = listOfNotNull(
+                    failure, health?.reason, speed?.reason
+                ).distinct().joinToString(" | ")
+                val resultPayload = JSONObject()
+                    .put("schema_version", 1)
+                    .put("job_id", job.jobId)
+                    .put("link_hash", job.linkHash)
+                    .put("probe_id", ProbeSecureStore(this).probeId())
+                    .put("status", overall)
+                    .put("health_status", health?.status ?: "INCONCLUSIVE")
+                    .put("speed_status", speed?.status ?: "SKIPPED")
+                    .put("speed_kbps", speed?.speedKbps ?: JSONObject.NULL)
+                    .put("direct_speed_kbps", speed?.directSpeedKbps ?: health?.directSpeedKbps ?: JSONObject.NULL)
+                    .put("health_ttfb_ms", health?.ttfbMs ?: JSONObject.NULL)
+                    .put("speed_ttfb_ms", speed?.ttfbMs ?: JSONObject.NULL)
+                    .put("duration_ms", duration)
+                    .put("failure_reason", if (failureReason.isBlank()) JSONObject.NULL else failureReason)
+                    .put("network", JSONObject()
+                        .put("transport", "CELLULAR")
+                        .put("plmn", "43235")
+                        .put("process_bound", controller.isReady()))
+                    .put("submitted_at", isoTime(System.currentTimeMillis()))
+
+                try {
+                    client.persistAndSubmit(job.issueNumber, resultPayload)
+                } catch (error: Exception) {
+                    Log.e(TAG, "PROBE_RESULT_PENDING job=${job.jobId}", error)
+                    broadcastStatus(
+                        controller.isReady(),
+                        "Job result saved locally; GitHub upload will retry: ${error.message}"
+                    )
+                } finally {
+                    testRunning.set(false)
+                }
+
+                val display = ProbeTestRunner.Result(
+                    "JOB", overall, null, null, speed?.speedKbps, null,
+                    null, null, (health?.bytesRead ?: 0L) + (speed?.bytesRead ?: 0L),
+                    health?.ttfbMs, listOfNotNull(failure, health?.reason, speed?.reason)
+                        .distinct().joinToString(" | ").let { if (it.isBlank()) null else it }
+                )
+                broadcastResult(display)
+                updateNotification("GitHub job ${job.jobId}: $overall")
+                Log.i(TAG, "PROBE_JOB_FINISHED ${resultPayload}")
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "PROBE_QUEUE_POLL_FAILED", error)
+            broadcastStatus(
+                controller.isReady(),
+                "GitHub queue unavailable; retrying: ${error.javaClass.simpleName}"
+            )
+        }
+    }
+
+    private fun isoTime(epochMs: Long): String {
+        val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        format.timeZone = TimeZone.getTimeZone("UTC")
+        return format.format(Date(epochMs))
     }
 
     private fun runPendingTest() {
@@ -168,12 +312,21 @@ class ProbeForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        queuePollingEnabled = false
+        queueTask?.cancel(true)
+        queueTask = null
+        queueScheduler.shutdownNow()
         testWorker.shutdownNow()
         val controller = networkController
         // Do not unbind the process while a native Xray call or download is
         // still unwinding. Release the cellular binding after the worker exits.
         Thread({
             try {
+                // Wait for both queue HTTP calls and Xray/test work to finish
+                // before releasing the process-wide cellular network binding.
+                while (!queueScheduler.isTerminated) {
+                    queueScheduler.awaitTermination(1, TimeUnit.SECONDS)
+                }
                 while (!testWorker.isTerminated) {
                     testWorker.awaitTermination(1, TimeUnit.SECONDS)
                 }
@@ -258,6 +411,7 @@ class ProbeForegroundService : Service() {
         const val ACTION_STOP = "com.gmvpn.probe.STOP"
         const val ACTION_TEST_HEALTH = "com.gmvpn.probe.TEST_HEALTH"
         const val ACTION_TEST_SPEED = "com.gmvpn.probe.TEST_SPEED"
+        const val ACTION_QUEUE_START = "com.gmvpn.probe.QUEUE_START"
         const val ACTION_STATUS = "com.gmvpn.probe.STATUS"
         const val EXTRA_CONFIG = "config"
         const val EXTRA_READY = "ready"

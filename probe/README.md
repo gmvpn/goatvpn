@@ -1,0 +1,40 @@
+# GMVPN Probe — GitHub mobile job queue
+
+Probe is a separate Android application/module. It does not use the main GoatVPN app's VPN service or configuration state.
+
+## Queue contract
+
+The private `gmvpn/gmvpn-backend` repository is the queue transport. The scheduled Backend creates GitHub Issues with labels:
+
+- `probe:queued`: available for a Probe device
+- `probe:claimed`: leased to one Probe device
+- `probe:completed`: Health/Speed result submitted
+- `probe:job`: identifies a GMVPN Probe job
+
+Each issue contains a machine-readable payload with `job_id`, `link_hash`, `config_link`, `protocol`, and required stages `HEALTH` then `SPEED`.
+
+The Probe process must first bind to the verified IranCell mobile-data network (PLMN 43235). All GitHub queue calls and Xray tests then use that process-bound network. The app does not fall back to Wi-Fi or the personal VPN.
+
+## Credential setup
+
+Create a fine-grained personal access token for **only** `gmvpn/gmvpn-backend` with **Issues: Read and write** permission. Do not use the Actions token, a classic full-scope token, or a token with Contents/Actions access.
+
+Paste the token into Probe and select **Save encrypted GitHub Probe token**. Probe encrypts the credential and any unsent result with an AES-GCM key held by Android Keystore. The token is not written to logs or source code. Revoke/rotate it in GitHub if the device is lost.
+
+## Job lifecycle
+
+1. Probe polls the issue queue every 30 seconds while the foreground service is connected to IranCell.
+2. It claims one issue and posts a 15-minute lease comment.
+3. It runs Health; Speed runs only after Health passes. Xray is started/stopped for each stage.
+4. Probe posts one structured result comment with statuses, speed, TTFB, duration, failure reason, probe ID, and cellular metadata.
+5. The result is encrypted locally before upload. If upload fails, it remains pending and is retried on later queue polls.
+6. Backend imports the result into its separate `probe_results` table. It does not overwrite the Backend Xray test record.
+7. Backend requeues an expired/abandoned claim.
+
+## Build
+
+From the repository root:
+
+```bash
+./gradlew --no-daemon :probe:assembleDebug
+```
