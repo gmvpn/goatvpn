@@ -17,7 +17,7 @@ The Probe process must first bind to the verified IranCell mobile-data network (
 
 ## Credential setup
 
-Create a fine-grained personal access token for **only** `gmvpn/gmvpn-backend` with **Issues: Read and write** permission. Do not use the Actions token, a classic full-scope token, or a token with Contents/Actions access.
+While signed in as the `gmvpn` repository owner, create a fine-grained personal access token for **only** `gmvpn/gmvpn-backend` with **Issues: Read and write** permission. The wake-up workflow deliberately rejects Issues created by any other account. Do not use the Actions token, a classic full-scope token, or a token with Contents/Actions access.
 
 Paste the token into Probe and select **Save encrypted GitHub Probe token**. Probe encrypts the credential and any unsent result with an AES-GCM key held by Android Keystore. The token is not written to logs or source code. Revoke/rotate it in GitHub if the device is lost.
 
