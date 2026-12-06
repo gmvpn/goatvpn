@@ -182,17 +182,10 @@ class ProbeForegroundService : Service() {
     private fun pollGitHubQueueOnce() {
         val controller = networkController ?: return
         if (!queuePollingEnabled || testRunning.get() || pendingTest != null) return
-        if (!controller.isReady()) {
-            // Re-request the mobile network after a disconnect. The controller
-            // remains fail-closed and never binds the default/Wi-Fi/VPN route.
-            ensureCellularNetwork()
-            return
-        }
-
+        if (!controller.isReady()) { ensureCellularNetwork(); return }
         val client = ProbeGitHubQueueClient(this)
+        val store = ProbeSecureStore(this)
         try {
-            // Always retry a previously saved result before pausing a poisoned
-            // runner; do not claim another config when Xray state is uncertain.
             if (!client.retryPendingReport()) return
             if (runner?.canRunTests() != true) {
                 queuePollingEnabled = false
@@ -202,143 +195,146 @@ class ProbeForegroundService : Service() {
                 updateNotification("Probe queue paused — Xray state is uncertain")
                 return
             }
-            val job = client.pollAndClaim() ?: return
+            var checkpoint = store.loadActiveBatch()?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val job = if (checkpoint != null) {
+                jobFromCheckpoint(checkpoint!!)
+            } else {
+                val claimed = client.pollAndClaim() ?: return
+                checkpoint = newBatchCheckpoint(claimed)
+                store.saveActiveBatch(checkpoint.toString())
+                claimed
+            }
             if (!testRunning.compareAndSet(false, true)) return
-            updateNotification("Claimed Probe job ${job.jobId}; running Health then Speed")
-            broadcastStatus(true, "Claimed GitHub job ${job.jobId}; running Health then Speed")
+            val initialCheckpoint = checkpoint!!
+            broadcastStatus(true, "Batch ${initialCheckpoint.optInt("next_index") + 1}/${job.configs.size}: sequential Probe testing")
+            updateNotification("Probe batch ${job.batchId}: ${job.configs.size} configs")
             testWorker.execute {
-                val started = System.nanoTime()
-                val queueWaitMs = (System.currentTimeMillis() - job.queuedAtEpochMs).coerceAtLeast(0L)
-                val configDeadlineNs = started + TimeUnit.SECONDS.toNanos(120)
-                var health: ProbeTestRunner.Result? = null
-                var speed: ProbeTestRunner.Result? = null
-                var healthDurationMs: Long? = null
-                var speedDurationMs: Long? = null
-                var failure: String? = null
-                var healthProcessBound = false
                 try {
-                    if (!controller.isReady()) {
-                        throw IllegalStateException("IranCell network is not ready")
-                    }
-                    val healthStartedNs = System.nanoTime()
-                    health = runner?.run(
-                        "HEALTH", job.configLink, TimeUnit.NANOSECONDS.toMillis(
-                            (configDeadlineNs - System.nanoTime()).coerceAtLeast(1L)
-                        )
-                    ) ?: throw IllegalStateException("Probe runner is unavailable")
-                    healthDurationMs = TimeUnit.NANOSECONDS.toMillis(
-                        (System.nanoTime() - healthStartedNs).coerceAtLeast(0L)
-                    )
-                    healthProcessBound = controller.isReady()
-                    if (health.status == "PASS" && healthProcessBound) {
-                        val remainingMillis = TimeUnit.NANOSECONDS.toMillis(
-                            configDeadlineNs - System.nanoTime()
-                        )
-                        speed = if (remainingMillis > 0L) {
-                            val speedStartedNs = System.nanoTime()
-                            runner?.run("SPEED", job.configLink, remainingMillis).also {
-                                speedDurationMs = TimeUnit.NANOSECONDS.toMillis(
-                                    (System.nanoTime() - speedStartedNs).coerceAtLeast(0L)
-                                )
+                    val results = initialCheckpoint.optJSONArray("results") ?: JSONArray()
+                    var nextIndex = initialCheckpoint.optInt("next_index", 0).coerceIn(0, job.configs.size)
+                    while (nextIndex < job.configs.size) {
+                        val config = job.configs[nextIndex]
+                        val started = System.nanoTime()
+                        val queueWaitMs = (System.currentTimeMillis() - job.queuedAtEpochMs).coerceAtLeast(0L)
+                        val deadlineNs = started + TimeUnit.SECONDS.toNanos(120)
+                        var health: ProbeTestRunner.Result? = null
+                        var speed: ProbeTestRunner.Result? = null
+                        var healthDurationMs: Long? = null
+                        var speedDurationMs: Long? = null
+                        var failure: String? = null
+                        var healthProcessBound = false
+                        try {
+                            if (!controller.isReady()) throw IllegalStateException("IranCell network is not ready")
+                            val healthStarted = System.nanoTime()
+                            health = runner?.run(
+                                "HEALTH", config.configLink,
+                                TimeUnit.NANOSECONDS.toMillis((deadlineNs - System.nanoTime()).coerceAtLeast(1L))
+                            ) ?: throw IllegalStateException("Probe runner is unavailable")
+                            healthDurationMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - healthStarted).coerceAtLeast(0L))
+                            healthProcessBound = controller.isReady()
+                            if (health.status == "PASS" && healthProcessBound) {
+                                val remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+                                if (remaining > 0L) {
+                                    val speedStarted = System.nanoTime()
+                                    speed = runner?.run("SPEED", config.configLink, remaining)
+                                    speedDurationMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - speedStarted).coerceAtLeast(0L))
+                                } else {
+                                    speed = ProbeTestRunner.Result(
+                                        "SPEED", "INCONCLUSIVE", null, null, null, null,
+                                        null, null, 0, null,
+                                        "Per-config 120-second timeout; Speed stage not started"
+                                    )
+                                }
+                            } else if (health.status == "PASS") {
+                                failure = "IranCell network was lost before Speed stage"
+                            } else {
+                                failure = health.reason ?: "Health stage did not pass; Speed stage skipped"
                             }
-                        } else {
-                            ProbeTestRunner.Result(
-                                "SPEED", "INCONCLUSIVE", null, null, null, null,
-                                null, null, 0, null,
-                                "INCONCLUSIVE: total per-config hard timeout after 120 seconds; Speed stage not started"
-                            )
+                        } catch (error: Exception) {
+                            failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
                         }
-                    } else if (health.status == "PASS") {
-                        failure = "IranCell network was lost before Speed stage"
-                    } else {
-                        failure = health.reason ?: "Health stage did not pass; Speed stage skipped"
+                        val overall = ProbeVerdict.overall(health?.status)
+                        val speedStatus = ProbeVerdict.speed(health?.status, speed?.status)
+                        val duration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+                        val failureReason = listOfNotNull(failure, health?.reason, speed?.reason).distinct().joinToString(" | ")
+                        val result = JSONObject()
+                            .put("schema_version", 1)
+                            .put("job_id", config.jobId)
+                            .put("link_hash", config.linkHash)
+                            .put("probe_id", store.probeId())
+                            .put("status", overall)
+                            .put("health_status", health?.status ?: "INCONCLUSIVE")
+                            .put("speed_status", speedStatus)
+                            .put("speed_kbps", speed?.speedKbps ?: JSONObject.NULL)
+                            .put("direct_speed_kbps", speed?.directSpeedKbps ?: health?.directSpeedKbps ?: JSONObject.NULL)
+                            .put("health_ttfb_ms", health?.ttfbMs ?: JSONObject.NULL)
+                            .put("speed_ttfb_ms", speed?.ttfbMs ?: JSONObject.NULL)
+                            .put("queue_wait_ms", queueWaitMs)
+                            .put("health_duration_ms", healthDurationMs ?: JSONObject.NULL)
+                            .put("speed_duration_ms", speedDurationMs ?: JSONObject.NULL)
+                            .put("duration_ms", duration)
+                            .put("failure_reason", if (failureReason.isBlank()) JSONObject.NULL else failureReason)
+                            .put("network", JSONObject().put("transport", "CELLULAR").put("plmn", "43235")
+                                .put("process_bound", healthProcessBound))
+                            .put("submitted_at", isoTime(System.currentTimeMillis()))
+                        results.put(result)
+                        nextIndex += 1
+                        val updated = JSONObject(initialCheckpoint.toString())
+                            .put("next_index", nextIndex).put("results", results)
+                        store.saveActiveBatch(updated.toString())
+                        broadcastStatus(controller.isReady(),
+                            "Batch ${job.batchId}: completed $nextIndex/${job.configs.size} configs; last=$overall")
+                        Log.i(TAG, "PROBE_BATCH_CONFIG_FINISHED batch=${job.batchId} index=$nextIndex/${job.configs.size} result=$result")
                     }
+                    val uploaded = client.persistAndSubmit(job.issueNumber, job.batchId, results)
+                    if (uploaded) {
+                        store.clearActiveBatch()
+                        broadcastStatus(controller.isReady(), "Batch ${job.batchId} completed; ${results.length()} per-config results submitted")
+                        updateNotification("Probe batch submitted — ${results.length()} configs")
+                    } else {
+                        broadcastStatus(controller.isReady(), "Batch results checkpointed locally; GitHub upload will retry")
+                        updateNotification("Probe batch saved — upload pending")
+                    }
+                    Log.i(TAG, "PROBE_BATCH_FINISHED batch=${job.batchId} configs=${results.length()} uploaded=$uploaded")
                 } catch (error: Exception) {
-                    failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
-                }
-
-                // Health is the acceptance gate. Once Health has passed,
-                // a Speed failure/timeout only affects the metric and never
-                // erases the already-confirmed Health PASS.
-                val overall = ProbeVerdict.overall(health?.status)
-                val speedStatus = ProbeVerdict.speed(health?.status, speed?.status)
-                val duration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
-                val failureReason = listOfNotNull(
-                    failure, health?.reason, speed?.reason
-                ).distinct().joinToString(" | ")
-                val resultPayload = JSONObject()
-                    .put("schema_version", 1)
-                    .put("job_id", job.jobId)
-                    .put("link_hash", job.linkHash)
-                    .put("probe_id", ProbeSecureStore(this).probeId())
-                    .put("status", overall)
-                    .put("health_status", health?.status ?: "INCONCLUSIVE")
-                    .put("speed_status", speedStatus)
-                    .put("speed_kbps", speed?.speedKbps ?: JSONObject.NULL)
-                    .put("direct_speed_kbps", speed?.directSpeedKbps ?: health?.directSpeedKbps ?: JSONObject.NULL)
-                    .put("health_ttfb_ms", health?.ttfbMs ?: JSONObject.NULL)
-                    .put("speed_ttfb_ms", speed?.ttfbMs ?: JSONObject.NULL)
-                    .put("queue_wait_ms", queueWaitMs)
-                    .put("health_duration_ms", healthDurationMs ?: JSONObject.NULL)
-                    .put("speed_duration_ms", speedDurationMs ?: JSONObject.NULL)
-                    .put("duration_ms", duration)
-                    .put("failure_reason", if (failureReason.isBlank()) JSONObject.NULL else failureReason)
-                    .put("network", JSONObject()
-                        .put("transport", "CELLULAR")
-                        .put("plmn", "43235")
-                        // This records the verified binding immediately after
-                        // Health, not a later state after the optional Speed run.
-                        .put("process_bound", healthProcessBound))
-                    .put("submitted_at", isoTime(System.currentTimeMillis()))
-
-                try {
-                    client.persistAndSubmit(job.issueNumber, resultPayload)
-                } catch (error: Exception) {
-                    Log.e(TAG, "PROBE_RESULT_PENDING job=${job.jobId}", error)
-                    broadcastStatus(
-                        controller.isReady(),
-                        "Job result saved locally; GitHub upload will retry: ${error.message}"
-                    )
+                    Log.e(TAG, "PROBE_BATCH_WORKER_FAILED batch=${job.batchId}", error)
+                    broadcastStatus(controller.isReady(), "Batch paused; completed configs are saved and will resume: ${error.message}")
+                    updateNotification("Probe batch paused — saved progress retained")
                 } finally {
                     testRunning.set(false)
                 }
-
-                val display = ProbeTestRunner.Result(
-                    "JOB", overall, null, null, speed?.speedKbps, null,
-                    null, null, (health?.bytesRead ?: 0L) + (speed?.bytesRead ?: 0L),
-                    health?.ttfbMs, listOfNotNull(failure, health?.reason, speed?.reason)
-                        .distinct().joinToString(" | ").let { if (it.isBlank()) null else it }
-                )
-                broadcastResult(display)
-                if (runner?.canRunTests() == false) {
-                    // Keep one final queue poll so any encrypted pending report
-                    // is retried before the poisoned runner stops claiming jobs.
-                    broadcastStatus(false, "Xray state is uncertain; saved report retry will run before the queue pauses")
-                    updateNotification("Probe result saved — queue will pause after report retry")
-                } else {
-                    updateNotification("GitHub job ${job.jobId}: $overall")
-                }
-                Log.i(
-                    TAG,
-                    "PROBE_STAGE_TIMING job=${job.jobId} queue_wait_ms=${queueWaitMs} " +
-                        "health_ms=${healthDurationMs} speed_ms=${speedDurationMs} total_ms=${duration}"
-                )
-                Log.i(TAG, "PROBE_JOB_FINISHED ${resultPayload}")
                 if (runner?.canRunTests() == true && queuePollingEnabled && !isServiceStopping) {
-                    try {
-                        queueScheduler.execute { pollGitHubQueueOnce() }
-                    } catch (_: java.util.concurrent.RejectedExecutionException) {
-                        // Service is shutting down; the normal scheduler is cancelled.
-                    }
+                    try { queueScheduler.execute { pollGitHubQueueOnce() } }
+                    catch (_: java.util.concurrent.RejectedExecutionException) { }
                 }
             }
         } catch (error: Exception) {
             Log.e(TAG, "PROBE_QUEUE_POLL_FAILED", error)
-            broadcastStatus(
-                controller.isReady(),
-                "GitHub queue unavailable; retrying: ${error.javaClass.simpleName}"
-            )
+            broadcastStatus(controller.isReady(), "GitHub queue unavailable; retrying: ${error.javaClass.simpleName}")
         }
+    }
+
+    private fun newBatchCheckpoint(job: ProbeGitHubQueueClient.Job): JSONObject {
+        val configs = JSONArray()
+        job.configs.forEach { config ->
+            configs.put(JSONObject().put("job_id", config.jobId).put("link_hash", config.linkHash)
+                .put("protocol", config.protocol).put("config_link", config.configLink))
+        }
+        return JSONObject().put("issue_number", job.issueNumber).put("batch_id", job.batchId)
+            .put("lease_seconds", job.leaseSeconds).put("queued_at", job.queuedAtEpochMs)
+            .put("configs", configs).put("next_index", 0).put("results", JSONArray())
+    }
+
+    private fun jobFromCheckpoint(checkpoint: JSONObject): ProbeGitHubQueueClient.Job {
+        val items = checkpoint.getJSONArray("configs")
+        val configs = (0 until items.length()).map { index ->
+            val item = items.getJSONObject(index)
+            ProbeGitHubQueueClient.Config(item.getString("job_id"), item.getString("link_hash"),
+                item.getString("protocol"), item.getString("config_link"))
+        }
+        require(configs.isNotEmpty() && configs.size <= 20) { "Saved Probe batch has invalid config count" }
+        return ProbeGitHubQueueClient.Job(checkpoint.getInt("issue_number"), checkpoint.getString("batch_id"),
+            configs, checkpoint.optLong("lease_seconds", 3600L), checkpoint.optLong("queued_at", System.currentTimeMillis()))
     }
 
     private fun isoTime(epochMs: Long): String {

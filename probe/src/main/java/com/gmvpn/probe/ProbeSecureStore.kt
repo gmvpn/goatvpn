@@ -55,6 +55,19 @@ class ProbeSecureStore(context: Context) {
         prefs.edit().remove(KEY_PENDING_REPORT).apply()
     }
 
+    /** Encrypted per-config checkpoint; completed configs are never rerun after process death. */
+    fun saveActiveBatch(json: String) {
+        prefs.edit().putString(KEY_ACTIVE_BATCH, encrypt(json)).commit()
+    }
+
+    fun loadActiveBatch(): String? = prefs.getString(KEY_ACTIVE_BATCH, null)?.let {
+        runCatching { decrypt(it) }.getOrNull()
+    }
+
+    fun clearActiveBatch() {
+        prefs.edit().remove(KEY_ACTIVE_BATCH).commit()
+    }
+
     fun setQueueEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_QUEUE_ENABLED, enabled).apply()
     }
@@ -107,6 +120,7 @@ class ProbeSecureStore(context: Context) {
         private const val KEY_TOKEN = "encrypted_github_issues_token"
         private const val KEY_PROBE_ID = "probe_device_id"
         private const val KEY_PENDING_REPORT = "encrypted_pending_probe_report"
+        private const val KEY_ACTIVE_BATCH = "encrypted_active_probe_batch"
         private const val KEY_QUEUE_ENABLED = "queue_enabled"
         private const val ANDROID_KEY_STORE = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"

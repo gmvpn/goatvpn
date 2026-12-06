@@ -7,12 +7,14 @@ on:
       - feature/probe-vpn-isolation
       - feature/probe-verdict-rules
       - feature/probe-subscription-gate
+      - feat/probe-batched-jobs-20
   pull_request:
     branches:
       - feature/probe-github-job-queue
       - feature/probe-vpn-isolation
       - feature/probe-verdict-rules
       - feature/probe-subscription-gate
+      - feat/probe-batched-jobs-20
   workflow_dispatch:
 
 permissions:
