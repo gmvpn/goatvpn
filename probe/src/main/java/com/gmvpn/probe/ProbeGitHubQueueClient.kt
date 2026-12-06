@@ -56,20 +56,25 @@ class ProbeGitHubQueueClient(context: Context) {
             if (scheduler != null) break
         }
         val state = scheduler ?: return "Scheduler status marker is missing"
+        var staleRun = false
         if (state.optString("run_status", "idle") == "running") {
             val startedAt = parseIsoMillis(state.optString("last_run_started_at"))
             val staleAfterMs = TimeUnit.HOURS.toMillis(6)
-            if (startedAt == null || System.currentTimeMillis() - startedAt < staleAfterMs) {
-                return "Backend operation is already running"
-            }
+            staleRun = startedAt != null &&
+                System.currentTimeMillis() - startedAt >= staleAfterMs
+            if (!staleRun) return "Backend operation is already running"
             Log.w(TAG, "BACKEND_SCHEDULER_STALE_RUN detected; requesting recovery")
         }
 
         val nextRunAt = state.optString("next_run_at")
         val dueAt = parseIsoMillis(nextRunAt)
-            ?: return "Backend scheduler has not published a next-run time"
-        if (System.currentTimeMillis() < dueAt) {
-            return "Backend next run: $nextRunAt"
+        if (!staleRun) {
+            if (dueAt == null) {
+                return "Backend scheduler has not published a next-run time"
+            }
+            if (System.currentTimeMillis() < dueAt) {
+                return "Backend next run: $nextRunAt"
+            }
         }
 
         val pendingIssues = request(
@@ -77,12 +82,24 @@ class ProbeGitHubQueueClient(context: Context) {
             "/issues?state=open&labels=gmvpn%3Aforce-run-request&per_page=10",
             token
         ) as? JSONArray ?: return "Could not inspect pending backend wake-up requests"
+        val lastFinishedAt = parseIsoMillis(state.optString("last_test_finished_at"))
         for (index in 0 until pendingIssues.length()) {
             val issue = pendingIssues.optJSONObject(index) ?: continue
-            if (issue.optString("body").contains("<!-- GMVPN_FORCE_RUN_REQUEST ")) {
-                return "A forced backend request is already pending (#" +
-                    issue.optInt("number") + ")"
+            if (!issue.optString("body").contains("<!-- GMVPN_FORCE_RUN_REQUEST ")) continue
+            val createdAt = parseIsoMillis(issue.optString("created_at"))
+            if (lastFinishedAt != null && createdAt != null && lastFinishedAt >= createdAt) {
+                // A Cron cycle may have fulfilled this request even if the
+                // Issue-trigger workflow was delayed or never delivered.
+                request(
+                    "PATCH",
+                    "/issues/${issue.optInt("number")}",
+                    token,
+                    JSONObject().put("state", "closed")
+                )
+                continue
             }
+            return "A forced backend request is already pending (#" +
+                issue.optInt("number") + ")"
         }
 
         val requestId = java.util.UUID.randomUUID().toString()
