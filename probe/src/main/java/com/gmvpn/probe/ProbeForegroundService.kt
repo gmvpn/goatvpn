@@ -181,7 +181,7 @@ class ProbeForegroundService : Service() {
 
     private fun pollGitHubQueueOnce() {
         val controller = networkController ?: return
-        if (!queuePollingEnabled || testRunning.get() || pendingTest != null) return
+        if (!queuePollingEnabled) return
         if (!controller.isReady()) {
             // Re-request the mobile network after a disconnect. The controller
             // remains fail-closed and never binds the default/Wi-Fi/VPN route.
@@ -191,6 +191,12 @@ class ProbeForegroundService : Service() {
 
         val client = ProbeGitHubQueueClient(this)
         try {
+            val queueStatus = client.fetchQueueStatus()
+            broadcastQueueStatus(queueStatus)
+            // Queue counts continue refreshing every 30 seconds even while a
+            // previously claimed job is being tested on the single Probe worker.
+            if (testRunning.get() || pendingTest != null) return
+
             // Always retry a previously saved result before pausing a poisoned
             // runner; do not claim another config when Xray state is uncertain.
             if (!client.retryPendingReport()) return
@@ -484,6 +490,16 @@ class ProbeForegroundService : Service() {
         )
     }
 
+    private fun broadcastQueueStatus(status: ProbeGitHubQueueClient.QueueStatus) {
+        sendBroadcast(
+            Intent(ACTION_STATUS)
+                .setPackage(packageName)
+                .putExtra(EXTRA_QUEUE_QUEUED, status.queued)
+                .putExtra(EXTRA_QUEUE_CLAIMED, status.claimed)
+                .putExtra(EXTRA_QUEUE_UPDATED_AT, status.updatedAtEpochMs)
+        )
+    }
+
     private fun broadcastResult(result: ProbeTestRunner.Result) {
         sendBroadcast(
             Intent(ACTION_STATUS)
@@ -505,6 +521,9 @@ class ProbeForegroundService : Service() {
         const val EXTRA_READY = "ready"
         const val EXTRA_MESSAGE = "message"
         const val EXTRA_RESULT = "result"
+        const val EXTRA_QUEUE_QUEUED = "queue_queued"
+        const val EXTRA_QUEUE_CLAIMED = "queue_claimed"
+        const val EXTRA_QUEUE_UPDATED_AT = "queue_updated_at"
         private const val CHANNEL_ID = "gmvpn_probe_service"
         private const val NOTIFICATION_ID = 2101
         private const val TAG = "GMVPNProbeService"
