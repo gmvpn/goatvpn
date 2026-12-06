@@ -55,7 +55,7 @@ class ProbeGitHubQueueClient(context: Context) {
             }.getOrNull()
             if (scheduler != null) break
         }
-        val state = scheduler ?: return "Scheduler status marker is missing"
+        val state = scheduler ?: return requestSchedulerStatusRefresh(token)
         var staleRun = false
         if (state.optString("run_status", "idle") == "running") {
             val startedAt = parseIsoMillis(state.optString("last_run_started_at"))
@@ -85,7 +85,10 @@ class ProbeGitHubQueueClient(context: Context) {
         val lastFinishedAt = parseIsoMillis(state.optString("last_test_finished_at"))
         for (index in 0 until pendingIssues.length()) {
             val issue = pendingIssues.optJSONObject(index) ?: continue
-            if (!issue.optString("body").contains("<!-- GMVPN_FORCE_RUN_REQUEST ")) continue
+            val body = issue.optString("body")
+            val isForceRequest = body.contains("<!-- GMVPN_FORCE_RUN_REQUEST ")
+            val isStatusRefresh = body.contains("<!-- GMVPN_SCHEDULER_STATUS_REFRESH ")
+            if (!isForceRequest && !isStatusRefresh) continue
             val createdAt = parseIsoMillis(issue.optString("created_at"))
             if (lastFinishedAt != null && createdAt != null && lastFinishedAt >= createdAt) {
                 // A Cron cycle may have fulfilled this request even if the
@@ -124,6 +127,47 @@ class ProbeGitHubQueueClient(context: Context) {
         val number = created.optInt("number", -1)
         Log.i(TAG, "BACKEND_FORCE_RUN_REQUESTED issue=$number request=$requestId")
         return "Backend force-run requested (#$number)"
+    }
+
+    private fun requestSchedulerStatusRefresh(token: String): String {
+        val pending = request(
+            "GET",
+            "/issues?state=open&labels=gmvpn%3Aforce-run-request&per_page=10",
+            token
+        ) as? JSONArray ?: return "Could not inspect scheduler refresh requests"
+        for (index in 0 until pending.length()) {
+            val issue = pending.optJSONObject(index) ?: continue
+            val body = issue.optString("body")
+            if (body.contains("<!-- GMVPN_FORCE_RUN_REQUEST ") ||
+                body.contains("<!-- GMVPN_SCHEDULER_STATUS_REFRESH ")
+            ) {
+                return "Scheduler refresh/request already pending (#" +
+                    issue.optInt("number") + ")"
+            }
+        }
+
+        val requestId = java.util.UUID.randomUUID().toString()
+        val requestedAt = isoTime(System.currentTimeMillis())
+        val payload = JSONObject()
+            .put("schema_version", 1)
+            .put("request_id", requestId)
+            .put("requested_at", requestedAt)
+        val body = "Probe requested a scheduler status refresh (not a forced run).\n\n" +
+            "<!-- GMVPN_SCHEDULER_STATUS_REFRESH " + payload.toString() + " -->"
+        val created = request(
+            "POST",
+            "/issues",
+            token,
+            JSONObject()
+                .put("title", "GMVPN Scheduler Status Refresh | " + requestId.take(12))
+                .put("body", body)
+                .put("labels", JSONArray().put("gmvpn:force-run-request"))
+        ) as? JSONObject ?: throw IllegalStateException(
+            "GitHub did not return the scheduler refresh request"
+        )
+        val number = created.optInt("number", -1)
+        Log.i(TAG, "BACKEND_SCHEDULER_REFRESH_REQUESTED issue=$number request=$requestId")
+        return "Requested scheduler status refresh (#$number)"
     }
 
     private fun parseIsoMillis(value: String): Long? {
