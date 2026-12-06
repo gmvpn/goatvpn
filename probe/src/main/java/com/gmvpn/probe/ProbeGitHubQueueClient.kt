@@ -91,12 +91,12 @@ class ProbeGitHubQueueClient(context: Context) {
             if (!isForceRequest && !isStatusRefresh) continue
             val createdAt = parseIsoMillis(issue.optString("created_at"))
             if (lastFinishedAt != null && createdAt != null && lastFinishedAt >= createdAt) {
-                // A Cron cycle may have fulfilled this request even if the
-                // Issue-trigger workflow was delayed or never delivered.
-                // Do not use PATCH from Android's HttpURLConnection path.
-                // The issue-trigger workflow closes this request when delivered;
-                // this timestamp check still prevents it blocking a later cycle.
-                continue
+                // The backend has already completed a cycle after this request.
+                // Its status publisher will close this fulfilled Issue. Do not
+                // create another request during the short interval before that
+                // close is visible, or a duplicate force-run could be queued.
+                return "Previous Probe request was already fulfilled; waiting for backend cleanup (#" +
+                    issue.optInt("number") + ")"
             }
             return "A forced backend request is already pending (#" +
                 issue.optInt("number") + ")"
