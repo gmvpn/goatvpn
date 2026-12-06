@@ -47,7 +47,7 @@ class MainActivity : Activity() {
                 } else {
                     "—"
                 }
-                queueStatus.text = "GITHUB PROBE QUEUE\\nWaiting: $queued\\nIn progress: $claimed\\nActive total: ${queued + claimed}\\nUpdated: $updatedText"
+                queueStatus.text = "GITHUB PROBE QUEUE\nWaiting: $queued\nIn progress: $claimed\nActive total: ${queued + claimed}\nUpdated: $updatedText"
             }
             val resultJson = intent?.getStringExtra(
                 ProbeForegroundService.EXTRA_RESULT
