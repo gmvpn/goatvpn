@@ -78,6 +78,7 @@ class ProbeTestRunner(
         private const val HEALTH_CONNECT_TIMEOUT_MS = 3_000
         private const val RESPONSE_TIMEOUT_MS = 5_000
         private const val TRANSFER_TIMEOUT_MS = 5_000
+        private const val SPEED_WINDOW_MS = 5_000L
         private const val HARD_CONFIG_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_CLOUDFLARE =
             "https://speed.cloudflare.com/__down?bytes=262144"
@@ -269,7 +270,7 @@ class ProbeTestRunner(
     }
 
     private fun runSpeed(port: Int): Result {
-        val primary = download(DOWNLOAD_CLOUDFLARE, PROXY_SPEED_BYTES, port)
+        val primary = download(DOWNLOAD_CLOUDFLARE, PROXY_SPEED_BYTES, port, totalTimeoutMs = SPEED_WINDOW_MS)
         if (primary.complete) {
             return Result(
                 "SPEED", "PASS", null, "CLOUDFLARE", primary.speedKbps, null,
@@ -278,7 +279,7 @@ class ProbeTestRunner(
         }
 
         requireCellularReady()
-        val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port, useRange = true)
+        val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port, useRange = true, totalTimeoutMs = SPEED_WINDOW_MS)
         if (secondary.complete) {
             return Result(
                 "SPEED", "PASS", null, "CACHEFLY", secondary.speedKbps, null,
@@ -293,11 +294,11 @@ class ProbeTestRunner(
         // only and must never turn a failed proxy speed test into PASS.
         val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
             health204(HEALTH_URL_SECONDARY, null)
-        val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null, useRange = true)
+        val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null, useRange = true, totalTimeoutMs = SPEED_WINDOW_MS)
         val direct = if (directPrimary.speedKbps?.let { it.isFinite() && it > 0.0 } == true) {
             directPrimary
         } else {
-            download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
+            download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null, totalTimeoutMs = SPEED_WINDOW_MS)
         }
         val partialSpeed = listOfNotNull(primary.speedKbps, secondary.speedKbps).maxOrNull()
         val selected = if (directHealthy) "FAIL" else "INCONCLUSIVE"
@@ -320,10 +321,19 @@ class ProbeTestRunner(
                 primary.speedKbps != null && primary.speedKbps == partialSpeed -> primary.ttfbMs
                 else -> secondary.ttfbMs
             },
-            reason = when (selected) {
-                "INCONCLUSIVE" -> "Proxy targets did not complete and direct cellular control could not be verified: ${direct.reason}"
-                
-                else -> "Neither proxy target completed the required 256 KiB transfer while direct cellular internet was healthy; partial throughput is diagnostic only"
+            reason = when {
+                partialSpeed != null && listOfNotNull(primary.reason, secondary.reason)
+                    .any { it.contains("5-second download window elapsed") } ->
+                    "5-second download window elapsed; partial throughput retained: ${partialSpeed} KB/s; " +
+                        if (selected == "INCONCLUSIVE") {
+                            "direct cellular control could not be verified"
+                        } else {
+                            "direct cellular internet was healthy"
+                        }
+                selected == "INCONCLUSIVE" ->
+                    "Proxy targets did not complete and direct cellular control could not be verified: ${direct.reason}"
+                else ->
+                    "Neither proxy target completed the required 256 KiB transfer while direct cellular internet was healthy"
             }
         )
     }
@@ -491,7 +501,8 @@ class ProbeTestRunner(
         urlString: String,
         targetBytes: Long,
         socksPort: Int?,
-        useRange: Boolean = false
+        useRange: Boolean = false,
+        totalTimeoutMs: Long? = null
     ): Measurement {
         requireCellularReady()
         var connection: HttpURLConnection? = null
@@ -534,27 +545,55 @@ class ProbeTestRunner(
 
             val transferStarted = System.nanoTime()
             transferStartedNs = transferStarted
-            // Backend's 5s timeout is an inactivity timeout per body read,
-            // not a 5s total-transfer deadline. Keep reading while bytes arrive,
-            // bounded by the existing 120s per-config hard timeout.
-            connection.readTimeout = TRANSFER_TIMEOUT_MS
+            // Speed probes use a strict five-second body-transfer window.
+            // Health transfers retain the five-second per-read inactivity timeout.
+            val transferDeadlineNs = totalTimeoutMs?.let {
+                transferStarted + TimeUnit.MILLISECONDS.toNanos(it)
+            }
+            var speedWindowExpired = false
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16 * 1024)
                 while (bytes < targetBytes) {
                     requireCellularReady()
-                    val count = input.read(buffer, 0, minOf(buffer.size.toLong(), targetBytes - bytes).toInt())
+                    if (transferDeadlineNs != null) {
+                        val remainingNs = transferDeadlineNs - System.nanoTime()
+                        if (remainingNs <= 0L) {
+                            speedWindowExpired = true
+                            break
+                        }
+                        val remainingMs = TimeUnit.NANOSECONDS.toMillis(remainingNs)
+                            .coerceAtLeast(1L).coerceAtMost(Int.MAX_VALUE.toLong())
+                        connection.readTimeout = remainingMs.toInt()
+                    } else {
+                        connection.readTimeout = TRANSFER_TIMEOUT_MS
+                    }
+                    val count = try {
+                        input.read(buffer, 0, minOf(buffer.size.toLong(), targetBytes - bytes).toInt())
+                    } catch (timeout: java.net.SocketTimeoutException) {
+                        if (transferDeadlineNs != null) {
+                            speedWindowExpired = true
+                            break
+                        }
+                        throw timeout
+                    }
                     if (count < 0) break
                     if (count > 0) bytes += count
                 }
             }
-            transferMs = ((System.nanoTime() - transferStarted) / 1_000_000L).coerceAtLeast(1L)
+            val measuredTransferMs =
+                ((System.nanoTime() - transferStarted) / 1_000_000L).coerceAtLeast(1L)
+            transferMs = measuredTransferMs
             // Backend reports decimal KB/s (bytes / 1000 / seconds).
-            val speed = if (bytes > 0) bytes / 1000.0 / (transferMs / 1000.0) else null
+            val speed = if (bytes > 0) bytes / 1000.0 / (measuredTransferMs / 1000.0) else null
             val complete = bytes >= targetBytes
-            return Measurement(
-                complete, bytes, speed, ttfb, transferMs,
-                if (complete) null else "Incomplete body: $bytes/$targetBytes bytes"
-            )
+            val windowElapsed = totalTimeoutMs != null &&
+                (speedWindowExpired || measuredTransferMs >= totalTimeoutMs)
+            val reason = when {
+                complete -> null
+                windowElapsed -> "5-second download window elapsed; partial throughput retained: $bytes/$targetBytes bytes"
+                else -> "Incomplete body: $bytes/$targetBytes bytes"
+            }
+            return Measurement(complete, bytes, speed, ttfb, transferMs, reason)
         } catch (error: Exception) {
             val elapsedTransfer = if (transferStartedNs > 0L) {
                 ((System.nanoTime() - transferStartedNs) / 1_000_000L).coerceAtLeast(1L)
