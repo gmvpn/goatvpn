@@ -82,7 +82,7 @@ class MainActivity : Activity() {
             setPadding(0, 20, 0, 20)
         }
         queueStatus = TextView(this).apply {
-            text = "GITHUB PROBE QUEUE\\nWaiting: —\\nIn progress: —\\nActive total: —\\nUpdated: —"
+            text = "GITHUB PROBE QUEUE\nWaiting: —\nIn progress: —\nActive total: —\nUpdated: —"
             textSize = 15f
             setPadding(18, 14, 18, 14)
         }
@@ -262,8 +262,8 @@ class MainActivity : Activity() {
             } else {
                 "—"
             }
-            status.text = "LAST GITHUB JOB: $jobId\\n" +
-                renderResult(lastResult) + "\\nCompleted: $completedText"
+            status.text = "LAST GITHUB JOB: $jobId\n" +
+                renderResult(lastResult) + "\nCompleted: $completedText"
         }
     }
 
