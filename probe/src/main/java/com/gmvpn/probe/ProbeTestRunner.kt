@@ -541,13 +541,17 @@ class ProbeTestRunner(
             val transferDeadlineNs = totalTimeoutMs?.let {
                 transferStarted + TimeUnit.MILLISECONDS.toNanos(it)
             }
+            var speedWindowExpired = false
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16 * 1024)
                 while (bytes < targetBytes) {
                     requireCellularReady()
                     if (transferDeadlineNs != null) {
                         val remainingNs = transferDeadlineNs - System.nanoTime()
-                        if (remainingNs <= 0L) break
+                        if (remainingNs <= 0L) {
+                            speedWindowExpired = true
+                            break
+                        }
                         val remainingMs = TimeUnit.NANOSECONDS.toMillis(remainingNs)
                             .coerceAtLeast(1L).coerceAtMost(Int.MAX_VALUE.toLong())
                         connection.readTimeout = remainingMs.toInt()
@@ -557,7 +561,8 @@ class ProbeTestRunner(
                     val count = try {
                         input.read(buffer, 0, minOf(buffer.size.toLong(), targetBytes - bytes).toInt())
                     } catch (timeout: java.net.SocketTimeoutException) {
-                        if (transferDeadlineNs != null && System.nanoTime() >= transferDeadlineNs) {
+                        if (transferDeadlineNs != null) {
+                            speedWindowExpired = true
                             break
                         }
                         throw timeout
@@ -570,7 +575,8 @@ class ProbeTestRunner(
             // Backend reports decimal KB/s (bytes / 1000 / seconds).
             val speed = if (bytes > 0) bytes / 1000.0 / (transferMs / 1000.0) else null
             val complete = bytes >= targetBytes
-            val windowElapsed = totalTimeoutMs != null && transferMs >= totalTimeoutMs
+            val windowElapsed = totalTimeoutMs != null &&
+                (speedWindowExpired || transferMs >= totalTimeoutMs)
             val reason = when {
                 complete -> null
                 windowElapsed -> "5-second download window elapsed; partial throughput retained: $bytes/$targetBytes bytes"
