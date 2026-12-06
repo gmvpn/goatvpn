@@ -9,6 +9,8 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.widget.Button
 import android.widget.EditText
@@ -25,6 +27,13 @@ class MainActivity : Activity() {
     private lateinit var configInput: EditText
     private lateinit var tokenInput: EditText
     private var receiverRegistered = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val queueRefresh = object : Runnable {
+        override fun run() {
+            refreshQueueStatus()
+            mainHandler.postDelayed(this, 30_000L)
+        }
+    }
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -240,6 +249,30 @@ class MainActivity : Activity() {
             registerReceiver(statusReceiver, filter)
         }
         receiverRegistered = true
+        refreshQueueStatus()
+        mainHandler.removeCallbacks(queueRefresh)
+        mainHandler.postDelayed(queueRefresh, 30_000L)
+    }
+
+    private fun refreshQueueStatus() {
+        if (!ProbeGitHubQueueClient(this).hasCredential()) return
+        Thread {
+            runCatching { ProbeGitHubQueueClient(this).fetchQueueStatus() }
+                .onSuccess { snapshot ->
+                    runOnUiThread {
+                        val updatedText = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+                            .format(Date(snapshot.updatedAtEpochMs))
+                        queueStatus.text = "GITHUB PROBE QUEUE\nWaiting: ${snapshot.queued}\nIn progress: ${snapshot.claimed}\nActive total: ${snapshot.queued + snapshot.claimed}\nUpdated: $updatedText"
+                    }
+                }
+                .onFailure { error ->
+                    runOnUiThread {
+                        if (queueStatus.text.toString().contains("Waiting: —")) {
+                            queueStatus.text = "GITHUB PROBE QUEUE\nRefresh failed: ${error.message}"
+                        }
+                    }
+                }
+        }.start()
     }
 
     private fun restoreLastJobStatus() {
@@ -268,6 +301,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        mainHandler.removeCallbacks(queueRefresh)
         if (receiverRegistered) {
             unregisterReceiver(statusReceiver)
             receiverRegistered = false
