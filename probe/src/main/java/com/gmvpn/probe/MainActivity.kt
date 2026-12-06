@@ -15,9 +15,13 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
+    private lateinit var queueStatus: TextView
     private lateinit var configInput: EditText
     private lateinit var tokenInput: EditText
     private var receiverRegistered = false
@@ -30,13 +34,29 @@ class MainActivity : Activity() {
             val message = intent?.getStringExtra(
                 ProbeForegroundService.EXTRA_MESSAGE
             ).orEmpty()
+            if (intent?.hasExtra(ProbeForegroundService.EXTRA_QUEUE_QUEUED) == true) {
+                val queued = intent.getIntExtra(ProbeForegroundService.EXTRA_QUEUE_QUEUED, 0)
+                val claimed = intent.getIntExtra(ProbeForegroundService.EXTRA_QUEUE_CLAIMED, 0)
+                val updatedAt = intent.getLongExtra(ProbeForegroundService.EXTRA_QUEUE_UPDATED_AT, 0L)
+                val updatedText = if (updatedAt > 0L) {
+                    SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+                        .format(Date(updatedAt))
+                } else {
+                    "—"
+                }
+                queueStatus.text = "GITHUB PROBE QUEUE\\nWaiting: $queued\\nIn progress: $claimed\\nActive total: ${queued + claimed}\\nUpdated: $updatedText"
+            }
             val resultJson = intent?.getStringExtra(
                 ProbeForegroundService.EXTRA_RESULT
             )
-            status.text = if (resultJson.isNullOrBlank()) {
-                if (ready) "READY — $message" else "NOT READY — $message"
-            } else {
-                renderResult(resultJson)
+            if (intent?.hasExtra(ProbeForegroundService.EXTRA_MESSAGE) == true ||
+                !resultJson.isNullOrBlank()
+            ) {
+                status.text = if (resultJson.isNullOrBlank()) {
+                    if (ready) "READY — $message" else "NOT READY — $message"
+                } else {
+                    renderResult(resultJson)
+                }
             }
         }
     }
@@ -57,6 +77,11 @@ class MainActivity : Activity() {
             text = "Stopped. Start Probe to verify IranCell and bind this app process to its mobile network."
             textSize = 15f
             setPadding(0, 20, 0, 20)
+        }
+        queueStatus = TextView(this).apply {
+            text = "GITHUB PROBE QUEUE\\nWaiting: —\\nIn progress: —\\nActive total: —\\nUpdated: —"
+            textSize = 15f
+            setPadding(18, 14, 18, 14)
         }
         configInput = EditText(this).apply {
             hint = "Paste a VLESS / VMess / Trojan / Shadowsocks share link"
@@ -131,6 +156,7 @@ class MainActivity : Activity() {
 
         layout.addView(title)
         layout.addView(status)
+        layout.addView(queueStatus)
         layout.addView(tokenInput)
         layout.addView(saveToken)
         layout.addView(configInput)
