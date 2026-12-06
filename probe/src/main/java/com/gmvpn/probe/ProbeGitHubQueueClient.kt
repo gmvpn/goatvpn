@@ -42,7 +42,7 @@ class ProbeGitHubQueueClient(context: Context) {
         )
         val issues = request(
             "GET",
-            "/issues?state=open&labels=probe%3Aqueued%2Cprobe%3Ajob&per_page=5",
+            "/issues?state=open&labels=probe%3Aqueued%2Cprobe%3Ajob&sort=created&direction=asc&per_page=20",
             token
         ) as? JSONArray ?: return null
 
