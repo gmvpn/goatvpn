@@ -105,6 +105,7 @@ class ProbeGitHubQueueClient(context: Context) {
                 issue.optInt("number") + ")"
         }
 
+        ensureWakeupLabel(token)
         val requestId = java.util.UUID.randomUUID().toString()
         val requestedAt = isoTime(System.currentTimeMillis())
         val payload = JSONObject()
@@ -146,6 +147,7 @@ class ProbeGitHubQueueClient(context: Context) {
             }
         }
 
+        ensureWakeupLabel(token)
         val requestId = java.util.UUID.randomUUID().toString()
         val requestedAt = isoTime(System.currentTimeMillis())
         val payload = JSONObject()
@@ -168,6 +170,36 @@ class ProbeGitHubQueueClient(context: Context) {
         val number = created.optInt("number", -1)
         Log.i(TAG, "BACKEND_SCHEDULER_REFRESH_REQUESTED issue=$number request=$requestId")
         return "Requested scheduler status refresh (#$number)"
+    }
+
+    private fun ensureWakeupLabel(token: String) {
+        val labels = request("GET", "/labels?per_page=100", token) as? JSONArray
+            ?: throw IllegalStateException("Could not inspect GitHub issue labels")
+        for (index in 0 until labels.length()) {
+            if (labels.optJSONObject(index)?.optString("name") == "gmvpn:force-run-request") {
+                return
+            }
+        }
+        try {
+            request(
+                "POST",
+                "/labels",
+                token,
+                JSONObject()
+                    .put("name", "gmvpn:force-run-request")
+                    .put("color", "fbca04")
+                    .put("description", "One-shot backend wake-up request created by Probe")
+            )
+        } catch (error: Exception) {
+            // Another workflow may have created the label between GET and POST.
+            val refreshed = request("GET", "/labels?per_page=100", token) as? JSONArray
+            val exists = refreshed?.let { list ->
+                (0 until list.length()).any {
+                    list.optJSONObject(it)?.optString("name") == "gmvpn:force-run-request"
+                }
+            } == true
+            if (!exists) throw error
+        }
     }
 
     private fun parseIsoMillis(value: String): Long? {
