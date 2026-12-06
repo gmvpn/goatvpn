@@ -121,6 +121,9 @@ class ProbeGitHubQueueClient(context: Context) {
         request("POST", "/issues/$issueNumber/labels", token, JSONObject().put("labels", JSONArray().put("probe:completed")))
         request("DELETE", "/issues/$issueNumber/labels/probe%3Aclaimed", token)
         store.clearPendingReport()
+        // The encrypted active-batch checkpoint is safe to remove only after
+        // GitHub confirms the single batch result comment is present.
+        store.clearActiveBatch()
         Log.i(TAG, "PROBE_BATCH_RESULT_SUBMITTED issue=$issueNumber")
         return true
     }
