@@ -34,10 +34,13 @@ class MainActivity : Activity() {
             val message = intent?.getStringExtra(
                 ProbeForegroundService.EXTRA_MESSAGE
             ).orEmpty()
-            if (intent?.hasExtra(ProbeForegroundService.EXTRA_QUEUE_QUEUED) == true) {
-                val queued = intent.getIntExtra(ProbeForegroundService.EXTRA_QUEUE_QUEUED, 0)
-                val claimed = intent.getIntExtra(ProbeForegroundService.EXTRA_QUEUE_CLAIMED, 0)
-                val updatedAt = intent.getLongExtra(ProbeForegroundService.EXTRA_QUEUE_UPDATED_AT, 0L)
+            val statusIntent = intent
+            if (statusIntent != null &&
+                statusIntent.hasExtra(ProbeForegroundService.EXTRA_QUEUE_QUEUED)
+            ) {
+                val queued = statusIntent.getIntExtra(ProbeForegroundService.EXTRA_QUEUE_QUEUED, 0)
+                val claimed = statusIntent.getIntExtra(ProbeForegroundService.EXTRA_QUEUE_CLAIMED, 0)
+                val updatedAt = statusIntent.getLongExtra(ProbeForegroundService.EXTRA_QUEUE_UPDATED_AT, 0L)
                 val updatedText = if (updatedAt > 0L) {
                     SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
                         .format(Date(updatedAt))
