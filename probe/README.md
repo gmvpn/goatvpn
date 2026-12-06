@@ -38,3 +38,19 @@ From the repository root:
 ```bash
 ./gradlew --no-daemon :probe:assembleDebug
 ```
+
+
+## Backend scheduler wake-up
+
+While the foreground service is connected to verified IranCell, Probe also checks the
+backend scheduler status every 30 seconds. When SQLite reports that the next cycle is
+due, Probe creates one labelled GitHub Issue using the same Issues-only credential.
+The backend's `issues.opened` workflow accepts only requests created by the
+`gmvpn` repository owner with the dedicated request marker. It calls the existing
+scheduled workflow with `force=true`; no Actions token or Contents permission is
+stored on the phone.
+
+Open wake-up requests are deduplicated on GitHub. The backend additionally compares
+the request creation timestamp with the last completed cycle, so a delayed Actions
+runner cannot start a duplicate cycle if Cron already completed the requested work.
+The existing SQLite lease remains authoritative and still prevents concurrent runs.
