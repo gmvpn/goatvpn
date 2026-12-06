@@ -78,6 +78,7 @@ class ProbeTestRunner(
         private const val HEALTH_CONNECT_TIMEOUT_MS = 3_000
         private const val RESPONSE_TIMEOUT_MS = 5_000
         private const val TRANSFER_TIMEOUT_MS = 5_000
+        private const val SPEED_WINDOW_MS = 5_000L
         private const val HARD_CONFIG_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_CLOUDFLARE =
             "https://speed.cloudflare.com/__down?bytes=262144"
@@ -202,8 +203,9 @@ class ProbeTestRunner(
     }
 
     private fun runHealth(port: Int): Result {
-        val proxy204 = health204(HEALTH_URL_PRIMARY, port) ||
-            health204(HEALTH_URL_SECONDARY, port)
+        val proxy204TtfbMs = health204Latency(HEALTH_URL_PRIMARY, port)
+            ?: health204Latency(HEALTH_URL_SECONDARY, port)
+        val proxy204 = proxy204TtfbMs != null
         requireCellularReady()
         if (!proxy204) {
             val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
@@ -231,17 +233,17 @@ class ProbeTestRunner(
         if (primary.complete) {
             return Result(
                 "HEALTH", "PASS", null, "CLOUDFLARE", null, null,
-                null, null, primary.bytes, primary.ttfbMs,
+                null, null, primary.bytes, proxy204TtfbMs,
                 "Proxied HTTP 204 and complete 8 KiB health transfer succeeded"
             )
         }
 
         requireCellularReady()
-        val secondary = download(DOWNLOAD_CACHEFLY, HEALTH_BYTES, port)
+        val secondary = download(DOWNLOAD_CACHEFLY, HEALTH_BYTES, port, useRange = true)
         if (secondary.complete) {
             return Result(
                 "HEALTH", "PASS", null, "CACHEFLY", null, null,
-                null, null, primary.bytes + secondary.bytes, secondary.ttfbMs,
+                null, null, primary.bytes + secondary.bytes, proxy204TtfbMs,
                 "Proxied HTTP 204 and CacheFly completed the 8 KiB health transfer"
             )
         }
@@ -258,7 +260,7 @@ class ProbeTestRunner(
             target1SpeedKbps = null,
             target2SpeedKbps = null,
             bytesRead = primary.bytes + secondary.bytes,
-            ttfbMs = null,
+            ttfbMs = proxy204TtfbMs,
             reason = if (directHealthy) {
                 "Proxied HTTP 204 succeeded but neither proxy completed the 8 KiB health transfer; direct IranCell control succeeded"
             } else {
@@ -268,7 +270,7 @@ class ProbeTestRunner(
     }
 
     private fun runSpeed(port: Int): Result {
-        val primary = download(DOWNLOAD_CLOUDFLARE, PROXY_SPEED_BYTES, port)
+        val primary = download(DOWNLOAD_CLOUDFLARE, PROXY_SPEED_BYTES, port, totalTimeoutMs = SPEED_WINDOW_MS)
         if (primary.complete) {
             return Result(
                 "SPEED", "PASS", null, "CLOUDFLARE", primary.speedKbps, null,
@@ -277,7 +279,7 @@ class ProbeTestRunner(
         }
 
         requireCellularReady()
-        val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port)
+        val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port, useRange = true, totalTimeoutMs = SPEED_WINDOW_MS)
         if (secondary.complete) {
             return Result(
                 "SPEED", "PASS", null, "CACHEFLY", secondary.speedKbps, null,
@@ -287,17 +289,16 @@ class ProbeTestRunner(
             )
         }
 
+        // Both proxy speed targets failed, so always attempt an independent
+        // direct-cellular speed measurement. The direct result is diagnostic
+        // only and must never turn a failed proxy speed test into PASS.
         val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
             health204(HEALTH_URL_SECONDARY, null)
-        val direct = if (directHealthy) {
-            val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null)
-            if (directPrimary.speedKbps?.let { it.isFinite() && it > 0.0 } == true) {
-                directPrimary
-            } else {
-                download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
-            }
+        val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null, useRange = true, totalTimeoutMs = SPEED_WINDOW_MS)
+        val direct = if (directPrimary.speedKbps?.let { it.isFinite() && it > 0.0 } == true) {
+            directPrimary
         } else {
-            Measurement(false, 0, null, null, null, "Direct HTTP 204 control failed")
+            download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null, totalTimeoutMs = SPEED_WINDOW_MS)
         }
         val partialSpeed = listOfNotNull(primary.speedKbps, secondary.speedKbps).maxOrNull()
         val selected = if (directHealthy) "FAIL" else "INCONCLUSIVE"
@@ -320,27 +321,51 @@ class ProbeTestRunner(
                 primary.speedKbps != null && primary.speedKbps == partialSpeed -> primary.ttfbMs
                 else -> secondary.ttfbMs
             },
-            reason = when (selected) {
-                "INCONCLUSIVE" -> "Proxy targets did not complete and direct cellular control could not be verified: ${direct.reason}"
-                
-                else -> "Neither proxy target completed the required 256 KiB transfer while direct cellular internet was healthy; partial throughput is diagnostic only"
+            reason = when {
+                partialSpeed != null && listOfNotNull(primary.reason, secondary.reason)
+                    .any { it.contains("5-second download window elapsed") } ->
+                    "5-second download window elapsed; partial throughput retained: ${partialSpeed} KB/s; " +
+                        if (selected == "INCONCLUSIVE") {
+                            "direct cellular control could not be verified"
+                        } else {
+                            "direct cellular internet was healthy"
+                        }
+                selected == "INCONCLUSIVE" ->
+                    "Proxy targets did not complete and direct cellular control could not be verified: ${direct.reason}"
+                else ->
+                    "Neither proxy target completed the required 256 KiB transfer while direct cellular internet was healthy"
             }
         )
     }
 
     private fun startXray(shareLink: String): CoreSession {
         requireCellularReady()
-        val convertRequest = JSONObject()
-            .put("apiVersion", API_VERSION)
-            .put("method", "convertShareLinksToXrayJson")
-            .put("payload", JSONObject().put("text", shareLink))
-        val converted = JSONObject(LibXray.invoke(convertRequest.toString()))
-        if (!converted.optBoolean("success")) {
-            throw IllegalArgumentException(converted.optString("error", "Xray rejected share link"))
+        // Match the backend's VMess path: decode the legacy QR JSON and build
+        // a native Xray outbound rather than feeding it to libXray's URI parser.
+        // It is still executed by the same pinned libXray/Xray core.
+        val legacyVmessOutbound = LegacyVmessDecoder.buildLegacyVmessOutbound(shareLink)
+        val outbounds = if (legacyVmessOutbound != null) {
+            Log.i(TAG, "LEGACY_VMESS_NATIVE_OUTBOUND_READY")
+            JSONArray().put(legacyVmessOutbound)
+        } else {
+            // Modern URI links and non-VMess protocols keep the standard
+            // libXray share conversion path used by the main application.
+            val normalizedShareLink = LegacyVmessDecoder.normalizeShareText(shareLink)
+            val convertRequest = JSONObject()
+                .put("apiVersion", API_VERSION)
+                .put("method", "convertShareLinksToXrayJson")
+                .put("payload", JSONObject().put("text", normalizedShareLink))
+            val converted = JSONObject(LibXray.invoke(convertRequest.toString()))
+            if (!converted.optBoolean("success")) {
+                throw IllegalArgumentException(converted.optString("error", "Xray rejected share link"))
+            }
+            val convertedOutbounds = converted.optJSONObject("data")?.optJSONArray("outbounds")
+                ?: throw IllegalStateException("Xray converter returned no outbounds")
+            if (convertedOutbounds.length() == 0) {
+                throw IllegalArgumentException("No Xray outbound was produced")
+            }
+            convertedOutbounds
         }
-        val outbounds = converted.optJSONObject("data")?.optJSONArray("outbounds")
-            ?: throw IllegalStateException("Xray converter returned no outbounds")
-        if (outbounds.length() == 0) throw IllegalArgumentException("No Xray outbound was produced")
 
         val portResponse = invokeLibXray("getFreePorts", JSONObject().put("count", 1))
         val ports = portResponse.optJSONObject("data")?.optJSONArray("ports")
@@ -355,8 +380,8 @@ class ProbeTestRunner(
             .put("protocol", "socks")
             .put("settings", JSONObject()
                 .put("auth", "noauth")
-                .put("udp", false)
-                .put("ip", "127.0.0.1"))
+                .put("udp", true)
+                .put("userLevel", 0))
 
         val logFile = File(appContext.filesDir, "probe-xray-error.log").absolutePath
         val xrayConfig = JSONObject()
@@ -433,9 +458,17 @@ class ProbeTestRunner(
         return response
     }
 
-    private fun health204(urlString: String, socksPort: Int?): Boolean {
+    private fun health204(urlString: String, socksPort: Int?): Boolean =
+        health204Latency(urlString, socksPort) != null
+
+    /**
+     * Returns response-header latency for an HTTP 204, matching the backend's
+     * probe_latency_ms metric. Null means the endpoint did not pass.
+     */
+    private fun health204Latency(urlString: String, socksPort: Int?): Long? {
         requireCellularReady()
         var connection: HttpURLConnection? = null
+        val started = System.nanoTime()
         return try {
             val url = URL(urlString)
             val raw = if (socksPort != null) {
@@ -454,17 +487,23 @@ class ProbeTestRunner(
             connection.setRequestProperty("Cache-Control", "no-cache")
             val passed = connection.responseCode == HttpURLConnection.HTTP_NO_CONTENT
             requireCellularReady()
-            passed
+            if (passed) elapsedMs(started) else null
         } catch (error: Exception) {
             requireCellularReady()
             Log.w(TAG, "HEALTH_204_FAILED url=$urlString", error)
-            false
+            null
         } finally {
             runCatching { connection?.disconnect() }
         }
     }
 
-    private fun download(urlString: String, targetBytes: Long, socksPort: Int?): Measurement {
+    private fun download(
+        urlString: String,
+        targetBytes: Long,
+        socksPort: Int?,
+        useRange: Boolean = false,
+        totalTimeoutMs: Long? = null
+    ): Measurement {
         requireCellularReady()
         var connection: HttpURLConnection? = null
         var bytes = 0L
@@ -488,44 +527,82 @@ class ProbeTestRunner(
             connection.useCaches = false
             connection.instanceFollowRedirects = true
             connection.setRequestProperty("User-Agent", "GMVPN-Probe/1.0")
+            connection.setRequestProperty("Cache-Control", "no-cache")
             connection.setRequestProperty("Accept", "*/*")
-            connection.setRequestProperty("Range", "bytes=0-${targetBytes - 1}")
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            // Match backend behavior: Cloudflare uses the exact-size query;
+            // CacheFly uses a bounded Range request.
+            if (useRange) {
+                connection.setRequestProperty("Range", "bytes=0-${targetBytes - 1}")
+            }
 
             requireCellularReady()
             val response = connection.responseCode
             ttfb = elapsedMs(started)
-            if (response != HttpURLConnection.HTTP_OK &&
-                response != HttpURLConnection.HTTP_PARTIAL
-            ) {
+            if (response !in 200..299) {
                 return Measurement(false, 0, null, ttfb, null, "HTTP $response")
             }
 
             val transferStarted = System.nanoTime()
             transferStartedNs = transferStarted
-            val deadline = transferStarted + TimeUnit.MILLISECONDS.toNanos(TRANSFER_TIMEOUT_MS.toLong())
-            connection.readTimeout = TRANSFER_TIMEOUT_MS
+            // Speed probes use a strict five-second body-transfer window.
+            // Health transfers retain the five-second per-read inactivity timeout.
+            val transferDeadlineNs = totalTimeoutMs?.let {
+                transferStarted + TimeUnit.MILLISECONDS.toNanos(it)
+            }
+            var speedWindowExpired = false
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16 * 1024)
-                while (bytes < targetBytes && System.nanoTime() < deadline) {
+                while (bytes < targetBytes) {
                     requireCellularReady()
-                    val count = input.read(buffer, 0, minOf(buffer.size.toLong(), targetBytes - bytes).toInt())
+                    if (transferDeadlineNs != null) {
+                        val remainingNs = transferDeadlineNs - System.nanoTime()
+                        if (remainingNs <= 0L) {
+                            speedWindowExpired = true
+                            break
+                        }
+                        val remainingMs = TimeUnit.NANOSECONDS.toMillis(remainingNs)
+                            .coerceAtLeast(1L).coerceAtMost(Int.MAX_VALUE.toLong())
+                        connection.readTimeout = remainingMs.toInt()
+                    } else {
+                        connection.readTimeout = TRANSFER_TIMEOUT_MS
+                    }
+                    val count = try {
+                        input.read(buffer, 0, minOf(buffer.size.toLong(), targetBytes - bytes).toInt())
+                    } catch (timeout: java.net.SocketTimeoutException) {
+                        if (transferDeadlineNs != null) {
+                            speedWindowExpired = true
+                            break
+                        }
+                        throw timeout
+                    }
                     if (count < 0) break
                     if (count > 0) bytes += count
                 }
             }
-            transferMs = ((System.nanoTime() - transferStarted) / 1_000_000L).coerceAtLeast(1L)
-            val speed = if (bytes > 0) bytes / 1024.0 / (transferMs / 1000.0) else null
+            val measuredTransferMs =
+                ((System.nanoTime() - transferStarted) / 1_000_000L).coerceAtLeast(1L)
+            transferMs = measuredTransferMs
+            // Backend reports decimal KB/s (bytes / 1000 / seconds).
+            val speed = if (bytes > 0) bytes / 1000.0 / (measuredTransferMs / 1000.0) else null
             val complete = bytes >= targetBytes
-            return Measurement(
-                complete, bytes, speed, ttfb, transferMs,
-                if (complete) null else "Incomplete body: $bytes/$targetBytes bytes"
-            )
+            val windowElapsed = totalTimeoutMs != null &&
+                (speedWindowExpired || measuredTransferMs >= totalTimeoutMs)
+            val reason = when {
+                complete -> null
+                windowElapsed -> "5-second download window elapsed; partial throughput retained: $bytes/$targetBytes bytes"
+                else -> "Incomplete body: $bytes/$targetBytes bytes"
+            }
+            return Measurement(complete, bytes, speed, ttfb, transferMs, reason)
         } catch (error: Exception) {
             val elapsedTransfer = if (transferStartedNs > 0L) {
                 ((System.nanoTime() - transferStartedNs) / 1_000_000L).coerceAtLeast(1L)
             } else null
-            val speed = if (bytes > 0 && elapsedTransfer != null) {
-                bytes / 1024.0 / (elapsedTransfer / 1000.0)
+            val speedWindowMs = if (
+                bytes > 0 && error is java.net.SocketTimeoutException
+            ) TRANSFER_TIMEOUT_MS.toLong() else elapsedTransfer
+            val speed = if (bytes > 0 && speedWindowMs != null) {
+                bytes / 1000.0 / (speedWindowMs / 1000.0)
             } else null
             return Measurement(
                 false, bytes, speed, ttfb, elapsedTransfer,

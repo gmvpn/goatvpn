@@ -66,6 +66,11 @@ class CellularNetworkController(context: Context) {
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
                     !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                 if (!isCellular || !hasInternet || !isNotVpn) {
+                    ready = false
+                    cellularNetwork = null
+                    // Release an invalid callback before notifying the service,
+                    // so its scheduled retry can issue a fresh cellular request.
+                    clearCallback()
                     onState(false, "Rejected network: Probe requires direct cellular internet, not a VPN transport")
                     return
                 }
