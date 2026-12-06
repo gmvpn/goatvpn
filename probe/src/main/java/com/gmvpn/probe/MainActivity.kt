@@ -231,6 +231,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        restoreLastJobStatus()
         val filter = IntentFilter(ProbeForegroundService.ACTION_STATUS)
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -239,6 +240,31 @@ class MainActivity : Activity() {
             registerReceiver(statusReceiver, filter)
         }
         receiverRegistered = true
+    }
+
+    private fun restoreLastJobStatus() {
+        val prefs = getSharedPreferences("probe_runtime_status", MODE_PRIVATE)
+        val activeJobId = prefs.getString("active_job_id", null)
+        if (!activeJobId.isNullOrBlank()) {
+            status.text = prefs.getString(
+                "active_job_message",
+                "Running GitHub job $activeJobId: Health then Speed"
+            )
+            return
+        }
+        val lastResult = prefs.getString("last_job_result", null)
+        if (!lastResult.isNullOrBlank()) {
+            val jobId = prefs.getString("last_job_id", "—")
+            val completedAt = prefs.getLong("last_job_completed_at", 0L)
+            val completedText = if (completedAt > 0L) {
+                SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
+                    .format(Date(completedAt))
+            } else {
+                "—"
+            }
+            status.text = "LAST GITHUB JOB: $jobId\\n" +
+                renderResult(lastResult) + "\\nCompleted: $completedText"
+        }
     }
 
     override fun onStop() {
