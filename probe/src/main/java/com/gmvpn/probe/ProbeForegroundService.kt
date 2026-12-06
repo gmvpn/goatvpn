@@ -191,8 +191,11 @@ class ProbeForegroundService : Service() {
 
         val client = ProbeGitHubQueueClient(this)
         try {
-            val queueStatus = client.fetchQueueStatus()
-            broadcastQueueStatus(queueStatus)
+            runCatching { client.fetchQueueStatus() }
+                .onSuccess(::broadcastQueueStatus)
+                .onFailure { error ->
+                    Log.w(TAG, "PROBE_QUEUE_STATUS_REFRESH_FAILED", error)
+                }
             // Queue counts continue refreshing every 30 seconds even while a
             // previously claimed job is being tested on the single Probe worker.
             if (testRunning.get() || pendingTest != null) return
