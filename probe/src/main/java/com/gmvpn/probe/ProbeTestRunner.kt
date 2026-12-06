@@ -571,12 +571,14 @@ class ProbeTestRunner(
                     if (count > 0) bytes += count
                 }
             }
-            transferMs = ((System.nanoTime() - transferStarted) / 1_000_000L).coerceAtLeast(1L)
+            val measuredTransferMs =
+                ((System.nanoTime() - transferStarted) / 1_000_000L).coerceAtLeast(1L)
+            transferMs = measuredTransferMs
             // Backend reports decimal KB/s (bytes / 1000 / seconds).
-            val speed = if (bytes > 0) bytes / 1000.0 / (transferMs / 1000.0) else null
+            val speed = if (bytes > 0) bytes / 1000.0 / (measuredTransferMs / 1000.0) else null
             val complete = bytes >= targetBytes
             val windowElapsed = totalTimeoutMs != null &&
-                (speedWindowExpired || transferMs >= totalTimeoutMs)
+                (speedWindowExpired || measuredTransferMs >= totalTimeoutMs)
             val reason = when {
                 complete -> null
                 windowElapsed -> "5-second download window elapsed; partial throughput retained: $bytes/$targetBytes bytes"
