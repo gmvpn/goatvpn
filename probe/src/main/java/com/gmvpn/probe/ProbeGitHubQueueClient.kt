@@ -56,7 +56,12 @@ class ProbeGitHubQueueClient(context: Context) {
         }
         val state = scheduler ?: return "Scheduler status marker is missing"
         if (state.optString("run_status", "idle") == "running") {
-            return "Backend operation is already running"
+            val startedAt = parseIsoMillis(state.optString("last_run_started_at"))
+            val staleAfterMs = TimeUnit.HOURS.toMillis(6)
+            if (startedAt == null || System.currentTimeMillis() - startedAt < staleAfterMs) {
+                return "Backend operation is already running"
+            }
+            Log.w(TAG, "BACKEND_SCHEDULER_STALE_RUN detected; requesting recovery")
         }
 
         val nextRunAt = state.optString("next_run_at")
