@@ -213,6 +213,10 @@ class ProbeForegroundService : Service() {
             }
             val job = client.pollAndClaim() ?: return
             if (!testRunning.compareAndSet(false, true)) return
+            getSharedPreferences("probe_runtime_status", MODE_PRIVATE).edit()
+                .putString("active_job_id", job.jobId)
+                .putString("active_job_message", "Running GitHub job ${job.jobId}: Health then Speed")
+                .apply()
             updateNotification("Claimed Probe job ${job.jobId}; running Health then Speed")
             broadcastStatus(true, "Claimed GitHub job ${job.jobId}; running Health then Speed")
             testWorker.execute {
@@ -318,6 +322,13 @@ class ProbeForegroundService : Service() {
                     health?.ttfbMs, listOfNotNull(failure, health?.reason, speed?.reason)
                         .distinct().joinToString(" | ").let { if (it.isBlank()) null else it }
                 )
+                getSharedPreferences("probe_runtime_status", MODE_PRIVATE).edit()
+                    .remove("active_job_id")
+                    .remove("active_job_message")
+                    .putString("last_job_id", job.jobId)
+                    .putString("last_job_result", display.toJson())
+                    .putLong("last_job_completed_at", System.currentTimeMillis())
+                    .apply()
                 broadcastResult(display)
                 if (runner?.canRunTests() == false) {
                     // Keep one final queue poll so any encrypted pending report
