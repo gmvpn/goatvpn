@@ -24,6 +24,12 @@ class ProbeGitHubQueueClient(context: Context) {
         val queuedAtEpochMs: Long
     )
 
+    data class QueueStatus(
+        val queued: Int,
+        val claimed: Int,
+        val updatedAtEpochMs: Long
+    )
+
     private val appContext = context.applicationContext
     private val store = ProbeSecureStore(appContext)
     private val repository = "gmvpn/gmvpn-backend"
@@ -123,6 +129,50 @@ class ProbeGitHubQueueClient(context: Context) {
             return job
         }
         return null
+    }
+
+    /**
+     * Read the current open Probe queue without claiming or changing any job.
+     * Completed issues are excluded even if stale queue labels remain attached.
+     */
+    fun fetchQueueStatus(): QueueStatus {
+        val token = store.loadToken() ?: throw IllegalStateException(
+            "Configure a limited GitHub Probe token first"
+        )
+        val queuedIssues = listQueueIssueNumbers("probe%3Aqueued", token)
+        val claimedIssues = listQueueIssueNumbers("probe%3Aclaimed", token)
+        // A brief label-transition race can expose an issue in both queries.
+        // Count it as claimed so the active total is never double-counted.
+        val queuedOnly = queuedIssues - claimedIssues
+        return QueueStatus(
+            queued = queuedOnly.size,
+            claimed = claimedIssues.size,
+            updatedAtEpochMs = System.currentTimeMillis()
+        )
+    }
+
+    private fun listQueueIssueNumbers(encodedStateLabel: String, token: String): Set<Int> {
+        val issueNumbers = linkedSetOf<Int>()
+        for (page in 1..20) {
+            val issues = request(
+                "GET",
+                "/issues?state=open&labels=${encodedStateLabel}%2Cprobe%3Ajob&per_page=100&page=$page",
+                token
+            ) as? JSONArray ?: break
+            for (index in 0 until issues.length()) {
+                val issue = issues.optJSONObject(index) ?: continue
+                val labels = issue.optJSONArray("labels") ?: JSONArray()
+                val completed = (0 until labels.length()).any { labelIndex ->
+                    labels.optJSONObject(labelIndex)?.optString("name") == "probe:completed"
+                }
+                if (!completed) {
+                    val number = issue.optInt("number", -1)
+                    if (number > 0) issueNumbers.add(number)
+                }
+            }
+            if (issues.length() < 100) break
+        }
+        return issueNumbers
     }
 
     fun persistAndSubmit(issueNumber: Int, result: JSONObject): Boolean {
