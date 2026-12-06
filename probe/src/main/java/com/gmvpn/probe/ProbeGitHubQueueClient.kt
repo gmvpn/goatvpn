@@ -28,6 +28,99 @@ class ProbeGitHubQueueClient(context: Context) {
 
     fun hasCredential(): Boolean = !store.loadToken().isNullOrBlank()
 
+    /** Reads backend scheduler state and creates one Issues-only wake-up when due. */
+    fun pollSchedulerAndRequestRun(): String {
+        val token = store.loadToken() ?: throw IllegalStateException(
+            "Configure a limited GitHub Probe token first"
+        )
+        val statusIssues = request(
+            "GET",
+            "/issues?state=open&labels=gmvpn%3Ascheduler-status&per_page=10",
+            token
+        ) as? JSONArray ?: return "Scheduler status is not available yet"
+
+        var scheduler: JSONObject? = null
+        for (index in 0 until statusIssues.length()) {
+            val issue = statusIssues.optJSONObject(index) ?: continue
+            val body = issue.optString("body")
+            val marker = "<!-- GMVPN_SCHEDULER_STATUS "
+            val start = body.indexOf(marker)
+            if (start < 0) continue
+            val jsonStart = start + marker.length
+            val end = body.indexOf(" -->", jsonStart)
+            if (end <= jsonStart) continue
+            scheduler = runCatching {
+                JSONObject(body.substring(jsonStart, end))
+            }.getOrNull()
+            if (scheduler != null) break
+        }
+        val state = scheduler ?: return "Scheduler status marker is missing"
+        if (state.optString("run_status", "idle") == "running") {
+            return "Backend operation is already running"
+        }
+
+        val nextRunAt = state.optString("next_run_at")
+        val dueAt = parseIsoMillis(nextRunAt)
+            ?: return "Backend scheduler has not published a next-run time"
+        if (System.currentTimeMillis() < dueAt) {
+            return "Backend next run: $nextRunAt"
+        }
+
+        val pendingIssues = request(
+            "GET",
+            "/issues?state=open&labels=gmvpn%3Aforce-run-request&per_page=10",
+            token
+        ) as? JSONArray ?: return "Could not inspect pending backend wake-up requests"
+        for (index in 0 until pendingIssues.length()) {
+            val issue = pendingIssues.optJSONObject(index) ?: continue
+            if (issue.optString("body").contains("<!-- GMVPN_FORCE_RUN_REQUEST ")) {
+                return "A forced backend request is already pending (#" +
+                    issue.optInt("number") + ")"
+            }
+        }
+
+        val requestId = java.util.UUID.randomUUID().toString()
+        val requestedAt = isoTime(System.currentTimeMillis())
+        val payload = JSONObject()
+            .put("schema_version", 1)
+            .put("request_id", requestId)
+            .put("requested_at", requestedAt)
+        val body = "Probe requested a scheduled backend cycle.\n\n" +
+            "<!-- GMVPN_FORCE_RUN_REQUEST " + payload.toString() + " -->"
+        val created = request(
+            "POST",
+            "/issues",
+            token,
+            JSONObject()
+                .put("title", "GMVPN Force Run Request | " + requestId.take(12))
+                .put("body", body)
+                .put("labels", JSONArray().put("gmvpn:force-run-request"))
+        ) as? JSONObject ?: throw IllegalStateException(
+            "GitHub did not return the created backend wake-up request"
+        )
+        val number = created.optInt("number", -1)
+        Log.i(TAG, "BACKEND_FORCE_RUN_REQUESTED issue=$number request=$requestId")
+        return "Backend force-run requested (#$number)"
+    }
+
+    private fun parseIsoMillis(value: String): Long? {
+        if (value.isBlank()) return null
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        )
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                val format = SimpleDateFormat(pattern, Locale.US)
+                format.timeZone = TimeZone.getTimeZone("UTC")
+                format.isLenient = false
+                format.parse(value)?.time
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
+    }
+
     fun pollAndClaim(): Job? {
         val token = store.loadToken() ?: throw IllegalStateException(
             "Configure a limited GitHub Probe token first"
