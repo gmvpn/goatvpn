@@ -4,7 +4,7 @@ Probe is a separate Android application/module. It does not use the main GoatVPN
 
 ## Queue contract
 
-The private `gmvpn/gmvpn-backend` repository is the queue transport. The scheduled Backend creates GitHub Issues with labels:
+The `gmvpn/gmvpn-backend` repository is the queue transport. The scheduled Backend creates GitHub Issues with labels:
 
 - `probe:queued`: available for a Probe device
 - `probe:claimed`: leased to one Probe device
