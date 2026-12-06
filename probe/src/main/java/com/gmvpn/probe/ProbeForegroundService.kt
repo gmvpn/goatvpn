@@ -181,7 +181,7 @@ class ProbeForegroundService : Service() {
 
     private fun pollGitHubQueueOnce() {
         val controller = networkController ?: return
-        if (!queuePollingEnabled || testRunning.get() || pendingTest != null) return
+        if (!queuePollingEnabled) return
         if (!controller.isReady()) {
             // Re-request the mobile network after a disconnect. The controller
             // remains fail-closed and never binds the default/Wi-Fi/VPN route.
@@ -191,6 +191,15 @@ class ProbeForegroundService : Service() {
 
         val client = ProbeGitHubQueueClient(this)
         try {
+            runCatching { client.fetchQueueStatus() }
+                .onSuccess(::broadcastQueueStatus)
+                .onFailure { error ->
+                    Log.w(TAG, "PROBE_QUEUE_STATUS_REFRESH_FAILED", error)
+                }
+            // Queue counts continue refreshing every 30 seconds even while a
+            // previously claimed job is being tested on the single Probe worker.
+            if (testRunning.get() || pendingTest != null) return
+
             // Always retry a previously saved result before pausing a poisoned
             // runner; do not claim another config when Xray state is uncertain.
             if (!client.retryPendingReport()) return
@@ -204,6 +213,10 @@ class ProbeForegroundService : Service() {
             }
             val job = client.pollAndClaim() ?: return
             if (!testRunning.compareAndSet(false, true)) return
+            getSharedPreferences("probe_runtime_status", MODE_PRIVATE).edit()
+                .putString("active_job_id", job.jobId)
+                .putString("active_job_message", "Running GitHub job ${job.jobId}: Health then Speed")
+                .apply()
             updateNotification("Claimed Probe job ${job.jobId}; running Health then Speed")
             broadcastStatus(true, "Claimed GitHub job ${job.jobId}; running Health then Speed")
             testWorker.execute {
@@ -309,6 +322,13 @@ class ProbeForegroundService : Service() {
                     health?.ttfbMs, listOfNotNull(failure, health?.reason, speed?.reason)
                         .distinct().joinToString(" | ").let { if (it.isBlank()) null else it }
                 )
+                getSharedPreferences("probe_runtime_status", MODE_PRIVATE).edit()
+                    .remove("active_job_id")
+                    .remove("active_job_message")
+                    .putString("last_job_id", job.jobId)
+                    .putString("last_job_result", display.toJson())
+                    .putLong("last_job_completed_at", System.currentTimeMillis())
+                    .apply()
                 broadcastResult(display)
                 if (runner?.canRunTests() == false) {
                     // Keep one final queue poll so any encrypted pending report
@@ -484,6 +504,16 @@ class ProbeForegroundService : Service() {
         )
     }
 
+    private fun broadcastQueueStatus(status: ProbeGitHubQueueClient.QueueStatus) {
+        sendBroadcast(
+            Intent(ACTION_STATUS)
+                .setPackage(packageName)
+                .putExtra(EXTRA_QUEUE_QUEUED, status.queued)
+                .putExtra(EXTRA_QUEUE_CLAIMED, status.claimed)
+                .putExtra(EXTRA_QUEUE_UPDATED_AT, status.updatedAtEpochMs)
+        )
+    }
+
     private fun broadcastResult(result: ProbeTestRunner.Result) {
         sendBroadcast(
             Intent(ACTION_STATUS)
@@ -505,6 +535,9 @@ class ProbeForegroundService : Service() {
         const val EXTRA_READY = "ready"
         const val EXTRA_MESSAGE = "message"
         const val EXTRA_RESULT = "result"
+        const val EXTRA_QUEUE_QUEUED = "queue_queued"
+        const val EXTRA_QUEUE_CLAIMED = "queue_claimed"
+        const val EXTRA_QUEUE_UPDATED_AT = "queue_updated_at"
         private const val CHANNEL_ID = "gmvpn_probe_service"
         private const val NOTIFICATION_ID = 2101
         private const val TAG = "GMVPNProbeService"
