@@ -321,10 +321,19 @@ class ProbeTestRunner(
                 primary.speedKbps != null && primary.speedKbps == partialSpeed -> primary.ttfbMs
                 else -> secondary.ttfbMs
             },
-            reason = when (selected) {
-                "INCONCLUSIVE" -> "Proxy targets did not complete and direct cellular control could not be verified: ${direct.reason}"
-                
-                else -> "Neither proxy target completed the required 256 KiB transfer while direct cellular internet was healthy; partial throughput is diagnostic only"
+            reason = when {
+                partialSpeed != null && listOfNotNull(primary.reason, secondary.reason)
+                    .any { it.contains("5-second download window elapsed") } ->
+                    "5-second download window elapsed; partial throughput retained: ${partialSpeed} KB/s; " +
+                        if (selected == "INCONCLUSIVE") {
+                            "direct cellular control could not be verified"
+                        } else {
+                            "direct cellular internet was healthy"
+                        }
+                selected == "INCONCLUSIVE" ->
+                    "Proxy targets did not complete and direct cellular control could not be verified: ${direct.reason}"
+                else ->
+                    "Neither proxy target completed the required 256 KiB transfer while direct cellular internet was healthy"
             }
         )
     }
