@@ -4,6 +4,10 @@ on:
   push:
     branches:
       - feature/probe-github-job-queue
+      - feature/probe-driven-scheduler
+  pull_request:
+    branches:
+      - feature/probe-github-job-queue
   workflow_dispatch:
 
 permissions:

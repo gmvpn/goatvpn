@@ -12,6 +12,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.TimeUnit
 
 class ProbeGitHubQueueClient(context: Context) {
     data class Job(
@@ -27,6 +28,194 @@ class ProbeGitHubQueueClient(context: Context) {
     private val repository = "gmvpn/gmvpn-backend"
 
     fun hasCredential(): Boolean = !store.loadToken().isNullOrBlank()
+
+    /** Reads backend scheduler state and creates one Issues-only wake-up when due. */
+    fun pollSchedulerAndRequestRun(): String {
+        val token = store.loadToken() ?: throw IllegalStateException(
+            "Configure a limited GitHub Probe token first"
+        )
+        val statusIssues = request(
+            "GET",
+            "/issues?state=open&labels=gmvpn%3Ascheduler-status&per_page=10",
+            token
+        ) as? JSONArray ?: return "Scheduler status is not available yet"
+
+        var scheduler: JSONObject? = null
+        for (index in 0 until statusIssues.length()) {
+            val issue = statusIssues.optJSONObject(index) ?: continue
+            val body = issue.optString("body")
+            val marker = "<!-- GMVPN_SCHEDULER_STATUS "
+            val start = body.indexOf(marker)
+            if (start < 0) continue
+            val jsonStart = start + marker.length
+            val end = body.indexOf(" -->", jsonStart)
+            if (end <= jsonStart) continue
+            scheduler = runCatching {
+                JSONObject(body.substring(jsonStart, end))
+            }.getOrNull()
+            if (scheduler != null) break
+        }
+        val state = scheduler ?: return requestSchedulerStatusRefresh(token)
+        var staleRun = false
+        if (state.optString("run_status", "idle") == "running") {
+            val startedAt = parseIsoMillis(state.optString("last_run_started_at"))
+            val staleAfterMs = TimeUnit.HOURS.toMillis(6)
+            staleRun = startedAt != null &&
+                System.currentTimeMillis() - startedAt >= staleAfterMs
+            if (!staleRun) return "Backend operation is already running"
+            Log.w(TAG, "BACKEND_SCHEDULER_STALE_RUN detected; requesting recovery")
+        }
+
+        val nextRunAt = state.optString("next_run_at")
+        val dueAt = parseIsoMillis(nextRunAt)
+        if (!staleRun) {
+            if (dueAt == null) {
+                return "Backend scheduler has not published a next-run time"
+            }
+            if (System.currentTimeMillis() < dueAt) {
+                return "Backend next run: $nextRunAt"
+            }
+        }
+
+        val pendingIssues = request(
+            "GET",
+            "/issues?state=open&labels=gmvpn%3Aforce-run-request&per_page=10",
+            token
+        ) as? JSONArray ?: return "Could not inspect pending backend wake-up requests"
+        val lastFinishedAt = parseIsoMillis(state.optString("last_test_finished_at"))
+        for (index in 0 until pendingIssues.length()) {
+            val issue = pendingIssues.optJSONObject(index) ?: continue
+            val body = issue.optString("body")
+            val isForceRequest = body.contains("<!-- GMVPN_FORCE_RUN_REQUEST ")
+            val isStatusRefresh = body.contains("<!-- GMVPN_SCHEDULER_STATUS_REFRESH ")
+            if (!isForceRequest && !isStatusRefresh) continue
+            val createdAt = parseIsoMillis(issue.optString("created_at"))
+            if (lastFinishedAt != null && createdAt != null && lastFinishedAt >= createdAt) {
+                // The backend has already completed a cycle after this request.
+                // Its status publisher will close this fulfilled Issue. Do not
+                // create another request during the short interval before that
+                // close is visible, or a duplicate force-run could be queued.
+                return "Previous Probe request was already fulfilled; waiting for backend cleanup (#" +
+                    issue.optInt("number") + ")"
+            }
+            return "A forced backend request is already pending (#" +
+                issue.optInt("number") + ")"
+        }
+
+        ensureWakeupLabel(token)
+        val requestId = java.util.UUID.randomUUID().toString()
+        val requestedAt = isoTime(System.currentTimeMillis())
+        val payload = JSONObject()
+            .put("schema_version", 1)
+            .put("request_id", requestId)
+            .put("requested_at", requestedAt)
+        val body = "Probe requested a scheduled backend cycle.\n\n" +
+            "<!-- GMVPN_FORCE_RUN_REQUEST " + payload.toString() + " -->"
+        val created = request(
+            "POST",
+            "/issues",
+            token,
+            JSONObject()
+                .put("title", "GMVPN Force Run Request | " + requestId.take(12))
+                .put("body", body)
+                .put("labels", JSONArray().put("gmvpn:force-run-request"))
+        ) as? JSONObject ?: throw IllegalStateException(
+            "GitHub did not return the created backend wake-up request"
+        )
+        val number = created.optInt("number", -1)
+        Log.i(TAG, "BACKEND_FORCE_RUN_REQUESTED issue=$number request=$requestId")
+        return "Backend force-run requested (#$number)"
+    }
+
+    private fun requestSchedulerStatusRefresh(token: String): String {
+        val pending = request(
+            "GET",
+            "/issues?state=open&labels=gmvpn%3Aforce-run-request&per_page=10",
+            token
+        ) as? JSONArray ?: return "Could not inspect scheduler refresh requests"
+        for (index in 0 until pending.length()) {
+            val issue = pending.optJSONObject(index) ?: continue
+            val body = issue.optString("body")
+            if (body.contains("<!-- GMVPN_FORCE_RUN_REQUEST ") ||
+                body.contains("<!-- GMVPN_SCHEDULER_STATUS_REFRESH ")
+            ) {
+                return "Scheduler refresh/request already pending (#" +
+                    issue.optInt("number") + ")"
+            }
+        }
+
+        ensureWakeupLabel(token)
+        val requestId = java.util.UUID.randomUUID().toString()
+        val requestedAt = isoTime(System.currentTimeMillis())
+        val payload = JSONObject()
+            .put("schema_version", 1)
+            .put("request_id", requestId)
+            .put("requested_at", requestedAt)
+        val body = "Probe requested a scheduler status refresh (not a forced run).\n\n" +
+            "<!-- GMVPN_SCHEDULER_STATUS_REFRESH " + payload.toString() + " -->"
+        val created = request(
+            "POST",
+            "/issues",
+            token,
+            JSONObject()
+                .put("title", "GMVPN Scheduler Status Refresh | " + requestId.take(12))
+                .put("body", body)
+                .put("labels", JSONArray().put("gmvpn:force-run-request"))
+        ) as? JSONObject ?: throw IllegalStateException(
+            "GitHub did not return the scheduler refresh request"
+        )
+        val number = created.optInt("number", -1)
+        Log.i(TAG, "BACKEND_SCHEDULER_REFRESH_REQUESTED issue=$number request=$requestId")
+        return "Requested scheduler status refresh (#$number)"
+    }
+
+    private fun ensureWakeupLabel(token: String) {
+        val labels = request("GET", "/labels?per_page=100", token) as? JSONArray
+            ?: throw IllegalStateException("Could not inspect GitHub issue labels")
+        for (index in 0 until labels.length()) {
+            if (labels.optJSONObject(index)?.optString("name") == "gmvpn:force-run-request") {
+                return
+            }
+        }
+        try {
+            request(
+                "POST",
+                "/labels",
+                token,
+                JSONObject()
+                    .put("name", "gmvpn:force-run-request")
+                    .put("color", "fbca04")
+                    .put("description", "One-shot backend wake-up request created by Probe")
+            )
+        } catch (error: Exception) {
+            // Another workflow may have created the label between GET and POST.
+            val refreshed = request("GET", "/labels?per_page=100", token) as? JSONArray
+            val exists = refreshed?.let { list ->
+                (0 until list.length()).any {
+                    list.optJSONObject(it)?.optString("name") == "gmvpn:force-run-request"
+                }
+            } == true
+            if (!exists) throw error
+        }
+    }
+
+    private fun parseIsoMillis(value: String): Long? {
+        if (value.isBlank()) return null
+        val patterns = listOf(
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        )
+        for (pattern in patterns) {
+            val parsed = runCatching {
+                val format = SimpleDateFormat(pattern, Locale.US)
+                format.timeZone = TimeZone.getTimeZone("UTC")
+                format.isLenient = false
+                format.parse(value)?.time
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return null
+    }
 
     fun pollAndClaim(): Job? {
         val token = store.loadToken() ?: throw IllegalStateException(

@@ -4,7 +4,7 @@ Probe is a separate Android application/module. It does not use the main GoatVPN
 
 ## Queue contract
 
-The private `gmvpn/gmvpn-backend` repository is the queue transport. The scheduled Backend creates GitHub Issues with labels:
+The `gmvpn/gmvpn-backend` repository is the queue transport. The scheduled Backend creates GitHub Issues with labels:
 
 - `probe:queued`: available for a Probe device
 - `probe:claimed`: leased to one Probe device
@@ -17,7 +17,7 @@ The Probe process must first bind to the verified IranCell mobile-data network (
 
 ## Credential setup
 
-Create a fine-grained personal access token for **only** `gmvpn/gmvpn-backend` with **Issues: Read and write** permission. Do not use the Actions token, a classic full-scope token, or a token with Contents/Actions access.
+While signed in as the `gmvpn` repository owner, create a fine-grained personal access token for **only** `gmvpn/gmvpn-backend` with **Issues: Read and write** permission. The wake-up workflow deliberately rejects Issues created by any other account. Do not use the Actions token, a classic full-scope token, or a token with Contents/Actions access.
 
 Paste the token into Probe and select **Save encrypted GitHub Probe token**. Probe encrypts the credential and any unsent result with an AES-GCM key held by Android Keystore. The token is not written to logs or source code. Revoke/rotate it in GitHub if the device is lost.
 
@@ -38,3 +38,19 @@ From the repository root:
 ```bash
 ./gradlew --no-daemon :probe:assembleDebug
 ```
+
+
+## Backend scheduler wake-up
+
+While the foreground service is connected to verified IranCell, Probe also checks the
+backend scheduler status every 30 seconds. When SQLite reports that the next cycle is
+due, Probe creates one labelled GitHub Issue using the same Issues-only credential.
+The backend's `issues.opened` workflow accepts only requests created by the
+`gmvpn` repository owner with the dedicated request marker. It calls the existing
+scheduled workflow with `force=true`; no Actions token or Contents permission is
+stored on the phone.
+
+Open wake-up requests are deduplicated on GitHub. The backend additionally compares
+the request creation timestamp with the last completed cycle, so a delayed Actions
+runner cannot start a duplicate cycle if Cron already completed the requested work.
+The existing SQLite lease remains authoritative and still prevents concurrent runs.

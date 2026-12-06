@@ -169,6 +169,14 @@ class ProbeForegroundService : Service() {
 
         val client = ProbeGitHubQueueClient(this)
         try {
+            // Scheduler wake-up is isolated from the config queue so transient
+            // status/trigger failures cannot block normal Probe work.
+            runCatching {
+                val schedulerMessage = client.pollSchedulerAndRequestRun()
+                Log.i(TAG, "BACKEND_SCHEDULER_POLL $schedulerMessage")
+            }.onFailure { error ->
+                Log.w(TAG, "BACKEND_SCHEDULER_POLL_FAILED", error)
+            }
             if (!client.retryPendingReport()) return
             val job = client.pollAndClaim() ?: return
             if (!testRunning.compareAndSet(false, true)) return
