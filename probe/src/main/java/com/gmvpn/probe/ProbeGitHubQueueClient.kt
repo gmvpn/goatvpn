@@ -93,12 +93,9 @@ class ProbeGitHubQueueClient(context: Context) {
             if (lastFinishedAt != null && createdAt != null && lastFinishedAt >= createdAt) {
                 // A Cron cycle may have fulfilled this request even if the
                 // Issue-trigger workflow was delayed or never delivered.
-                request(
-                    "PATCH",
-                    "/issues/${issue.optInt("number")}",
-                    token,
-                    JSONObject().put("state", "closed")
-                )
+                // Do not use PATCH from Android's HttpURLConnection path.
+                // The issue-trigger workflow closes this request when delivered;
+                // this timestamp check still prevents it blocking a later cycle.
                 continue
             }
             return "A forced backend request is already pending (#" +
