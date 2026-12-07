@@ -224,9 +224,93 @@ object DiagnosticLogger {
     suspend fun exportJsonl(maxLines: Int = 20_000): String = withContext(Dispatchers.IO) {
         val context = appContext ?: return@withContext ""
         runCatching {
-            readLines(context, maxLines.coerceIn(1, 50_000)).joinToString("\n")
+            val exportedLines = ArrayList<String>()
+            exportedLines.addAll(readLines(context, maxLines.coerceIn(1, 50_000)))
+            appendXrayCoreLogEvents(context, exportedLines)
+            exportedLines.joinToString("\n")
                 .let { if (it.isEmpty()) "" else "$it\n" }
         }.getOrDefault("")
+    }
+
+    /**
+     * Adds a bounded tail of the Xray core error/access logs to the exported
+     * diagnostics. Destination hosts, IPs, ports and transport errors are
+     * retained because they are required to diagnose routing/connectivity.
+     * Credentials, UUIDs, proxy links and account identifiers are redacted.
+     */
+    private fun appendXrayCoreLogEvents(context: Context, output: MutableList<String>) {
+        listOf("error", "access").forEach { stream ->
+            val file = File(context.filesDir, "xray-test-$stream.log")
+            val exists = file.isFile
+            val fileBytes = if (exists) file.length() else 0L
+            val tail = if (exists) readXrayLogTail(file) else emptyList()
+            val truncated = exists && fileBytes > XRAY_LOG_MAX_BYTES
+
+            output.add(
+                JSONObject().apply {
+                    put("timestamp", System.currentTimeMillis())
+                    put("time", formatTime(System.currentTimeMillis()))
+                    put("category", "XRAY_CORE")
+                    put("event", "XRAY_CORE_LOG_FILE")
+                    put("level", "INFO")
+                    put("module", "XrayCore")
+                    put("stream", stream)
+                    put("sourceFile", file.name)
+                    put("exists", exists)
+                    put("sizeBytes", fileBytes)
+                    put("lastModified", if (exists) file.lastModified() else 0L)
+                    put("tailTruncated", truncated)
+                    put("includedLines", tail.size)
+                }.toString()
+            )
+
+            tail.forEachIndexed { index, line ->
+                val safeLine = sanitizeXrayLogLine(line)
+                if (safeLine.isNotBlank()) {
+                    output.add(
+                        JSONObject().apply {
+                            put("timestamp", System.currentTimeMillis())
+                            put("category", "XRAY_CORE")
+                            put("event", "XRAY_CORE_LOG_LINE")
+                            put("level", if (stream == "error") "WARN" else "INFO")
+                            put("module", "XrayCore")
+                            put("stream", stream)
+                            put("sourceFile", file.name)
+                            put("tailLine", index + 1)
+                            put("message", safeLine.take(2000))
+                        }.toString()
+                    )
+                }
+            }
+        }
+    }
+
+    private fun readXrayLogTail(file: File): List<String> {
+        return runCatching {
+            RandomAccessFile(file, "r").use { raf ->
+                val length = raf.length()
+                val start = (length - XRAY_LOG_MAX_BYTES).coerceAtLeast(0L)
+                raf.seek(start)
+                val byteCount = (length - start).toInt()
+                val bytes = ByteArray(byteCount)
+                raf.readFully(bytes)
+                val text = String(bytes, Charsets.UTF_8)
+                val lines = text.split('\n')
+                (if (start > 0L) lines.drop(1) else lines)
+                    .map { it.trimEnd('\r') }
+                    .filter { it.isNotBlank() }
+                    .takeLast(XRAY_LOG_MAX_LINES)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun sanitizeXrayLogLine(value: String): String {
+        var sanitized = safeText(value)
+        sanitized = UUID_REGEX.replace(sanitized, "[REDACTED_UUID]")
+        sanitized = EMAIL_REGEX.replace(sanitized, "[REDACTED_EMAIL]")
+        sanitized = SENSITIVE_VALUE_REGEX.replace(sanitized, "$1[REDACTED]")
+        sanitized = PRIVATE_KEY_REGEX.replace(sanitized, "$1[REDACTED]")
+        return sanitized
     }
 
     suspend fun clearAll() = withContext(Dispatchers.IO) {
@@ -328,6 +412,11 @@ object DiagnosticLogger {
         }
     }
 
+    private companion object XrayLogLimits {
+        const val XRAY_LOG_MAX_BYTES = 48 * 1024
+        const val XRAY_LOG_MAX_LINES = 180
+    }
+
     private fun parseEvent(line: String): Event? = runCatching {
         val json = JSONObject(line)
         Event(
@@ -413,6 +502,15 @@ object DiagnosticLogger {
             context.packageName
         }
     }
+
+    private val UUID_REGEX =
+        Regex("(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\b")
+    private val EMAIL_REGEX =
+        Regex("(?i)\\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\\.[A-Z]{2,}\\b")
+    private val SENSITIVE_VALUE_REGEX =
+        Regex("(?i)\\b(token|access[_-]?token|api[_-]?key|secret|password|passwd|authorization|credential|uuid|private[_-]?key)\\s*([:=])\\s*(\\\"[^\\\"]*\\\"|'[^']*'|[^\\s,;]+)")
+    private val PRIVATE_KEY_REGEX =
+        Regex("(?i)(-----BEGIN [^-]*PRIVATE KEY-----)[\\s\\S]*?(-----END [^-]*PRIVATE KEY-----)")
 
     private val PROXY_LINK_REGEX =
         Regex("(?i)\\b(?:vless|vmess|trojan|ss|hysteria2?|tuic)://[^\\s\\\"'<>]+")
