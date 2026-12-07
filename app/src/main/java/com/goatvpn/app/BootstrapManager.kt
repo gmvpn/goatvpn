@@ -213,7 +213,10 @@ class BootstrapManager(
                 it.lastGeneralTestAt != null ||
                 it.lastGeneralValidAt != null
         }
-        if (!hasPriorLocalTesting && poolSnapshot.isNotEmpty()) {
+        if (
+            !hasPriorLocalTesting &&
+            poolSnapshot.any { it.backendTestStatus.isNullOrBlank() }
+        ) {
             repository.refreshSubscriptionRankingMetadata()
         }
         val candidates = if (hasPriorLocalTesting) {
