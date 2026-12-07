@@ -308,8 +308,8 @@ object DiagnosticLogger {
         var sanitized = safeText(value)
         sanitized = UUID_REGEX.replace(sanitized, "[REDACTED_UUID]")
         sanitized = EMAIL_REGEX.replace(sanitized, "[REDACTED_EMAIL]")
-        sanitized = SENSITIVE_VALUE_REGEX.replace(sanitized, "$1[REDACTED]")
-        sanitized = PRIVATE_KEY_REGEX.replace(sanitized, "$1[REDACTED]")
+        sanitized = SENSITIVE_VALUE_REGEX.replace(sanitized, "$1$2[REDACTED]")
+        sanitized = PRIVATE_KEY_REGEX.replace(sanitized, "$1[REDACTED]$2")
         return sanitized
     }
 
@@ -412,10 +412,8 @@ object DiagnosticLogger {
         }
     }
 
-    private companion object XrayLogLimits {
-        const val XRAY_LOG_MAX_BYTES = 48 * 1024
-        const val XRAY_LOG_MAX_LINES = 180
-    }
+    private const val XRAY_LOG_MAX_BYTES = 48 * 1024
+    private const val XRAY_LOG_MAX_LINES = 180
 
     private fun parseEvent(line: String): Event? = runCatching {
         val json = JSONObject(line)
