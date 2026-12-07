@@ -6,9 +6,11 @@ on:
       - feature/bootstrap-manager
       - feature/diagnostic-logs
       - feature/traffic-health-monitor
+      - feature/subscription-config-source
   pull_request:
     branches:
       - feature/bootstrap-manager
+      - feature/traffic-health-monitor
   workflow_dispatch:
 
 concurrency:
