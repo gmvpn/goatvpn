@@ -108,11 +108,11 @@ class MainActivity : Activity() {
             }
         }
         val health = Button(this).apply {
-            text = "Run Health Test (16 KiB)"
+            text = "Run Health Test (8 KiB)"
             setOnClickListener { startTest(ProbeForegroundService.ACTION_TEST_HEALTH) }
         }
         val speed = Button(this).apply {
-            text = "Run Speed Test (512 KiB)"
+            text = "Run Speed Test (256 KiB)"
             setOnClickListener { startTest(ProbeForegroundService.ACTION_TEST_SPEED) }
         }
         val stop = Button(this).apply {
