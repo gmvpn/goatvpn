@@ -444,8 +444,8 @@ class ConfigRepository(context: Context) {
     }
 
     /**
-     * Refresh Backend ranking metadata for an existing first-install pool.
-     * Local measurements are never overwritten by this metadata-only sync.
+     * Refresh feed order for configs already stored locally.
+     * Local measurements and test history are never overwritten.
      */
     suspend fun refreshSubscriptionRankingMetadata(): Result<Int> =
         withContext(Dispatchers.IO) {
