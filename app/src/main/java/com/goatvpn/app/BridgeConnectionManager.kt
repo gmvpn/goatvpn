@@ -151,23 +151,35 @@ internal object BridgeConnectionManager {
     }
 
     fun awaitReady(timeoutSeconds: Long = PROTECT_TIMEOUT_SECONDS): Boolean {
-        val current = ready
-        val opened = current.await(timeoutSeconds, TimeUnit.SECONDS)
-        val connected = opened && messenger != null
-        if (!connected) {
-            DiagnosticLogger.record(
-                category = "BRIDGE", event = "BRIDGE_READY_WAIT_FAILED",
-                level = "ERROR", module = "BridgeConnectionManager",
-                fields = mapOf(
-                    "opened" to opened,
-                    "messengerPresent" to (messenger != null),
-                    "timeoutSeconds" to timeoutSeconds,
-                    "leases" to leases,
-                    "bound" to bound
-                )
-            )
+        val deadline = SystemClock.elapsedRealtime() +
+            TimeUnit.SECONDS.toMillis(timeoutSeconds)
+        var opened = false
+        while (true) {
+            if (messenger != null) return true
+            val current = ready
+            val remainingMs = deadline - SystemClock.elapsedRealtime()
+            if (remainingMs <= 0L) break
+            opened = current.await(remainingMs, TimeUnit.MILLISECONDS)
+            if (messenger != null) return true
+            // A disconnect can replace the latch while this caller is waiting.
+            // In that case, wait on the new connection attempt until the same
+            // overall deadline instead of failing against the stale latch.
+            if (!opened && current === ready) break
+            if (opened && current === ready) break
         }
-        return connected
+
+        DiagnosticLogger.record(
+            category = "BRIDGE", event = "BRIDGE_READY_WAIT_FAILED",
+            level = "ERROR", module = "BridgeConnectionManager",
+            fields = mapOf(
+                "opened" to opened,
+                "messengerPresent" to (messenger != null),
+                "timeoutSeconds" to timeoutSeconds,
+                "leases" to leases,
+                "bound" to bound
+            )
+        )
+        return false
     }
 
     fun release() {
