@@ -197,7 +197,15 @@ class ProbeForegroundService : Service() {
             }
             var checkpoint = store.loadActiveBatch()?.let { runCatching { JSONObject(it) }.getOrNull() }
             val job = if (checkpoint != null) {
-                jobFromCheckpoint(checkpoint!!)
+                val restored = jobFromCheckpoint(checkpoint!!)
+                // Never trust a locally saved checkpoint after the GitHub lease
+                // has expired or another device has won the claim.
+                if (!client.hasActiveClaim(restored.issueNumber, restored.batchId, store.probeId())) {
+                    store.clearActiveBatch()
+                    broadcastStatus(controller.isReady(), "Saved batch claim expired or was taken over; waiting for backend requeue")
+                    return
+                }
+                restored
             } else {
                 val claimed = client.pollAndClaim() ?: return
                 checkpoint = newBatchCheckpoint(claimed)
@@ -213,6 +221,12 @@ class ProbeForegroundService : Service() {
                     val results = initialCheckpoint.optJSONArray("results") ?: JSONArray()
                     var nextIndex = initialCheckpoint.optInt("next_index", 0).coerceIn(0, job.configs.size)
                     while (nextIndex < job.configs.size) {
+                        // Renew before each config (each config is bounded to
+                        // 120 seconds). If GitHub cannot confirm ownership,
+                        // preserve the checkpoint and stop without stale results.
+                        if (!client.renewClaim(job, store.probeId())) {
+                            throw IllegalStateException("Probe GitHub claim lease was lost; batch checkpoint retained")
+                        }
                         val config = job.configs[nextIndex]
                         val started = System.nanoTime()
                         val queueWaitMs = (System.currentTimeMillis() - job.queuedAtEpochMs).coerceAtLeast(0L)
