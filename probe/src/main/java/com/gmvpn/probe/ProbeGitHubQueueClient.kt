@@ -124,7 +124,7 @@ class ProbeGitHubQueueClient(context: Context) {
      */
     fun renewClaim(job: Job, probeId: String): Boolean {
         val token = store.loadToken() ?: return false
-        val comments = request("GET", "/issues/\${job.issueNumber}/comments?per_page=100", token) as? JSONArray ?: return false
+        val comments = request("GET", "/issues/${job.issueNumber}/comments?per_page=100", token) as? JSONArray ?: return false
         if (winningActiveClaim(comments, job.batchId)?.optString("probe_id") != probeId) return false
         val now = System.currentTimeMillis()
         val claim = JSONObject()
@@ -132,7 +132,7 @@ class ProbeGitHubQueueClient(context: Context) {
             .put("probe_id", probeId)
             .put("claimed_at", isoTime(now))
             .put("lease_until", isoTime(now + job.leaseSeconds * 1000L))
-        request("POST", "/issues/\${job.issueNumber}/comments", token,
+        request("POST", "/issues/${job.issueNumber}/comments", token,
             JSONObject().put("body", CLAIM_MARKER + claim))
         return hasActiveClaim(job.issueNumber, job.batchId, probeId)
     }
