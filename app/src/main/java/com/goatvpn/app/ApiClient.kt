@@ -23,16 +23,10 @@ object ApiClient {
     private const val TAG = "GoatVPN"
 
     /**
-     * HTTP client for control-plane traffic.
+     * Direct transport for subscription refresh.
      *
-     * Do not bind this socket to ConnectivityManager.Network. On tethered
-     * topologies Android can expose only the cellular Network even though the
-     * API host is reachable through a local tether route. A Network-bound
-     * socket then uses the cellular route and cannot reach that local host.
-     *
-     * A regular Socket follows the system routing table. Protecting its file
-     * descriptor before connect() excludes it from GoatVPN's TUN while
-     * preserving Android's route selection, including local tether routes.
+     * Protect the socket before connect() so subscription traffic bypasses
+     * GoatVPN's TUN and does not depend on the active proxy tunnel.
      */
     private class ProtectedHttpConnection(private val url: URL) {
         var requestMethod: String = "GET"
@@ -388,12 +382,6 @@ object ApiClient {
 
     private fun openDirectConnection(url: String): ProtectedHttpConnection =
         ProtectedHttpConnection(URL(url))
-
-    sealed class RegistrationResult {
-        data object Success : RegistrationResult()
-        data object AlreadyRegistered : RegistrationResult()
-        data class Error(val message: String) : RegistrationResult()
-    }
 
     sealed class SubscriptionFetchResult {
         data class Success(val text: String) : SubscriptionFetchResult()
