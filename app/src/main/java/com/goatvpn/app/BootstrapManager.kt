@@ -213,11 +213,8 @@ class BootstrapManager(
                 it.lastGeneralTestAt != null ||
                 it.lastGeneralValidAt != null
         }
-        if (
-            !hasPriorLocalTesting &&
-            poolSnapshot.any { it.backendTestStatus.isNullOrBlank() }
-        ) {
-            repository.refreshBackendRankingMetadata()
+        if (!hasPriorLocalTesting && poolSnapshot.isNotEmpty()) {
+            repository.refreshSubscriptionRankingMetadata()
         }
         val candidates = if (hasPriorLocalTesting) {
             rankedCandidates(excludedIds = excludedIds, includeFailed = true)
@@ -226,7 +223,7 @@ class BootstrapManager(
         }
         Log.i(
             TAG,
-            "INITIAL_CANDIDATE_RANKING_SOURCE source=${if (hasPriorLocalTesting) "LOCAL" else "BACKEND"} " +
+            "INITIAL_CANDIDATE_RANKING_SOURCE source=${if (hasPriorLocalTesting) "LOCAL" else "SUBSCRIPTION"} " +
                 "count=${candidates.size}"
         )
 
