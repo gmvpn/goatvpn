@@ -173,7 +173,10 @@ class ProbeTestRunner(
             Log.e(TAG, "PROBE_TEST_ERROR type=$normalizedType", error)
             result = Result(
                 type = normalizedType,
-                status = if (isCellularReady() && error is IllegalArgumentException) "FAIL" else "INCONCLUSIVE",
+                // Local parser/converter/startup failures do not prove that the
+                // remote proxy is dead. FAIL is emitted only by runHealth/
+                // runSpeed after a successful direct-cellular control.
+                status = "INCONCLUSIVE",
                 directHealthy = null,
                 selectedTarget = null,
                 speedKbps = null,
