@@ -158,7 +158,33 @@ class XrayTestService : VpnService() {
 
     private val dialerController = object : libXray.DialerController {
         override fun protectFd(fd: Long): Boolean {
-            return protectThroughBridge(fd)
+            val startedAt = System.nanoTime()
+            val protected = try {
+                protectThroughBridge(fd)
+            } catch (error: Exception) {
+                DiagnosticLogger.error(
+                    category = "XRAY_SOCKET",
+                    event = "DIALER_PROTECT_CALLBACK_EXCEPTION",
+                    module = "XrayTestService",
+                    error = error,
+                    fields = mapOf("bridgeLeaseAcquired" to bridgeLeaseAcquired.get())
+                )
+                false
+            }
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+            DiagnosticLogger.record(
+                category = "XRAY_SOCKET",
+                event = "DIALER_PROTECT_CALLBACK_RESULT",
+                level = if (protected) "INFO" else "ERROR",
+                module = "XrayTestService",
+                fields = mapOf(
+                    "protected" to protected,
+                    "elapsedMs" to elapsedMs,
+                    "bridgeLeaseAcquired" to bridgeLeaseAcquired.get(),
+                    "testRunning" to testRunning.get()
+                )
+            )
+            return protected
         }
     }
 
