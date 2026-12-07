@@ -340,8 +340,20 @@ class ProbeForegroundService : Service() {
                 }
             }
         } catch (error: Exception) {
-            Log.e(TAG, "PROBE_QUEUE_POLL_FAILED", error)
-            broadcastStatus(controller.isReady(), "GitHub queue unavailable; retrying: ${error.javaClass.simpleName}")
+            // Keep the full actionable GitHub/API reason visible in the UI.
+            // Previously only the exception class was shown, hiding HTTP 401/403/404
+            // and the permission/rate-limit message needed to diagnose queue failures.
+            val detail = error.message
+                ?.replace(Regex("[\\r\\n\\t]+"), " ")
+                ?.take(220)
+                ?.takeIf { it.isNotBlank() }
+                ?: "No error details returned"
+            Log.e(TAG, "PROBE_QUEUE_POLL_FAILED detail=$detail", error)
+            broadcastStatus(
+                controller.isReady(),
+                "GitHub queue unavailable; retrying: ${error.javaClass.simpleName}: $detail"
+            )
+            updateNotification("GitHub queue error — $detail")
         }
     }
 
