@@ -208,20 +208,20 @@ class BootstrapManager(
                 it.lastGeneralTestAt != null ||
                 it.lastGeneralValidAt != null
         }
-        if (
-            !hasPriorLocalTesting &&
-            poolSnapshot.any { it.backendTestStatus.isNullOrBlank() }
-        ) {
-            repository.refreshBackendRankingMetadata()
+        if (!hasPriorLocalTesting) {
+            val refresh = repository.refreshSubscriptionRankingMetadata()
+            if (refresh.isFailure) {
+                Log.w(TAG, "INITIAL_SUBSCRIPTION_RANK_REFRESH_FAILED", refresh.exceptionOrNull())
+            }
         }
         val candidates = if (hasPriorLocalTesting) {
             rankedCandidates(excludedIds = excludedIds, includeFailed = true)
         } else {
-            rankedInitialBackendCandidates(excludedIds)
+            rankedInitialSubscriptionCandidates(excludedIds)
         }
         Log.i(
             TAG,
-            "INITIAL_CANDIDATE_RANKING_SOURCE source=${if (hasPriorLocalTesting) "LOCAL" else "BACKEND"} " +
+            "INITIAL_CANDIDATE_RANKING_SOURCE source=${if (hasPriorLocalTesting) "LOCAL" else "SUBSCRIPTION"} " +
                 "count=${candidates.size}"
         )
 
@@ -1741,78 +1741,25 @@ class BootstrapManager(
      * First-ever connection ranking: Backend's latest PASS measurement.
      * Speed contributes 60 points and recency contributes 40 points (24h half-life).
      */
-    private suspend fun rankedInitialBackendCandidates(
+    private suspend fun rankedInitialSubscriptionCandidates(
         excludedIds: Set<String>
     ): List<ConfigEntity> {
-        data class BackendScore(
-            val config: ConfigEntity,
-            val statusRank: Int,
-            val speed: Double,
-            val testedAt: Long?,
-            val freshness: Double,
-            val speedPoints: Double,
-            val total: Double
-        )
-
-        val candidates = dao.getAllConfigs().filter {
-            it.id !in excludedIds && repository.isSupportedConfig(it.config)
-        }
-        val now = System.currentTimeMillis()
-        val newestTestAt = candidates.mapNotNull { it.backendLastTestedAt }
-            .filter { it <= now }
-            .maxOrNull()
-        val fastestSpeed = candidates.mapNotNull { config ->
-            config.downloadSpeedKbps?.takeIf { it.isFinite() && it > 0.0 }
-        }.maxOrNull() ?: 0.0
-
-        val ranked = candidates.map { config ->
-            val status = config.backendTestStatus?.uppercase()
-            val speed = config.downloadSpeedKbps
-                ?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
-            val testedAt = config.backendLastTestedAt?.takeIf { it <= now }
-            val freshness = if (testedAt != null && newestTestAt != null) {
-                val ageBehindNewest = (newestTestAt - testedAt).coerceAtLeast(0L)
-                40.0 * Math.pow(
-                    0.5,
-                    ageBehindNewest.toDouble() / RECENCY_HALF_LIFE_MS.toDouble()
-                )
-            } else {
-                0.0
-            }
-            val speedPoints = if (fastestSpeed > 0.0) {
-                60.0 * (speed / fastestSpeed).coerceIn(0.0, 1.0)
-            } else {
-                0.0
-            }
-            BackendScore(
-                config = config,
-                statusRank = if (status == "PASS" || status == "SLOW") 0 else 1,
-                speed = speed,
-                testedAt = testedAt,
-                freshness = freshness,
-                speedPoints = speedPoints,
-                total = freshness + speedPoints
+        val ranked = dao.getAllConfigs()
+            .filter { it.id !in excludedIds && repository.isSupportedConfig(it.config) }
+            .sortedWith(
+                compareBy<ConfigEntity> { it.backendRank ?: Int.MAX_VALUE }
+                    .thenBy { it.addedAt }
+                    .thenBy { it.id }
             )
-        }.sortedWith(
-            compareBy<BackendScore> { it.statusRank }
-                .thenByDescending { it.total }
-                .thenByDescending { it.speed }
-                .thenByDescending { it.testedAt ?: Long.MIN_VALUE }
-                .thenBy { it.config.backendRank ?: Int.MAX_VALUE }
-                .thenBy { it.config.id }
-        )
 
-        ranked.take(10).forEachIndexed { index, score ->
+        ranked.take(10).forEachIndexed { index, config ->
             Log.i(
                 TAG,
-                "INITIAL_BACKEND_CANDIDATE_SCORE rank=${index + 1} " +
-                    "id=${score.config.id} status=${score.config.backendTestStatus} " +
-                    "speed=${score.speed} testedAt=${score.testedAt} " +
-                    "speedPoints=${score.speedPoints} freshnessPoints=${score.freshness} " +
-                    "total=${score.total}"
+                "INITIAL_SUBSCRIPTION_CANDIDATE_SCORE rank=${index + 1} " +
+                    "id=${config.id} feedRank=${config.backendRank}"
             )
         }
-        return ranked.map { it.config }
+        return ranked
     }
 
     private suspend fun findBestRecentlyTestedGeneral(

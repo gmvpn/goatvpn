@@ -3,16 +3,13 @@ package com.goatvpn.app.data
 import android.content.Context
 import android.util.Log
 import com.goatvpn.app.ApiClient
-import com.goatvpn.app.DeviceManager
 import com.goatvpn.app.DiagnosticLogger
 import com.goatvpn.app.XrayTestResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
-import java.text.SimpleDateFormat
-import java.util.Locale
+import java.security.MessageDigest
 
 class ConfigRepository(context: Context) {
 
@@ -261,6 +258,37 @@ class ConfigRepository(context: Context) {
             normalized.startsWith("hy2://")
     }
 
+    private data class SubscriptionEntry(
+        val id: String,
+        val config: String,
+        val protocol: String,
+        val rank: Int
+    )
+
+    private fun parseSubscriptionEntries(text: String): List<SubscriptionEntry> {
+        val entries = mutableListOf<SubscriptionEntry>()
+        text.removePrefix("\uFEFF").lineSequence().forEachIndexed { index, rawLine ->
+            val config = rawLine.trim()
+            if (config.isBlank()) return@forEachIndexed
+            if (!isSupportedConfig(config)) {
+                Log.w(TAG, "SUBSCRIPTION_CONFIG_SKIPPED_UNSUPPORTED line=${index + 1}")
+                return@forEachIndexed
+            }
+            val id = MessageDigest.getInstance("SHA-256")
+                .digest(config.toByteArray(Charsets.UTF_8))
+                .joinToString("") { byte ->
+                    (byte.toInt() and 0xff).toString(16).padStart(2, '0')
+                }
+            entries += SubscriptionEntry(
+                id = id,
+                config = config,
+                protocol = config.substringBefore("://").lowercase(),
+                rank = index
+            )
+        }
+        return entries.distinctBy { it.id }
+    }
+
     // --------------------------------------------------
     // پر کردن مخزن کانفیگ
     // --------------------------------------------------
@@ -269,220 +297,104 @@ class ConfigRepository(context: Context) {
         DiagnosticLogger.initialize(appContext)
         val syncRequestedAt = System.currentTimeMillis()
         DiagnosticLogger.record(
-            category = "API", event = "CONFIG_POOL_SYNC_REQUESTED",
+            category = "SUBSCRIPTION",
+            event = "CONFIG_POOL_SYNC_REQUESTED",
             module = "ConfigRepository"
         )
+
         return FILL_MUTEX.withLock {
-            DiagnosticLogger.record(
-                category = "API", event = "CONFIG_POOL_SYNC_LOCK_ACQUIRED",
-                module = "ConfigRepository",
-                fields = mapOf("mutexWaitMs" to (System.currentTimeMillis() - syncRequestedAt))
-            )
             withContext(Dispatchers.IO) {
                 try {
                     val currentConfigs = dao.getAllConfigs()
                     val currentCount = currentConfigs.size
                     val requestedSlots = (MAX_CONFIGS - currentCount).coerceAtLeast(0)
-                    val existingIds = currentConfigs.map { it.id }.toSet()
-                    DiagnosticLogger.record(
-                        category = "API", event = "CONFIG_POOL_CAPACITY_CHECK",
-                        module = "ConfigRepository",
-                        fields = mapOf(
-                            "currentCount" to currentCount,
-                            "maxConfigs" to MAX_CONFIGS,
-                            "requestedSlots" to requestedSlots,
-                            "existingIdCount" to existingIds.size
-                        )
-                    )
-                    val maintenanceState = dao.getMaintenanceState()
-                        ?: MaintenanceStateEntity()
-
-                    // Register a fresh installation before the first authenticated
-                    // config request. The token is stored encrypted by DeviceManager.
-                    if (DeviceManager.getToken(appContext).isNullOrBlank()) {
-                        when (val registration = ApiClient.registerDevice(appContext)) {
-                            ApiClient.RegistrationResult.Success -> {
-                                Log.i(TAG, "API_DEVICE_REGISTRATION_READY")
-                            }
-
-                            ApiClient.RegistrationResult.AlreadyRegistered -> {
-                                return@withContext Result.failure(
-                                    IllegalStateException(
-                                        "Backend reports this device is already registered, " +
-                                            "but no local access token is available"
-                                    )
-                                )
-                            }
-
-                            is ApiClient.RegistrationResult.Error -> {
-                                return@withContext Result.failure(
-                                    IllegalStateException(
-                                        "Device registration failed: ${registration.message}"
-                                    )
-                                )
-                            }
-                        }
-                    }
-
                     if (requestedSlots == 0) {
-                        Log.i(
-                            TAG,
-                            "API_SYNC_SKIPPED_POOL_FULL count=$currentCount max=$MAX_CONFIGS " +
-                                "reason=preserve_existing_configs; cursorPreserved=true"
-                        )
+                        Log.i(TAG, "SUBSCRIPTION_SYNC_SKIPPED_POOL_FULL count=$currentCount max=$MAX_CONFIGS")
                         DiagnosticLogger.record(
-                            category = "API", event = "CONFIG_POOL_SYNC_SKIPPED_FULL",
+                            category = "SUBSCRIPTION",
+                            event = "CONFIG_POOL_SYNC_SKIPPED_FULL",
                             module = "ConfigRepository",
                             fields = mapOf("currentCount" to currentCount, "maxConfigs" to MAX_CONFIGS)
                         )
                         return@withContext Result.success(0)
                     }
 
-                    // Request the next page only when the local pool has room.
-                    // Existing configs are never evicted during API synchronization.
+                    val existingIds = currentConfigs.map { it.id }.toSet()
+                    val existingLinks = currentConfigs.map { it.config.trim() }.toSet()
                     DiagnosticLogger.record(
-                        category = "API", event = "CONFIG_API_FETCH_STARTED",
+                        category = "SUBSCRIPTION",
+                        event = "SUBSCRIPTION_FETCH_STARTED",
                         module = "ConfigRepository",
-                        fields = mapOf(
-                            "limit" to requestedSlots,
-                            "excludeIdCount" to existingIds.size,
-                            "cursorPresent" to !maintenanceState.apiCursor.isNullOrBlank()
-                        )
+                        fields = mapOf("requestedSlots" to requestedSlots, "existingConfigCount" to currentCount)
                     )
-                    when (
-                        val result = ApiClient.fetchBestConfigs(
-                            context = appContext,
-                            limit = requestedSlots,
-                            excludeIds = existingIds.toList(),
-                            cursor = maintenanceState.apiCursor
-                        )
-                    ) {
-                        is ApiClient.ConfigFetchResult.Success -> {
-                            val response = JSONObject(result.json)
-                            val items = response.optJSONArray("items")
-                                ?: throw IllegalStateException("Backend response has no items array")
 
-                            val parsed = mutableListOf<ConfigEntity>()
-                            for (i in 0 until items.length()) {
-                                val item = items.optJSONObject(i) ?: continue
-                                val id = item.optString("id")
-                                val shareLink = item.optString("config")
-                                if (id.isBlank() || shareLink.isBlank() || id in existingIds) continue
-
-                                if (!isSupportedConfig(shareLink)) {
-                                    Log.w(
-                                        TAG,
-                                        "API_CONFIG_SKIPPED_UNSUPPORTED_PROTOCOL id=$id protocol=${item.optString("protocol")}"
+                    when (val response = ApiClient.fetchSubscription()) {
+                        is ApiClient.SubscriptionFetchResult.Success -> {
+                            val entries = parseSubscriptionEntries(response.text)
+                            val newConfigs = entries
+                                .filterNot { it.id in existingIds || it.config.trim() in existingLinks }
+                                .take(requestedSlots)
+                                .map { entry ->
+                                    ConfigEntity(
+                                        id = entry.id,
+                                        config = entry.config,
+                                        protocol = entry.protocol,
+                                        backendRank = entry.rank
                                     )
-                                    continue
                                 }
 
-                                parsed.add(
-                                    ConfigEntity(
-                                        id = id,
-                                        config = shareLink,
-                                        protocol = item.optString("protocol"),
-                                        backendRank = item.optInt("rank", i),
-                                        backendTestStatus = item.optString("last_test_status")
-                                            .takeIf { it.isNotBlank() && it != "null" }
-                                            ?.uppercase(),
-                                        backendLastTestedAt = parseBackendTimestamp(
-                                            item.optString("last_tested_at")
-                                        ),
-                                        probeLatencyMs = if (item.isNull("probe_latency_ms")) null else item.optLong("probe_latency_ms"),
-                                        downloadSpeedKbps = if (item.isNull("download_speed_kbps")) null else item.optDouble("download_speed_kbps"),
-                                        testDurationMs = if (item.isNull("test_duration_ms")) null else item.optLong("test_duration_ms")
-                                    )
-                                )
-                            }
-
-                            val newConfigs = parsed.distinctBy { it.id }
-                            var availableSlots = (MAX_CONFIGS - dao.getConfigCount()).coerceAtLeast(0)
+                            val availableSlots = (MAX_CONFIGS - dao.getConfigCount()).coerceAtLeast(0)
                             val configsToInsert = newConfigs.take(availableSlots)
-                            if (configsToInsert.isNotEmpty()) {
-                                dao.insertConfigs(configsToInsert)
-                            }
-
-                            val backendCursor = when {
-                                response.has("next_cursor") ->
-                                    response.optString("next_cursor")
-                                        .takeIf { it.isNotBlank() && it != "null" }
-                                response.has("nextCursor") ->
-                                    response.optString("nextCursor")
-                                        .takeIf { it.isNotBlank() && it != "null" }
-                                else -> maintenanceState.apiCursor
-                            }
-
-                            // Do not move past an API page if some returned configs
-                            // could not fit in the remaining pool capacity. With
-                            // exclude_ids, the next sync can request the remainder.
-                            val pageFullyAccepted =
-                                configsToInsert.size == newConfigs.size
-                            val nextCursor = if (pageFullyAccepted) {
-                                backendCursor
-                            } else {
-                                maintenanceState.apiCursor
-                            }
+                            if (configsToInsert.isNotEmpty()) dao.insertConfigs(configsToInsert)
 
                             val now = System.currentTimeMillis()
+                            val maintenanceState = dao.getMaintenanceState() ?: MaintenanceStateEntity()
                             dao.saveMaintenanceState(
-                                maintenanceState.copy(
-                                    apiCursor = nextCursor,
-                                    lastApiSyncAt = now,
-                                    updatedAt = now
-                                )
+                                maintenanceState.copy(apiCursor = null, lastApiSyncAt = now, updatedAt = now)
                             )
 
                             val afterCount = dao.getConfigCount()
                             val inserted = (afterCount - currentCount).coerceAtLeast(0)
-
                             Log.i(
                                 TAG,
-                                "API_SYNC_COMPLETED current=$currentCount returned=${items.length()} " +
-                                    "uniqueNew=${newConfigs.size} inserted=$inserted " +
-                                    "after=$afterCount cursorPresent=${!nextCursor.isNullOrBlank()}"
+                                "SUBSCRIPTION_SYNC_COMPLETED current=$currentCount feedEntries=${entries.size} " +
+                                    "newAvailable=${newConfigs.size} inserted=$inserted after=$afterCount max=$MAX_CONFIGS"
                             )
                             DiagnosticLogger.record(
-                                category = "API", event = "CONFIG_POOL_SYNC_COMPLETED",
+                                category = "SUBSCRIPTION",
+                                event = "SUBSCRIPTION_POOL_SYNC_COMPLETED",
                                 module = "ConfigRepository",
                                 fields = mapOf(
                                     "currentCount" to currentCount,
-                                    "returnedItems" to items.length(),
-                                    "uniqueNew" to newConfigs.size,
+                                    "feedEntries" to entries.size,
+                                    "newAvailable" to newConfigs.size,
                                     "inserted" to inserted,
                                     "afterCount" to afterCount,
                                     "maxConfigs" to MAX_CONFIGS,
-                                    "cursorPresent" to !nextCursor.isNullOrBlank(),
                                     "durationMs" to (System.currentTimeMillis() - syncRequestedAt)
                                 )
                             )
-
                             logConfigPoolStatus()
                             Result.success(inserted)
                         }
-
-                        is ApiClient.ConfigFetchResult.MissingToken -> {
+                        is ApiClient.SubscriptionFetchResult.Error -> {
                             DiagnosticLogger.record(
-                                category = "API", event = "CONFIG_API_MISSING_DEVICE_TOKEN",
-                                level = "ERROR", module = "ConfigRepository"
+                                category = "SUBSCRIPTION",
+                                event = "SUBSCRIPTION_FETCH_FAILED",
+                                level = "ERROR",
+                                module = "ConfigRepository",
+                                message = response.message
                             )
-                            Result.failure(Exception("Device token is missing"))
-                        }
-
-                        is ApiClient.ConfigFetchResult.Error -> {
-                            DiagnosticLogger.record(
-                                category = "API", event = "CONFIG_API_FETCH_FAILED",
-                                level = "ERROR", module = "ConfigRepository",
-                                message = result.message
-                            )
-                            Result.failure(Exception(result.message))
+                            Result.failure(Exception(response.message))
                         }
                     }
                 } catch (error: Exception) {
-                    Log.e(TAG, "Config API synchronization failed", error)
+                    Log.e(TAG, "Subscription pool synchronization failed", error)
                     DiagnosticLogger.error(
-                        category = "API", event = "CONFIG_POOL_SYNC_EXCEPTION",
-                        module = "ConfigRepository", error = error
+                        category = "SUBSCRIPTION",
+                        event = "SUBSCRIPTION_POOL_SYNC_EXCEPTION",
+                        module = "ConfigRepository",
+                        error = error
                     )
                     Result.failure(error)
                 }
@@ -491,85 +403,41 @@ class ConfigRepository(context: Context) {
     }
 
     /**
-     * Refresh Backend ranking metadata for an existing first-install pool.
-     * Local measurements are never overwritten by this metadata-only sync.
+     * Refreshes subscription order only. Health metrics, local history and
+     * Active/Reserve assignments are intentionally left untouched.
      */
-    suspend fun refreshBackendRankingMetadata(): Result<Int> =
+    suspend fun refreshSubscriptionRankingMetadata(): Result<Int> =
         withContext(Dispatchers.IO) {
             try {
-                val existing = dao.getAllConfigs().associateBy { it.id }
+                val existing = dao.getAllConfigs()
                 if (existing.isEmpty()) return@withContext Result.success(0)
 
-                when (
-                    val response = ApiClient.fetchBestConfigs(
-                        context = appContext,
-                        limit = MAX_CONFIGS,
-                        excludeIds = emptyList(),
-                        cursor = null
-                    )
-                ) {
-                    is ApiClient.ConfigFetchResult.Success -> {
-                        val items = JSONObject(response.json).optJSONArray("items")
-                            ?: throw IllegalStateException("Backend response has no items array")
+                when (val response = ApiClient.fetchSubscription()) {
+                    is ApiClient.SubscriptionFetchResult.Success -> {
+                        val feedRanks = parseSubscriptionEntries(response.text)
+                            .associate { it.config.trim() to it.rank }
+                        dao.clearBackendRanks()
                         var updated = 0
-                        for (index in 0 until items.length()) {
-                            val item = items.optJSONObject(index) ?: continue
-                            val id = item.optString("id")
-                            if (id !in existing) continue
-                            val status = item.optString("last_test_status")
-                                .takeIf { it.isNotBlank() && it != "null" }
-                                ?.uppercase()
-                            val testedAt = parseBackendTimestamp(item.optString("last_tested_at"))
-                            dao.updateBackendRankingMetadata(
-                                id = id,
-                                backendRank = index,
-                                backendStatus = status,
-                                backendTestedAt = testedAt,
-                                probeLatencyMs = if (item.isNull("probe_latency_ms")) null else item.optLong("probe_latency_ms"),
-                                downloadSpeedKbps = if (item.isNull("download_speed_kbps")) null else item.optDouble("download_speed_kbps"),
-                                testDurationMs = if (item.isNull("test_duration_ms")) null else item.optLong("test_duration_ms")
-                            )
+                        for (config in existing) {
+                            val rank = feedRanks[config.config.trim()] ?: continue
+                            dao.updateSubscriptionRank(config.id, rank)
                             updated++
                         }
-                        Log.i(TAG, "BACKEND_RANKING_METADATA_REFRESHED updated=$updated existingPool=${existing.size}")
+                        Log.i(
+                            TAG,
+                            "SUBSCRIPTION_RANKING_METADATA_REFRESHED updated=$updated " +
+                                "existingPool=${existing.size} feedEntries=${feedRanks.size}"
+                        )
                         Result.success(updated)
                     }
-
-                    is ApiClient.ConfigFetchResult.MissingToken ->
-                        Result.failure(Exception("Device token is missing"))
-
-                    is ApiClient.ConfigFetchResult.Error ->
+                    is ApiClient.SubscriptionFetchResult.Error ->
                         Result.failure(Exception(response.message))
                 }
             } catch (error: Exception) {
-                Log.w(TAG, "BACKEND_RANKING_METADATA_REFRESH_FAILED", error)
+                Log.w(TAG, "SUBSCRIPTION_RANKING_METADATA_REFRESH_FAILED", error)
                 Result.failure(error)
             }
         }
-
-    private fun parseBackendTimestamp(value: String): Long? {
-        if (value.isBlank() || value == "null") return null
-        // PostgreSQL ISO timestamps may carry six fractional digits; Android's
-        // SimpleDateFormat millisecond parser expects at most three.
-        val normalized = value.replace(
-            Regex("""(\.\d{3})\d+(?=([+-]\d{2}:\d{2}|Z)$)"""),
-            "$1"
-        )
-        val patterns = listOf(
-            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
-            "yyyy-MM-dd'T'HH:mm:ssXXX"
-        )
-        for (pattern in patterns) {
-            val parsed = runCatching {
-                SimpleDateFormat(pattern, Locale.US).apply {
-                    isLenient = false
-                }.parse(normalized)
-            }.getOrNull()
-            if (parsed != null) return parsed.time
-        }
-        Log.w(TAG, "BACKEND_TEST_TIMESTAMP_PARSE_FAILED value=$value")
-        return null
-    }
 
     // --------------------------------------------------
     // ذخیره هر سرعت معتبر Local از PASS/SLOW؛ حتی کمتر از حد پذیرش.

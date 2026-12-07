@@ -150,6 +150,12 @@ interface ConfigDao {
             testDurationMs = CASE WHEN lastTestedAt IS NULL THEN :testDurationMs ELSE testDurationMs END
         WHERE id = :id
     """)
+    @Query("UPDATE configs SET backendRank = NULL")
+    suspend fun clearBackendRanks()
+
+    @Query("UPDATE configs SET backendRank = :rank WHERE id = :id")
+    suspend fun updateSubscriptionRank(id: String, rank: Int)
+
     suspend fun updateBackendRankingMetadata(
         id: String,
         backendRank: Int,

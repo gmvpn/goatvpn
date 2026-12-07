@@ -4,7 +4,6 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayInputStream
@@ -15,13 +14,12 @@ import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
-import java.net.URLEncoder
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 
 object ApiClient {
 
-    private const val BASE_URL = "http://10.107.236.9:8000"
+    private const val SUBSCRIPTION_URL = "https://raw.githubusercontent.com/gmvpn/gmvpn-subscription/gh-pages/subscription.txt"
     private const val TAG = "GoatVPN"
 
     /**
@@ -178,6 +176,9 @@ object ApiClient {
                 val activeSocket: Socket = if (url.protocol == "https") {
                     val ssl = (SSLSocketFactory.getDefault() as SSLSocketFactory)
                         .createSocket(rawSocket, url.host, port, true) as SSLSocket
+                    ssl.sslParameters = ssl.sslParameters.apply {
+                        endpointIdentificationAlgorithm = "HTTPS"
+                    }
                     ssl.startHandshake()
                     ssl
                 } else {
@@ -388,255 +389,70 @@ object ApiClient {
     private fun openDirectConnection(url: String): ProtectedHttpConnection =
         ProtectedHttpConnection(URL(url))
 
-    sealed class RegistrationResult {
-        data object Success : RegistrationResult()
-        data object AlreadyRegistered : RegistrationResult()
-        data class Error(val message: String) : RegistrationResult()
+    sealed class SubscriptionFetchResult {
+        data class Success(val text: String) : SubscriptionFetchResult()
+        data class Error(val message: String) : SubscriptionFetchResult()
     }
 
-    suspend fun checkHealth(context: android.content.Context): Boolean =
+    /**
+     * Fetches the public newline-delimited feed outside the VPN tunnel.
+     * The socket is protected before connect and TLS hostname verification is enabled.
+     */
+    suspend fun fetchSubscription(): SubscriptionFetchResult =
         withContext(Dispatchers.IO) {
             var connection: ProtectedHttpConnection? = null
-
             try {
-                connection = openDirectConnection("$BASE_URL/health")
-                connection.requestMethod = "GET"
-                connection.connectTimeout = 10000
-                connection.readTimeout = 10000
-
-                connection.responseCode == 200
-
-            } catch (e: Exception) {
-                Log.e(TAG, "Health check failed", e)
-                false
-
-            } finally {
-                connection?.disconnect()
-            }
-        }
-
-    suspend fun registerDevice(context: android.content.Context): RegistrationResult =
-        withContext(Dispatchers.IO) {
-
-            if (DeviceManager.getToken(context) != null) {
-                DiagnosticLogger.record(
-                    category = "API", event = "DEVICE_REGISTRATION_SKIPPED_TOKEN_PRESENT",
-                    module = "ApiClient"
-                )
-                return@withContext RegistrationResult.Success
-            }
-
-            // The backend stores only the token hash. If the local token was
-            // lost and the installation UUID is registered, rotate it once.
-            for (attempt in 0..1) {
-                var connection: ProtectedHttpConnection? = null
-
-                try {
-                    val deviceId = DeviceManager.getDeviceId(context)
-
-                    connection = openDirectConnection(
-                        "$BASE_URL/api/v1/devices/register"
-                    )
-
-                    connection.requestMethod = "POST"
-                    connection.connectTimeout = 15000
-                    connection.readTimeout = 15000
-                    connection.doOutput = true
-
-                    connection.setRequestProperty(
-                        "Content-Type",
-                        "application/json; charset=UTF-8"
-                    )
-
-                    val requestBody = JSONObject().apply {
-                        put("device_id", deviceId)
-                        put("app_version", "1.0.0")
-                        put("platform", "android")
-                    }.toString()
-
-                    connection.outputStream.use {
-                        it.write(requestBody.toByteArray(Charsets.UTF_8))
-                    }
-
-                    when (val statusCode = connection.responseCode) {
-
-                        201 -> {
-                            DiagnosticLogger.record(
-                                category = "API", event = "DEVICE_REGISTRATION_HTTP_RESULT",
-                                module = "ApiClient", fields = mapOf("httpStatus" to statusCode, "attempt" to attempt + 1)
-                            )
-                            val response = connection.inputStream.bufferedReader().use {
-                                it.readText()
-                            }
-
-                            val token = JSONObject(response).getString("access_token")
-
-                            DeviceManager.saveToken(context, token)
-
-                            return@withContext RegistrationResult.Success
-                        }
-
-                        409 -> {
-                            DiagnosticLogger.record(
-                                category = "API", event = "DEVICE_REGISTRATION_CONFLICT",
-                                level = "WARN", module = "ApiClient",
-                                fields = mapOf("httpStatus" to statusCode, "attempt" to attempt + 1)
-                            )
-                            if (attempt == 0) {
-                                Log.w(
-                                    TAG,
-                                    "DEVICE_REGISTRATION_CONFLICT; rotating local device identity"
-                                )
-
-                                DeviceManager.resetRegistration(context)
-                                continue
-                            }
-
-                            return@withContext RegistrationResult.AlreadyRegistered
-                        }
-
-                        else -> {
-                            DiagnosticLogger.record(
-                                category = "API", event = "DEVICE_REGISTRATION_HTTP_FAILED",
-                                level = "ERROR", module = "ApiClient",
-                                fields = mapOf("httpStatus" to statusCode, "attempt" to attempt + 1)
-                            )
-                            val errorBody = connection.errorStream?.bufferedReader()
-                                ?.use { it.readText() }.orEmpty()
-
-                            return@withContext RegistrationResult.Error(
-                                "HTTP $statusCode: $errorBody"
-                            )
-                        }
-                    }
-
-                } catch (e: Exception) {
-                    Log.e(TAG, "Device registration failed", e)
-                    DiagnosticLogger.error(
-                        category = "API", event = "DEVICE_REGISTRATION_EXCEPTION",
-                        module = "ApiClient", error = e
-                    )
-
-                    return@withContext RegistrationResult.Error(
-                        e.message ?: "Unknown error"
-                    )
-
-                } finally {
-                    connection?.disconnect()
-                }
-            }
-
-            RegistrationResult.Error("Device registration could not be completed")
-        }
-
-    sealed class ConfigFetchResult {
-        data class Success(val json: String) : ConfigFetchResult()
-        data object MissingToken : ConfigFetchResult()
-        data class Error(val message: String) : ConfigFetchResult()
-    }
-
-    suspend fun fetchBestConfigs(
-        context: android.content.Context,
-        limit: Int = 50,
-        excludeIds: List<String> = emptyList(),
-        cursor: String? = null
-    ): ConfigFetchResult =
-        withContext(Dispatchers.IO) {
-
-            val token = DeviceManager.getToken(context)
-                ?: return@withContext ConfigFetchResult.MissingToken
-
-            var connection: ProtectedHttpConnection? = null
-
-            try {
-                val query = buildString {
-                    append("limit=$limit")
-
-                    if (excludeIds.isNotEmpty()) {
-                        append("&exclude_ids=")
-
-                        append(
-                            URLEncoder.encode(
-                                excludeIds.distinct().joinToString(","),
-                                Charsets.UTF_8.name()
-                            )
-                        )
-                    }
-
-                    if (!cursor.isNullOrBlank()) {
-                        append("&cursor=")
-                        append(
-                            URLEncoder.encode(
-                                cursor,
-                                Charsets.UTF_8.name()
-                            )
-                        )
-                    }
-                }
-
-                connection = openDirectConnection(
-                    "$BASE_URL/api/v1/configs/best?$query"
-                )
-
+                connection = openDirectConnection(SUBSCRIPTION_URL)
                 connection.requestMethod = "GET"
                 connection.connectTimeout = 15000
-                connection.readTimeout = 15000
-
-                connection.setRequestProperty(
-                    "Authorization",
-                    "Bearer $token"
-                )
+                connection.readTimeout = 30000
+                connection.setRequestProperty("Accept", "text/plain")
+                connection.setRequestProperty("User-Agent", "GoatVPN-Android")
 
                 when (val statusCode = connection.responseCode) {
-
                     200 -> {
-                        DiagnosticLogger.record(
-                            category = "API", event = "CONFIG_ENDPOINT_HTTP_RESPONSE",
-                            module = "ApiClient",
-                            fields = mapOf("httpStatus" to statusCode, "limit" to limit, "excludeCount" to excludeIds.size, "cursorPresent" to !cursor.isNullOrBlank())
-                        )
-                        val response = connection.inputStream.bufferedReader().use {
-                            it.readText()
+                        val body = connection.inputStream
+                            .bufferedReader(Charsets.UTF_8)
+                            .use { it.readText() }
+                        if (body.isBlank()) {
+                            SubscriptionFetchResult.Error("Subscription response is empty")
+                        } else {
+                            DiagnosticLogger.record(
+                                category = "SUBSCRIPTION",
+                                event = "SUBSCRIPTION_HTTP_RESPONSE",
+                                module = "ApiClient",
+                                fields = mapOf(
+                                    "httpStatus" to statusCode,
+                                    "bytes" to body.toByteArray(Charsets.UTF_8).size
+                                )
+                            )
+                            SubscriptionFetchResult.Success(body)
                         }
-
-                        ConfigFetchResult.Success(response)
                     }
-
-                    401 -> {
-                        DiagnosticLogger.record(
-                            category = "API", event = "CONFIG_ENDPOINT_UNAUTHORIZED",
-                            level = "ERROR", module = "ApiClient", fields = mapOf("httpStatus" to statusCode)
-                        )
-                        ConfigFetchResult.Error(
-                            "Unauthorized: token is invalid or expired"
-                        )
-                    }
-
                     else -> {
+                        val errorBody = connection.errorStream
+                            ?.bufferedReader(Charsets.UTF_8)
+                            ?.use { it.readText() }
+                            .orEmpty()
                         DiagnosticLogger.record(
-                            category = "API", event = "CONFIG_ENDPOINT_HTTP_FAILED",
-                            level = "ERROR", module = "ApiClient", fields = mapOf("httpStatus" to statusCode)
+                            category = "SUBSCRIPTION",
+                            event = "SUBSCRIPTION_HTTP_FAILED",
+                            level = "ERROR",
+                            module = "ApiClient",
+                            fields = mapOf("httpStatus" to statusCode)
                         )
-                        val errorBody = connection.errorStream?.bufferedReader()
-                            ?.use { it.readText() }.orEmpty()
-
-                        ConfigFetchResult.Error(
-                            "HTTP $statusCode: $errorBody"
-                        )
+                        SubscriptionFetchResult.Error("HTTP $statusCode: $errorBody")
                     }
                 }
-
-            } catch (e: Exception) {
-                Log.e(TAG, "Fetching configs failed", e)
+            } catch (error: Exception) {
+                Log.e(TAG, "Subscription download failed", error)
                 DiagnosticLogger.error(
-                    category = "API", event = "CONFIG_ENDPOINT_EXCEPTION",
-                    module = "ApiClient", error = e
+                    category = "SUBSCRIPTION",
+                    event = "SUBSCRIPTION_FETCH_EXCEPTION",
+                    module = "ApiClient",
+                    error = error
                 )
-
-                ConfigFetchResult.Error(
-                    e.message ?: "Unknown error"
-                )
-
+                SubscriptionFetchResult.Error(error.message ?: "Unknown subscription error")
             } finally {
                 connection?.disconnect()
             }
