@@ -25,9 +25,23 @@ class ProbeGitHubQueueClient(context: Context) {
 
     fun pollAndClaim(): Job? {
         val token = store.loadToken() ?: throw IllegalStateException("Configure a limited GitHub Probe token first")
-        val issues = request("GET", "/issues?state=open&labels=probe%3Aqueued%2Cprobe%3Ajob&per_page=20", token) as? JSONArray ?: return null
-        for (index in 0 until issues.length()) {
-            val issue = issues.optJSONObject(index) ?: continue
+        // GitHub defaults to newest-first and a small first page. Walk every
+        // page oldest-first so older queued batches cannot be starved.
+        val issues = mutableListOf<JSONObject>()
+        var page = 1
+        while (true) {
+            val pageItems = request(
+                "GET",
+                "/issues?state=open&labels=probe%3Aqueued%2Cprobe%3Ajob&sort=created&direction=asc&per_page=100&page=$page",
+                token
+            ) as? JSONArray ?: break
+            for (index in 0 until pageItems.length()) {
+                pageItems.optJSONObject(index)?.let { issues.add(it) }
+            }
+            if (pageItems.length() < 100) break
+            page++
+        }
+        for (issue in issues) {
             val payload = parseJobPayload(issue.optString("body")) ?: continue
             val issueNumber = issue.optInt("number", -1)
             if (issueNumber <= 0) continue
@@ -72,17 +86,7 @@ class ProbeGitHubQueueClient(context: Context) {
                 .put("claimed_at", isoTime(claimedAt))
             request("POST", "/issues/$issueNumber/comments", token, JSONObject().put("body", CLAIM_MARKER + claim))
             val comments = request("GET", "/issues/$issueNumber/comments?per_page=100", token) as? JSONArray ?: continue
-            val activeClaims = mutableListOf<Pair<String, String>>()
-            val now = isoTime(System.currentTimeMillis())
-            for (i in 0 until comments.length()) {
-                val comment = comments.optJSONObject(i) ?: continue
-                val body = comment.optString("body")
-                if (!body.startsWith(CLAIM_MARKER)) continue
-                val data = runCatching { JSONObject(body.removePrefix(CLAIM_MARKER)) }.getOrNull() ?: continue
-                if (data.optString("batch_id") == batchId && data.optString("lease_until") > now)
-                    activeClaims.add(comment.optString("created_at") to data.optString("probe_id"))
-            }
-            if (activeClaims.minByOrNull { it.first }?.second != store.probeId()) {
+            if (winningActiveClaim(comments, batchId)?.optString("probe_id") != store.probeId()) {
                 Log.i(TAG, "PROBE_BATCH_CLAIM_LOST issue=$issueNumber")
                 continue
             }
@@ -102,6 +106,64 @@ class ProbeGitHubQueueClient(context: Context) {
             tests == null || tests.length() != 2 || tests.optString(0) != "HEALTH" ||
             tests.optString(1) != "SPEED" || md5(link) != linkHash) return null
         return Config(jobId, linkHash, protocol, link)
+    }
+
+    /**
+     * Confirms that this device still owns the earliest non-expired claim.
+     * A checkpoint alone is never sufficient authority to resume a batch.
+     */
+    fun hasActiveClaim(issueNumber: Int, batchId: String, probeId: String): Boolean {
+        val token = store.loadToken() ?: return false
+        val comments = request("GET", "/issues/$issueNumber/comments?per_page=100", token) as? JSONArray ?: return false
+        return winningActiveClaim(comments, batchId)?.optString("probe_id") == probeId
+    }
+
+    /**
+     * Appends a lease renewal. Each renewal is a fresh, timestamped claim
+     * comment, so results remain verifiable after the original lease expires.
+     */
+    fun renewClaim(job: Job, probeId: String): Boolean {
+        val token = store.loadToken() ?: return false
+        val comments = request("GET", "/issues/\${job.issueNumber}/comments?per_page=100", token) as? JSONArray ?: return false
+        if (winningActiveClaim(comments, job.batchId)?.optString("probe_id") != probeId) return false
+        val now = System.currentTimeMillis()
+        val claim = JSONObject()
+            .put("batch_id", job.batchId)
+            .put("probe_id", probeId)
+            .put("claimed_at", isoTime(now))
+            .put("lease_until", isoTime(now + job.leaseSeconds * 1000L))
+        request("POST", "/issues/\${job.issueNumber}/comments", token,
+            JSONObject().put("body", CLAIM_MARKER + claim))
+        return hasActiveClaim(job.issueNumber, job.batchId, probeId)
+    }
+
+    private fun winningActiveClaim(comments: JSONArray, batchId: String): JSONObject? {
+        val now = System.currentTimeMillis()
+        val active = mutableListOf<Pair<Long, JSONObject>>()
+        for (i in 0 until comments.length()) {
+            val comment = comments.optJSONObject(i) ?: continue
+            val body = comment.optString("body")
+            if (!body.startsWith(CLAIM_MARKER)) continue
+            val claim = runCatching { JSONObject(body.removePrefix(CLAIM_MARKER)) }.getOrNull() ?: continue
+            if (claim.optString("batch_id") != batchId) continue
+            val leaseUntil = parseEpoch(claim.optString("lease_until"))
+            if (leaseUntil <= now) continue
+            val createdAt = parseEpoch(comment.optString("created_at"))
+            active.add(createdAt to claim)
+        }
+        return active.minByOrNull { it.first }?.second
+    }
+
+    private fun parseEpoch(value: String): Long {
+        for (pattern in listOf("yyyy-MM-dd'T'HH:mm:ss.SSSX", "yyyy-MM-dd'T'HH:mm:ssX")) {
+            val parsed = runCatching {
+                SimpleDateFormat(pattern, Locale.US)
+                    .apply { timeZone = TimeZone.getTimeZone("UTC") }
+                    .parse(value)?.time
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return 0L
     }
 
     fun persistAndSubmit(issueNumber: Int, batchId: String, results: JSONArray): Boolean {
