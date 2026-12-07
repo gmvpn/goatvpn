@@ -25,8 +25,8 @@ Paste the token into Probe and select **Save encrypted GitHub Probe token**. Pro
 
 ## Job lifecycle
 
-1. Probe polls the issue queue every 30 seconds while the foreground service is connected to IranCell.
-2. It claims one issue and posts a 15-minute lease comment.
+1. Probe polls the issue queue every 30 seconds while the foreground service is connected to IranCell. It fetches all pages oldest-first (100 issues per page), so older queued work is not starved by newer issues.
+2. It claims one issue and posts a 60-minute lease comment. Before each config in a batch it verifies ownership and appends a lease renewal. A saved local checkpoint is resumed only while the same Probe still owns a live claim; otherwise the checkpoint is discarded and the backend requeues the expired job.
 3. It runs Health; Speed runs only after Health passes. Xray is started/stopped for each stage. The complete Health+Speed sequence has a strict 120-second per-config hard timeout; timeout or unverified Xray shutdown is INCONCLUSIVE and blocks another core start.
 4. Verdicts are tri-state and match Backend semantics:
    - **PASS**: Health's proxied HTTP 204 and complete 8 KiB transfer both succeed. This is the acceptance verdict.
@@ -37,7 +37,7 @@ Paste the token into Probe and select **Save encrypted GitHub Probe token**. Pro
 5. Probe posts one structured result comment with overall/Health/Speed verdicts, speed, TTFB, duration, failure reason, probe ID, and cellular metadata.
 6. The result is encrypted locally before upload. If upload fails, it remains pending and is retried on later queue polls.
 7. Backend validates the job/config hash, winning claim and Probe ID, schema version, verdict combination, result timestamp, and verified process-bound IranCell metadata before importing the result into `probe_results`. The result does not overwrite the Backend Xray test record. Only a fresh Probe Health PASS associated with the latest Backend Xray PASS can authorize subscription publication; Speed remains an independent metric.
-8. Backend requeues an expired/abandoned claim.
+8. Backend requeues an expired/abandoned claim. If a batch report is only partly valid, accepted results remain stored, the incomplete issue is closed as rejected, and only missing/invalid config jobs are released for fresh job IDs and claims. Replayed identical results are treated idempotently.
 
 ## Build
 
