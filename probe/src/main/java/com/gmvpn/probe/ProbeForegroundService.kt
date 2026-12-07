@@ -36,6 +36,7 @@ class ProbeForegroundService : Service() {
         }
     @Volatile private var queuePollingEnabled = false
     @Volatile private var queueTask: ScheduledFuture<*>? = null
+    @Volatile private var schedulerTask: ScheduledFuture<*>? = null
     @Volatile private var cellularRetryTask: ScheduledFuture<*>? = null
     @Volatile private var cellularRetryAttempt = 0
 
@@ -175,8 +176,22 @@ class ProbeForegroundService : Service() {
         queueTask = queueScheduler.scheduleWithFixedDelay(
             { pollGitHubQueueOnce() }, 0, 30, TimeUnit.SECONDS
         )
-        broadcastStatus(true, "Connected to GitHub Probe queue; immediate after each result, 30s when idle")
-        updateNotification("Connected to GitHub Probe queue")
+        schedulerTask = queueScheduler.scheduleWithFixedDelay(
+            { pollBackendSchedulerOnce() }, 0, 30, TimeUnit.SECONDS
+        )
+        broadcastStatus(true, "Connected to GitHub queue and backend scheduler; both poll every 30s")
+        updateNotification("Connected to GitHub queue and scheduler")
+    }
+
+    private fun pollBackendSchedulerOnce() {
+        val controller = networkController ?: return
+        if (!queuePollingEnabled || isServiceStopping || !controller.isReady()) return
+        try {
+            val result = ProbeGitHubQueueClient(this).pollSchedulerAndRequestRun()
+            Log.i(TAG, "BACKEND_SCHEDULER_POLL $result")
+        } catch (error: Exception) {
+            Log.e(TAG, "BACKEND_SCHEDULER_POLL_FAILED", error)
+        }
     }
 
     private fun pollGitHubQueueOnce() {
@@ -191,6 +206,8 @@ class ProbeForegroundService : Service() {
                 queuePollingEnabled = false
                 queueTask?.cancel(false)
                 queueTask = null
+                schedulerTask?.cancel(false)
+                schedulerTask = null
                 broadcastStatus(false, "Probe queue paused: Xray shutdown is not verified; restart the Probe process before resuming")
                 updateNotification("Probe queue paused — Xray state is uncertain")
                 return
@@ -413,6 +430,8 @@ class ProbeForegroundService : Service() {
         queuePollingEnabled = false
         queueTask?.cancel(true)
         queueTask = null
+        schedulerTask?.cancel(true)
+        schedulerTask = null
         queueScheduler.shutdownNow()
         testWorker.shutdownNow()
         val controller = networkController
