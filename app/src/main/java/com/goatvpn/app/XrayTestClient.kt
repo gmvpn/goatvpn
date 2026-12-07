@@ -732,7 +732,7 @@ class XrayTestClient(
 
         if (
             !slowThresholdKbps.isFinite() ||
-            slowThresholdKbps <= 0.0
+            slowThresholdKbps < 0.0
         ) {
 
             releaseReservedSlot(
@@ -990,7 +990,7 @@ class XrayTestClient(
 
         if (
             !slowThresholdKbps.isFinite() ||
-            slowThresholdKbps <= 0.0
+            slowThresholdKbps < 0.0
         ) {
 
             releaseReservedSlot(
@@ -1099,7 +1099,7 @@ class XrayTestClient(
 
         if (
             !slowThresholdKbps.isFinite() ||
-            slowThresholdKbps <= 0.0
+            slowThresholdKbps < 0.0
         ) {
 
             releaseReservedSlot(
@@ -1283,7 +1283,7 @@ class XrayTestClient(
 
         if (
             !slowThresholdKbps.isFinite() ||
-            slowThresholdKbps <= 0.0
+            slowThresholdKbps < 0.0
         ) {
 
             return XrayTestResult(
@@ -1538,7 +1538,7 @@ class XrayTestClient(
 
         if (
             !slowThresholdKbps.isFinite() ||
-            slowThresholdKbps <= 0.0
+            slowThresholdKbps < 0.0
         ) {
 
             return XrayTestResult(
@@ -1634,7 +1634,7 @@ class XrayTestClient(
 
         if (
             !slowThresholdKbps.isFinite() ||
-            slowThresholdKbps <= 0.0
+            slowThresholdKbps < 0.0
         ) {
 
             return XrayTestResult(
