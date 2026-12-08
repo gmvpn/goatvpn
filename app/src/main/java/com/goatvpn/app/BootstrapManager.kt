@@ -1968,6 +1968,18 @@ class BootstrapManager(
         } else {
             observations
         }
+        val cooldownSkippedCount = observations.size - eligibleObservations.size
+        if (cooldownSkippedCount > 0) {
+            DiagnosticLogger.record(
+                category = "RESERVE",
+                event = "RESERVE_DISCOVERY_RECENT_FAILURES_SKIPPED",
+                module = "BootstrapManager",
+                fields = mapOf(
+                    "skippedCount" to cooldownSkippedCount,
+                    "cooldownMs" to excludeRecentFailuresWithinMs
+                )
+            )
+        }
 
         val newestTestedAt = eligibleObservations.mapNotNull { it.first.third }.maxOrNull()
         val fastestSpeed = eligibleObservations.mapNotNull { it.second }.maxOrNull() ?: 0.0
