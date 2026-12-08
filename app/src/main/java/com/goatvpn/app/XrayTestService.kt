@@ -122,6 +122,7 @@ class XrayTestService : VpnService() {
 
         private const val PROXY_DOWNLOAD_SIZE_BYTES = 512L * 1024L
         private const val DIRECT_DOWNLOAD_SIZE_BYTES = 128L * 1024L
+        private const val MINIMUM_DIRECT_SPEED_FOR_CONFIG_FAILURE_KBPS = 300.0
 
         private const val DEFAULT_SLOW_THRESHOLD_KBPS = 0.0
 
@@ -1320,7 +1321,7 @@ class XrayTestService : VpnService() {
             target1.completed &&
                 target1.speedKbps != null &&
                 target1.speedKbps.isFinite() &&
-                target1.speedKbps >= 0.0
+                target1.speedKbps >= slowThresholdKbps
 
         val target1Speed = if (target1Measured) {
             target1.speedKbps
@@ -1395,7 +1396,7 @@ class XrayTestService : VpnService() {
             target2.completed &&
                 target2.speedKbps != null &&
                 target2.speedKbps.isFinite() &&
-                target2.speedKbps >= 0.0
+                target2.speedKbps >= slowThresholdKbps
 
         val target2Speed = if (target2Measured) {
             target2.speedKbps
@@ -1572,7 +1573,7 @@ class XrayTestService : VpnService() {
                 target1.completed &&
                     target1.speedKbps != null &&
                     target1.speedKbps.isFinite() &&
-                    target1.speedKbps >= 0.0
+                    target1.speedKbps >= slowThresholdKbps
 
             if (target1Measured) {
                 target1Speed = target1.speedKbps
@@ -1641,7 +1642,7 @@ class XrayTestService : VpnService() {
                 target2.completed &&
                     target2.speedKbps != null &&
                     target2.speedKbps.isFinite() &&
-                    target2.speedKbps >= 0.0
+                    target2.speedKbps >= slowThresholdKbps
 
             if (target2Measured) {
                 target2Speed = target2.speedKbps
@@ -1724,7 +1725,7 @@ class XrayTestService : VpnService() {
             val directHealthy =
                 directSpeed != null &&
                     directSpeed.isFinite() &&
-                    directSpeed > 0.0
+                    directSpeed >= MINIMUM_DIRECT_SPEED_FOR_CONFIG_FAILURE_KBPS
 
             Log.i(
                 TAG,
@@ -2008,7 +2009,7 @@ class XrayTestService : VpnService() {
             val directHealthy =
                 directSpeed != null &&
                     directSpeed.isFinite() &&
-                    directSpeed > 0.0
+                    directSpeed >= MINIMUM_DIRECT_SPEED_FOR_CONFIG_FAILURE_KBPS
 
             Log.i(
                 TAG,
@@ -2070,7 +2071,7 @@ class XrayTestService : VpnService() {
             val directHealthy =
                 directSpeed != null &&
                     directSpeed.isFinite() &&
-                    directSpeed > 0.0
+                    directSpeed >= MINIMUM_DIRECT_SPEED_FOR_CONFIG_FAILURE_KBPS
 
             return TestOutcome(
                 status = if (directHealthy) "FAIL" else "INCONCLUSIVE",
@@ -3339,7 +3340,7 @@ class XrayTestService : VpnService() {
             val directHealthy =
                 measuredDirectSpeed != null &&
                     measuredDirectSpeed.isFinite() &&
-                    measuredDirectSpeed > 0.0
+                    measuredDirectSpeed >= MINIMUM_DIRECT_SPEED_FOR_CONFIG_FAILURE_KBPS
 
             Log.i(
                 TAG,

@@ -31,6 +31,7 @@ class ConfigTestScheduler(
     companion object {
         private const val TAG = "ConfigTestScheduler"
 
+        private const val MINIMUM_ACTIVE_SPEED_KBPS = 125.0
         private const val LOOP_DELAY_MS = 500L
         private const val TRAFFIC_MONITOR_INTERVAL_MS = 5_000L
         private const val TRAFFIC_WINDOW_MS = 5_000L
@@ -419,11 +420,13 @@ class ConfigTestScheduler(
     }
 
     private fun isFullTestHealthy(result: XrayTestResult?): Boolean {
-        // Role eligibility is status-based; never reintroduce a speed floor.
         return result != null &&
             !result.isFailed &&
             !result.isInconclusive &&
-            !result.isCancelled
+            !result.isCancelled &&
+            result.downloadSpeedKbps?.let {
+                it.isFinite() && it >= MINIMUM_ACTIVE_SPEED_KBPS
+            } == true
     }
 
     private fun isTestServiceBusy(result: XrayTestResult?): Boolean =

@@ -23,6 +23,8 @@ class ConfigRepository(context: Context) {
         private val FILL_MUTEX = Mutex()
         private const val MAX_CONFIGS = 50
         private const val MAX_GENERAL_FAILURES = 3
+        private const val MINIMUM_ACTIVE_SPEED_KBPS = 125.0
+        private const val MINIMUM_DIRECT_SPEED_FOR_FAILURE_KBPS = 300.0
         private const val MINIMUM_LOCAL_HISTORY_SPEED = 40.0
         private const val TAG = "GoatVPN"
     }
@@ -219,9 +221,15 @@ class ConfigRepository(context: Context) {
             val nearDeletion = configs.count {
                 it.consecutiveGeneralFailures == 2
             }
+            val nearLowSpeedDeletion = configs.count {
+                it.consecutiveGeneralSlow == 2
+            }
 
             val threeFailures = configs.count {
                 it.consecutiveGeneralFailures >= MAX_GENERAL_FAILURES
+            }
+            val threeLowSpeedResults = configs.count {
+                it.consecutiveGeneralSlow >= MAX_GENERAL_FAILURES
             }
 
             Log.i(
@@ -237,7 +245,9 @@ class ConfigRepository(context: Context) {
                 FAILED             : $failed
                 UNTESTED           : $untested
                 2 GENERAL FAILURES : $nearDeletion
+                2 LOW-SPEED RESULTS: $nearLowSpeedDeletion
                 3+ GENERAL FAILURES: $threeFailures
+                3+ LOW-SPEED RESULTS: $threeLowSpeedResults
                 ==============================
                 """.trimIndent()
             )
@@ -531,11 +541,15 @@ class ConfigRepository(context: Context) {
         replacement: ConfigEntity
     ): Boolean = database.withTransaction {
         val current = dao.getConfigById(configId) ?: return@withTransaction false
-        if (current.consecutiveGeneralFailures < MAX_GENERAL_FAILURES) {
+        if (
+            current.consecutiveGeneralFailures < MAX_GENERAL_FAILURES &&
+            current.consecutiveGeneralSlow < MAX_GENERAL_FAILURES
+        ) {
             Log.i(
                 TAG,
                 "GENERAL_CONFIG_REPLACEMENT_ABORTED failureStreakChanged=true id=$configId " +
-                    "streak=${current.consecutiveGeneralFailures}"
+                    "failureStreak=${current.consecutiveGeneralFailures} " +
+                    "lowSpeedStreak=${current.consecutiveGeneralSlow}"
             )
             return@withTransaction false
         }
@@ -595,11 +609,16 @@ class ConfigRepository(context: Context) {
                 "configId" to configId,
                 "outcome" to outcome,
                 "failureStreak" to config.consecutiveGeneralFailures,
+                "lowSpeedStreak" to config.consecutiveGeneralSlow,
                 "failureLimit" to MAX_GENERAL_FAILURES,
+                "minimumSpeedKbps" to MINIMUM_ACTIVE_SPEED_KBPS,
                 "downloadSpeedKbps" to config.lastGeneralDownloadSpeedKbps
             )
         )
-        if (config.consecutiveGeneralFailures < MAX_GENERAL_FAILURES) return
+        if (
+            config.consecutiveGeneralFailures < MAX_GENERAL_FAILURES &&
+            config.consecutiveGeneralSlow < MAX_GENERAL_FAILURES
+        ) return
 
         val roles = dao.getBootstrapState()
         if (roles?.activeConfigId == configId || roles?.reserveConfigId == configId) {
@@ -871,6 +890,49 @@ class ConfigRepository(context: Context) {
                 )
             )
 
+            val measuredProxySpeed = result.downloadSpeedKbps
+            val measuredDirectSpeed = result.directSpeedKbps
+            val measuredLowProxySpeed = measuredProxySpeed?.let {
+                it.isFinite() && it < MINIMUM_ACTIVE_SPEED_KBPS
+            } == true
+            val proxyBelowAcceptanceFloor = measuredProxySpeed?.let {
+                !it.isFinite() || it < MINIMUM_ACTIVE_SPEED_KBPS
+            } ?: true
+            val directBelowFailureFloor = measuredDirectSpeed?.let {
+                !it.isFinite() || it < MINIMUM_DIRECT_SPEED_FOR_FAILURE_KBPS
+            } ?: true
+
+            if (
+                !result.isPassed &&
+                proxyBelowAcceptanceFloor &&
+                directBelowFailureFloor
+            ) {
+                Log.w(
+                    TAG,
+                    "TEST_RESULT_IGNORED_DIRECT_TOO_SLOW id=$configId " +
+                        "status=${result.status} proxySpeed=$measuredProxySpeed " +
+                        "directSpeed=$measuredDirectSpeed " +
+                        "proxyFloor=${MINIMUM_ACTIVE_SPEED_KBPS}KB/s " +
+                        "directFloor=${MINIMUM_DIRECT_SPEED_FOR_FAILURE_KBPS}KB/s " +
+                        "recorded=false countersChanged=false"
+                )
+                DiagnosticLogger.record(
+                    category = if (isGeneralTest) "GENERAL" else "TEST",
+                    event = "TEST_RESULT_IGNORED_DIRECT_TOO_SLOW",
+                    level = "WARN",
+                    module = "ConfigRepository",
+                    fields = mapOf(
+                        "configId" to configId,
+                        "status" to result.status,
+                        "proxySpeedKbps" to measuredProxySpeed,
+                        "directSpeedKbps" to measuredDirectSpeed,
+                        "recorded" to false,
+                        "countersChanged" to false
+                    )
+                )
+                return@withContext false
+            }
+
             // ------------------------------------------
             // INCONCLUSIVE
             // ------------------------------------------
@@ -902,7 +964,8 @@ class ConfigRepository(context: Context) {
                             id = configId,
                             testedAt = testedAt,
                             passed = false,
-                            inconclusive = true
+                            inconclusive = true,
+                            slowSpeed = measuredLowProxySpeed
                         )
                         deleteAfterLocalGeneralFailureStreak(
                             configId = configId,
@@ -1014,7 +1077,8 @@ class ConfigRepository(context: Context) {
                     id = configId,
                     testedAt = testedAt,
                     passed = successful,
-                    inconclusive = false
+                    inconclusive = false,
+                    slowSpeed = measuredLowProxySpeed
                 )
 
                 deleteAfterLocalGeneralFailureStreak(

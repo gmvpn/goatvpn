@@ -432,7 +432,7 @@ class BootstrapManager(
                 }
             }
 
-            (result.isFailed || result.isInconclusive) &&
+            !isHealthy(result) &&
                 result.directHealthy == true -> {
                 persistLocalOutcome(activeId, result)
 
@@ -1360,7 +1360,7 @@ class BootstrapManager(
             val speed = config.downloadSpeedKbps
             return now - testedAt in 0..GENERAL_RETEST_INTERVAL_MS &&
                 (status == "PASS" || status == "SLOW") &&
-                speed != null && speed.isFinite() && speed >= 0.0
+                speed != null && speed.isFinite() && speed >= MINIMUM_ACTIVE_SPEED_KBPS
         }
 
         if (!hasFreshFullTest(active) || !hasFreshFullTest(reserve)) {
@@ -1780,7 +1780,7 @@ class BootstrapManager(
             }
             .filter {
                 it.lastGeneralDownloadSpeedKbps?.let { speed ->
-                    speed.isFinite() && speed >= 0.0
+                    speed.isFinite() && speed >= MINIMUM_ACTIVE_SPEED_KBPS
                 } == true
             }
             .sortedWith(
@@ -1798,12 +1798,15 @@ class BootstrapManager(
     ): Boolean {
         val generalHealthy = general.lastGeneralValidStatus in setOf("PASS", "SLOW")
         val measuredHealthy = !measured.isFailed && !measured.isInconclusive &&
-            !measured.isCancelled
+            !measured.isCancelled &&
+            measured.downloadSpeedKbps?.let {
+                it.isFinite() && it >= MINIMUM_ACTIVE_SPEED_KBPS
+            } == true
         if (!generalHealthy || !measuredHealthy) return false
         val generalSpeed = general.lastGeneralDownloadSpeedKbps
-            ?.takeIf { it.isFinite() && it > 0.0 } ?: return false
+            ?.takeIf { it.isFinite() && it >= MINIMUM_ACTIVE_SPEED_KBPS } ?: return false
         val measuredSpeed = measured.downloadSpeedKbps
-            ?.takeIf { it.isFinite() && it >= 0.0 } ?: return false
+            ?.takeIf { it.isFinite() && it >= MINIMUM_ACTIVE_SPEED_KBPS } ?: return false
         return generalSpeed > measuredSpeed * 1.10
     }
 
@@ -1870,7 +1873,7 @@ class BootstrapManager(
                 testedAt != null &&
                     testedAt <= now &&
                     it.isFinite() &&
-                    it > 0.0
+                    it >= MINIMUM_ACTIVE_SPEED_KBPS
             }
 
             Triple(config, status, testedAt) to measuredSpeed
@@ -1906,10 +1909,9 @@ class BootstrapManager(
                 0.0
             }
 
-            val statusRank = when (status) {
-                "PASS", "SLOW" -> 0
-                null -> 1
-                "INCONCLUSIVE", "FAIL" -> 2
+            val statusRank = when {
+                (status == "PASS" || status == "SLOW") && speed != null -> 0
+                status == null -> 1
                 else -> 2
             }
 
@@ -2080,11 +2082,14 @@ class BootstrapManager(
         )
     }
 
-    // Active/Reserve eligibility depends only on the final test status.
-    // Any result other than FAIL or INCONCLUSIVE is eligible; measured speed
-    // is used for ranking, never as an additional acceptance gate.
+    // Active/Reserve require a conclusive result and at least 125 KB/s.
     private fun isHealthy(result: XrayTestResult): Boolean =
-        !result.isFailed && !result.isInconclusive && !result.isCancelled
+        !result.isFailed &&
+            !result.isInconclusive &&
+            !result.isCancelled &&
+            result.downloadSpeedKbps?.let {
+                it.isFinite() && it >= MINIMUM_ACTIVE_SPEED_KBPS
+            } == true
 
     private fun isNetworkUnavailable(result: XrayTestResult): Boolean =
         result.isInconclusive && result.directHealthy != true
@@ -2103,9 +2108,11 @@ class BootstrapManager(
     }
 
     private suspend fun slowThreshold(config: ConfigEntity): Double {
-        // No minimum proxy throughput is required for acceptance.
-        // Completed transfers are PASS; partial measured transfers are SLOW.
-        Log.d(TAG, "NO_PROXY_SPEED_ACCEPTANCE_FLOOR id=${config.id}")
+        Log.d(
+            TAG,
+            "MINIMUM_PROXY_SPEED_REQUIRED id=${config.id} " +
+                "threshold=${MINIMUM_ACTIVE_SPEED_KBPS}KB/s"
+        )
         return BASE_SLOW_THRESHOLD_KBPS
     }
 
@@ -2159,8 +2166,9 @@ class BootstrapManager(
 
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
-        private const val BASE_SLOW_THRESHOLD_KBPS = 0.0
-        private const val COMPARISON_THRESHOLD_KBPS = 0.0
+        private const val MINIMUM_ACTIVE_SPEED_KBPS = 125.0
+        private const val BASE_SLOW_THRESHOLD_KBPS = MINIMUM_ACTIVE_SPEED_KBPS
+        private const val COMPARISON_THRESHOLD_KBPS = MINIMUM_ACTIVE_SPEED_KBPS
         private const val ACTIVE_HEALTH_TIMEOUT_MS = 120_000L
         private const val ACTIVE_TUN_EVIDENCE_MAX_BYTES = 16L * 1024L
         private const val ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES = 512L

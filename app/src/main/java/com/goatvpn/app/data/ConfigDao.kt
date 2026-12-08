@@ -119,10 +119,11 @@ interface ConfigDao {
                 (
                     lastGeneralValidStatus IN ('PASS', 'SLOW')
                     AND lastGeneralDownloadSpeedKbps IS NOT NULL
-                    AND lastGeneralDownloadSpeedKbps > 0
+                    AND lastGeneralDownloadSpeedKbps >= 125
                 )
             )
             AND consecutiveGeneralFailures < 3
+            AND consecutiveGeneralSlow < 3
             AND (
                 lastOverallTestStatus IS NULL
                 OR lastOverallTestStatus != 'FAIL'
@@ -316,6 +317,11 @@ interface ConfigDao {
                 ELSE consecutiveGeneralFailures + 1
             END,
 
+            consecutiveGeneralSlow = CASE
+                WHEN :slowSpeed = 1 THEN consecutiveGeneralSlow + 1
+                ELSE 0
+            END,
+
             consecutiveGeneralInconclusive = CASE
                 WHEN :inconclusive = 1
                     THEN consecutiveGeneralInconclusive + 1
@@ -328,7 +334,8 @@ interface ConfigDao {
         id: String,
         testedAt: Long,
         passed: Boolean,
-        inconclusive: Boolean
+        inconclusive: Boolean,
+        slowSpeed: Boolean
     )
 
     // Bootstrap probes update timing but never affect Local-General deletion streak.
