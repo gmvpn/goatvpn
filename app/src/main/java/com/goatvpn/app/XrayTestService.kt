@@ -1730,10 +1730,37 @@ class XrayTestService : VpnService() {
                 )
             }
 
+            if (selectedSpeed?.let {
+                    it.isFinite() && it >= slowThresholdKbps
+                } == true
+            ) {
+                Log.i(
+                    TAG,
+                    "ACTIVE_SPEED[$testId] DIRECT_TEST_SKIPPED " +
+                        "reason=PROXY_SPEED_MEETS_THRESHOLD speed=$selectedSpeed " +
+                        "threshold=$slowThresholdKbps"
+                )
+                return TestOutcome(
+                    status = "SLOW",
+                    downloadSpeedKbps = selectedSpeed,
+                    reason = "Partial proxy throughput meets the minimum speed threshold",
+                    target1SpeedKbps = target1Speed,
+                    target2SpeedKbps = target2Speed,
+                    successfulDownloadTarget = selectedTarget,
+                    bestMeasuredTarget = selectedTarget,
+                    proxyBytesRead = proxyBytes,
+                    slowThresholdKbps = slowThresholdKbps,
+                    target1TtfbMs = target1TtfbMs,
+                    target2TtfbMs = target2TtfbMs,
+                    target1TransferElapsedMs = target1TransferElapsedMs,
+                    target2TransferElapsedMs = target2TransferElapsedMs
+                )
+            }
+
             Log.i(
                 TAG,
                 "ACTIVE_SPEED[$testId] DIRECT_TEST_START " +
-                    "reason=NO_PROXY_TARGET_PASSED"
+                    "reason=PROXY_SPEED_BELOW_THRESHOLD_OR_UNMEASURED"
             )
 
             ensureTestNotCancelled()
@@ -2020,9 +2047,39 @@ class XrayTestService : VpnService() {
                 )
             }
 
+            if (
+                proxyEvaluation.status == "SLOW" &&
+                proxyEvaluation.selectedSpeedKbps?.let {
+                    it.isFinite() && it >= slowThresholdKbps
+                } == true
+            ) {
+                Log.i(
+                    TAG,
+                    "ACTIVE_HEALTH[$testId] DIRECT_TEST_SKIPPED " +
+                        "reason=PROXY_SPEED_MEETS_THRESHOLD " +
+                        "speed=${proxyEvaluation.selectedSpeedKbps} threshold=$slowThresholdKbps"
+                )
+                return TestOutcome(
+                    status = "SLOW",
+                    downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
+                    reason = "Partial VPN throughput meets the minimum speed threshold",
+                    target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
+                    target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
+                    successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                    bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                    proxyBytesRead = proxyEvaluation.totalBytesRead,
+                    slowThresholdKbps = slowThresholdKbps,
+                    target1TtfbMs = proxyEvaluation.target1TtfbMs,
+                    target2TtfbMs = proxyEvaluation.target2TtfbMs,
+                    target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
+                    target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs
+                )
+            }
+
             Log.i(
                 TAG,
-                "ACTIVE_HEALTH[$testId] DIRECT_TEST_START reason=PROXY_RESULT_${proxyEvaluation.status}"
+                "ACTIVE_HEALTH[$testId] DIRECT_TEST_START " +
+                    "reason=PROXY_SPEED_BELOW_THRESHOLD_OR_UNMEASURED"
             )
             ensureTestNotCancelled()
 
@@ -3339,6 +3396,37 @@ class XrayTestService : VpnService() {
                 )
 
                 return outcome
+            }
+
+            if (
+                proxyEvaluation.status == "SLOW" &&
+                proxyEvaluation.selectedSpeedKbps?.let {
+                    it.isFinite() && it >= slowThresholdKbps
+                } == true
+            ) {
+                stageSuccess("PROXY_DOWNLOAD", stepStart)
+                Log.i(
+                    TAG,
+                    "TEST[$testId] DIRECT_FALLBACK_SKIPPED " +
+                        "reason=PROXY_SPEED_MEETS_THRESHOLD " +
+                        "speed=${proxyEvaluation.selectedSpeedKbps} threshold=$slowThresholdKbps"
+                )
+                return TestOutcome(
+                    status = "SLOW",
+                    downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
+                    reason = "Partial proxy throughput meets the minimum speed threshold",
+                    directHealthy = null,
+                    target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
+                    target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
+                    successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                    bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                    proxyBytesRead = proxyEvaluation.totalBytesRead,
+                    slowThresholdKbps = slowThresholdKbps,
+                    target1TtfbMs = proxyEvaluation.target1TtfbMs,
+                    target2TtfbMs = proxyEvaluation.target2TtfbMs,
+                    target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
+                    target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs
+                )
             }
 
             // 8. Direct internet fallback
