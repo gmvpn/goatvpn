@@ -2,6 +2,7 @@ package com.goatvpn.app.data
 
 import android.content.Context
 import android.util.Log
+import androidx.room.withTransaction
 import com.goatvpn.app.ApiClient
 import com.goatvpn.app.DiagnosticLogger
 import com.goatvpn.app.XrayTestResult
@@ -519,13 +520,42 @@ class ConfigRepository(context: Context) {
     // حذف کانفیگ و تمام تاریخچه‌های Local آن
     // --------------------------------------------------
 
-    private suspend fun deleteConfigAndHistory(
-        configId: String
-    ): Boolean {
-        val roles = getBootstrapState()
-        if (configId == roles.activeConfigId || configId == roles.reserveConfigId) {
-            Log.w(TAG, "CONFIG_DELETE_BLOCKED_PROTECTED_ROLE id=$configId")
-            return false
+    /**
+     * Replaces a three-times-failed General config atomically.
+     * The subscription candidate is fetched/selected before this transaction;
+     * if the old config changed, became a protected role, or insertion fails,
+     * Room rolls the entire replacement back and preserves the old config.
+     */
+    private suspend fun replaceConfigAndHistory(
+        configId: String,
+        replacement: ConfigEntity
+    ): Boolean = database.withTransaction {
+        val current = dao.getConfigById(configId) ?: return@withTransaction false
+        if (current.consecutiveGeneralFailures < MAX_GENERAL_FAILURES) {
+            Log.i(
+                TAG,
+                "GENERAL_CONFIG_REPLACEMENT_ABORTED failureStreakChanged=true id=$configId " +
+                    "streak=${current.consecutiveGeneralFailures}"
+            )
+            return@withTransaction false
+        }
+
+        val roles = dao.getBootstrapState()
+        if (configId == roles?.activeConfigId || configId == roles?.reserveConfigId) {
+            Log.w(TAG, "CONFIG_REPLACEMENT_BLOCKED_PROTECTED_ROLE id=$configId")
+            return@withTransaction false
+        }
+
+        val duplicate = dao.getAllConfigs().any {
+            it.id == replacement.id || it.config.trim() == replacement.config.trim()
+        }
+        if (duplicate) {
+            Log.w(
+                TAG,
+                "GENERAL_CONFIG_REPLACEMENT_ABORTED duplicateCandidate=true " +
+                    "oldId=$configId replacementId=${replacement.id}"
+            )
+            return@withTransaction false
         }
 
         dao.clearLocalTestHistory(configId)
@@ -533,7 +563,18 @@ class ConfigRepository(context: Context) {
         dao.clearActiveSpeedHistory(configId)
         dao.removeAllMaintenanceTasks(configId)
         dao.deleteConfig(id = configId)
-        return true
+        dao.insertConfig(replacement)
+
+        check(dao.getConfigById(replacement.id) != null) {
+            "Subscription replacement was not persisted: ${replacement.id}"
+        }
+
+        val now = System.currentTimeMillis()
+        val maintenanceState = dao.getMaintenanceState() ?: MaintenanceStateEntity()
+        dao.saveMaintenanceState(
+            maintenanceState.copy(apiCursor = null, lastApiSyncAt = now, updatedAt = now)
+        )
+        true
     }
 
     /**
@@ -571,125 +612,135 @@ class ConfigRepository(context: Context) {
             return
         }
 
-        val deleted = deleteConfigAndHistory(configId)
+        // Always fetch the feed before deleting a failed config, even when the
+        // pool is below capacity. A full pool is expected here: the selected
+        // replacement takes the failed config's slot.
+        val replacement = FILL_MUTEX.withLock {
+            val currentConfigs = dao.getAllConfigs()
+            if (currentConfigs.none { it.id == configId }) {
+                Log.w(TAG, "GENERAL_CONFIG_REPLACEMENT_ABORTED oldConfigMissing id=$configId")
+                return@withLock null
+            }
+
+            val existingIds = currentConfigs.map { it.id }.toSet()
+            val existingLinks = currentConfigs.map { it.config.trim() }.toSet()
+            DiagnosticLogger.record(
+                category = "SUBSCRIPTION",
+                event = "GENERAL_REPLACEMENT_FETCH_STARTED",
+                module = "ConfigRepository",
+                fields = mapOf(
+                    "failedConfigId" to configId,
+                    "poolCount" to currentConfigs.size,
+                    "failureStreak" to config.consecutiveGeneralFailures,
+                    "requestedReplacementCount" to 1
+                )
+            )
+
+            when (val response = ApiClient.fetchSubscription()) {
+                is ApiClient.SubscriptionFetchResult.Success -> {
+                    val entries = parseSubscriptionEntries(response.text)
+                    val selected = entries.firstOrNull {
+                        it.id !in existingIds && it.config.trim() !in existingLinks
+                    }
+                    if (selected == null) {
+                        Log.w(
+                            TAG,
+                            "GENERAL_REPLACEMENT_NOT_FOUND oldConfigPreserved=true " +
+                                "poolCount=${currentConfigs.size} feedEntries=${entries.size}"
+                        )
+                        DiagnosticLogger.record(
+                            category = "SUBSCRIPTION",
+                            event = "GENERAL_REPLACEMENT_NOT_FOUND",
+                            level = "WARN",
+                            module = "ConfigRepository",
+                            fields = mapOf(
+                                "failedConfigId" to configId,
+                                "poolCount" to currentConfigs.size,
+                                "feedEntries" to entries.size,
+                                "oldConfigPreserved" to true
+                            )
+                        )
+                        null
+                    } else {
+                        val candidate = ConfigEntity(
+                            id = selected.id,
+                            config = selected.config,
+                            protocol = selected.protocol,
+                            backendRank = selected.rank
+                        )
+                        val replaced = replaceConfigAndHistory(configId, candidate)
+                        if (replaced) {
+                            Log.i(
+                                TAG,
+                                "GENERAL_CONFIG_REPLACED oldId=$configId newId=${candidate.id} " +
+                                    "poolBefore=${currentConfigs.size} poolAfter=${dao.getConfigCount()}"
+                            )
+                            DiagnosticLogger.record(
+                                category = "SUBSCRIPTION",
+                                event = "GENERAL_CONFIG_REPLACED",
+                                module = "ConfigRepository",
+                                fields = mapOf(
+                                    "failedConfigId" to configId,
+                                    "replacementConfigId" to candidate.id,
+                                    "replacementProtocol" to candidate.protocol,
+                                    "poolCountBefore" to currentConfigs.size,
+                                    "poolCountAfter" to dao.getConfigCount(),
+                                    "oldConfigDeleted" to true,
+                                    "replacementInserted" to true
+                                )
+                            )
+                            candidate
+                        } else {
+                            Log.w(
+                                TAG,
+                                "GENERAL_CONFIG_REPLACEMENT_ABORTED oldConfigPreservedOrConcurrentChange=true " +
+                                    "oldId=$configId newId=${candidate.id}"
+                            )
+                            null
+                        }
+                    }
+                }
+                is ApiClient.SubscriptionFetchResult.Error -> {
+                    Log.e(
+                        TAG,
+                        "GENERAL_REPLACEMENT_FETCH_FAILED oldConfigPreserved=true id=$configId: ${response.message}"
+                    )
+                    DiagnosticLogger.record(
+                        category = "SUBSCRIPTION",
+                        event = "GENERAL_REPLACEMENT_FETCH_FAILED",
+                        level = "ERROR",
+                        module = "ConfigRepository",
+                        message = response.message,
+                        fields = mapOf(
+                            "failedConfigId" to configId,
+                            "oldConfigPreserved" to true
+                        )
+                    )
+                    null
+                }
+            }
+        }
+
+        val replaced = replacement != null
         Log.w(
             TAG,
-            "LOCAL_GENERAL_CONFIG_DELETE id=$configId " +
-                "outcome=$outcome streak=${config.consecutiveGeneralFailures} deleted=$deleted"
+            "LOCAL_GENERAL_CONFIG_REPLACEMENT_RESULT id=$configId " +
+                "outcome=$outcome streak=${config.consecutiveGeneralFailures} replaced=$replaced"
         )
         DiagnosticLogger.record(
             category = "GENERAL", event = "GENERAL_CONFIG_DELETE_RESULT",
-            level = "WARN", module = "ConfigRepository",
+            level = if (replaced) "WARN" else "ERROR",
+            module = "ConfigRepository",
             fields = mapOf(
-                "configId" to configId, "outcome" to outcome,
-                "failureStreak" to config.consecutiveGeneralFailures, "deleted" to deleted
+                "configId" to configId,
+                "outcome" to outcome,
+                "failureStreak" to config.consecutiveGeneralFailures,
+                "deleted" to replaced,
+                "replacementConfigId" to replacement?.id,
+                "oldConfigPreserved" to !replaced
             )
         )
     }
-
-    // --------------------------------------------------
-    // ثبت نتیجه تست اولیه General
-    // --------------------------------------------------
-
-    suspend fun recordInitialGeneralTestResult(
-        configId: String,
-        result: XrayTestResult
-    ): Boolean =
-        withContext(Dispatchers.IO) {
-
-            val status = when {
-
-                result.isPassed -> "PASS"
-                result.isSlow -> "SLOW"
-                result.isFailed -> "FAIL"
-                result.isInconclusive -> "INCONCLUSIVE"
-
-                else -> {
-
-                    Log.w(
-                        TAG,
-                        "INITIAL_TEST_UNKNOWN_STATUS " +
-                            "id=$configId status=${result.status}"
-                    )
-
-                    return@withContext false
-                }
-            }
-
-            val testedAt = System.currentTimeMillis()
-
-            if (result.isInconclusive) {
-                if (result.directHealthy == true) {
-                    dao.updateGeneralTestStatus(
-                        id = configId,
-                        status = "INCONCLUSIVE"
-                    )
-                } else {
-                    Log.d(
-                        TAG,
-                        "INITIAL_TEST_NETWORK_UNKNOWN_RANKING_PRESERVED " +
-                            "id=$configId directHealthy=${result.directHealthy}"
-                    )
-                }
-
-                if (result.directHealthy == true) {
-                    dao.updateBootstrapGeneralTestResult(
-                        id = configId,
-                        testedAt = testedAt,
-                        inconclusive = true
-                    )
-                } else {
-                    Log.d(
-                        TAG,
-                        "INITIAL_TEST_NETWORK_UNKNOWN_RETRY_ELIGIBLE id=$configId " +
-                            "lastGeneralTestAtPreserved=true"
-                    )
-                }
-
-                Log.d(
-                    TAG,
-                    "INITIAL_TEST_INCONCLUSIVE " +
-                        "id=$configId reason=${result.reason} " +
-                        "directHealthy=${result.directHealthy}"
-                )
-
-                logGeneralTestStatistics()
-
-                return@withContext false
-            }
-
-            dao.updateGeneralTestStatus(
-                id = configId,
-                status = status
-            )
-
-            dao.updateGeneralPerformanceResult(
-                id = configId,
-                ping = result.pingMs,
-                downloadSpeed = result.downloadSpeedKbps,
-                duration = null,
-                testedAt = testedAt,
-                status = status
-            )
-
-            dao.updateBootstrapGeneralTestResult(
-                id = configId,
-                testedAt = testedAt,
-                inconclusive = false
-            )
-
-            Log.i(
-                TAG,
-                "INITIAL_TEST_RESULT_SAVED " +
-                    "id=$configId status=$status " +
-                    "ping=${result.pingMs} " +
-                    "download=${result.downloadSpeedKbps}"
-            )
-
-            logGeneralTestStatistics()
-
-            true
-        }
 
     // --------------------------------------------------
     // ثبت نتیجه تست Local و General
