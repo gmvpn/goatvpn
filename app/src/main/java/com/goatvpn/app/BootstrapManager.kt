@@ -913,7 +913,11 @@ class BootstrapManager(
             addAll(excludedIds)
         }
 
-        for (candidate in rankedCandidates(exclusions, includeFailed = true)) {
+        for (candidate in rankedCandidates(
+            excludedIds = exclusions,
+            includeFailed = true,
+            excludeRecentFailuresWithinMs = RESERVE_DISCOVERY_FAILED_CANDIDATE_COOLDOWN_MS
+        )) {
             val comparisonNetworkBefore = directNetworkFingerprint()
             val candidateResult = testConfigWithBoundedRetry(
                 candidate,
@@ -1879,7 +1883,8 @@ class BootstrapManager(
 
     private suspend fun rankedCandidates(
         excludedIds: Set<String>,
-        includeFailed: Boolean
+        includeFailed: Boolean,
+        excludeRecentFailuresWithinMs: Long = 0L
     ): List<ConfigEntity> {
         data class CandidateScore(
             val config: ConfigEntity,
@@ -1946,10 +1951,28 @@ class BootstrapManager(
             Triple(config, status, testedAt) to measuredSpeed
         }
 
-        val newestTestedAt = observations.mapNotNull { it.first.third }.maxOrNull()
-        val fastestSpeed = observations.mapNotNull { it.second }.maxOrNull() ?: 0.0
+        // Reserve discovery temporarily skips recently failed candidates. This
+        // prevents a repeatedly-resetting proxy from consuming every discovery
+        // cycle, while allowing it to be reconsidered after the cooldown expires.
+        val eligibleObservations = if (excludeRecentFailuresWithinMs > 0L) {
+            val cutoff = now - excludeRecentFailuresWithinMs
+            observations.filter { (observation, _) ->
+                val status = observation.second
+                val testedAt = observation.third
+                !(
+                    (status == "FAIL" || status == "INCONCLUSIVE") &&
+                        testedAt != null &&
+                        testedAt >= cutoff
+                    )
+            }
+        } else {
+            observations
+        }
 
-        val scored = observations.map { (observation, speed) ->
+        val newestTestedAt = eligibleObservations.mapNotNull { it.first.third }.maxOrNull()
+        val fastestSpeed = eligibleObservations.mapNotNull { it.second }.maxOrNull() ?: 0.0
+
+        val scored = eligibleObservations.map { (observation, speed) ->
             val (config, status, testedAt) = observation
 
             val freshnessScore = if (testedAt != null && newestTestedAt != null) {
@@ -2243,6 +2266,7 @@ class BootstrapManager(
         private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
         private const val RECENCY_HALF_LIFE_MS = 24L * 60L * 60L * 1_000L
         private const val RETRY_DELAY_MS = 1_000L
+        private const val RESERVE_DISCOVERY_FAILED_CANDIDATE_COOLDOWN_MS = 30L * 60L * 1_000L
         private const val MAX_CONSECUTIVE_NETWORK_UNKNOWN_BOOTSTRAP_TESTS = 2
     }
 }
