@@ -750,7 +750,9 @@ class XrayHealthService : Service() {
 
 
     private fun protectThroughBridge(fd: Long): Boolean {
-        if (!bridgeLeaseAcquired.get()) return false
+        // Native Core callbacks can arrive after this Service starts teardown.
+        // Use the process-scoped bridge directly rather than this instance's
+        // lease flag; the manager retains the binding for late callbacks.
         return BridgeConnectionManager.protect(fd)
     }
 
