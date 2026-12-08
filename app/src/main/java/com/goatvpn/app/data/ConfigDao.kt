@@ -169,6 +169,10 @@ interface ConfigDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertConfigs(configs: List<ConfigEntity>)
 
+    // Atomic single-config insertion used by the General failure replacement flow.
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertConfig(config: ConfigEntity): Long
+
     @Query("DELETE FROM configs WHERE id = :id")
     suspend fun deleteConfig(id: String)
 
