@@ -410,7 +410,10 @@ class XrayTestService : VpnService() {
     // ---------------------------------------------------------
 
     private fun protectThroughBridge(fd: Long): Boolean {
-        if (!bridgeLeaseAcquired.get()) return false
+        // Do not gate native callbacks on this Service instance's lease flag.
+        // LibXray may invoke the registered controller asynchronously after
+        // the worker finishes or this Service is destroyed. The process-scoped
+        // BridgeConnectionManager keeps the socket-protection channel alive.
         return BridgeConnectionManager.protect(fd)
     }
 
