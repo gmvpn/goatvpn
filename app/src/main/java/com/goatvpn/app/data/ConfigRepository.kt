@@ -743,6 +743,110 @@ class ConfigRepository(context: Context) {
     }
 
     // --------------------------------------------------
+    // ثبت نتیجه تست اولیه General
+    // --------------------------------------------------
+
+    suspend fun recordInitialGeneralTestResult(
+        configId: String,
+        result: XrayTestResult
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+
+            val status = when {
+
+                result.isPassed -> "PASS"
+                result.isSlow -> "SLOW"
+                result.isFailed -> "FAIL"
+                result.isInconclusive -> "INCONCLUSIVE"
+
+                else -> {
+
+                    Log.w(
+                        TAG,
+                        "INITIAL_TEST_UNKNOWN_STATUS " +
+                            "id=$configId status=${result.status}"
+                    )
+
+                    return@withContext false
+                }
+            }
+
+            val testedAt = System.currentTimeMillis()
+
+            if (result.isInconclusive) {
+                if (result.directHealthy == true) {
+                    dao.updateGeneralTestStatus(
+                        id = configId,
+                        status = "INCONCLUSIVE"
+                    )
+                } else {
+                    Log.d(
+                        TAG,
+                        "INITIAL_TEST_NETWORK_UNKNOWN_RANKING_PRESERVED " +
+                            "id=$configId directHealthy=${result.directHealthy}"
+                    )
+                }
+
+                if (result.directHealthy == true) {
+                    dao.updateBootstrapGeneralTestResult(
+                        id = configId,
+                        testedAt = testedAt,
+                        inconclusive = true
+                    )
+                } else {
+                    Log.d(
+                        TAG,
+                        "INITIAL_TEST_NETWORK_UNKNOWN_RETRY_ELIGIBLE id=$configId " +
+                            "lastGeneralTestAtPreserved=true"
+                    )
+                }
+
+                Log.d(
+                    TAG,
+                    "INITIAL_TEST_INCONCLUSIVE " +
+                        "id=$configId reason=${result.reason} " +
+                        "directHealthy=${result.directHealthy}"
+                )
+
+                logGeneralTestStatistics()
+
+                return@withContext false
+            }
+
+            dao.updateGeneralTestStatus(
+                id = configId,
+                status = status
+            )
+
+            dao.updateGeneralPerformanceResult(
+                id = configId,
+                ping = result.pingMs,
+                downloadSpeed = result.downloadSpeedKbps,
+                duration = null,
+                testedAt = testedAt,
+                status = status
+            )
+
+            dao.updateBootstrapGeneralTestResult(
+                id = configId,
+                testedAt = testedAt,
+                inconclusive = false
+            )
+
+            Log.i(
+                TAG,
+                "INITIAL_TEST_RESULT_SAVED " +
+                    "id=$configId status=$status " +
+                    "ping=${result.pingMs} " +
+                    "download=${result.downloadSpeedKbps}"
+            )
+
+            logGeneralTestStatistics()
+
+            true
+        }
+
+    // --------------------------------------------------
     // ثبت نتیجه تست Local و General
     // --------------------------------------------------
 
