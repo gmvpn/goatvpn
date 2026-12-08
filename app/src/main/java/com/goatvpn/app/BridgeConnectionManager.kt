@@ -82,7 +82,7 @@ internal object BridgeConnectionManager {
             messenger = null
             ready = CountDownLatch(1)
             val context = appContext
-            if (leases <= 0 || context == null) {
+            if (context == null) {
                 ready.countDown()
                 return
             }
@@ -111,23 +111,21 @@ internal object BridgeConnectionManager {
     }
 
     fun acquire(context: Context): Boolean = synchronized(lock) {
-        if (leases > 0) {
+        // The native Xray dialer callback can outlive an individual bound
+        // Service instance. Keep one process-scoped BridgeService binding
+        // after the first successful bind, and reuse it across service
+        // recreation instead of tearing it down between test batches.
+        if (bound) {
             leases++
-            if (!bound) {
-                val app = appContext ?: context.applicationContext.also { appContext = it }
-                bound = app.bindService(
-                    Intent(app, BridgeService::class.java),
-                    connection,
-                    Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
-                )
-                if (!bound) ready.countDown()
+            if (messenger != null) {
+                Log.i(TAG, "BRIDGE_LEASE_REUSED bound=true leases=$leases")
+                return@synchronized true
             }
-            Log.i(TAG, "BRIDGE_LEASE_REUSED bound=$bound leases=$leases")
-            return@synchronized bound
+            Log.i(TAG, "BRIDGE_LEASE_REUSED_WAITING bound=true leases=$leases")
+            return@synchronized true
         }
 
-        val app = context.applicationContext
-        appContext = app
+        val app = appContext ?: context.applicationContext.also { appContext = it }
         messenger = null
         ready = CountDownLatch(1)
         bound = app.bindService(
@@ -137,14 +135,13 @@ internal object BridgeConnectionManager {
         )
         leases = if (bound) 1 else 0
         if (!bound) {
-            appContext = null
             ready.countDown()
         }
         DiagnosticLogger.record(
             category = "BRIDGE", event = "BRIDGE_LEASE_ACQUIRED",
             level = if (bound) "INFO" else "ERROR",
             module = "BridgeConnectionManager",
-            fields = mapOf("bound" to bound, "leases" to leases)
+            fields = mapOf("bound" to bound, "leases" to leases, "processBindingRetained" to bound)
         )
         Log.i(TAG, "BRIDGE_LEASE_ACQUIRED bound=$bound leases=$leases")
         bound
@@ -183,29 +180,19 @@ internal object BridgeConnectionManager {
     }
 
     fun release() {
-        val toUnbind = synchronized(lock) {
-            if (leases <= 0) return
-            leases--
-            if (leases != 0) return
-            val context = appContext
-            appContext = null
-            val shouldUnbind = bound
-            bound = false
-            messenger = null
-            ready.countDown()
-            pending.values.forEach { it.complete(false) }
-            pending.clear()
-            if (shouldUnbind) context else null
-        }
-        if (toUnbind != null) {
-            runCatching { toUnbind.unbindService(connection) }
-                .onFailure { Log.w(TAG, "BRIDGE_UNBIND_FAILED", it) }
+        val remaining = synchronized(lock) {
+            if (leases > 0) leases--
+            // Do not unbind at zero leases. Xray's native dialer controller
+            // may still issue asynchronous protectFd callbacks after the
+            // worker/service that started the Core has completed.
+            leases
         }
         DiagnosticLogger.record(
             category = "BRIDGE", event = "BRIDGE_LEASE_RELEASED",
-            module = "BridgeConnectionManager"
+            module = "BridgeConnectionManager",
+            fields = mapOf("leases" to remaining, "bindingRetained" to bound)
         )
-        Log.i(TAG, "BRIDGE_LEASE_RELEASED")
+        Log.i(TAG, "BRIDGE_LEASE_RELEASED leases=$remaining bindingRetained=$bound")
     }
 
     fun protect(fd: Long): Boolean {
