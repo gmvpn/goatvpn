@@ -747,6 +747,31 @@ class XrayTestService : VpnService() {
         )
     }
 
+    /**
+     * A direct path below 300 KB/s is considered inconclusive only when the
+     * proxy measurement is itself below the configured acceptance floor.
+     * If proxy throughput already meets the floor, preserve the normal
+     * positive-direct-connectivity check.
+     */
+    private fun isDirectHealthyForProxyResult(
+        directSpeedKbps: Double?,
+        proxySpeedKbps: Double?,
+        minimumProxySpeedKbps: Double
+    ): Boolean {
+        val directSpeed = directSpeedKbps ?: return false
+        if (!directSpeed.isFinite()) return false
+
+        val proxyBelowFloor = proxySpeedKbps?.let {
+            !it.isFinite() || it < minimumProxySpeedKbps
+        } ?: true
+
+        return if (proxyBelowFloor) {
+            directSpeed >= MINIMUM_DIRECT_SPEED_FOR_CONFIG_FAILURE_KBPS
+        } else {
+            directSpeed > 0.0
+        }
+    }
+
     // ---------------------------------------------------------
     // Download measurement
     // ---------------------------------------------------------
@@ -1722,10 +1747,11 @@ class XrayTestService : VpnService() {
             directTtfbMs = directResult.ttfbMs
             directTransferElapsedMs = directResult.transferElapsedMs
 
-            val directHealthy =
-                directSpeed != null &&
-                    directSpeed.isFinite() &&
-                    directSpeed >= MINIMUM_DIRECT_SPEED_FOR_CONFIG_FAILURE_KBPS
+            val directHealthy = isDirectHealthyForProxyResult(
+                directSpeedKbps = directSpeed,
+                proxySpeedKbps = selectedSpeed,
+                minimumProxySpeedKbps = slowThresholdKbps
+            )
 
             Log.i(
                 TAG,
@@ -1913,6 +1939,7 @@ class XrayTestService : VpnService() {
         var activeBytes = 0L
         var measuredBestTarget: String? = null
         var directSpeed: Double? = null
+        var measuredProxySpeed: Double? = null
         var directTtfbMs: Long? = null
         var directTransferElapsedMs: Long? = null
         val testStartTime = System.nanoTime()
@@ -1962,6 +1989,7 @@ class XrayTestService : VpnService() {
             )
             activeBytes = proxyEvaluation.totalBytesRead
             measuredBestTarget = proxyEvaluation.bestMeasuredTarget
+            measuredProxySpeed = proxyEvaluation.selectedSpeedKbps
 
             Log.i(
                 TAG,
@@ -2006,10 +2034,11 @@ class XrayTestService : VpnService() {
             directTtfbMs = directResult.ttfbMs
             directTransferElapsedMs = directResult.transferElapsedMs
 
-            val directHealthy =
-                directSpeed != null &&
-                    directSpeed.isFinite() &&
-                    directSpeed >= MINIMUM_DIRECT_SPEED_FOR_CONFIG_FAILURE_KBPS
+            val directHealthy = isDirectHealthyForProxyResult(
+                directSpeedKbps = directSpeed,
+                proxySpeedKbps = proxyEvaluation.selectedSpeedKbps,
+                minimumProxySpeedKbps = slowThresholdKbps
+            )
 
             Log.i(
                 TAG,
@@ -2068,10 +2097,11 @@ class XrayTestService : VpnService() {
 
             val reason = "${e.javaClass.simpleName}: ${e.message ?: "Unknown active health error"}"
             Log.e(TAG, "ACTIVE_HEALTH[$testId] EXCEPTION", e)
-            val directHealthy =
-                directSpeed != null &&
-                    directSpeed.isFinite() &&
-                    directSpeed >= MINIMUM_DIRECT_SPEED_FOR_CONFIG_FAILURE_KBPS
+            val directHealthy = isDirectHealthyForProxyResult(
+                directSpeedKbps = directSpeed,
+                proxySpeedKbps = measuredProxySpeed,
+                minimumProxySpeedKbps = slowThresholdKbps
+            )
 
             return TestOutcome(
                 status = if (directHealthy) "FAIL" else "INCONCLUSIVE",
@@ -3337,10 +3367,11 @@ class XrayTestService : VpnService() {
             measuredDirectTransferElapsedMs =
                 directResult.transferElapsedMs
 
-            val directHealthy =
-                measuredDirectSpeed != null &&
-                    measuredDirectSpeed.isFinite() &&
-                    measuredDirectSpeed >= MINIMUM_DIRECT_SPEED_FOR_CONFIG_FAILURE_KBPS
+            val directHealthy = isDirectHealthyForProxyResult(
+                directSpeedKbps = measuredDirectSpeed,
+                proxySpeedKbps = proxyEvaluation.selectedSpeedKbps,
+                minimumProxySpeedKbps = slowThresholdKbps
+            )
 
             Log.i(
                 TAG,
