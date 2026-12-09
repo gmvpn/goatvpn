@@ -2082,7 +2082,7 @@ class BootstrapManager(
         )
     }
 
-    // Active/Reserve require a conclusive result and at least 125 KB/s.
+    // Active/Reserve require a conclusive result and at least 40 KB/s.
     private fun isHealthy(result: XrayTestResult): Boolean =
         !result.isFailed &&
             !result.isInconclusive &&
@@ -2166,7 +2166,7 @@ class BootstrapManager(
 
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
-        private const val MINIMUM_ACTIVE_SPEED_KBPS = 125.0
+        private const val MINIMUM_ACTIVE_SPEED_KBPS = 40.0
         private const val BASE_SLOW_THRESHOLD_KBPS = MINIMUM_ACTIVE_SPEED_KBPS
         private const val COMPARISON_THRESHOLD_KBPS = MINIMUM_ACTIVE_SPEED_KBPS
         private const val ACTIVE_HEALTH_TIMEOUT_MS = 120_000L
