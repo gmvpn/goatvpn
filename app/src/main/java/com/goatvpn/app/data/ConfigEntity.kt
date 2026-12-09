@@ -97,7 +97,7 @@ data class ConfigEntity(
     @ColumnInfo(defaultValue = "0")
     val consecutiveGeneralFailures: Int = 0,
 
-    // Consecutive General test measurements below 125 KB/s.
+    // Consecutive General test measurements below 40 KB/s.
     // Any recorded result without a below-threshold speed resets this streak.
     @ColumnInfo(defaultValue = "0")
     val consecutiveGeneralSlow: Int = 0
