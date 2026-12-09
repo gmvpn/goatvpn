@@ -31,7 +31,7 @@ class ConfigTestScheduler(
     companion object {
         private const val TAG = "ConfigTestScheduler"
 
-        private const val MINIMUM_ACTIVE_SPEED_KBPS = 125.0
+        private const val MINIMUM_ACTIVE_SPEED_KBPS = 40.0
         private const val LOOP_DELAY_MS = 500L
         private const val TRAFFIC_MONITOR_INTERVAL_MS = 5_000L
         private const val TRAFFIC_WINDOW_MS = 5_000L
