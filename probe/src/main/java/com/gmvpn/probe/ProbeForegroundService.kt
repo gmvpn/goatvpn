@@ -241,7 +241,7 @@ class ProbeForegroundService : Service() {
                     leaseRenewalTask = leaseRenewalScheduler.scheduleAtFixedRate({
                         if (!testRunning.get()) return@scheduleAtFixedRate
                         try {
-                            if (!controller.isBoundAndVerified() ||
+                            if (!controller.isReady() ||
                                 !client.renewClaim(job, store.probeId())
                             ) {
                                 leaseRenewalFailed.set(true)
