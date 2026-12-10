@@ -116,6 +116,7 @@ class CellularNetworkController(context: Context) {
                 val bound = connectivity.bindProcessToNetwork(network)
                 if (bound) {
                     cellularNetwork = network
+                    verifiedDataSubscriptionId = dataSubscriptionId
                     ready = connectivity.boundNetworkForProcess == network
                     if (!ready) {
                         cellularNetwork = null
@@ -124,7 +125,6 @@ class CellularNetworkController(context: Context) {
                         clearCallback()
                         return
                     }
-                    verifiedDataSubscriptionId = dataSubscriptionId
                     Log.i(TAG, "CELLULAR_PROCESS_BIND_SUCCESS")
                     onState(true, "IranCell verified (PLMN 43235); cellular network bound")
                 } else {
