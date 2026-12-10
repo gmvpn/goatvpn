@@ -23,6 +23,93 @@ class ProbeGitHubQueueClient(context: Context) {
     private val repository = "gmvpn/gmvpn-backend"
     fun hasCredential(): Boolean = !store.loadToken().isNullOrBlank()
 
+    /**
+     * Independent backend watchdog. The Probe device checks the authoritative
+     * scheduler Issue and creates a one-shot force request when the due time
+     * has passed. This is deliberately separate from Probe queue work.
+     */
+    fun checkBackendSchedulerAndWake(): String {
+        val token = store.loadToken() ?: return "watchdog_skipped_no_token"
+        val statusItems = request(
+            "GET",
+            "/issues?state=open&labels=gmvpn%3Ascheduler-status&per_page=10",
+            token
+        ) as? JSONArray ?: return "watchdog_status_unavailable"
+        val statusIssue = (0 until statusItems.length())
+            .mapNotNull { statusItems.optJSONObject(it) }
+            .firstOrNull { it.optJSONObject("pull_request") == null }
+            ?: return "watchdog_status_missing"
+
+        val body = statusIssue.optString("body")
+        val marker = "<!-- GMVPN_SCHEDULER_STATUS "
+        val markerStart = body.indexOf(marker)
+        if (markerStart < 0) return "watchdog_status_invalid"
+        val jsonStart = markerStart + marker.length
+        val jsonEnd = body.indexOf(" -->", jsonStart)
+        if (jsonEnd < 0) return "watchdog_status_invalid"
+        val status = runCatching { JSONObject(body.substring(jsonStart, jsonEnd)) }
+            .getOrNull() ?: return "watchdog_status_invalid"
+
+        val now = System.currentTimeMillis()
+        val runStatus = status.optString("run_status", "idle").lowercase(Locale.US)
+        val startedAt = parseEpoch(status.optString("last_run_started_at"))
+        val staleRunning = runStatus == "running" &&
+            startedAt > 0L && now - startedAt >= TimeUnit.HOURS.toMillis(6L)
+        val nextRunAt = parseEpoch(status.optString("next_run_at"))
+        val due = staleRunning || (
+            runStatus != "running" && (nextRunAt <= 0L || now >= nextRunAt)
+        )
+        if (!due) return "watchdog_not_due"
+
+        val openRequests = request(
+            "GET",
+            "/issues?state=open&labels=gmvpn%3Aforce-run-request&per_page=100",
+            token
+        ) as? JSONArray ?: return "watchdog_requests_unavailable"
+        val pending = (0 until openRequests.length())
+            .mapNotNull { openRequests.optJSONObject(it) }
+            .filter { it.optJSONObject("pull_request") == null }
+            .filter { it.optString("body").contains("<!-- GMVPN_FORCE_RUN_REQUEST ") }
+
+        val retryAfterMs = TimeUnit.MINUTES.toMillis(30L)
+        val recentPending = pending.firstOrNull { issue ->
+            val created = parseEpoch(issue.optString("created_at"))
+            created <= 0L || now - created < retryAfterMs
+        }
+        if (recentPending != null) return "watchdog_request_pending"
+
+        // A request older than 30 minutes may have been lost/cancelled before
+        // the reusable workflow could finish. Retire it and issue a fresh
+        // event. SQLite's atomic lease remains the final duplicate-run guard.
+        pending.forEach { issue ->
+            request(
+                "PATCH",
+                "/issues/" + issue.optInt("number"),
+                token,
+                JSONObject().put("state", "closed").put("state_reason", "not_planned")
+            )
+        }
+
+        val requestId = java.util.UUID.randomUUID().toString()
+        val requestedAt = isoTime(now)
+        val requestBody = "Probe watchdog detected an overdue backend cycle.\\n\\n" +
+            "<!-- GMVPN_FORCE_RUN_REQUEST " +
+            JSONObject().put("schema_version", 1)
+                .put("request_id", requestId)
+                .put("requested_at", requestedAt) + " -->"
+        request(
+            "POST",
+            "/issues",
+            token,
+            JSONObject()
+                .put("title", "GMVPN Force Run Request | " + requestId.take(12))
+                .put("body", requestBody)
+                .put("labels", JSONArray().put("gmvpn:force-run-request"))
+        )
+        Log.w(TAG, "BACKEND_SCHEDULER_WATCHDOG_WAKE_REQUESTED request=" + requestId + " staleRunning=" + staleRunning)
+        return "watchdog_wake_requested"
+    }
+
     fun pollAndClaim(): Job? {
         val token = store.loadToken() ?: throw IllegalStateException("Configure a limited GitHub Probe token first")
         // GitHub defaults to newest-first and a small first page. Walk every
