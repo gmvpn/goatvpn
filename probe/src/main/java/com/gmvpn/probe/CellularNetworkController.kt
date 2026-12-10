@@ -176,7 +176,13 @@ class CellularNetworkController(context: Context) {
      */
     fun isReady(): Boolean {
         if (!isBoundAndVerified()) return false
-        val dataSubscriptionId = verifiedDataSubscriptionId
+        val dataSubscriptionId = SubscriptionManager.getDefaultDataSubscriptionId()
+        if (dataSubscriptionId == SubscriptionManager.INVALID_SUBSCRIPTION_ID ||
+            dataSubscriptionId != verifiedDataSubscriptionId
+        ) {
+            ready = false
+            return false
+        }
         val operator = runCatching {
             appContext.getSystemService(TelephonyManager::class.java)
                 .createForSubscriptionId(dataSubscriptionId).networkOperator.orEmpty()
@@ -191,9 +197,10 @@ class CellularNetworkController(context: Context) {
 
     /**
      * Lightweight fail-closed check for the hot download loop. It verifies
-     * the same cellular Network, process binding and data SIM identity without
-     * making a TelephonyManager networkOperator Binder call for every buffer.
-     * The PLMN is still fully checked by isReady() at test/request boundaries.
+     * the same direct cellular Network, its Internet/non-VPN capabilities and
+     * process binding without querying TelephonyManager or SubscriptionManager
+     * for every buffer. Full PLMN and active-data-SIM verification remains in
+     * isReady(), which is called at test and HTTP-request boundaries.
      */
     fun isBoundAndVerified(): Boolean {
         val network = cellularNetwork ?: return false
@@ -203,15 +210,7 @@ class CellularNetworkController(context: Context) {
         val isNotVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         val processStillBound = connectivity.boundNetworkForProcess == network
-        val permissionGranted = appContext.checkSelfPermission(
-            Manifest.permission.READ_PHONE_STATE
-        ) == PackageManager.PERMISSION_GRANTED
-        val currentSubscriptionId = SubscriptionManager.getDefaultDataSubscriptionId()
-        val sameVerifiedSim = currentSubscriptionId != SubscriptionManager.INVALID_SUBSCRIPTION_ID &&
-            currentSubscriptionId == verifiedDataSubscriptionId
-        if (!stillCellular || !hasInternet || !isNotVpn || !processStillBound ||
-            !permissionGranted || !sameVerifiedSim
-        ) {
+        if (!stillCellular || !hasInternet || !isNotVpn || !processStillBound) {
             ready = false
             return false
         }
