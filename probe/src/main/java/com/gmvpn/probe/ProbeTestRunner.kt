@@ -1,0 +1,785 @@
+package com.gmvpn.probe
+
+import android.content.Context
+import android.util.Log
+import libXray.LibXray
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.Socket
+import java.net.URL
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+
+/**
+ * Runs real Xray-backed Health and Speed checks.
+ *
+ * The Probe process must already be bound to the verified IranCell network.
+ * No request is allowed to use Android's default route unless the cellular
+ * binding is still verified immediately before the request.
+ */
+class ProbeTestRunner(
+    context: Context,
+    private val isCellularReady: () -> Boolean,
+    private val isCellularBindingReady: () -> Boolean = isCellularReady
+) {
+    private val appContext = context.applicationContext
+    @Volatile private var corePoisoned = false
+
+    data class Result(
+        val type: String,
+        val status: String,
+        val directHealthy: Boolean?,
+        val selectedTarget: String?,
+        val speedKbps: Double?,
+        val directSpeedKbps: Double?,
+        val target1SpeedKbps: Double?,
+        val target2SpeedKbps: Double?,
+        val bytesRead: Long,
+        val ttfbMs: Long?,
+        val reason: String?
+    ) {
+        fun toJson(): String = JSONObject().apply {
+            put("type", type)
+            put("status", status)
+            put("directHealthy", directHealthy ?: JSONObject.NULL)
+            put("selectedTarget", selectedTarget ?: JSONObject.NULL)
+            put("speedKbps", speedKbps ?: JSONObject.NULL)
+            put("directSpeedKbps", directSpeedKbps ?: JSONObject.NULL)
+            put("target1SpeedKbps", target1SpeedKbps ?: JSONObject.NULL)
+            put("target2SpeedKbps", target2SpeedKbps ?: JSONObject.NULL)
+            put("bytesRead", bytesRead)
+            put("ttfbMs", ttfbMs ?: JSONObject.NULL)
+            put("reason", reason ?: JSONObject.NULL)
+        }.toString()
+    }
+
+    data class CombinedResult(
+        val health: Result,
+        val speed: Result?,
+        val healthDurationMs: Long?,
+        val speedDurationMs: Long?
+    )
+
+    private data class Measurement(
+        val complete: Boolean,
+        val bytes: Long,
+        val speedKbps: Double?,
+        val ttfbMs: Long?,
+        val transferMs: Long?,
+        val reason: String?
+    )
+
+    private data class CoreSession(val port: Int)
+
+    companion object {
+        private const val TAG = "GMVPNProbeRunner"
+        private const val API_VERSION = 3
+        private const val HEALTH_BYTES = 8L * 1024L
+        private const val PROXY_SPEED_BYTES = 256L * 1024L
+        private const val DIRECT_SPEED_BYTES = 128L * 1024L
+        private const val CONNECT_TIMEOUT_MS = 5_000
+        private const val HEALTH_CONNECT_TIMEOUT_MS = 3_000
+        private const val RESPONSE_TIMEOUT_MS = 5_000
+        private const val TRANSFER_TIMEOUT_MS = 5_000
+        private const val SPEED_WINDOW_MS = 5_000L
+        private const val HARD_CONFIG_TIMEOUT_SECONDS = 120L
+        private const val DOWNLOAD_CLOUDFLARE =
+            "https://speed.cloudflare.com/__down?bytes=262144"
+        private const val HEALTH_DOWNLOAD_CLOUDFLARE =
+            "https://speed.cloudflare.com/__down?bytes=8192"
+        private const val HEALTH_URL_PRIMARY = "https://www.gstatic.com/generate_204"
+        private const val HEALTH_URL_SECONDARY = "https://cp.cloudflare.com/generate_204"
+        private const val DOWNLOAD_CACHEFLY =
+            "https://cachefly.cachefly.net/1mb.test"
+    }
+
+    fun run(type: String, shareLink: String, timeoutMillis: Long = TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)): Result {
+        val normalizedType = type.uppercase()
+        val task = FutureTask { runInternal(normalizedType, shareLink) }
+        Thread(task, "GMVPN-Probe-$normalizedType").apply {
+            isDaemon = true
+            start()
+        }
+        return try {
+            val boundedTimeoutMillis = timeoutMillis.coerceIn(
+                1L, TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)
+            )
+            task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            corePoisoned = true
+            task.cancel(true)
+            Thread({
+                runCatching { invokeLibXray("stopXray") }
+                    .onFailure { Log.e(TAG, "XRAY_TIMEOUT_STOP_FAILED", it) }
+            }, "GMVPN-Probe-Timeout-Cleanup").apply {
+                isDaemon = true
+                start()
+            }
+            Result(
+                normalizedType, "INCONCLUSIVE", null, null, null, null,
+                null, null, 0, null,
+                "Per-config Health+Speed hard timeout reached; Xray shutdown requested"
+            )
+        } catch (_: InterruptedException) {
+            corePoisoned = true
+            task.cancel(true)
+            Thread({
+                runCatching { invokeLibXray("stopXray") }
+                    .onFailure { Log.e(TAG, "XRAY_INTERRUPT_STOP_FAILED", it) }
+            }, "GMVPN-Probe-Interrupt-Cleanup").apply {
+                isDaemon = true
+                start()
+            }
+            Result(
+                normalizedType, "INCONCLUSIVE", null, null, null, null,
+                null, null, 0, null,
+                "Probe stage was interrupted; Xray shutdown requested"
+            )
+        } catch (error: Exception) {
+            Result(
+                normalizedType, "INCONCLUSIVE", null, null, null, null,
+                null, null, 0, null,
+                "Probe stage worker failed: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+            )
+        }
+    }
+
+    /**
+     * Runs Health and (only after Health PASS) Speed through one Xray session.
+     * The same SOCKS listener is reused; Xray is shut down once at the end.
+     */
+    fun runHealthAndSpeed(
+        shareLink: String,
+        timeoutMillis: Long = TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)
+    ): CombinedResult {
+        val boundedTimeoutMillis = timeoutMillis.coerceIn(
+            1L, TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)
+        )
+        val task = FutureTask { runHealthAndSpeedInternal(shareLink, boundedTimeoutMillis) }
+        Thread(task, "GMVPN-Probe-HEALTH-SPEED").apply {
+            isDaemon = true
+            start()
+        }
+        return try {
+            task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            corePoisoned = true
+            task.cancel(true)
+            Thread({
+                runCatching { invokeLibXray("stopXray") }
+                    .onFailure { Log.e(TAG, "XRAY_TIMEOUT_STOP_FAILED", it) }
+            }, "GMVPN-Probe-Timeout-Cleanup").apply {
+                isDaemon = true
+                start()
+            }
+            CombinedResult(
+                inconclusive("HEALTH", "Per-config Health+Speed hard timeout reached; Xray shutdown requested"),
+                null, null, null
+            )
+        } catch (_: InterruptedException) {
+            corePoisoned = true
+            task.cancel(true)
+            Thread({
+                runCatching { invokeLibXray("stopXray") }
+                    .onFailure { Log.e(TAG, "XRAY_INTERRUPT_STOP_FAILED", it) }
+            }, "GMVPN-Probe-Interrupt-Cleanup").apply {
+                isDaemon = true
+                start()
+            }
+            CombinedResult(
+                inconclusive("HEALTH", "Probe stage was interrupted; Xray shutdown requested"),
+                null, null, null
+            )
+        } catch (error: Exception) {
+            CombinedResult(
+                inconclusive("HEALTH", "Probe stage worker failed: " +
+                    error.javaClass.simpleName + ": " + error.message.orEmpty()),
+                null, null, null
+            )
+        }
+    }
+
+    private fun runHealthAndSpeedInternal(
+        shareLink: String,
+        timeoutMillis: Long
+    ): CombinedResult {
+        require(shareLink.isNotBlank()) { "Paste a proxy share link first" }
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+        requireCellularReady()
+        if (corePoisoned) {
+            return CombinedResult(
+                inconclusive("HEALTH", "Previous Xray shutdown could not be verified; refusing to start another core"),
+                null, null, null
+            )
+        }
+
+        var core: CoreSession? = null
+        var health: Result? = null
+        var speed: Result? = null
+        var healthDurationMs: Long? = null
+        var speedDurationMs: Long? = null
+        val healthStartedNs = System.nanoTime()
+        try {
+            Log.i(TAG, "PROBE_COMBINED_TEST_START")
+            core = startXray(shareLink)
+            requireCellularReady()
+            val healthResult = runHealth(core.port)
+            health = healthResult
+            healthDurationMs = elapsedSinceMs(healthStartedNs)
+
+            if (healthResult.status == "PASS") {
+                requireCellularReady()
+                val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+                if (remainingMs > 0L) {
+                    val speedStartedNs = System.nanoTime()
+                    try {
+                        speed = runSpeed(core.port)
+                    } finally {
+                        speedDurationMs = elapsedSinceMs(speedStartedNs)
+                    }
+                } else {
+                    speed = inconclusive("SPEED", "Per-config 120-second timeout; Speed stage not started")
+                    speedDurationMs = 0L
+                }
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "PROBE_COMBINED_TEST_ERROR", error)
+            if (health == null) {
+                health = inconclusive(
+                    "HEALTH",
+                    error.javaClass.simpleName + ": " + error.message.orEmpty()
+                )
+                if (healthDurationMs == null) healthDurationMs = elapsedSinceMs(healthStartedNs)
+            } else if (health?.status == "PASS" && speed == null) {
+                speed = inconclusive(
+                    "SPEED",
+                    error.javaClass.simpleName + ": " + error.message.orEmpty()
+                )
+                if (speedDurationMs == null) speedDurationMs = 0L
+            }
+        }
+
+        if (core != null && !stopXray(core)) {
+            corePoisoned = true
+            val shutdownReason = "Xray shutdown could not be verified; further tests are blocked"
+            health = health?.copy(
+                status = "INCONCLUSIVE",
+                reason = listOfNotNull(health?.reason, shutdownReason).joinToString("; ")
+            )
+            speed = speed?.copy(
+                status = "INCONCLUSIVE",
+                reason = listOfNotNull(speed?.reason, shutdownReason).joinToString("; ")
+            )
+        }
+
+        val finalHealth = health ?: inconclusive("HEALTH", "Health stage did not produce a result")
+        Log.i(TAG, "PROBE_COMBINED_TEST_RESULT health=" + finalHealth.status +
+            " speed=" + (speed?.status ?: "SKIPPED") +
+            " healthMs=" + (healthDurationMs ?: -1L) +
+            " speedMs=" + (speedDurationMs ?: -1L))
+        return CombinedResult(finalHealth, speed, healthDurationMs, speedDurationMs)
+    }
+
+    private fun inconclusive(type: String, reason: String): Result = Result(
+        type, "INCONCLUSIVE", null, null, null, null,
+        null, null, 0, null, reason
+    )
+
+    private fun elapsedSinceMs(startedNs: Long): Long =
+        ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
+
+    fun canRunTests(): Boolean = !corePoisoned
+
+    private fun runInternal(type: String, shareLink: String): Result {
+        val normalizedType = type.uppercase()
+        require(normalizedType == "HEALTH" || normalizedType == "SPEED") {
+            "Unsupported Probe test type: $type"
+        }
+        require(shareLink.isNotBlank()) { "Paste a proxy share link first" }
+        requireCellularReady()
+        if (corePoisoned) {
+            return Result(
+                normalizedType, "INCONCLUSIVE", null, null, null, null,
+                null, null, 0, null,
+                "Previous Xray shutdown could not be verified; refusing to start another core"
+            )
+        }
+
+        var core: CoreSession? = null
+        var result: Result
+        try {
+            Log.i(TAG, "PROBE_TEST_START type=$normalizedType")
+            core = startXray(shareLink)
+            requireCellularReady()
+            result = if (normalizedType == "HEALTH") {
+                runHealth(core.port)
+            } else {
+                runSpeed(core.port)
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "PROBE_TEST_ERROR type=$normalizedType", error)
+            result = Result(
+                type = normalizedType,
+                // Local parser/converter/startup failures do not prove that the
+                // remote proxy is dead. FAIL is emitted only by runHealth/
+                // runSpeed after a successful direct-cellular control.
+                status = "INCONCLUSIVE",
+                directHealthy = null,
+                selectedTarget = null,
+                speedKbps = null,
+                directSpeedKbps = null,
+                target1SpeedKbps = null,
+                target2SpeedKbps = null,
+                bytesRead = 0,
+                ttfbMs = null,
+                reason = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+            )
+        }
+
+        if (core != null && !stopXray(core)) {
+            corePoisoned = true
+            result = result.copy(
+                status = "INCONCLUSIVE",
+                reason = listOfNotNull(
+                    result.reason,
+                    "Xray shutdown could not be verified; further tests are blocked"
+                ).joinToString("; ")
+            )
+        }
+        Log.i(TAG, "PROBE_TEST_RESULT type=$normalizedType status=${result.status} " +
+            "target=${result.selectedTarget} bytes=${result.bytesRead} " +
+            "speedKbps=${result.speedKbps} reason=${result.reason}")
+        return result
+    }
+
+    private fun runHealth(port: Int): Result {
+        val proxy204TtfbMs = health204Latency(HEALTH_URL_PRIMARY, port)
+            ?: health204Latency(HEALTH_URL_SECONDARY, port)
+        val proxy204 = proxy204TtfbMs != null
+        requireCellularReady()
+        if (!proxy204) {
+            val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
+                health204(HEALTH_URL_SECONDARY, null)
+            return Result(
+                type = "HEALTH",
+                status = if (directHealthy) "FAIL" else "INCONCLUSIVE",
+                directHealthy = directHealthy,
+                selectedTarget = null,
+                speedKbps = null,
+                directSpeedKbps = null,
+                target1SpeedKbps = null,
+                target2SpeedKbps = null,
+                bytesRead = 0,
+                ttfbMs = null,
+                reason = if (directHealthy) {
+                    "Both proxied HTTP 204 health endpoints failed while direct IranCell HTTP 204 succeeded"
+                } else {
+                    "Proxy and direct IranCell HTTP 204 controls could not be verified"
+                }
+            )
+        }
+
+        val primary = download(HEALTH_DOWNLOAD_CLOUDFLARE, HEALTH_BYTES, port)
+        if (primary.complete) {
+            return Result(
+                "HEALTH", "PASS", null, "CLOUDFLARE", null, null,
+                null, null, primary.bytes, proxy204TtfbMs,
+                "Proxied HTTP 204 and complete 8 KiB health transfer succeeded"
+            )
+        }
+
+        requireCellularReady()
+        val secondary = download(DOWNLOAD_CACHEFLY, HEALTH_BYTES, port, useRange = true)
+        if (secondary.complete) {
+            return Result(
+                "HEALTH", "PASS", null, "CACHEFLY", null, null,
+                null, null, primary.bytes + secondary.bytes, proxy204TtfbMs,
+                "Proxied HTTP 204 and CacheFly completed the 8 KiB health transfer"
+            )
+        }
+
+        val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
+            health204(HEALTH_URL_SECONDARY, null)
+        return Result(
+            type = "HEALTH",
+            status = if (directHealthy) "FAIL" else "INCONCLUSIVE",
+            directHealthy = directHealthy,
+            selectedTarget = null,
+            speedKbps = null,
+            directSpeedKbps = null,
+            target1SpeedKbps = null,
+            target2SpeedKbps = null,
+            bytesRead = primary.bytes + secondary.bytes,
+            ttfbMs = proxy204TtfbMs,
+            reason = if (directHealthy) {
+                "Proxied HTTP 204 succeeded but neither proxy completed the 8 KiB health transfer; direct IranCell control succeeded"
+            } else {
+                "Proxy health transfer failed and direct IranCell HTTP 204 control could not be verified"
+            }
+        )
+    }
+
+    private fun runSpeed(port: Int): Result {
+        val primary = download(DOWNLOAD_CLOUDFLARE, PROXY_SPEED_BYTES, port, totalTimeoutMs = SPEED_WINDOW_MS)
+        if (primary.complete) {
+            return Result(
+                "SPEED", "PASS", null, "CLOUDFLARE", primary.speedKbps, null,
+                primary.speedKbps, null, primary.bytes, primary.ttfbMs, null
+            )
+        }
+
+        requireCellularReady()
+        val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port, useRange = true, totalTimeoutMs = SPEED_WINDOW_MS)
+        if (secondary.complete) {
+            return Result(
+                "SPEED", "PASS", null, "CACHEFLY", secondary.speedKbps, null,
+                primary.speedKbps, secondary.speedKbps,
+                primary.bytes + secondary.bytes, secondary.ttfbMs,
+                "Cloudflare did not complete; CacheFly completed the 256 KiB speed test"
+            )
+        }
+
+        // Both proxy speed targets failed, so always attempt an independent
+        // direct-cellular speed measurement. The direct result is diagnostic
+        // only and must never turn a failed proxy speed test into PASS.
+        val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
+            health204(HEALTH_URL_SECONDARY, null)
+        val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null, useRange = true, totalTimeoutMs = SPEED_WINDOW_MS)
+        val direct = if (directPrimary.speedKbps?.let { it.isFinite() && it > 0.0 } == true) {
+            directPrimary
+        } else {
+            download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null, totalTimeoutMs = SPEED_WINDOW_MS)
+        }
+        val partialSpeed = listOfNotNull(primary.speedKbps, secondary.speedKbps).maxOrNull()
+        val selected = if (directHealthy) "FAIL" else "INCONCLUSIVE"
+        return Result(
+            type = "SPEED",
+            status = selected,
+            directHealthy = directHealthy,
+            selectedTarget = when {
+                partialSpeed == null -> null
+                primary.speedKbps != null && primary.speedKbps == partialSpeed -> "CLOUDFLARE"
+                else -> "CACHEFLY"
+            },
+            speedKbps = partialSpeed,
+            directSpeedKbps = direct.speedKbps,
+            target1SpeedKbps = primary.speedKbps,
+            target2SpeedKbps = secondary.speedKbps,
+            bytesRead = primary.bytes + secondary.bytes + direct.bytes,
+            ttfbMs = when {
+                partialSpeed == null -> direct.ttfbMs
+                primary.speedKbps != null && primary.speedKbps == partialSpeed -> primary.ttfbMs
+                else -> secondary.ttfbMs
+            },
+            reason = when {
+                partialSpeed != null && listOfNotNull(primary.reason, secondary.reason)
+                    .any { it.contains("5-second download window elapsed") } ->
+                    "5-second download window elapsed; partial throughput retained: ${partialSpeed} KB/s; " +
+                        if (selected == "INCONCLUSIVE") {
+                            "direct cellular control could not be verified"
+                        } else {
+                            "direct cellular internet was healthy"
+                        }
+                selected == "INCONCLUSIVE" ->
+                    "Proxy targets did not complete and direct cellular control could not be verified: ${direct.reason}"
+                else ->
+                    "Neither proxy target completed the required 256 KiB transfer while direct cellular internet was healthy"
+            }
+        )
+    }
+
+    private fun startXray(shareLink: String): CoreSession {
+        requireCellularReady()
+        // Match the backend's VMess path: decode the legacy QR JSON and build
+        // a native Xray outbound rather than feeding it to libXray's URI parser.
+        // It is still executed by the same pinned libXray/Xray core.
+        val legacyVmessOutbound = LegacyVmessDecoder.buildLegacyVmessOutbound(shareLink)
+        val outbounds = if (legacyVmessOutbound != null) {
+            Log.i(TAG, "LEGACY_VMESS_NATIVE_OUTBOUND_READY")
+            JSONArray().put(legacyVmessOutbound)
+        } else {
+            // Modern URI links and non-VMess protocols keep the standard
+            // libXray share conversion path used by the main application.
+            val normalizedShareLink = LegacyVmessDecoder.normalizeShareText(shareLink)
+            val convertRequest = JSONObject()
+                .put("apiVersion", API_VERSION)
+                .put("method", "convertShareLinksToXrayJson")
+                .put("payload", JSONObject().put("text", normalizedShareLink))
+            val converted = JSONObject(LibXray.invoke(convertRequest.toString()))
+            if (!converted.optBoolean("success")) {
+                throw IllegalArgumentException(converted.optString("error", "Xray rejected share link"))
+            }
+            val convertedOutbounds = converted.optJSONObject("data")?.optJSONArray("outbounds")
+                ?: throw IllegalStateException("Xray converter returned no outbounds")
+            if (convertedOutbounds.length() == 0) {
+                throw IllegalArgumentException("No Xray outbound was produced")
+            }
+            convertedOutbounds
+        }
+
+        val portResponse = invokeLibXray("getFreePorts", JSONObject().put("count", 1))
+        val ports = portResponse.optJSONObject("data")?.optJSONArray("ports")
+            ?: throw IllegalStateException("Xray did not return a free local port")
+        if (ports.length() == 0) throw IllegalStateException("No free local SOCKS port")
+        val port = ports.getInt(0)
+
+        val inbound = JSONObject()
+            .put("tag", "probe-socks-in")
+            .put("listen", "127.0.0.1")
+            .put("port", port)
+            .put("protocol", "socks")
+            .put("settings", JSONObject()
+                .put("auth", "noauth")
+                .put("udp", true)
+                .put("userLevel", 0))
+
+        val logFile = File(appContext.filesDir, "probe-xray-error.log").absolutePath
+        val xrayConfig = JSONObject()
+            .put("log", JSONObject().put("loglevel", "warning").put("error", logFile))
+            .put("inbounds", JSONArray().put(inbound))
+            .put("outbounds", outbounds)
+
+        // runXray may partially initialize before returning an error, so
+        // every failed startup attempts an explicit native shutdown.
+        val session = CoreSession(port)
+        try {
+            invokeLibXray("runXray", JSONObject().put("xrayJson", xrayConfig.toString()))
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+            while (System.nanoTime() < deadline) {
+                requireCellularReady()
+                if (isSocksReady(port)) return session
+                Thread.sleep(100L)
+            }
+            throw IllegalStateException("Xray did not open a working SOCKS5 listener on port $port")
+        } catch (error: Exception) {
+            if (!stopXray(session)) {
+                corePoisoned = true
+                throw IllegalStateException(
+                    "Xray startup failed and native shutdown is unconfirmed; refusing further starts",
+                    error
+                )
+            }
+            throw error
+        }
+    }
+
+    private fun stopXray(session: CoreSession): Boolean {
+        return try {
+            invokeLibXray("stopXray")
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            while (System.nanoTime() < deadline && isSocksReady(session.port)) {
+                Thread.sleep(100L)
+            }
+            if (isSocksReady(session.port)) {
+                false
+            } else {
+                true
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "XRAY_STOP_FAILED port=${session.port}", error)
+            false
+        }
+    }
+
+    private fun isSocksReady(port: Int): Boolean {
+        return try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", port), 700)
+                socket.soTimeout = 700
+                socket.getOutputStream().write(byteArrayOf(0x05, 0x01, 0x00))
+                socket.getOutputStream().flush()
+                socket.getInputStream().read() == 0x05 &&
+                    socket.getInputStream().read() == 0x00
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun invokeLibXray(method: String, payload: JSONObject = JSONObject()): JSONObject {
+        val request = JSONObject()
+            .put("apiVersion", API_VERSION)
+            .put("method", method)
+            .put("payload", payload)
+        val response = JSONObject(LibXray.invoke(request.toString()))
+        if (!response.optBoolean("success")) {
+            throw IllegalStateException(response.optString("error", "$method failed"))
+        }
+        return response
+    }
+
+    private fun health204(urlString: String, socksPort: Int?): Boolean =
+        health204Latency(urlString, socksPort) != null
+
+    /**
+     * Returns response-header latency for an HTTP 204, matching the backend's
+     * probe_latency_ms metric. Null means the endpoint did not pass.
+     */
+    private fun health204Latency(urlString: String, socksPort: Int?): Long? {
+        requireCellularReady()
+        var connection: HttpURLConnection? = null
+        val started = System.nanoTime()
+        return try {
+            val url = URL(urlString)
+            val raw = if (socksPort != null) {
+                url.openConnection(
+                    Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
+                )
+            } else {
+                url.openConnection()
+            }
+            connection = raw as HttpURLConnection
+            connection.connectTimeout = HEALTH_CONNECT_TIMEOUT_MS
+            connection.readTimeout = RESPONSE_TIMEOUT_MS
+            connection.requestMethod = "GET"
+            connection.useCaches = false
+            connection.instanceFollowRedirects = false
+            connection.setRequestProperty("Cache-Control", "no-cache")
+            val passed = connection.responseCode == HttpURLConnection.HTTP_NO_CONTENT
+            requireCellularReady()
+            if (passed) elapsedMs(started) else null
+        } catch (error: Exception) {
+            requireCellularReady()
+            Log.w(TAG, "HEALTH_204_FAILED url=$urlString", error)
+            null
+        } finally {
+            runCatching { connection?.disconnect() }
+        }
+    }
+
+    private fun download(
+        urlString: String,
+        targetBytes: Long,
+        socksPort: Int?,
+        useRange: Boolean = false,
+        totalTimeoutMs: Long? = null
+    ): Measurement {
+        requireCellularReady()
+        var connection: HttpURLConnection? = null
+        var bytes = 0L
+        var ttfb: Long? = null
+        var transferMs: Long? = null
+        var transferStartedNs = 0L
+        val started = System.nanoTime()
+        try {
+            val url = URL(urlString)
+            val raw = if (socksPort != null) {
+                url.openConnection(
+                    Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
+                )
+            } else {
+                url.openConnection()
+            }
+            connection = raw as HttpURLConnection
+            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.readTimeout = RESPONSE_TIMEOUT_MS
+            connection.requestMethod = "GET"
+            connection.useCaches = false
+            connection.instanceFollowRedirects = true
+            connection.setRequestProperty("User-Agent", "GMVPN-Probe/1.0")
+            connection.setRequestProperty("Cache-Control", "no-cache")
+            connection.setRequestProperty("Accept", "*/*")
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            // Match backend behavior: Cloudflare uses the exact-size query;
+            // CacheFly uses a bounded Range request.
+            if (useRange) {
+                connection.setRequestProperty("Range", "bytes=0-${targetBytes - 1}")
+            }
+
+            requireCellularReady()
+            val response = connection.responseCode
+            ttfb = elapsedMs(started)
+            if (response !in 200..299) {
+                return Measurement(false, 0, null, ttfb, null, "HTTP $response")
+            }
+
+            val transferStarted = System.nanoTime()
+            transferStartedNs = transferStarted
+            // Speed probes use a strict five-second body-transfer window.
+            // Health transfers retain the five-second per-read inactivity timeout.
+            val transferDeadlineNs = totalTimeoutMs?.let {
+                transferStarted + TimeUnit.MILLISECONDS.toNanos(it)
+            }
+            var speedWindowExpired = false
+            connection.inputStream.use { input ->
+                val buffer = ByteArray(16 * 1024)
+                while (bytes < targetBytes) {
+                    requireCellularBindingReady()
+                    if (transferDeadlineNs != null) {
+                        val remainingNs = transferDeadlineNs - System.nanoTime()
+                        if (remainingNs <= 0L) {
+                            speedWindowExpired = true
+                            break
+                        }
+                        val remainingMs = TimeUnit.NANOSECONDS.toMillis(remainingNs)
+                            .coerceAtLeast(1L).coerceAtMost(Int.MAX_VALUE.toLong())
+                        connection.readTimeout = remainingMs.toInt()
+                    } else {
+                        connection.readTimeout = TRANSFER_TIMEOUT_MS
+                    }
+                    val count = try {
+                        input.read(buffer, 0, minOf(buffer.size.toLong(), targetBytes - bytes).toInt())
+                    } catch (timeout: java.net.SocketTimeoutException) {
+                        if (transferDeadlineNs != null) {
+                            speedWindowExpired = true
+                            break
+                        }
+                        throw timeout
+                    }
+                    if (count < 0) break
+                    if (count > 0) bytes += count
+                }
+            }
+            val measuredTransferMs =
+                ((System.nanoTime() - transferStarted) / 1_000_000L).coerceAtLeast(1L)
+            transferMs = measuredTransferMs
+            // Backend reports decimal KB/s (bytes / 1000 / seconds).
+            val speed = if (bytes > 0) bytes / 1000.0 / (measuredTransferMs / 1000.0) else null
+            val complete = bytes >= targetBytes
+            val windowElapsed = totalTimeoutMs != null &&
+                (speedWindowExpired || measuredTransferMs >= totalTimeoutMs)
+            val reason = when {
+                complete -> null
+                windowElapsed -> "5-second download window elapsed; partial throughput retained: $bytes/$targetBytes bytes"
+                else -> "Incomplete body: $bytes/$targetBytes bytes"
+            }
+            return Measurement(complete, bytes, speed, ttfb, transferMs, reason)
+        } catch (error: Exception) {
+            val elapsedTransfer = if (transferStartedNs > 0L) {
+                ((System.nanoTime() - transferStartedNs) / 1_000_000L).coerceAtLeast(1L)
+            } else null
+            val speedWindowMs = if (
+                bytes > 0 && error is java.net.SocketTimeoutException
+            ) TRANSFER_TIMEOUT_MS.toLong() else elapsedTransfer
+            val speed = if (bytes > 0 && speedWindowMs != null) {
+                bytes / 1000.0 / (speedWindowMs / 1000.0)
+            } else null
+            return Measurement(
+                false, bytes, speed, ttfb, elapsedTransfer,
+                "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+            )
+        } finally {
+            runCatching { connection?.disconnect() }
+        }
+    }
+
+    private fun elapsedMs(startedNs: Long): Long =
+        ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+
+    private fun requireCellularReady() {
+        check(isCellularReady()) {
+            "IranCell network is no longer bound and verified; test aborted fail-closed"
+        }
+    }
+
+    private fun requireCellularBindingReady() {
+        check(isCellularBindingReady()) {
+            "IranCell cellular binding changed or was lost; download aborted fail-closed"
+        }
+    }
+}

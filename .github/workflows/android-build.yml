@@ -6,6 +6,8 @@ on:
       - feature/bootstrap-manager
       - feature/diagnostic-logs
       - feature/traffic-health-monitor
+      - feature/probe-health-speed-xray-26.10.31
+      - feature/probe-github-job-queue
       - integration/unified-xray-26.10.31
   pull_request:
     branches:
