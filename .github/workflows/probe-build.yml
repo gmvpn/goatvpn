@@ -8,6 +8,7 @@ on:
       - feature/probe-verdict-rules
       - feature/probe-subscription-gate
       - feat/probe-batched-jobs-20
+      - feature/probe-full-performance
   pull_request:
     branches:
       - feature/probe-github-job-queue
@@ -15,6 +16,7 @@ on:
       - feature/probe-verdict-rules
       - feature/probe-subscription-gate
       - feat/probe-batched-jobs-20
+      - feature/probe-full-performance
   workflow_dispatch:
 
 permissions:
