@@ -224,10 +224,11 @@ class ProbeTestRunner(
             Log.i(TAG, "PROBE_COMBINED_TEST_START")
             core = startXray(shareLink)
             requireCellularReady()
-            health = runHealth(core.port)
+            val healthResult = runHealth(core.port)
+            health = healthResult
             healthDurationMs = elapsedSinceMs(healthStartedNs)
 
-            if (health.status == "PASS") {
+            if (healthResult.status == "PASS") {
                 requireCellularReady()
                 val speedStartedNs = System.nanoTime()
                 try {
@@ -244,7 +245,7 @@ class ProbeTestRunner(
                     error.javaClass.simpleName + ": " + error.message.orEmpty()
                 )
                 if (healthDurationMs == null) healthDurationMs = elapsedSinceMs(healthStartedNs)
-            } else if (health.status == "PASS" && speed == null) {
+            } else if (health?.status == "PASS" && speed == null) {
                 speed = inconclusive(
                     "SPEED",
                     error.javaClass.simpleName + ": " + error.message.orEmpty()
@@ -258,11 +259,11 @@ class ProbeTestRunner(
             val shutdownReason = "Xray shutdown could not be verified; further tests are blocked"
             health = health?.copy(
                 status = "INCONCLUSIVE",
-                reason = listOfNotNull(health.reason, shutdownReason).joinToString("; ")
+                reason = listOfNotNull(health?.reason, shutdownReason).joinToString("; ")
             )
             speed = speed?.copy(
                 status = "INCONCLUSIVE",
-                reason = listOfNotNull(speed.reason, shutdownReason).joinToString("; ")
+                reason = listOfNotNull(speed?.reason, shutdownReason).joinToString("; ")
             )
         }
 
