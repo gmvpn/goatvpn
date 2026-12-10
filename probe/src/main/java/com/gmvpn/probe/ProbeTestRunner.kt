@@ -157,15 +157,15 @@ class ProbeTestRunner(
         shareLink: String,
         timeoutMillis: Long = TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)
     ): CombinedResult {
-        val task = FutureTask { runHealthAndSpeedInternal(shareLink) }
+        val boundedTimeoutMillis = timeoutMillis.coerceIn(
+            1L, TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)
+        )
+        val task = FutureTask { runHealthAndSpeedInternal(shareLink, boundedTimeoutMillis) }
         Thread(task, "GMVPN-Probe-HEALTH-SPEED").apply {
             isDaemon = true
             start()
         }
         return try {
-            val boundedTimeoutMillis = timeoutMillis.coerceIn(
-                1L, TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)
-            )
             task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
             corePoisoned = true
@@ -204,8 +204,12 @@ class ProbeTestRunner(
         }
     }
 
-    private fun runHealthAndSpeedInternal(shareLink: String): CombinedResult {
+    private fun runHealthAndSpeedInternal(
+        shareLink: String,
+        timeoutMillis: Long
+    ): CombinedResult {
         require(shareLink.isNotBlank()) { "Paste a proxy share link first" }
+        val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
         requireCellularReady()
         if (corePoisoned) {
             return CombinedResult(
@@ -230,11 +234,17 @@ class ProbeTestRunner(
 
             if (healthResult.status == "PASS") {
                 requireCellularReady()
-                val speedStartedNs = System.nanoTime()
-                try {
-                    speed = runSpeed(core.port)
-                } finally {
-                    speedDurationMs = elapsedSinceMs(speedStartedNs)
+                val remainingNs = deadlineNs - System.nanoTime()
+                if (remainingNs > 0L) {
+                    val speedStartedNs = System.nanoTime()
+                    try {
+                        speed = runSpeed(core.port)
+                    } finally {
+                        speedDurationMs = elapsedSinceMs(speedStartedNs)
+                    }
+                } else {
+                    speed = inconclusive("SPEED", "Per-config 120-second timeout; Speed stage not started")
+                    speedDurationMs = 0L
                 }
             }
         } catch (error: Exception) {
