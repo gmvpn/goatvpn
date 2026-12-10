@@ -696,19 +696,13 @@ class XrayHealthService : Service() {
     }
 
     private fun convertShareLink(shareLink: String): JSONArray {
-        val request = JSONObject()
-            .put("apiVersion", 3)
-            .put("method", "convertShareLinksToXrayJson")
-            .put("payload", JSONObject().put("text", shareLink))
-        val response = JSONObject(LibXray.invoke(request.toString()))
-        if (!response.optBoolean("success")) {
-            throw IllegalStateException(
-                response.optString("error", "Config conversion failed")
-            )
-        }
-        return response.optJSONObject("data")
-            ?.optJSONArray("outbounds")
-            ?: throw IllegalStateException("No Xray outbounds returned")
+        // Keep Reserve lightweight probes on the exact same conversion path
+        // used by full tests and production Xray startup. This also applies
+        // legacy VMess normalization and validates non-empty outbound objects.
+        return XrayConfigConverter.convertShareLinksToOutbounds(
+            links = shareLink,
+            logTag = TAG
+        )
     }
 
     private fun getFreePort(): Int {
