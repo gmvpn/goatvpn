@@ -234,8 +234,8 @@ class ProbeTestRunner(
 
             if (healthResult.status == "PASS") {
                 requireCellularReady()
-                val remainingNs = deadlineNs - System.nanoTime()
-                if (remainingNs > 0L) {
+                val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+                if (remainingMs > 0L) {
                     val speedStartedNs = System.nanoTime()
                     try {
                         speed = runSpeed(core.port)
