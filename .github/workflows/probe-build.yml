@@ -9,6 +9,7 @@ on:
       - feature/probe-subscription-gate
       - feat/probe-batched-jobs-20
       - feature/probe-full-performance
+      - test
   pull_request:
     branches:
       - feature/probe-github-job-queue
@@ -17,6 +18,7 @@ on:
       - feature/probe-subscription-gate
       - feat/probe-batched-jobs-20
       - feature/probe-full-performance
+      - test
   workflow_dispatch:
 
 permissions:
