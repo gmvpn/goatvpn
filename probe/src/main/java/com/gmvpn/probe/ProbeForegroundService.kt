@@ -40,6 +40,7 @@ class ProbeForegroundService : Service() {
         }
     @Volatile private var queuePollingEnabled = false
     @Volatile private var queueTask: ScheduledFuture<*>? = null
+    @Volatile private var schedulerWatchdogTask: ScheduledFuture<*>? = null
     @Volatile private var cellularRetryTask: ScheduledFuture<*>? = null
     @Volatile private var cellularRetryAttempt = 0
 
@@ -183,8 +184,28 @@ class ProbeForegroundService : Service() {
         queueTask = queueScheduler.scheduleWithFixedDelay(
             { pollGitHubQueueOnce() }, 0, 30, TimeUnit.SECONDS
         )
-        broadcastStatus(true, "Connected to GitHub Probe queue; immediate after each result, 30s when idle")
+        // Backend scheduling watchdog is independent of queue depth and
+        // runs even when there are no Probe batches waiting.
+        if (schedulerWatchdogTask == null) {
+            schedulerWatchdogTask = queueScheduler.scheduleWithFixedDelay(
+                { checkBackendSchedulerOnce() }, 0, 60, TimeUnit.SECONDS
+            )
+        }
+        broadcastStatus(true, "Connected to GitHub Probe queue; backend watchdog 60s, queue poll 30s")
         updateNotification("Connected to GitHub Probe queue")
+    }
+
+    private fun checkBackendSchedulerOnce() {
+        val controller = networkController ?: return
+        if (!queuePollingEnabled || !controller.isReady() || isServiceStopping) return
+        try {
+            val result = ProbeGitHubQueueClient(this).checkBackendSchedulerAndWake()
+            if (result != "watchdog_not_due" && result != "watchdog_request_pending") {
+                Log.i(TAG, "BACKEND_SCHEDULER_WATCHDOG result=" + result)
+            }
+        } catch (error: Exception) {
+            Log.w(TAG, "BACKEND_SCHEDULER_WATCHDOG_FAILED", error)
+        }
     }
 
     private fun pollGitHubQueueOnce() {
@@ -444,6 +465,8 @@ class ProbeForegroundService : Service() {
         queuePollingEnabled = false
         queueTask?.cancel(true)
         queueTask = null
+        schedulerWatchdogTask?.cancel(true)
+        schedulerWatchdogTask = null
         queueScheduler.shutdownNow()
         leaseRenewalScheduler.shutdownNow()
         testWorker.shutdownNow()
