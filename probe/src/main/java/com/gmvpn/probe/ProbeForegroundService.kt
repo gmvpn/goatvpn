@@ -34,6 +34,10 @@ class ProbeForegroundService : Service() {
         Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "GMVPN-Probe-Queue").apply { isDaemon = true }
         }
+    private val leaseRenewalScheduler: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "GMVPN-Probe-Lease").apply { isDaemon = true }
+        }
     @Volatile private var queuePollingEnabled = false
     @Volatile private var queueTask: ScheduledFuture<*>? = null
     @Volatile private var cellularRetryTask: ScheduledFuture<*>? = null
@@ -52,7 +56,11 @@ class ProbeForegroundService : Service() {
             buildNotification("Waiting for verified IranCell mobile network")
         )
         networkController = CellularNetworkController(this)
-        runner = ProbeTestRunner(this) { networkController?.isReady() == true }
+        runner = ProbeTestRunner(
+            this,
+            { networkController?.isReady() == true },
+            { networkController?.isBoundAndVerified() == true }
+        )
         queuePollingEnabled = ProbeSecureStore(this).isQueueEnabled()
     }
 
@@ -217,15 +225,39 @@ class ProbeForegroundService : Service() {
             broadcastStatus(true, "Batch ${initialCheckpoint.optInt("next_index") + 1}/${job.configs.size}: sequential Probe testing")
             updateNotification("Probe batch ${job.batchId}: ${job.configs.size} configs")
             testWorker.execute {
+                var leaseRenewalTask: ScheduledFuture<*>? = null
+                val leaseRenewalFailed = AtomicBoolean(false)
                 try {
+                    // Confirm ownership once before work, then renew in the
+                    // background. This keeps short leases alive even while a
+                    // single config is using its full 120-second test window.
+                    if (!client.renewClaim(job, store.probeId())) {
+                        throw IllegalStateException("Probe GitHub claim lease was lost; batch checkpoint retained")
+                    }
+                    val renewalIntervalMs = minOf(
+                        TimeUnit.SECONDS.toMillis(job.leaseSeconds).coerceAtLeast(120_000L) / 3L,
+                        TimeUnit.MINUTES.toMillis(5L)
+                    ).coerceAtLeast(10_000L)
+                    leaseRenewalTask = leaseRenewalScheduler.scheduleAtFixedRate({
+                        if (!testRunning.get()) return@scheduleAtFixedRate
+                        try {
+                            if (!controller.isReady() ||
+                                !client.renewClaim(job, store.probeId())
+                            ) {
+                                leaseRenewalFailed.set(true)
+                                Log.w(TAG, "PROBE_BATCH_LEASE_RENEWAL_FAILED batch=" + job.batchId)
+                            }
+                        } catch (error: Exception) {
+                            leaseRenewalFailed.set(true)
+                            Log.w(TAG, "PROBE_BATCH_LEASE_RENEWAL_ERROR batch=" + job.batchId, error)
+                        }
+                    }, renewalIntervalMs, renewalIntervalMs, TimeUnit.MILLISECONDS)
+
                     val results = initialCheckpoint.optJSONArray("results") ?: JSONArray()
                     var nextIndex = initialCheckpoint.optInt("next_index", 0).coerceIn(0, job.configs.size)
                     while (nextIndex < job.configs.size) {
-                        // Renew before each config (each config is bounded to
-                        // 120 seconds). If GitHub cannot confirm ownership,
-                        // preserve the checkpoint and stop without stale results.
-                        if (!client.renewClaim(job, store.probeId())) {
-                            throw IllegalStateException("Probe GitHub claim lease was lost; batch checkpoint retained")
+                        if (leaseRenewalFailed.get()) {
+                            throw IllegalStateException("Probe GitHub claim lease could not be renewed; batch checkpoint retained")
                         }
                         val config = job.configs[nextIndex]
                         val started = System.nanoTime()
@@ -239,30 +271,22 @@ class ProbeForegroundService : Service() {
                         var healthProcessBound = false
                         try {
                             if (!controller.isReady()) throw IllegalStateException("IranCell network is not ready")
-                            val healthStarted = System.nanoTime()
-                            health = runner?.run(
-                                "HEALTH", config.configLink,
-                                TimeUnit.NANOSECONDS.toMillis((deadlineNs - System.nanoTime()).coerceAtLeast(1L))
-                            ) ?: throw IllegalStateException("Probe runner is unavailable")
-                            healthDurationMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - healthStarted).coerceAtLeast(0L))
+                            val remaining = TimeUnit.NANOSECONDS.toMillis(
+                                (deadlineNs - System.nanoTime()).coerceAtLeast(1L)
+                            )
+                            val combined = runner?.runHealthAndSpeed(config.configLink, remaining)
+                                ?: throw IllegalStateException("Probe runner is unavailable")
+                            health = combined.health
+                            speed = combined.speed
+                            healthDurationMs = combined.healthDurationMs
+                            speedDurationMs = combined.speedDurationMs
                             healthProcessBound = controller.isReady()
-                            if (health.status == "PASS" && healthProcessBound) {
-                                val remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
-                                if (remaining > 0L) {
-                                    val speedStarted = System.nanoTime()
-                                    speed = runner?.run("SPEED", config.configLink, remaining)
-                                    speedDurationMs = TimeUnit.NANOSECONDS.toMillis((System.nanoTime() - speedStarted).coerceAtLeast(0L))
-                                } else {
-                                    speed = ProbeTestRunner.Result(
-                                        "SPEED", "INCONCLUSIVE", null, null, null, null,
-                                        null, null, 0, null,
-                                        "Per-config 120-second timeout; Speed stage not started"
-                                    )
-                                }
-                            } else if (health.status == "PASS") {
-                                failure = "IranCell network was lost before Speed stage"
-                            } else {
+                            if (health.status == "PASS" && !healthProcessBound) {
+                                failure = "IranCell network was lost during the combined Health/Speed test"
+                            } else if (health.status != "PASS") {
                                 failure = health.reason ?: "Health stage did not pass; Speed stage skipped"
+                            } else if (speed == null) {
+                                failure = "Health passed but Speed did not produce a result"
                             }
                         } catch (error: Exception) {
                             failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
@@ -300,6 +324,11 @@ class ProbeForegroundService : Service() {
                             "Batch ${job.batchId}: completed $nextIndex/${job.configs.size} configs; last=$overall")
                         Log.i(TAG, "PROBE_BATCH_CONFIG_FINISHED batch=${job.batchId} index=$nextIndex/${job.configs.size} result=$result")
                     }
+                    leaseRenewalTask?.cancel(false)
+                    leaseRenewalTask = null
+                    if (leaseRenewalFailed.get() || !client.renewClaim(job, store.probeId())) {
+                        throw IllegalStateException("Probe GitHub claim lease was lost before result submission; checkpoint retained")
+                    }
                     val uploaded = client.persistAndSubmit(job.issueNumber, job.batchId, results)
                     if (uploaded) {
                         store.clearActiveBatch()
@@ -315,6 +344,8 @@ class ProbeForegroundService : Service() {
                     broadcastStatus(controller.isReady(), "Batch paused; completed configs are saved and will resume: ${error.message}")
                     updateNotification("Probe batch paused — saved progress retained")
                 } finally {
+                    leaseRenewalTask?.cancel(true)
+                    leaseRenewalTask = null
                     testRunning.set(false)
                 }
                 if (runner?.canRunTests() == true && queuePollingEnabled && !isServiceStopping) {
@@ -414,6 +445,7 @@ class ProbeForegroundService : Service() {
         queueTask?.cancel(true)
         queueTask = null
         queueScheduler.shutdownNow()
+        leaseRenewalScheduler.shutdownNow()
         testWorker.shutdownNow()
         val controller = networkController
         // Do not unbind the process while a native Xray call or download is
@@ -424,6 +456,9 @@ class ProbeForegroundService : Service() {
                 // before releasing the process-wide cellular network binding.
                 while (!queueScheduler.isTerminated) {
                     queueScheduler.awaitTermination(1, TimeUnit.SECONDS)
+                }
+                while (!leaseRenewalScheduler.isTerminated) {
+                    leaseRenewalScheduler.awaitTermination(1, TimeUnit.SECONDS)
                 }
                 while (!testWorker.isTerminated) {
                     testWorker.awaitTermination(1, TimeUnit.SECONDS)

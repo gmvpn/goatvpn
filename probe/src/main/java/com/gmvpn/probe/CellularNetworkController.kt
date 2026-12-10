@@ -28,6 +28,9 @@ class CellularNetworkController(context: Context) {
     @Volatile
     private var ready = false
 
+    @Volatile
+    private var verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
+
     private var callback: ConnectivityManager.NetworkCallback? = null
 
     @Synchronized
@@ -46,6 +49,7 @@ class CellularNetworkController(context: Context) {
             clearCallback()
         }
 
+        verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
         val request = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -68,6 +72,7 @@ class CellularNetworkController(context: Context) {
                 if (!isCellular || !hasInternet || !isNotVpn) {
                     ready = false
                     cellularNetwork = null
+                    verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
                     // Release an invalid callback before notifying the service,
                     // so its scheduled retry can issue a fresh cellular request.
                     clearCallback()
@@ -79,6 +84,7 @@ class CellularNetworkController(context: Context) {
                     != PackageManager.PERMISSION_GRANTED) {
                     ready = false
                     cellularNetwork = null
+                    verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
                     onState(false, "NOT READY: grant Phone permission to verify IranCell")
                     clearCallback()
                     return
@@ -88,6 +94,7 @@ class CellularNetworkController(context: Context) {
                 if (dataSubscriptionId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
                     ready = false
                     cellularNetwork = null
+                    verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
                     onState(false, "NOT READY: Android has no default mobile-data SIM")
                     clearCallback()
                     return
@@ -100,6 +107,7 @@ class CellularNetworkController(context: Context) {
                 if (operator != IRANCELL_PLMN) {
                     ready = false
                     cellularNetwork = null
+                    verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
                     onState(false, "NOT READY: active data operator is not verified as IranCell (PLMN=$operator)")
                     clearCallback()
                     return
@@ -108,9 +116,11 @@ class CellularNetworkController(context: Context) {
                 val bound = connectivity.bindProcessToNetwork(network)
                 if (bound) {
                     cellularNetwork = network
+                    verifiedDataSubscriptionId = dataSubscriptionId
                     ready = connectivity.boundNetworkForProcess == network
                     if (!ready) {
                         cellularNetwork = null
+                        verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
                         onState(false, "Cellular bind could not be verified; refusing VPN/default route")
                         clearCallback()
                         return
@@ -120,6 +130,7 @@ class CellularNetworkController(context: Context) {
                 } else {
                     ready = false
                     cellularNetwork = null
+                    verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
                     onState(false, "Could not bind Probe process to cellular network")
                     clearCallback()
                 }
@@ -129,6 +140,7 @@ class CellularNetworkController(context: Context) {
                 if (cellularNetwork == network) {
                     ready = false
                     cellularNetwork = null
+                    verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
                     // Deliberately do not bind to null here: that could restore
                     // the default route (including the personal VPN).
                     Log.w(TAG, "CELLULAR_NETWORK_LOST_FAIL_CLOSED")
@@ -142,6 +154,7 @@ class CellularNetworkController(context: Context) {
             override fun onUnavailable() {
                 ready = false
                 cellularNetwork = null
+                verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
                 onState(false, "No cellular internet network available")
                 clearCallback()
             }
@@ -157,7 +170,39 @@ class CellularNetworkController(context: Context) {
         }
     }
 
+    /**
+     * Full verification is used at test boundaries and before each request.
+     * The carrier is queried here, not inside every download-buffer iteration.
+     */
     fun isReady(): Boolean {
+        if (!isBoundAndVerified()) return false
+        val dataSubscriptionId = SubscriptionManager.getDefaultDataSubscriptionId()
+        if (dataSubscriptionId == SubscriptionManager.INVALID_SUBSCRIPTION_ID ||
+            dataSubscriptionId != verifiedDataSubscriptionId
+        ) {
+            ready = false
+            return false
+        }
+        val operator = runCatching {
+            appContext.getSystemService(TelephonyManager::class.java)
+                .createForSubscriptionId(dataSubscriptionId).networkOperator.orEmpty()
+        }.getOrDefault("")
+        if (operator != IRANCELL_PLMN) {
+            ready = false
+            verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
+            return false
+        }
+        return ready
+    }
+
+    /**
+     * Lightweight fail-closed check for the hot download loop. It verifies
+     * the same direct cellular Network, its Internet/non-VPN capabilities and
+     * process binding without querying TelephonyManager or SubscriptionManager
+     * for every buffer. Full PLMN and active-data-SIM verification remains in
+     * isReady(), which is called at test and HTTP-request boundaries.
+     */
+    fun isBoundAndVerified(): Boolean {
         val network = cellularNetwork ?: return false
         val caps = connectivity.getNetworkCapabilities(network) ?: return false
         val stillCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
@@ -165,22 +210,7 @@ class CellularNetworkController(context: Context) {
         val isNotVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         val processStillBound = connectivity.boundNetworkForProcess == network
-        val permissionGranted = appContext.checkSelfPermission(
-            Manifest.permission.READ_PHONE_STATE
-        ) == PackageManager.PERMISSION_GRANTED
-        val dataSubscriptionId = SubscriptionManager.getDefaultDataSubscriptionId()
-        val operator = if (permissionGranted &&
-            dataSubscriptionId != SubscriptionManager.INVALID_SUBSCRIPTION_ID
-        ) {
-            runCatching {
-                appContext.getSystemService(TelephonyManager::class.java)
-                    .createForSubscriptionId(dataSubscriptionId).networkOperator.orEmpty()
-            }.getOrDefault("")
-        } else {
-            ""
-        }
-        val carrierVerified = operator == IRANCELL_PLMN
-        if (!stillCellular || !hasInternet || !isNotVpn || !processStillBound || !carrierVerified) {
+        if (!stillCellular || !hasInternet || !isNotVpn || !processStillBound) {
             ready = false
             return false
         }
@@ -199,6 +229,7 @@ class CellularNetworkController(context: Context) {
     fun stop() {
         ready = false
         cellularNetwork = null
+        verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
         clearCallback()
         // Only called when the Probe service itself is stopped.
         connectivity.bindProcessToNetwork(null)
