@@ -24,7 +24,8 @@ import java.util.concurrent.TimeoutException
  */
 class ProbeTestRunner(
     context: Context,
-    private val isCellularReady: () -> Boolean
+    private val isCellularReady: () -> Boolean,
+    private val isCellularBindingReady: () -> Boolean = isCellularReady
 ) {
     private val appContext = context.applicationContext
     @Volatile private var corePoisoned = false
@@ -56,6 +57,13 @@ class ProbeTestRunner(
             put("reason", reason ?: JSONObject.NULL)
         }.toString()
     }
+
+    data class CombinedResult(
+        val health: Result,
+        val speed: Result?,
+        val healthDurationMs: Long?,
+        val speedDurationMs: Long?
+    )
 
     private data class Measurement(
         val complete: Boolean,
@@ -140,6 +148,139 @@ class ProbeTestRunner(
             )
         }
     }
+
+    /**
+     * Runs Health and (only after Health PASS) Speed through one Xray session.
+     * The same SOCKS listener is reused; Xray is shut down once at the end.
+     */
+    fun runHealthAndSpeed(
+        shareLink: String,
+        timeoutMillis: Long = TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)
+    ): CombinedResult {
+        val task = FutureTask { runHealthAndSpeedInternal(shareLink) }
+        Thread(task, "GMVPN-Probe-HEALTH-SPEED").apply {
+            isDaemon = true
+            start()
+        }
+        return try {
+            val boundedTimeoutMillis = timeoutMillis.coerceIn(
+                1L, TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)
+            )
+            task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            corePoisoned = true
+            task.cancel(true)
+            Thread({
+                runCatching { invokeLibXray("stopXray") }
+                    .onFailure { Log.e(TAG, "XRAY_TIMEOUT_STOP_FAILED", it) }
+            }, "GMVPN-Probe-Timeout-Cleanup").apply {
+                isDaemon = true
+                start()
+            }
+            CombinedResult(
+                inconclusive("HEALTH", "Per-config Health+Speed hard timeout reached; Xray shutdown requested"),
+                null, null, null
+            )
+        } catch (_: InterruptedException) {
+            corePoisoned = true
+            task.cancel(true)
+            Thread({
+                runCatching { invokeLibXray("stopXray") }
+                    .onFailure { Log.e(TAG, "XRAY_INTERRUPT_STOP_FAILED", it) }
+            }, "GMVPN-Probe-Interrupt-Cleanup").apply {
+                isDaemon = true
+                start()
+            }
+            CombinedResult(
+                inconclusive("HEALTH", "Probe stage was interrupted; Xray shutdown requested"),
+                null, null, null
+            )
+        } catch (error: Exception) {
+            CombinedResult(
+                inconclusive("HEALTH", "Probe stage worker failed: " +
+                    error.javaClass.simpleName + ": " + error.message.orEmpty()),
+                null, null, null
+            )
+        }
+    }
+
+    private fun runHealthAndSpeedInternal(shareLink: String): CombinedResult {
+        require(shareLink.isNotBlank()) { "Paste a proxy share link first" }
+        requireCellularReady()
+        if (corePoisoned) {
+            return CombinedResult(
+                inconclusive("HEALTH", "Previous Xray shutdown could not be verified; refusing to start another core"),
+                null, null, null
+            )
+        }
+
+        var core: CoreSession? = null
+        var health: Result? = null
+        var speed: Result? = null
+        var healthDurationMs: Long? = null
+        var speedDurationMs: Long? = null
+        val healthStartedNs = System.nanoTime()
+        try {
+            Log.i(TAG, "PROBE_COMBINED_TEST_START")
+            core = startXray(shareLink)
+            requireCellularReady()
+            health = runHealth(core.port)
+            healthDurationMs = elapsedSinceMs(healthStartedNs)
+
+            if (health.status == "PASS") {
+                requireCellularReady()
+                val speedStartedNs = System.nanoTime()
+                try {
+                    speed = runSpeed(core.port)
+                } finally {
+                    speedDurationMs = elapsedSinceMs(speedStartedNs)
+                }
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "PROBE_COMBINED_TEST_ERROR", error)
+            if (health == null) {
+                health = inconclusive(
+                    "HEALTH",
+                    error.javaClass.simpleName + ": " + error.message.orEmpty()
+                )
+                if (healthDurationMs == null) healthDurationMs = elapsedSinceMs(healthStartedNs)
+            } else if (health.status == "PASS" && speed == null) {
+                speed = inconclusive(
+                    "SPEED",
+                    error.javaClass.simpleName + ": " + error.message.orEmpty()
+                )
+                if (speedDurationMs == null) speedDurationMs = 0L
+            }
+        }
+
+        if (core != null && !stopXray(core)) {
+            corePoisoned = true
+            val shutdownReason = "Xray shutdown could not be verified; further tests are blocked"
+            health = health?.copy(
+                status = "INCONCLUSIVE",
+                reason = listOfNotNull(health.reason, shutdownReason).joinToString("; ")
+            )
+            speed = speed?.copy(
+                status = "INCONCLUSIVE",
+                reason = listOfNotNull(speed.reason, shutdownReason).joinToString("; ")
+            )
+        }
+
+        val finalHealth = health ?: inconclusive("HEALTH", "Health stage did not produce a result")
+        Log.i(TAG, "PROBE_COMBINED_TEST_RESULT health=" + finalHealth.status +
+            " speed=" + (speed?.status ?: "SKIPPED") +
+            " healthMs=" + (healthDurationMs ?: -1L) +
+            " speedMs=" + (speedDurationMs ?: -1L))
+        return CombinedResult(finalHealth, speed, healthDurationMs, speedDurationMs)
+    }
+
+    private fun inconclusive(type: String, reason: String): Result = Result(
+        type, "INCONCLUSIVE", null, null, null, null,
+        null, null, 0, null, reason
+    )
+
+    private fun elapsedSinceMs(startedNs: Long): Long =
+        ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
 
     fun canRunTests(): Boolean = !corePoisoned
 
@@ -557,7 +698,7 @@ class ProbeTestRunner(
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16 * 1024)
                 while (bytes < targetBytes) {
-                    requireCellularReady()
+                    requireCellularBindingReady()
                     if (transferDeadlineNs != null) {
                         val remainingNs = transferDeadlineNs - System.nanoTime()
                         if (remainingNs <= 0L) {
@@ -622,6 +763,12 @@ class ProbeTestRunner(
     private fun requireCellularReady() {
         check(isCellularReady()) {
             "IranCell network is no longer bound and verified; test aborted fail-closed"
+        }
+    }
+
+    private fun requireCellularBindingReady() {
+        check(isCellularBindingReady()) {
+            "IranCell cellular binding changed or was lost; download aborted fail-closed"
         }
     }
 }
