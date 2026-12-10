@@ -13,6 +13,7 @@ import java.util.Date
 import java.util.Locale
 import java.security.MessageDigest
 import java.util.TimeZone
+import java.util.concurrent.TimeUnit
 
 class ProbeGitHubQueueClient(context: Context) {
     data class Config(val jobId: String, val linkHash: String, val protocol: String, val configLink: String)
