@@ -92,7 +92,7 @@ class ProbeGitHubQueueClient(context: Context) {
 
         val requestId = java.util.UUID.randomUUID().toString()
         val requestedAt = isoTime(now)
-        val requestBody = "Probe watchdog detected an overdue backend cycle.\\n\\n" +
+        val requestBody = "Probe watchdog detected an overdue backend cycle.\n\n" +
             "<!-- GMVPN_FORCE_RUN_REQUEST " +
             JSONObject().put("schema_version", 1)
                 .put("request_id", requestId)
