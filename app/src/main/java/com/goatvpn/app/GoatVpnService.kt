@@ -1540,6 +1540,7 @@ class GoatVpnService : VpnService() {
         }
 
         val oldConfig = activeConfig
+        val oldIpFamily = activeIpFamily
 
         // Query the old Core state under the same mutex used by traffic stats.
         // A confirmed stopped Core must not make stopXrayStrict() abort the
@@ -1600,7 +1601,7 @@ class GoatVpnService : VpnService() {
                 buildXrayConfig(
                     fd = fd,
                     shareLink = it.config,
-                    ipFamily = activeIpFamily
+                    ipFamily = oldIpFamily
                 )
             }
         } catch (error: Exception) {
@@ -1821,6 +1822,7 @@ class GoatVpnService : VpnService() {
     
                         }
 
+                        activeIpFamily = oldIpFamily
                         Log.i(
                             "GoatVPN",
                             "ROLLBACK_SUCCESS id=${oldConfig.id}"

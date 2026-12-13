@@ -79,7 +79,7 @@ class IpFamilySelectorService : Service() {
     @Volatile private var bridgeAcquired = false
     private var sessionFuture: Future<*>? = null
 
-    private val dialerController = object : LibXray.DialerController {
+    private val dialerController = object : libXray.DialerController {
         override fun protectFd(fd: Long): Boolean = BridgeConnectionManager.protect(fd)
     }
 
@@ -223,7 +223,11 @@ class IpFamilySelectorService : Service() {
             )
         } finally {
             activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+            // Cancellation interrupts the worker; clear the flag while native
+            // shutdown is verified so cleanup itself is not aborted.
+            val interrupted = Thread.interrupted()
             stopCore()
+            if (interrupted) Thread.currentThread().interrupt()
             Log.i(TAG, "SELECTOR_SESSION_FINISHED configId=" + session.configId +
                 " current=" + isCurrent(session))
         }
