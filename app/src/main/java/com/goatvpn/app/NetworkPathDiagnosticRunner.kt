@@ -195,8 +195,26 @@ internal object NetworkPathDiagnosticRunner {
             val statusCode = Regex("^HTTP/\\d(?:\\.\\d)?\\s+(\\d{3})").find(statusLine)
                 ?.groupValues?.get(1)?.toIntOrNull()
                 ?: throw IllegalStateException("Malformed HTTP status line")
+            val responseHeaders = JSONObject()
+            var headerBytes = statusLine.length
+            repeat(64) {
+                val line = reader.readLine() ?: return@repeat
+                headerBytes += line.length
+                if (line.isEmpty() || headerBytes > 16_384) return@repeat
+                val separator = line.indexOf(':')
+                if (separator > 0) {
+                    val name = line.substring(0, separator).trim().lowercase()
+                    if (name in setOf("server", "content-type", "content-length", "location", "alt-svc")) {
+                        responseHeaders.put(name, line.substring(separator + 1).trim().take(512))
+                    }
+                }
+            }
             event(runId, path, "HTTP_RESPONSE", endpoint, type, ip,
-                fields = mapOf("httpStatus" to statusCode, "statusLine" to statusLine),
+                fields = mapOf(
+                    "httpStatus" to statusCode,
+                    "statusLine" to statusLine,
+                    "responseHeaders" to responseHeaders
+                ),
                 elapsedMs = elapsed(stageStarted))
         } catch (error: Exception) {
             event(runId, path, currentFailureStage, endpoint, type, ip, error = error,
