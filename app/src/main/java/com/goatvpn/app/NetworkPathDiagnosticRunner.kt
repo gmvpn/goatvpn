@@ -144,6 +144,7 @@ internal object NetworkPathDiagnosticRunner {
     ) {
         var raw: Socket? = null
         var tls: SSLSocket? = null
+        var currentFailureStage = "TCP_CONNECT_FAILED"
         var stageStarted = System.nanoTime()
         event(runId, path, "TCP_CONNECT_START", endpoint, type, ip)
         try {
@@ -157,6 +158,7 @@ internal object NetworkPathDiagnosticRunner {
                     "requestedIp" to ip
                 ), elapsedMs = elapsed(stageStarted))
 
+            currentFailureStage = "TLS_HANDSHAKE_FAILED"
             stageStarted = System.nanoTime()
             event(runId, path, "TLS_HANDSHAKE_START", endpoint, type, ip)
             tls = (SSLSocketFactory.getDefault() as SSLSocketFactory)
@@ -176,6 +178,7 @@ internal object NetworkPathDiagnosticRunner {
                         ?.subjectX500Principal?.name
                 ), elapsedMs = elapsed(stageStarted))
 
+            currentFailureStage = "HTTP_FAILED"
             stageStarted = System.nanoTime()
             event(runId, path, "HTTP_REQUEST", endpoint, type, ip)
             val output = tls.outputStream
@@ -196,12 +199,7 @@ internal object NetworkPathDiagnosticRunner {
                 fields = mapOf("httpStatus" to statusCode, "statusLine" to statusLine),
                 elapsedMs = elapsed(stageStarted))
         } catch (error: Exception) {
-            val stage = when {
-                tls == null && raw == null -> "TCP_CONNECT_FAILED"
-                tls == null -> "TLS_HANDSHAKE_FAILED"
-                else -> "HTTP_FAILED"
-            }
-            event(runId, path, stage, endpoint, type, ip, error = error,
+            event(runId, path, currentFailureStage, endpoint, type, ip, error = error,
                 elapsedMs = elapsed(stageStarted))
         } finally {
             runCatching { tls?.close() }
