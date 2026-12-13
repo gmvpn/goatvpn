@@ -1990,7 +1990,7 @@ class GoatVpnService : VpnService() {
         requestedFamily: String
     ): Boolean = configSwitchMutex.withLock configLock@ {
         val current = activeConfig
-        if (!connectionStarted || tunInterface == null ||
+        if (shutdownRequested || !connectionStarted || tunInterface == null ||
             current == null || activeConfigId != expectedConfigId ||
             selectorPublishedActiveId != expectedConfigId ||
             selectorGeneration.get() != expectedGeneration

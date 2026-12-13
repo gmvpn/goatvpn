@@ -281,9 +281,7 @@ class IpFamilySelectorService : Service() {
     }
 
     private fun startCore(session: ActiveSession, family: String) {
-        if (!bridgeAcquired || !BridgeConnectionManager.awaitReady()) {
-            throw IllegalStateException("Socket-protection bridge is unavailable")
-        }
+        ensureBridgeReady()
         if (coreRunning && !stopCore()) {
             throw IllegalStateException("Previous selector Core shutdown is unconfirmed")
         }
@@ -488,9 +486,7 @@ class IpFamilySelectorService : Service() {
                 LibXray.registerDialerController(dialerController)
                 libXrayInitialized = true
             }
-            if (!bridgeAcquired || !BridgeConnectionManager.awaitReady()) {
-                throw IllegalStateException("Socket-protection bridge is not ready")
-            }
+            ensureBridgeReady()
 
             // Prefer the DNS server advertised by the validated physical
             // network. This also supports networks whose resolver is IPv6-only.
@@ -506,6 +502,15 @@ class IpFamilySelectorService : Service() {
                 dnsConfigured = true
                 Log.i(TAG, "SELECTOR_DNS_CONFIGURED endpoint=" + endpoint)
             }
+        }
+    }
+
+    private fun ensureBridgeReady() {
+        if (!bridgeAcquired) {
+            bridgeAcquired = BridgeConnectionManager.acquire(applicationContext)
+        }
+        if (!bridgeAcquired || !BridgeConnectionManager.awaitReady()) {
+            throw IllegalStateException("Socket-protection bridge is unavailable")
         }
     }
 
