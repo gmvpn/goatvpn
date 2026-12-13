@@ -99,16 +99,14 @@ internal object NetworkPathDiagnosticRunner {
     }
 
     private fun resolve(host: String, type: String, route: Route): List<String> {
-        if (route.network != null) {
-            return route.network.getAllByName(host).mapNotNull { address ->
-                val isExpected = if (type == "A") address.address.size == 4 else address.address.size == 16
-                if (isExpected) address.hostAddress?.substringBefore("%") else null
-            }.distinct()
-        }
-
         val encodedHost = URLEncoder.encode(host, "UTF-8")
         val url = URL("https://cloudflare-dns.com/dns-query?name=$encodedHost&type=$type")
-        val connection = (url.openConnection(route.proxy) as javax.net.ssl.HttpsURLConnection).apply {
+        val rawConnection = if (route.network != null) {
+            route.network.openConnection(url)
+        } else {
+            url.openConnection(route.proxy)
+        }
+        val connection = (rawConnection as javax.net.ssl.HttpsURLConnection).apply {
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
             requestMethod = "GET"
