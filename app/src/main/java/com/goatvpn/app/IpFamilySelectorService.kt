@@ -76,6 +76,8 @@ class IpFamilySelectorService : Service() {
     @Volatile private var coreRunning = false
     @Volatile private var socksPort: Int? = null
     @Volatile private var dnsConfigured = false
+    @Volatile private var configuredDnsEndpoint: String? = null
+    @Volatile private var libXrayInitialized = false
     @Volatile private var bridgeAcquired = false
     private var sessionFuture: Future<*>? = null
 
@@ -481,18 +483,51 @@ class IpFamilySelectorService : Service() {
     }
 
     private fun ensureLibXrayInitialized() {
-        if (dnsConfigured) return
         synchronized(this) {
-            if (dnsConfigured) return
-            LibXray.touch()
-            LibXray.registerDialerController(dialerController)
+            if (!libXrayInitialized) {
+                LibXray.touch()
+                LibXray.registerDialerController(dialerController)
+                libXrayInitialized = true
+            }
             if (!bridgeAcquired || !BridgeConnectionManager.awaitReady()) {
                 throw IllegalStateException("Socket-protection bridge is not ready")
             }
-            LibXray.setDNS(dialerController, DNS_ENDPOINT)
-            dnsConfigured = true
-            Log.i(TAG, "SELECTOR_LIBXRAY_INITIALIZED dns=" + DNS_ENDPOINT)
+
+            // Prefer the DNS server advertised by the validated physical
+            // network. This also supports networks whose resolver is IPv6-only.
+            val endpoint = getDirectDnsEndpoint()
+            if (!dnsConfigured || configuredDnsEndpoint != endpoint) {
+                LibXray.setDNS(dialerController, endpoint)
+                configuredDnsEndpoint = endpoint
+                dnsConfigured = true
+                Log.i(TAG, "SELECTOR_DNS_CONFIGURED endpoint=" + endpoint)
+            }
         }
+    }
+
+    private fun getDirectDnsEndpoint(): String {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val candidates = manager.allNetworks.mapNotNull { network ->
+            val capabilities = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (!capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                !capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) return@mapNotNull null
+            val priority = when {
+                capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 0
+                capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
+                else -> 2
+            }
+            network to priority
+        }.sortedBy { it.second }
+
+        for ((network, _) in candidates) {
+            val dns = manager.getLinkProperties(network)?.dnsServers?.firstOrNull()
+                ?: continue
+            val host = dns.hostAddress?.substringBefore("%") ?: continue
+            return if (host.contains(":")) "[" + host + "]:53" else host + ":53"
+        }
+        throw IllegalStateException("No validated physical network DNS server is available")
     }
 
     private fun getFreePort(): Int {
@@ -534,6 +569,7 @@ class IpFamilySelectorService : Service() {
                 runCatching { LibXray.resetDNS() }
                     .onFailure { Log.e(TAG, "SELECTOR_DNS_RESET_FAILED", it) }
                 dnsConfigured = false
+                configuredDnsEndpoint = null
             }
             if (stopped && bridgeAcquired) {
                 BridgeConnectionManager.release()
