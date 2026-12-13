@@ -2009,10 +2009,10 @@ class GoatVpnService : VpnService() {
         }
         if (requestedFamily != XrayIpFamilyPolicy.IPV4 &&
             requestedFamily != XrayIpFamilyPolicy.IPV6
-        ) return@withLock false
-        if (activeIpFamily == requestedFamily) return@withLock true
+        ) return@configLock false
+        if (activeIpFamily == requestedFamily) return@configLock true
 
-        val fd = tunInterface?.fd ?: return@withLock false
+        val fd = tunInterface?.fd ?: return@configLock false
         val previousFamily = activeIpFamily
         val newJson = try {
             buildXrayConfig(fd, current.config, requestedFamily)
@@ -2022,20 +2022,20 @@ class GoatVpnService : VpnService() {
                 module = "GoatVpnService", error = error,
                 fields = mapOf("configId" to expectedConfigId, "family" to requestedFamily)
             )
-            return@withLock false
+            return@configLock false
         }
         val rollbackJson = try {
             buildXrayConfig(fd, current.config, previousFamily)
         } catch (error: Exception) {
             Log.e("GoatVPN", "IP_FAMILY_ROLLBACK_CONFIG_BUILD_FAILED", error)
-            return@withLock false
+            return@configLock false
         }
 
         xrayStatsMutex.withLock statsLock@ {
             val running = runCatching { isXrayRunning() }.getOrNull()
             if (running != true) {
                 Log.w("GoatVPN", "IP_FAMILY_SWITCH_REJECTED coreRunning=" + running)
-                return@withLock false
+                return@statsLock false
             }
 
             try {
