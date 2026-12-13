@@ -236,8 +236,9 @@ class IpFamilySelectorService : Service() {
                         )
                     )
                     if (consecutiveWinnerCount >= 2 && lastRequestedFamily != winner) {
-                        requestMainFamilySwitch(session, winner)
-                        lastRequestedFamily = winner
+                        if (requestMainFamilySwitch(session, winner)) {
+                            lastRequestedFamily = winner
+                        }
                     }
                 }
                 sleepGap(CYCLE_GAP_MS)
@@ -320,7 +321,9 @@ class IpFamilySelectorService : Service() {
             }
         }
         activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+        val wasInterrupted = Thread.interrupted()
         val coreStopped = stopCore()
+        if (wasInterrupted) Thread.currentThread().interrupt()
         val totalElapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
         DiagnosticLogger.record(
             category = "IP_FAMILY",
@@ -465,8 +468,8 @@ class IpFamilySelectorService : Service() {
         }
     }
 
-    private fun requestMainFamilySwitch(session: ActiveSession, family: String) {
-        if (!isCurrent(session)) return
+    private fun requestMainFamilySwitch(session: ActiveSession, family: String): Boolean {
+        if (!isCurrent(session)) return false
         try {
             val request = Intent(applicationContext, GoatVpnService::class.java)
                 .setAction(GoatVpnService.ACTION_SET_IP_FAMILY)
@@ -486,6 +489,7 @@ class IpFamilySelectorService : Service() {
                     "generation" to session.generation
                 )
             )
+            return true
         } catch (error: Exception) {
             Log.e(TAG, "IP_FAMILY_SWITCH_REQUEST_FAILED family=" + family, error)
             DiagnosticLogger.error(
@@ -495,6 +499,7 @@ class IpFamilySelectorService : Service() {
                 error = error,
                 fields = mapOf("family" to family, "configId" to session.configId)
             )
+            return false
         }
     }
 
