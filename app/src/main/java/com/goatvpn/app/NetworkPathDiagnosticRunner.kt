@@ -60,11 +60,16 @@ internal object NetworkPathDiagnosticRunner {
         ))
 
         for (endpoint in endpoints) {
+            ensureNotInterrupted()
             for (type in listOf("A", "AAAA")) {
+                ensureNotInterrupted()
                 val queryStarted = System.nanoTime()
                 event(testRunId, path, "DNS_START", endpoint, type)
                 val addresses = try {
                     resolve(endpoint.host, type, route)
+                } catch (error: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw error
                 } catch (error: Exception) {
                     event(testRunId, path, "DNS_FAILED", endpoint, type,
                         error = error, elapsedMs = elapsed(queryStarted))
@@ -81,6 +86,7 @@ internal object NetworkPathDiagnosticRunner {
                 }
 
                 addresses.take(MAX_ADDRESSES_PER_FAMILY).forEach { ip ->
+                    ensureNotInterrupted()
                     testPinnedIp(testRunId, path, endpoint, type, ip, route)
                 }
             }
@@ -148,6 +154,7 @@ internal object NetworkPathDiagnosticRunner {
         var stageStarted = System.nanoTime()
         event(runId, path, "TCP_CONNECT_START", endpoint, type, ip)
         try {
+            ensureNotInterrupted()
             val address = InetAddress.getByName(ip)
             raw = if (route.proxy != null) Socket(route.proxy) else route.network!!.socketFactory.createSocket()
             raw.connect(InetSocketAddress(address, 443), CONNECT_TIMEOUT_MS)
@@ -218,12 +225,21 @@ internal object NetworkPathDiagnosticRunner {
                     "responseHeaders" to responseHeaders
                 ),
                 elapsedMs = elapsed(stageStarted))
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw error
         } catch (error: Exception) {
             event(runId, path, currentFailureStage, endpoint, type, ip, error = error,
                 elapsedMs = elapsed(stageStarted))
         } finally {
             runCatching { tls?.close() }
             if (tls == null) runCatching { raw?.close() }
+        }
+    }
+
+    private fun ensureNotInterrupted() {
+        if (Thread.currentThread().isInterrupted) {
+            throw InterruptedException("Network path diagnostic cancelled")
         }
     }
 
