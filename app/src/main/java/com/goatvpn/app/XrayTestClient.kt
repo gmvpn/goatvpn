@@ -690,6 +690,7 @@ class XrayTestClient(
         slowThresholdKbps: Double,
         coordinationConfigId: String?,
         coordinationLockKey: String?,
+        diagnosticRunId: String? = null,
         callback: (XrayTestResult) -> Unit
     ) {
 
@@ -1356,7 +1357,8 @@ class XrayTestClient(
                     isRetry = isRetry,
                     slowThresholdKbps = slowThresholdKbps,
                     coordinationConfigId = coordinationConfigId,
-                    coordinationLockKey = coordinationLockKey
+                    coordinationLockKey = coordinationLockKey,
+                    diagnosticRunId = diagnosticRunId
                 ) { testResult ->
 
                     if (continuation.isActive) {
