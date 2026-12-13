@@ -89,6 +89,8 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     var showClearConfirmation by remember { mutableStateOf(false) }
     var exportPayload by remember { mutableStateOf("") }
     var notice by remember { mutableStateOf("") }
+    var pathDiagnosticRunning by remember { mutableStateOf(false) }
+    var pathDiagnosticSummary by remember { mutableStateOf("") }
 
     fun refreshEvents() {
         scope.launch {
@@ -144,7 +146,8 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     val categories = listOf(
         "ALL", "SYSTEM", "VPN", "BOOTSTRAP", "SCHEDULER", "TEST",
         "ACTIVE", "RESERVE", "OPTIMIZATION", "GENERAL", "IPV6",
-        "API", "WORKER", "DATABASE", "NETWORK", "BRIDGE"
+        "API", "WORKER", "DATABASE", "NETWORK", "BRIDGE",
+        "NETWORK_PATH_DIAGNOSTICS"
     )
 
     val filteredEvents = remember(events, searchQuery, selectedCategory, selectedLevel, selectedProcess) {
@@ -238,6 +241,106 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                 SnapshotLine("Last Error", latestError?.event ?: "None")
                 SnapshotLine("Main PID", snapshot.processId.toString())
                 SnapshotLine("Log storage", formatBytes(snapshot.logBytes))
+            }
+        }
+
+        Spacer(Modifier.height(9.dp))
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Text(
+                    "IPv4 / IPv6 PATH COMPARISON",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+                Text(
+                    "Runs DNS A/AAAA, pinned-IP TCP, verified TLS/SNI and HTTP tests over Active, Reserve and General. Diagnostic only; it does not change server selection.",
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = {
+                        if (pathDiagnosticRunning) return@Button
+                        scope.launch {
+                            pathDiagnosticRunning = true
+                            pathDiagnosticSummary = ""
+                            notice = "Running three-path network diagnostics..."
+                            val healthClient = XrayHealthClient(context)
+                            val testClient = XrayTestClient(context) { }
+                            try {
+                                if (!GoatVpnService.isVpnServiceActive() ||
+                                    GoatVpnService.getCurrentStatus() != GoatVpnService.STATUS_CORE_RUNNING
+                                ) {
+                                    error("Connect GoatVPN first. Active path diagnostics require a running VPN tunnel.")
+                                }
+                                val repository = com.goatvpn.app.data.ConfigRepository(context)
+                                val active = repository.getActiveConfig()
+                                    ?: error("No current Active config is saved")
+                                val reserve = repository.getReserveConfig()
+
+                                if (!healthClient.connectAndAwaitReady(15_000L)) {
+                                    error("Active/Reserve diagnostic service is not ready")
+                                }
+                                if (!testClient.connectAndAwaitReady(15_000L)) {
+                                    error("General diagnostic service is not ready")
+                                }
+
+                                val report = NetworkPathDiagnosticsCoordinator(
+                                    healthClient = healthClient,
+                                    testClient = testClient
+                                ).run(
+                                    activeConfigId = active.id,
+                                    reserveConfigId = reserve?.id,
+                                    reserveShareLink = reserve?.config,
+                                    generalConfigId = active.id,
+                                    generalShareLink = active.config,
+                                    timeoutPerPathMs = 300_000L
+                                )
+                                pathDiagnosticSummary = buildString {
+                                    appendLine("Run ID: ${report.testRunId}")
+                                    appendLine("Active: ${report.active.status}")
+                                    appendLine("Reserve: ${report.reserve.status}")
+                                    append("General: ${report.general.status}")
+                                }
+                                notice = "Path diagnostics finished. Filter NETWORK_PATH_DIAGNOSTICS to inspect every stage."
+                            } catch (error: Exception) {
+                                notice = "Path diagnostics could not complete: ${error.message ?: error.javaClass.simpleName}"
+                            } finally {
+                                healthClient.disconnect()
+                                testClient.disconnect()
+                                pathDiagnosticRunning = false
+                                refreshEvents()
+                            }
+                        }
+                    },
+                    enabled = !pathDiagnosticRunning,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (pathDiagnosticRunning) "RUNNING..." else "RUN THREE-PATH TEST")
+                }
+                if (pathDiagnosticSummary.isNotBlank()) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(9.dp),
+                        color = MaterialTheme.colorScheme.surface
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                pathDiagnosticSummary,
+                                modifier = Modifier.padding(9.dp),
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
+                }
             }
         }
 
