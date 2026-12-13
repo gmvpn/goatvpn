@@ -1760,10 +1760,16 @@ class GoatVpnService : VpnService() {
                             }
                             activeConfig = runningConfig
                             activeConfigId = runningConfig?.id
+                            activeIpFamily = if (runningConfig?.id == oldConfig?.id) {
+                                oldIpFamily
+                            } else {
+                                XrayIpFamilyPolicy.AUTO
+                            }
                         }
                         false, null -> {
                             activeConfig = null
                             activeConfigId = null
+                            activeIpFamily = XrayIpFamilyPolicy.AUTO
                         }
                     }
                     broadcastStatus(STATUS_FAILED)
@@ -1856,6 +1862,7 @@ class GoatVpnService : VpnService() {
 
                         activeConfig = null
                         activeConfigId = null
+                        activeIpFamily = XrayIpFamilyPolicy.AUTO
 
                         if (persistBootstrapRoles) {
                             try {
@@ -1981,7 +1988,7 @@ class GoatVpnService : VpnService() {
         expectedConfigId: String,
         expectedGeneration: Long,
         requestedFamily: String
-    ): Boolean = configSwitchMutex.withLock {
+    ): Boolean = configSwitchMutex.withLock configLock@ {
         val current = activeConfig
         if (!connectionStarted || tunInterface == null ||
             current == null || activeConfigId != expectedConfigId ||
@@ -1998,7 +2005,7 @@ class GoatVpnService : VpnService() {
                     "currentGeneration" to selectorGeneration.get()
                 )
             )
-            return@withLock false
+            return@configLock false
         }
         if (requestedFamily != XrayIpFamilyPolicy.IPV4 &&
             requestedFamily != XrayIpFamilyPolicy.IPV6
@@ -2024,7 +2031,7 @@ class GoatVpnService : VpnService() {
             return@withLock false
         }
 
-        xrayStatsMutex.withLock {
+        xrayStatsMutex.withLock statsLock@ {
             val running = runCatching { isXrayRunning() }.getOrNull()
             if (running != true) {
                 Log.w("GoatVPN", "IP_FAMILY_SWITCH_REJECTED coreRunning=" + running)
