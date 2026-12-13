@@ -90,6 +90,7 @@ class XrayTestService : VpnService() {
 
         // درخواست مستقل تست قابلیت IPv6
         const val MSG_TEST_IPV6 = 8
+        const val EXTRA_DIAGNOSTIC_RUN_ID = "diagnostic_run_id"
 
         const val EXTRA_CONFIG = "config"
         const val EXTRA_CONFIG_ID = "config_id"
@@ -3031,7 +3032,8 @@ class XrayTestService : VpnService() {
         testId: Long,
         testType: String,
         isRetry: Boolean,
-        slowThresholdKbps: Double
+        slowThresholdKbps: Double,
+        diagnosticRunId: String? = null
     ): TestOutcome {
 
         var dnsConfigured = false
@@ -3246,6 +3248,29 @@ class XrayTestService : VpnService() {
                 Proxy.Type.SOCKS,
                 InetSocketAddress("127.0.0.1", port)
             )
+
+            if (testType.equals("NETWORK_PATH_DIAGNOSTICS_GENERAL", ignoreCase = true)) {
+                val runId = diagnosticRunId?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("Diagnostic run ID is required")
+                val readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (isTemporarySocksListenerAlive(port).not() && System.nanoTime() < readyDeadline) {
+                    ensureTestNotCancelled()
+                    Thread.sleep(100L)
+                }
+                if (!isTemporarySocksListenerAlive(port)) {
+                    throw IllegalStateException("General Xray SOCKS listener did not become ready")
+                }
+                val report = NetworkPathDiagnosticRunner.run(
+                    path = "GENERAL",
+                    testRunId = runId,
+                    proxy = proxy
+                )
+                return TestOutcome(
+                    status = "PASS",
+                    reason = "NETWORK_PATH_DIAGNOSTICS_COMPLETED:$report",
+                    slowThresholdKbps = slowThresholdKbps
+                )
+            }
 
             Log.i(
                 TAG,
@@ -3899,6 +3924,7 @@ class XrayTestService : VpnService() {
 
                     val testType =
                         msg.data.getString(EXTRA_TEST_TYPE) ?: "GENERAL"
+                    val diagnosticRunId = msg.data.getString(EXTRA_DIAGNOSTIC_RUN_ID)
 
                     val isRetry =
                         msg.data.getBoolean(EXTRA_IS_RETRY, false)
@@ -3987,7 +4013,8 @@ class XrayTestService : VpnService() {
                                         testId = testId,
                                         testType = testType,
                                         isRetry = isRetry,
-                                        slowThresholdKbps = slowThresholdKbps
+                                        slowThresholdKbps = slowThresholdKbps,
+                                        diagnosticRunId = diagnosticRunId
                                     )
                                 } else {
                                     ConfigTrafficGate.withRoleAndConfigLocks(
