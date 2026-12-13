@@ -197,10 +197,12 @@ internal object NetworkPathDiagnosticRunner {
                 ?: throw IllegalStateException("Malformed HTTP status line")
             val responseHeaders = JSONObject()
             var headerBytes = statusLine.length
-            repeat(64) {
-                val line = reader.readLine() ?: return@repeat
+            var headerCount = 0
+            while (headerCount < 64 && headerBytes <= 16_384) {
+                val line = reader.readLine() ?: break
+                headerCount++
                 headerBytes += line.length
-                if (line.isEmpty() || headerBytes > 16_384) return@repeat
+                if (line.isEmpty()) break
                 val separator = line.indexOf(':')
                 if (separator > 0) {
                     val name = line.substring(0, separator).trim().lowercase()
