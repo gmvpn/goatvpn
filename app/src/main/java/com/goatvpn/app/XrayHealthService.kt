@@ -46,8 +46,12 @@ class XrayHealthService : Service() {
         const val MSG_PROBE_RESERVE = 4
         const val MSG_PROBE_RESULT = 5
         const val MSG_CLEAR_RESERVE = 6
+        const val MSG_DIAGNOSTIC_ACTIVE = 7
+        const val MSG_DIAGNOSTIC_RESERVE = 8
+        const val MSG_DIAGNOSTIC_RESULT = 9
 
         const val KEY_REQUEST_ID = "request_id"
+        const val KEY_TEST_RUN_ID = "test_run_id"
         const val KEY_CONFIG_ID = "config_id"
         const val KEY_CONFIG = "config"
         const val KEY_ROLE = "role"
@@ -128,6 +132,70 @@ class XrayHealthService : Service() {
                     worker.execute {
                         val stopped = stopReserveCore()
                         Log.i(TAG, "RESERVE_CORE_CLEAR_RESULT stopped=$stopped roleRemoved=$stopped")
+                    }
+                    true
+                }
+                MSG_DIAGNOSTIC_ACTIVE, MSG_DIAGNOSTIC_RESERVE -> {
+                    val requestId = message.data.getLong(KEY_REQUEST_ID, -1L)
+                    val runId = message.data.getString(KEY_TEST_RUN_ID).orEmpty()
+                    val configId = message.data.getString(KEY_CONFIG_ID).orEmpty()
+                    val shareLink = message.data.getString(KEY_CONFIG).orEmpty()
+                    val role = if (message.what == MSG_DIAGNOSTIC_ACTIVE) "ACTIVE" else "RESERVE"
+                    val replyTo = message.replyTo
+
+                    if (requestId <= 0L || runId.isBlank() || configId.isBlank()) {
+                        sendDiagnosticResult(replyTo, requestId, runId, role, "INCONCLUSIVE",
+                            "Missing diagnostic request ID, run ID, or config ID")
+                        return@Handler true
+                    }
+
+                    worker.execute {
+                        val outcome = try {
+                            ConfigTrafficGate.tryWithRoleAndConfigLocks(
+                                context = applicationContext,
+                                configId = configId,
+                                owner = "NETWORK_PATH_DIAGNOSTIC_$role",
+                                roleLockKey = if (role == "ACTIVE") {
+                                    ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+                                } else {
+                                    configId
+                                }
+                            ) {
+                                if (role == "ACTIVE") {
+                                    val vpnNetwork = getActiveVpnNetwork()
+                                        ?: throw IllegalStateException("Active VPN Network is unavailable; refusing default-route fallback")
+                                    NetworkPathDiagnosticRunner.run(
+                                        path = "ACTIVE",
+                                        testRunId = runId,
+                                        network = vpnNetwork
+                                    )
+                                } else {
+                                    require(shareLink.isNotBlank()) { "Reserve share link is empty" }
+                                    ensureReserveCore(configId, shareLink)
+                                    val port = reserveSocksPort
+                                        ?: throw IllegalStateException("Reserve SOCKS listener is unavailable")
+                                    NetworkPathDiagnosticRunner.run(
+                                        path = "RESERVE",
+                                        testRunId = runId,
+                                        proxy = Proxy(
+                                            Proxy.Type.SOCKS,
+                                            InetSocketAddress("127.0.0.1", port)
+                                        )
+                                    )
+                                }
+                            } ?: throw IllegalStateException("Diagnostic skipped: config traffic lock is owned by another operation")
+                            "SUCCESS" to outcome
+                        } catch (error: Exception) {
+                            DiagnosticLogger.error(
+                                category = "NETWORK_PATH_DIAGNOSTICS",
+                                event = "PATH_DIAGNOSTIC_FAILED",
+                                module = "XrayHealthService",
+                                error = error,
+                                fields = mapOf("testRunId" to runId, "path" to role, "configId" to configId)
+                            )
+                            "INCONCLUSIVE" to (error.javaClass.simpleName + ": " + error.message.orEmpty())
+                        }
+                        sendDiagnosticResult(replyTo, requestId, runId, role, outcome.first, outcome.second)
                     }
                     true
                 }
@@ -248,6 +316,30 @@ class XrayHealthService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder = messenger.binder
+
+    private fun sendDiagnosticResult(
+        replyTo: Messenger?,
+        requestId: Long,
+        runId: String,
+        path: String,
+        status: String,
+        result: String
+    ) {
+        val payload = JSONObject()
+            .put("requestId", requestId)
+            .put("testRunId", runId)
+            .put("path", path)
+            .put("status", status)
+            .put("result", result)
+        val response = Message.obtain(null, MSG_DIAGNOSTIC_RESULT).apply {
+            data = Bundle().apply {
+                putLong(KEY_REQUEST_ID, requestId)
+                putString(KEY_RESULT, payload.toString())
+            }
+        }
+        runCatching { replyTo?.send(response) }
+            .onFailure { Log.e(TAG, "PATH_DIAGNOSTIC_RESULT_DELIVERY_FAILED requestId=$requestId", it) }
+    }
 
     private fun sendResult(replyTo: Messenger?, requestId: Long, result: ProbeResult) {
         DiagnosticLogger.record(
