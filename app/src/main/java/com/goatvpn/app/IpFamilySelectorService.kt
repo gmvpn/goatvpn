@@ -41,7 +41,6 @@ class IpFamilySelectorService : Service() {
         const val KEY_CONFIG = "config"
         const val KEY_GENERATION = "generation"
 
-        private const val DNS_ENDPOINT = "1.1.1.1:53"
         private const val DOWNLOAD_BYTES = 128 * 1024
         private const val DOWNLOAD_URL = "https://speed.cloudflare.com/__down?bytes=" + DOWNLOAD_BYTES
         private const val CONNECT_TIMEOUT_MS = 5_000
@@ -180,7 +179,6 @@ class IpFamilySelectorService : Service() {
             fields = mapOf("configId" to session.configId, "generation" to session.generation)
         )
         try {
-            ensureLibXrayInitialized()
             while (isCurrent(session)) {
                 val ipv4 = measureFamily(session, XrayIpFamilyPolicy.IPV4)
                 if (!isCurrent(session)) break
@@ -285,10 +283,10 @@ class IpFamilySelectorService : Service() {
         if (!bridgeAcquired || !BridgeConnectionManager.awaitReady()) {
             throw IllegalStateException("Socket-protection bridge is unavailable")
         }
-        ensureLibXrayInitialized()
         if (coreRunning && !stopCore()) {
             throw IllegalStateException("Previous selector Core shutdown is unconfirmed")
         }
+        ensureLibXrayInitialized()
 
         val outbounds = XrayConfigConverter.convertShareLinksToOutbounds(
             links = session.shareLink,
@@ -497,6 +495,11 @@ class IpFamilySelectorService : Service() {
             // network. This also supports networks whose resolver is IPv6-only.
             val endpoint = getDirectDnsEndpoint()
             if (!dnsConfigured || configuredDnsEndpoint != endpoint) {
+                if (dnsConfigured) {
+                    LibXray.resetDNS()
+                    dnsConfigured = false
+                    configuredDnsEndpoint = null
+                }
                 LibXray.setDNS(dialerController, endpoint)
                 configuredDnsEndpoint = endpoint
                 dnsConfigured = true
