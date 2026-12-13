@@ -151,7 +151,7 @@ class XrayHealthService : Service() {
 
                     worker.execute {
                         val outcome = try {
-                            ConfigTrafficGate.tryWithRoleAndConfigLocks(
+                            val diagnosticResult = ConfigTrafficGate.tryWithRoleAndConfigLocks(
                                 context = applicationContext,
                                 configId = configId,
                                 owner = "NETWORK_PATH_DIAGNOSTIC_$role",
@@ -184,7 +184,7 @@ class XrayHealthService : Service() {
                                     )
                                 }
                             } ?: throw IllegalStateException("Diagnostic skipped: config traffic lock is owned by another operation")
-                            "SUCCESS" to outcome
+                            "SUCCESS" to diagnosticResult
                         } catch (error: Exception) {
                             DiagnosticLogger.error(
                                 category = "NETWORK_PATH_DIAGNOSTICS",
