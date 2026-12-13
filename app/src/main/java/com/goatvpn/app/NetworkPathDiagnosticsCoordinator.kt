@@ -90,7 +90,11 @@ class NetworkPathDiagnosticsCoordinator(
                 coordinationLockKey = generalConfigId,
                 diagnosticRunId = runId
             )
-            PathResult("GENERAL", result.status, result.reason)
+            PathResult(
+                "GENERAL",
+                if (result.status == "PASS") "SUCCESS" else result.status,
+                result.reason
+            )
         } catch (error: Exception) {
             PathResult("GENERAL", "INCONCLUSIVE", error.message ?: error.javaClass.simpleName)
         }
