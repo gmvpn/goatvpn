@@ -3691,14 +3691,16 @@ class XrayTestService : VpnService() {
                 "TEST[$testId] FINISHED total=${totalElapsed}ms"
             )
 
-            if (!testCancelled.get()) {
+            if (!testCancelled.get() &&
+                !testType.equals("NETWORK_PATH_DIAGNOSTICS_GENERAL", ignoreCase = true)
+            ) {
                 saveTestTrafficStats(
                     testType = testType,
                     isRetry = isRetry,
                     directBytes = measuredDirectBytes,
                     proxyBytes = measuredProxyBytes
                 )
-            } else {
+            } else if (testCancelled.get()) {
                 Log.w(
                     TAG,
                     "TEST[$testId] CANCELLED_TRAFFIC_NOT_SAVED"
