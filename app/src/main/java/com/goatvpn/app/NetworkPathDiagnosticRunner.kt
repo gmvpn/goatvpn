@@ -54,8 +54,8 @@ internal object NetworkPathDiagnosticRunner {
         val route = Route(network, proxy)
         val startedAt = System.currentTimeMillis()
         event(testRunId, path, "RUN_START", fields = mapOf(
-            "routeType" to if (network != null) "ANDROID_VPN_NETWORK" else "XRAY_SOCKS",
-            "networkHandle" to network?.networkHandle,
+            "route_type" to if (network != null) "ANDROID_VPN_NETWORK" else "XRAY_SOCKS",
+            "network_handle" to network?.networkHandle,
             "timeoutMs" to READ_TIMEOUT_MS
         ))
 
@@ -78,11 +78,11 @@ internal object NetworkPathDiagnosticRunner {
 
                 if (addresses.isNotEmpty()) {
                     event(testRunId, path, "DNS_SUCCESS", endpoint, type,
-                        fields = mapOf("dnsAnswers" to JSONArray(addresses)),
+                        fields = mapOf("dns_answers" to JSONArray(addresses)),
                         elapsedMs = elapsed(queryStarted))
                 } else {
                     event(testRunId, path, "DNS_EMPTY", endpoint, type,
-                        fields = mapOf("dnsAnswers" to JSONArray()))
+                        fields = mapOf("dns_answers" to JSONArray()))
                 }
 
                 addresses.take(MAX_ADDRESSES_PER_FAMILY).forEach { ip ->
@@ -93,7 +93,7 @@ internal object NetworkPathDiagnosticRunner {
         }
 
         val elapsedMs = System.currentTimeMillis() - startedAt
-        event(testRunId, path, "RUN_FINISHED", fields = mapOf("elapsedMs" to elapsedMs))
+        event(testRunId, path, "RUN_FINISHED", fields = mapOf("elapsed_ms" to elapsedMs))
         return JSONObject().put("testRunId", testRunId).put("path", path)
             .put("elapsedMs", elapsedMs).toString()
     }
@@ -159,8 +159,8 @@ internal object NetworkPathDiagnosticRunner {
             raw.soTimeout = READ_TIMEOUT_MS
             event(runId, path, "TCP_CONNECT_SUCCESS", endpoint, type, ip,
                 fields = mapOf(
-                    "socketRemote" to raw.remoteSocketAddress?.toString(),
-                    "requestedIp" to ip
+                    "socket_remote" to raw.remoteSocketAddress?.toString(),
+                    "requested_ip" to ip
                 ), elapsedMs = elapsed(stageStarted))
 
             currentFailureStage = "TLS_HANDSHAKE_FAILED"
@@ -177,9 +177,9 @@ internal object NetworkPathDiagnosticRunner {
             val certificate = tls.session.peerCertificates.firstOrNull()
             event(runId, path, "TLS_HANDSHAKE_SUCCESS", endpoint, type, ip,
                 fields = mapOf(
-                    "tlsProtocol" to tls.session.protocol,
-                    "tlsCipher" to tls.session.cipherSuite,
-                    "certificateSubject" to (certificate as? java.security.cert.X509Certificate)
+                    "tls_protocol" to tls.session.protocol,
+                    "tls_cipher" to tls.session.cipherSuite,
+                    "certificate_subject" to (certificate as? java.security.cert.X509Certificate)
                         ?.subjectX500Principal?.name
                 ), elapsedMs = elapsed(stageStarted))
 
@@ -218,9 +218,9 @@ internal object NetworkPathDiagnosticRunner {
             }
             event(runId, path, "HTTP_RESPONSE", endpoint, type, ip,
                 fields = mapOf(
-                    "httpStatus" to statusCode,
-                    "statusLine" to statusLine,
-                    "responseHeaders" to responseHeaders
+                    "http_status" to statusCode,
+                    "status_line" to statusLine,
+                    "response_headers" to responseHeaders
                 ),
                 elapsedMs = elapsed(stageStarted))
         } catch (error: InterruptedException) {
@@ -256,13 +256,16 @@ internal object NetworkPathDiagnosticRunner {
         fields: Map<String, Any?> = emptyMap()
     ) {
         val values = mutableMapOf<String, Any?>(
-            "testRunId" to runId,
+            "test_run_id" to runId,
             "path" to path,
             "endpoint" to endpoint?.host,
-            "endpointClass" to endpoint?.label,
-            "dnsQueryType" to queryType,
-            "requestedIp" to requestedIp,
-            "elapsedMs" to elapsedMs
+            "endpoint_class" to endpoint?.label,
+            "dns_query_type" to queryType,
+            "requested_ip" to requestedIp,
+            "stage" to stage,
+            "elapsed_ms" to elapsedMs,
+            "error_class" to error?.javaClass?.name,
+            "error_message" to error?.message
         )
         values.putAll(fields)
         DiagnosticLogger.record(
