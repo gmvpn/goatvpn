@@ -1,0 +1,550 @@
+package com.goatvpn.app
+
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.net.ConnectivityManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.os.SystemClock
+import android.util.Log
+import libXray.LibXray
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.Socket
+import java.net.URL
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Independent periodic IPv4/IPv6 speed selector for the currently active config.
+ * It never reads or writes config queues, never selects configs, and never
+ * acquires TestCoordinator/ConfigTrafficGate locks.
+ */
+class IpFamilySelectorService : Service() {
+    companion object {
+        private const val TAG = "IpFamilySelector"
+        const val MSG_SET_ACTIVE = 1
+        const val MSG_CLEAR_ACTIVE = 2
+        const val KEY_CONFIG_ID = "config_id"
+        const val KEY_CONFIG = "config"
+        const val KEY_GENERATION = "generation"
+
+        private const val DNS_ENDPOINT = "1.1.1.1:53"
+        private const val DOWNLOAD_BYTES = 128 * 1024
+        private const val DOWNLOAD_URL = "https://speed.cloudflare.com/__down?bytes=" + DOWNLOAD_BYTES
+        private const val CONNECT_TIMEOUT_MS = 5_000
+        private const val READ_TIMEOUT_MS = 5_000
+        private const val SOCKS_READY_TIMEOUT_MS = 5_000L
+        private const val FAMILY_GAP_MS = 5_000L
+        private const val CYCLE_GAP_MS = 5_000L
+    }
+
+    private data class ActiveSession(
+        val configId: String,
+        val shareLink: String,
+        val generation: Long
+    )
+
+    private data class SpeedResult(
+        val family: String,
+        val speedKbps: Double?,
+        val bytes: Int,
+        val elapsedMs: Long?,
+        val status: String,
+        val reason: String? = null
+    )
+
+    private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "GoatVPN-IpFamilySelector").apply { isDaemon = true }
+    }
+    private val activeConnection = AtomicReference<HttpURLConnection?>(null)
+    private val lock = Any()
+    @Volatile private var activeSession: ActiveSession? = null
+    @Volatile private var latestGeneration = Long.MIN_VALUE
+    @Volatile private var coreRunning = false
+    @Volatile private var socksPort: Int? = null
+    @Volatile private var dnsConfigured = false
+    @Volatile private var bridgeAcquired = false
+    private var sessionFuture: Future<*>? = null
+
+    private val dialerController = object : LibXray.DialerController {
+        override fun protectFd(fd: Long): Boolean = BridgeConnectionManager.protect(fd)
+    }
+
+    private val messenger by lazy {
+        Messenger(Handler(Looper.getMainLooper()) { message ->
+            when (message.what) {
+                MSG_SET_ACTIVE -> {
+                    val id = message.data.getString(KEY_CONFIG_ID).orEmpty()
+                    val link = message.data.getString(KEY_CONFIG).orEmpty()
+                    val generation = message.data.getLong(KEY_GENERATION, Long.MIN_VALUE)
+                    if (id.isNotBlank() && link.isNotBlank() && generation != Long.MIN_VALUE) {
+                        acceptActive(ActiveSession(id, link, generation))
+                    }
+                    true
+                }
+                MSG_CLEAR_ACTIVE -> {
+                    val generation = message.data.getLong(KEY_GENERATION, latestGeneration + 1L)
+                    clearActive(generation)
+                    true
+                }
+                else -> false
+            }
+        })
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        DiagnosticLogger.initialize(applicationContext)
+        val acquired = BridgeConnectionManager.acquire(applicationContext)
+        bridgeAcquired = acquired
+        Log.i(TAG, "SELECTOR_SERVICE_CREATED pid=" + android.os.Process.myPid() +
+            " bridgeAcquired=" + acquired + " probeBytes=" + DOWNLOAD_BYTES)
+        DiagnosticLogger.record(
+            category = "IP_FAMILY",
+            event = "IP_FAMILY_SELECTOR_SERVICE_CREATED",
+            module = TAG,
+            fields = mapOf("pid" to android.os.Process.myPid(), "bridgeAcquired" to acquired)
+        )
+    }
+
+    override fun onBind(intent: Intent?): IBinder = messenger.binder
+
+    private fun acceptActive(session: ActiveSession) {
+        synchronized(lock) {
+            if (session.generation < latestGeneration) return
+            val old = activeSession
+            if (old?.generation == session.generation && old.configId == session.configId) return
+
+            latestGeneration = session.generation
+            activeSession = session
+            activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+            sessionFuture?.cancel(true)
+            sessionFuture = worker.submit { runSession(session) }
+        }
+        DiagnosticLogger.record(
+            category = "IP_FAMILY",
+            event = "IP_FAMILY_SELECTOR_ACTIVE_UPDATED",
+            module = TAG,
+            fields = mapOf("configId" to session.configId, "generation" to session.generation)
+        )
+    }
+
+    private fun clearActive(generation: Long) {
+        synchronized(lock) {
+            if (generation < latestGeneration) return
+            latestGeneration = generation
+            activeSession = null
+            activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+            sessionFuture?.cancel(true)
+            sessionFuture = worker.submit {
+                stopCore()
+                Log.i(TAG, "SELECTOR_PAUSED_NO_ACTIVE generation=" + generation)
+            }
+        }
+        DiagnosticLogger.record(
+            category = "IP_FAMILY",
+            event = "IP_FAMILY_SELECTOR_PAUSED",
+            module = TAG,
+            fields = mapOf("generation" to generation, "reason" to "NO_ACTIVE")
+        )
+    }
+
+    private fun isCurrent(session: ActiveSession): Boolean {
+        return !Thread.currentThread().isInterrupted &&
+            activeSession?.generation == session.generation &&
+            activeSession?.configId == session.configId
+    }
+
+    private fun runSession(session: ActiveSession) {
+        Log.i(TAG, "SELECTOR_SESSION_STARTED configId=" + session.configId +
+            " generation=" + session.generation)
+        DiagnosticLogger.record(
+            category = "IP_FAMILY",
+            event = "IP_FAMILY_SELECTOR_SESSION_STARTED",
+            module = TAG,
+            fields = mapOf("configId" to session.configId, "generation" to session.generation)
+        )
+        try {
+            ensureLibXrayInitialized()
+            while (isCurrent(session)) {
+                val ipv4 = measureFamily(session, XrayIpFamilyPolicy.IPV4)
+                if (!isCurrent(session)) break
+
+                sleepGap(FAMILY_GAP_MS)
+                if (!isCurrent(session)) break
+
+                val ipv6 = measureFamily(session, XrayIpFamilyPolicy.IPV6)
+                if (!isCurrent(session)) break
+
+                val winner = chooseWinner(ipv4, ipv6)
+                DiagnosticLogger.record(
+                    category = "IP_FAMILY",
+                    event = "IP_FAMILY_COMPARISON",
+                    level = if (winner == null) "WARN" else "INFO",
+                    module = TAG,
+                    message = if (winner == null) "No valid family winner" else "Family advantage exceeded 10 percent",
+                    fields = mapOf(
+                        "configId" to session.configId,
+                        "generation" to session.generation,
+                        "ipv4Kbps" to ipv4.speedKbps,
+                        "ipv4Status" to ipv4.status,
+                        "ipv6Kbps" to ipv6.speedKbps,
+                        "ipv6Status" to ipv6.status,
+                        "winner" to winner,
+                        "thresholdPercent" to 10
+                    )
+                )
+                if (winner != null) requestMainFamilySwitch(session, winner)
+                sleepGap(CYCLE_GAP_MS)
+            }
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+        } catch (error: Exception) {
+            Log.e(TAG, "SELECTOR_SESSION_FAILED configId=" + session.configId, error)
+            DiagnosticLogger.error(
+                category = "IP_FAMILY",
+                event = "IP_FAMILY_SELECTOR_SESSION_FAILED",
+                module = TAG,
+                error = error,
+                fields = mapOf("configId" to session.configId, "generation" to session.generation)
+            )
+        } finally {
+            activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+            stopCore()
+            Log.i(TAG, "SELECTOR_SESSION_FINISHED configId=" + session.configId +
+                " current=" + isCurrent(session))
+        }
+    }
+
+    private fun sleepGap(durationMs: Long) {
+        Thread.sleep(durationMs)
+    }
+
+    private fun chooseWinner(ipv4: SpeedResult, ipv6: SpeedResult): String? {
+        val v4 = ipv4.speedKbps
+        val v6 = ipv6.speedKbps
+        if (v4 != null && v6 != null) {
+            return when {
+                v4 > v6 * 1.10 -> XrayIpFamilyPolicy.IPV4
+                v6 > v4 * 1.10 -> XrayIpFamilyPolicy.IPV6
+                else -> null
+            }
+        }
+        if (v4 != null && v6 == null) return XrayIpFamilyPolicy.IPV4
+        if (v6 != null && v4 == null) return XrayIpFamilyPolicy.IPV6
+        return null
+    }
+
+    private fun measureFamily(session: ActiveSession, family: String): SpeedResult {
+        if (!isCurrent(session)) {
+            return SpeedResult(family, null, 0, null, "CANCELLED", "Active changed before test")
+        }
+        return try {
+            startCore(session, family)
+            if (!isCurrent(session)) {
+                SpeedResult(family, null, 0, null, "CANCELLED", "Active changed during Core startup")
+            } else {
+                downloadThroughSocks(family)
+            }
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            SpeedResult(family, null, 0, null, "CANCELLED", "Selector session interrupted")
+        } catch (error: Exception) {
+            Log.w(TAG, "FAMILY_TEST_FAILED family=" + family +
+                " configId=" + session.configId + " error=" + error.javaClass.simpleName)
+            SpeedResult(
+                family, null, 0, null, "FAIL",
+                error.javaClass.simpleName + ": " + error.message.orEmpty()
+            )
+        } finally {
+            activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+            stopCore()
+        }
+    }
+
+    private fun startCore(session: ActiveSession, family: String) {
+        if (!bridgeAcquired || !BridgeConnectionManager.awaitReady()) {
+            throw IllegalStateException("Socket-protection bridge is unavailable")
+        }
+        ensureLibXrayInitialized()
+        if (coreRunning && !stopCore()) {
+            throw IllegalStateException("Previous selector Core shutdown is unconfirmed")
+        }
+
+        val outbounds = XrayConfigConverter.convertShareLinksToOutbounds(
+            links = session.shareLink,
+            logTag = TAG
+        )
+        XrayIpFamilyPolicy.apply(outbounds, family)
+
+        val port = getFreePort()
+        val inbound = JSONObject()
+            .put("tag", "ip-family-socks-in")
+            .put("listen", "127.0.0.1")
+            .put("port", port)
+            .put("protocol", "socks")
+            .put(
+                "settings",
+                JSONObject()
+                    .put("auth", "noauth")
+                    .put("udp", false)
+                    .put("ip", "127.0.0.1")
+            )
+
+        val config = JSONObject()
+            .put(
+                "log",
+                JSONObject()
+                    .put("loglevel", "warning")
+                    .put("error", File(filesDir, "xray-ip-selector-error.log").absolutePath)
+            )
+            .put("inbounds", JSONArray().put(inbound))
+            .put("outbounds", outbounds)
+
+        // Record cleanup state before native invocation: runXray can partially start.
+        coreRunning = true
+        socksPort = port
+        invokeLibXray("runXray", JSONObject().put("xrayJson", config.toString()))
+
+        val deadline = SystemClock.elapsedRealtime() + SOCKS_READY_TIMEOUT_MS
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
+            if (isSocksListenerAlive(port)) {
+                Log.d(TAG, "SELECTOR_CORE_READY family=" + family + " socksPort=" + port)
+                return
+            }
+            Thread.sleep(100L)
+        }
+        throw IllegalStateException("Selector SOCKS listener did not become ready")
+    }
+
+    private fun downloadThroughSocks(family: String): SpeedResult {
+        val port = socksPort ?: throw IllegalStateException("Selector SOCKS port is missing")
+        var connection: HttpURLConnection? = null
+        try {
+            val proxy = Proxy(
+                Proxy.Type.SOCKS,
+                InetSocketAddress("127.0.0.1", port)
+            )
+            connection = URL(DOWNLOAD_URL).openConnection(proxy) as HttpURLConnection
+            activeConnection.set(connection)
+            connection.connectTimeout = CONNECT_TIMEOUT_MS
+            connection.readTimeout = READ_TIMEOUT_MS
+            connection.requestMethod = "GET"
+            connection.useCaches = false
+            connection.instanceFollowRedirects = true
+            connection.setRequestProperty("User-Agent", "GoatVPN-IP-Family-Selector/1.0")
+            connection.setRequestProperty("Accept", "*/*")
+            connection.setRequestProperty("Accept-Encoding", "identity")
+            connection.setRequestProperty("Range", "bytes=0-" + (DOWNLOAD_BYTES - 1))
+
+            val statusCode = connection.responseCode
+            if (statusCode !in 200..299) {
+                throw IllegalStateException("Download HTTP " + statusCode)
+            }
+
+            val input = connection.inputStream
+            val first = input.read()
+            if (first < 0) throw IllegalStateException("Download returned an empty body")
+
+            // Measure body throughput after first byte; DNS, TCP and TLS setup are
+            // reported implicitly as connection latency and do not skew transfer rate.
+            val startedAt = SystemClock.elapsedRealtime()
+            var total = 1
+            val buffer = ByteArray(8192)
+            while (total < DOWNLOAD_BYTES) {
+                if (Thread.currentThread().isInterrupted) throw InterruptedException()
+                val count = input.read(buffer, 0, minOf(buffer.size, DOWNLOAD_BYTES - total))
+                if (count < 0) break
+                if (count > 0) total += count
+            }
+            val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(1L)
+            if (total < DOWNLOAD_BYTES) {
+                throw IllegalStateException("Short download: " + total + "/" + DOWNLOAD_BYTES)
+            }
+
+            val speed = total.toDouble() * 1000.0 / elapsedMs.toDouble() / 1024.0
+            val result = SpeedResult(family, speed, total, elapsedMs, "SUCCESS")
+            DiagnosticLogger.record(
+                category = "IP_FAMILY",
+                event = "IP_FAMILY_SPEED_RESULT",
+                module = TAG,
+                fields = mapOf(
+                    "family" to family,
+                    "speedKbps" to speed,
+                    "bytes" to total,
+                    "elapsedMs" to elapsedMs,
+                    "status" to "SUCCESS"
+                )
+            )
+            return result
+        } finally {
+            activeConnection.compareAndSet(connection, null)
+            connection?.disconnect()
+        }
+    }
+
+    private fun requestMainFamilySwitch(session: ActiveSession, family: String) {
+        if (!isCurrent(session)) return
+        try {
+            val request = Intent(applicationContext, GoatVpnService::class.java)
+                .setAction(GoatVpnService.ACTION_SET_IP_FAMILY)
+                .putExtra(GoatVpnService.EXTRA_IP_FAMILY, family)
+                .putExtra(GoatVpnService.EXTRA_IP_CONFIG_ID, session.configId)
+                .putExtra(GoatVpnService.EXTRA_IP_GENERATION, session.generation)
+            startService(request)
+            Log.i(TAG, "IP_FAMILY_SWITCH_REQUESTED family=" + family +
+                " configId=" + session.configId + " generation=" + session.generation)
+            DiagnosticLogger.record(
+                category = "IP_FAMILY",
+                event = "IP_FAMILY_SWITCH_REQUESTED",
+                module = TAG,
+                fields = mapOf(
+                    "family" to family,
+                    "configId" to session.configId,
+                    "generation" to session.generation
+                )
+            )
+        } catch (error: Exception) {
+            Log.e(TAG, "IP_FAMILY_SWITCH_REQUEST_FAILED family=" + family, error)
+            DiagnosticLogger.error(
+                category = "IP_FAMILY",
+                event = "IP_FAMILY_SWITCH_REQUEST_FAILED",
+                module = TAG,
+                error = error,
+                fields = mapOf("family" to family, "configId" to session.configId)
+            )
+        }
+    }
+
+    private fun isSocksListenerAlive(port: Int): Boolean {
+        return try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress("127.0.0.1", port), 750)
+                socket.soTimeout = 750
+                socket.getOutputStream().write(byteArrayOf(0x05, 0x01, 0x00))
+                socket.getOutputStream().flush()
+                socket.getInputStream().read() == 0x05 &&
+                    socket.getInputStream().read() == 0x00
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun stopCore(): Boolean {
+        if (!coreRunning) return true
+        val port = socksPort
+        if (port == null) {
+            Log.e(TAG, "SELECTOR_CORE_STOP_UNCONFIRMED reason=SOCKS_PORT_UNKNOWN")
+            return false
+        }
+        return try {
+            invokeLibXray("stopXray")
+            val deadline = SystemClock.elapsedRealtime() + 3_000L
+            while (SystemClock.elapsedRealtime() < deadline && isSocksListenerAlive(port)) {
+                Thread.sleep(100L)
+            }
+            if (isSocksListenerAlive(port)) {
+                Log.e(TAG, "SELECTOR_CORE_STOP_UNCONFIRMED socksPort=" + port)
+                false
+            } else {
+                coreRunning = false
+                socksPort = null
+                true
+            }
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            Log.e(TAG, "SELECTOR_CORE_STOP_INTERRUPTED; retainingRuntimeState=true")
+            false
+        } catch (error: Exception) {
+            Log.e(TAG, "SELECTOR_CORE_STOP_FAILED; retainingRuntimeState=true", error)
+            false
+        }
+    }
+
+    private fun ensureLibXrayInitialized() {
+        if (dnsConfigured) return
+        synchronized(this) {
+            if (dnsConfigured) return
+            LibXray.touch()
+            LibXray.registerDialerController(dialerController)
+            if (!bridgeAcquired || !BridgeConnectionManager.awaitReady()) {
+                throw IllegalStateException("Socket-protection bridge is not ready")
+            }
+            LibXray.setDNS(dialerController, DNS_ENDPOINT)
+            dnsConfigured = true
+            Log.i(TAG, "SELECTOR_LIBXRAY_INITIALIZED dns=" + DNS_ENDPOINT)
+        }
+    }
+
+    private fun getFreePort(): Int {
+        val response = invokeLibXray("getFreePorts", JSONObject().put("count", 1))
+        val ports = response.optJSONObject("data")?.optJSONArray("ports")
+            ?: throw IllegalStateException("No free port returned by libXray")
+        if (ports.length() == 0) throw IllegalStateException("No free port available")
+        return ports.getInt(0)
+    }
+
+    private fun invokeLibXray(method: String, payload: JSONObject = JSONObject()): JSONObject {
+        val request = JSONObject()
+            .put("apiVersion", 3)
+            .put("method", method)
+            .put("payload", payload)
+        val response = JSONObject(LibXray.invoke(request.toString()))
+        if (!response.optBoolean("success")) {
+            throw IllegalStateException(response.optString("error", method + " failed"))
+        }
+        return response
+    }
+
+    override fun onDestroy() {
+        activeSession = null
+        activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+        sessionFuture?.cancel(true)
+        worker.shutdownNow()
+        Thread({
+            var interrupted = false
+            try {
+                while (!worker.awaitTermination(1, TimeUnit.SECONDS)) {
+                    // Wait until the serialized worker has left any native call.
+                }
+            } catch (_: InterruptedException) {
+                interrupted = true
+            }
+            val stopped = stopCore()
+            if (stopped && dnsConfigured) {
+                runCatching { LibXray.resetDNS() }
+                    .onFailure { Log.e(TAG, "SELECTOR_DNS_RESET_FAILED", it) }
+                dnsConfigured = false
+            }
+            if (stopped && bridgeAcquired) {
+                BridgeConnectionManager.release()
+                bridgeAcquired = false
+            }
+            if (interrupted) Thread.currentThread().interrupt()
+        }, "GoatVPN-IpSelector-Cleanup").apply {
+            isDaemon = true
+            start()
+        }
+        DiagnosticLogger.record(
+            category = "IP_FAMILY",
+            event = "IP_FAMILY_SELECTOR_SERVICE_DESTROYED",
+            module = TAG
+        )
+        super.onDestroy()
+    }
+}

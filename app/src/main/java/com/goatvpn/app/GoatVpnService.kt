@@ -33,6 +33,7 @@ import java.math.BigInteger
 import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.URL
+import java.util.concurrent.atomic.AtomicLong
 
 class GoatVpnService : VpnService() {
 
@@ -43,6 +44,10 @@ class GoatVpnService : VpnService() {
         const val ACTION_VPN_STATUS = "com.goatvpn.app.VPN_STATUS"
         const val EXTRA_STATUS = "status"
         const val ACTION_STOP_VPN = "com.goatvpn.app.ACTION_STOP_VPN"
+        const val ACTION_SET_IP_FAMILY = "com.goatvpn.app.ACTION_SET_IP_FAMILY"
+        const val EXTRA_IP_FAMILY = "ip_family"
+        const val EXTRA_IP_CONFIG_ID = "ip_config_id"
+        const val EXTRA_IP_GENERATION = "ip_generation"
 
         const val STATUS_STARTING = "STARTING"
         const val STATUS_CORE_RUNNING = "CORE_RUNNING"
@@ -198,6 +203,13 @@ class GoatVpnService : VpnService() {
 
     private var configRepository: ConfigRepository? = null
 
+    @Volatile
+    private var activeIpFamily: String = XrayIpFamilyPolicy.AUTO
+    @Volatile
+    private var selectorPublishedActiveId: String? = null
+    private val selectorGeneration = AtomicLong(SystemClock.elapsedRealtimeNanos())
+    private var ipFamilySelectorClient: IpFamilySelectorClient? = null
+
     private var xrayTestClient: XrayTestClient? = null
     private var configTestScheduler: ConfigTestScheduler? = null
 
@@ -225,6 +237,7 @@ class GoatVpnService : VpnService() {
         )
 
         activeInstance = this
+        ipFamilySelectorClient = IpFamilySelectorClient(applicationContext)
 
         // Foreground VPN startup has priority over every VPN-off maintenance test.
         ProcessTestGate.preemptAll("FOREGROUND_VPN_SERVICE_CREATED")
@@ -359,6 +372,37 @@ class GoatVpnService : VpnService() {
             .putExtra(EXTRA_STATUS, status)
 
         sendBroadcast(intent)
+        syncIpFamilySelector(status)
+    }
+
+    private fun syncIpFamilySelector(status: String) {
+        synchronized(this) {
+            val id = activeConfigId
+            val config = activeConfig
+            if (status == STATUS_CORE_RUNNING && !id.isNullOrBlank() && config != null) {
+                if (selectorPublishedActiveId != id) {
+                    val generation = selectorGeneration.incrementAndGet()
+                    selectorPublishedActiveId = id
+                    ipFamilySelectorClient?.setActive(id, config.config, generation)
+                }
+            } else if (selectorPublishedActiveId != null) {
+                val generation = selectorGeneration.incrementAndGet()
+                selectorPublishedActiveId = null
+                ipFamilySelectorClient?.clear(generation)
+            }
+        }
+    }
+
+    private fun pauseIpFamilySelector(reason: String) {
+        synchronized(this) {
+            val generation = selectorGeneration.incrementAndGet()
+            selectorPublishedActiveId = null
+            ipFamilySelectorClient?.clear(generation)
+        }
+        DiagnosticLogger.record(
+            category = "IP_FAMILY", event = "IP_FAMILY_SELECTOR_PAUSED_FOR_ACTIVE_TRANSITION",
+            module = "GoatVpnService", fields = mapOf("reason" to reason)
+        )
     }
 
     private fun isSupportedConfig(config: String): Boolean {
@@ -1298,13 +1342,15 @@ class GoatVpnService : VpnService() {
 
     private fun buildXrayConfig(
         fd: Int,
-        shareLink: String
+        shareLink: String,
+        ipFamily: String = XrayIpFamilyPolicy.AUTO
     ): String {
 
         val outbounds = XrayConfigConverter.convertShareLinksToOutbounds(
             links = shareLink,
             logTag = "GoatVPN"
         )
+        XrayIpFamilyPolicy.apply(outbounds, ipFamily)
 
         return createXrayConfig(
             fd = fd,
@@ -1553,7 +1599,8 @@ class GoatVpnService : VpnService() {
             oldConfig?.let {
                 buildXrayConfig(
                     fd = fd,
-                    shareLink = it.config
+                    shareLink = it.config,
+                    ipFamily = activeIpFamily
                 )
             }
         } catch (error: Exception) {
@@ -1570,6 +1617,10 @@ class GoatVpnService : VpnService() {
             "SWITCH_START mode=$switchMode " +
                 "old=${oldConfig?.id} new=${latestConfig.id}"
         )
+
+        // The selector must not keep probing a Core while Active is being replaced.
+        pauseIpFamilySelector("ACTIVE_CONFIG_SWITCH")
+
 
         // Track whether the replacement start was attempted so a stop failure
         // cannot accidentally relabel the still-running old Core as the new one.
@@ -1611,6 +1662,7 @@ class GoatVpnService : VpnService() {
 
                 activeConfig = latestConfig
                 activeConfigId = latestConfig.id
+                activeIpFamily = XrayIpFamilyPolicy.AUTO
 
                 /*
                  * Persist the new Active only after Xray has actually started.
@@ -1773,6 +1825,7 @@ class GoatVpnService : VpnService() {
                             "GoatVPN",
                             "ROLLBACK_SUCCESS id=${oldConfig.id}"
                         )
+                        broadcastStatus(STATUS_CORE_RUNNING)
                         DiagnosticLogger.record(
                             category = "SWITCH", event = "ACTIVE_SWITCH_ROLLBACK_SUCCEEDED",
                             level = "WARN", module = "GoatVpnService",
@@ -1905,6 +1958,7 @@ class GoatVpnService : VpnService() {
 
                 activeConfig = null
                 activeConfigId = null
+                activeIpFamily = XrayIpFamilyPolicy.AUTO
                 lastRxBytes = null
                 lastTxBytes = null
                 lastTunRxBytes = null
@@ -1916,6 +1970,133 @@ class GoatVpnService : VpnService() {
                 true
             }
         }
+
+    /**
+     * Applies an IP-family decision to the existing Active config only.
+     * This method never changes Active identity, Bootstrap roles, or test queues.
+     */
+    private suspend fun switchActiveIpFamily(
+        expectedConfigId: String,
+        expectedGeneration: Long,
+        requestedFamily: String
+    ): Boolean = configSwitchMutex.withLock {
+        val current = activeConfig
+        if (!connectionStarted || tunInterface == null ||
+            current == null || activeConfigId != expectedConfigId ||
+            selectorPublishedActiveId != expectedConfigId ||
+            selectorGeneration.get() != expectedGeneration
+        ) {
+            DiagnosticLogger.record(
+                category = "IP_FAMILY", event = "IP_FAMILY_SWITCH_REQUEST_STALE",
+                level = "WARN", module = "GoatVpnService",
+                fields = mapOf(
+                    "requestedConfigId" to expectedConfigId,
+                    "activeConfigId" to activeConfigId,
+                    "requestedGeneration" to expectedGeneration,
+                    "currentGeneration" to selectorGeneration.get()
+                )
+            )
+            return@withLock false
+        }
+        if (requestedFamily != XrayIpFamilyPolicy.IPV4 &&
+            requestedFamily != XrayIpFamilyPolicy.IPV6
+        ) return@withLock false
+        if (activeIpFamily == requestedFamily) return@withLock true
+
+        val fd = tunInterface?.fd ?: return@withLock false
+        val previousFamily = activeIpFamily
+        val newJson = try {
+            buildXrayConfig(fd, current.config, requestedFamily)
+        } catch (error: Exception) {
+            DiagnosticLogger.error(
+                category = "IP_FAMILY", event = "IP_FAMILY_MAIN_CONFIG_BUILD_FAILED",
+                module = "GoatVpnService", error = error,
+                fields = mapOf("configId" to expectedConfigId, "family" to requestedFamily)
+            )
+            return@withLock false
+        }
+        val rollbackJson = try {
+            buildXrayConfig(fd, current.config, previousFamily)
+        } catch (error: Exception) {
+            Log.e("GoatVPN", "IP_FAMILY_ROLLBACK_CONFIG_BUILD_FAILED", error)
+            return@withLock false
+        }
+
+        xrayStatsMutex.withLock {
+            val running = runCatching { isXrayRunning() }.getOrNull()
+            if (running != true) {
+                Log.w("GoatVPN", "IP_FAMILY_SWITCH_REJECTED coreRunning=" + running)
+                return@withLock false
+            }
+
+            try {
+                stopXrayStrict()
+                startXray(newJson)
+                if (!isXrayRunning()) {
+                    throw IllegalStateException("Main Core did not start with " + requestedFamily)
+                }
+                activeIpFamily = requestedFamily
+                resetHealthTrafficCounters()
+                lastRxBytes = null
+                lastTxBytes = null
+                lastTunRxBytes = null
+                lastTunTxBytes = null
+                broadcastStatus(STATUS_CORE_RUNNING)
+                DiagnosticLogger.record(
+                    category = "IP_FAMILY", event = "IP_FAMILY_MAIN_SWITCH_SUCCEEDED",
+                    module = "GoatVpnService",
+                    fields = mapOf(
+                        "configId" to expectedConfigId,
+                        "family" to requestedFamily,
+                        "previousFamily" to previousFamily,
+                        "generation" to expectedGeneration
+                    )
+                )
+                true
+            } catch (switchError: Exception) {
+                Log.e("GoatVPN", "IP_FAMILY_MAIN_SWITCH_FAILED family=" + requestedFamily, switchError)
+                val stopped = stopXraySafely()
+                if (stopped) {
+                    try {
+                        startXray(rollbackJson)
+                        if (!isXrayRunning()) {
+                            throw IllegalStateException("Previous IP-family Core did not recover")
+                        }
+                        activeIpFamily = previousFamily
+                        broadcastStatus(STATUS_CORE_RUNNING)
+                        DiagnosticLogger.record(
+                            category = "IP_FAMILY", event = "IP_FAMILY_MAIN_SWITCH_ROLLED_BACK",
+                            level = "WARN", module = "GoatVpnService",
+                            fields = mapOf(
+                                "configId" to expectedConfigId,
+                                "requestedFamily" to requestedFamily,
+                                "restoredFamily" to previousFamily
+                            )
+                        )
+                    } catch (rollbackError: Exception) {
+                        Log.e("GoatVPN", "IP_FAMILY_MAIN_ROLLBACK_FAILED", rollbackError)
+                        activeConfig = null
+                        activeConfigId = null
+                        activeIpFamily = XrayIpFamilyPolicy.AUTO
+                        broadcastStatus(STATUS_FAILED)
+                        DiagnosticLogger.error(
+                            category = "IP_FAMILY", event = "IP_FAMILY_MAIN_ROLLBACK_FAILED",
+                            module = "GoatVpnService", error = rollbackError,
+                            fields = mapOf("configId" to expectedConfigId)
+                        )
+                    }
+                } else {
+                    Log.e("GoatVPN", "IP_FAMILY_MAIN_CORE_STOP_UNCONFIRMED; refusing rollback start")
+                    DiagnosticLogger.record(
+                        category = "IP_FAMILY", event = "IP_FAMILY_MAIN_CORE_STOP_UNCONFIRMED",
+                        level = "ERROR", module = "GoatVpnService",
+                        fields = mapOf("configId" to expectedConfigId)
+                    )
+                }
+                false
+            }
+        }
+    }
 
     // ---------------------------------------------------------
     // آمار ترافیک
@@ -2080,6 +2261,18 @@ class GoatVpnService : VpnService() {
         flags: Int,
         startId: Int
     ): Int {
+
+        if (intent?.action == ACTION_SET_IP_FAMILY) {
+            val family = intent.getStringExtra(EXTRA_IP_FAMILY).orEmpty()
+            val configId = intent.getStringExtra(EXTRA_IP_CONFIG_ID).orEmpty()
+            val generation = intent.getLongExtra(EXTRA_IP_GENERATION, Long.MIN_VALUE)
+            if (family == XrayIpFamilyPolicy.IPV4 || family == XrayIpFamilyPolicy.IPV6) {
+                serviceScope.launch {
+                    switchActiveIpFamily(configId, generation, family)
+                }
+            }
+            return START_STICKY
+        }
 
         if (intent?.action == ACTION_STOP_VPN) {
             Log.i("GoatVPN", "VPN_STOP_REQUEST_RECEIVED")
@@ -2568,6 +2761,8 @@ class GoatVpnService : VpnService() {
             "VPN service destroyed"
         )
 
+        ipFamilySelectorClient?.shutdown()
+        ipFamilySelectorClient = null
         super.onDestroy()
     }
 
