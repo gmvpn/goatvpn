@@ -18,6 +18,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
 
+data class HealthPathDiagnosticResult(
+    val testRunId: String,
+    val path: String,
+    val status: String,
+    val result: String?,
+    val reason: String? = null
+)
+
 data class HealthProbeResult(
     val role: String,
     val configId: String,
@@ -201,6 +209,129 @@ class XrayHealthClient(context: Context) {
         shareLink = shareLink,
         timeoutMs = timeoutMs
     )
+
+    suspend fun diagnoseActivePath(
+        testRunId: String,
+        configId: String,
+        timeoutMs: Long = 300_000L
+    ): HealthPathDiagnosticResult = diagnosePath(
+        role = "ACTIVE",
+        testRunId = testRunId,
+        configId = configId,
+        shareLink = "",
+        timeoutMs = timeoutMs
+    )
+
+    suspend fun diagnoseReservePath(
+        testRunId: String,
+        configId: String,
+        shareLink: String,
+        timeoutMs: Long = 300_000L
+    ): HealthPathDiagnosticResult = diagnosePath(
+        role = "RESERVE",
+        testRunId = testRunId,
+        configId = configId,
+        shareLink = shareLink,
+        timeoutMs = timeoutMs
+    )
+
+    private suspend fun diagnosePath(
+        role: String,
+        testRunId: String,
+        configId: String,
+        shareLink: String,
+        timeoutMs: Long
+    ): HealthPathDiagnosticResult = probeMutex.withLock {
+        if (testRunId.isBlank() || configId.isBlank() ||
+            (role == "RESERVE" && shareLink.isBlank())
+        ) {
+            return@withLock HealthPathDiagnosticResult(
+                testRunId, role, "INCONCLUSIVE", null,
+                "Missing test run ID, config ID, or Reserve share link"
+            )
+        }
+        if (!connectAndAwaitReady()) {
+            return@withLock HealthPathDiagnosticResult(
+                testRunId, role, "INCONCLUSIVE", null, "Health service is not ready"
+            )
+        }
+        val messenger = serviceMessenger
+            ?: return@withLock HealthPathDiagnosticResult(
+                testRunId, role, "INCONCLUSIVE", null, "Health service connection was lost"
+            )
+        val requestId = REQUEST_IDS.getAndIncrement()
+        outstandingProbeId = requestId
+        val response = CompletableDeferred<HealthPathDiagnosticResult>()
+        val requestReply = Messenger(
+            Handler(Looper.getMainLooper()) { message ->
+                if (message.what != XrayHealthService.MSG_DIAGNOSTIC_RESULT) {
+                    return@Handler false
+                }
+                val receivedId = message.data.getLong(XrayHealthService.KEY_REQUEST_ID, -1L)
+                if (receivedId != requestId) return@Handler true
+                if (outstandingProbeId == requestId) outstandingProbeId = null
+                val parsed = runCatching {
+                    val json = JSONObject(message.data.getString(XrayHealthService.KEY_RESULT) ?: "{}")
+                    HealthPathDiagnosticResult(
+                        testRunId = json.optString("testRunId", testRunId),
+                        path = json.optString("path", role),
+                        status = json.optString("status", "INCONCLUSIVE"),
+                        result = json.optString("result").takeUnless { it.isBlank() || it == "null" }
+                    )
+                }.getOrElse { error ->
+                    HealthPathDiagnosticResult(
+                        testRunId, role, "INCONCLUSIVE", null,
+                        "Invalid diagnostic response: ${error.message}"
+                    )
+                }
+                response.complete(parsed)
+                true
+            }
+        )
+        val message = Message.obtain(
+            null,
+            if (role == "ACTIVE") XrayHealthService.MSG_DIAGNOSTIC_ACTIVE
+            else XrayHealthService.MSG_DIAGNOSTIC_RESERVE
+        ).apply {
+            data = Bundle().apply {
+                putLong(XrayHealthService.KEY_REQUEST_ID, requestId)
+                putString(XrayHealthService.KEY_TEST_RUN_ID, testRunId)
+                putString(XrayHealthService.KEY_CONFIG_ID, configId)
+                putString(XrayHealthService.KEY_CONFIG, shareLink)
+            }
+            replyTo = requestReply
+        }
+        try {
+            messenger.send(message)
+        } catch (error: Exception) {
+            if (outstandingProbeId == requestId) outstandingProbeId = null
+            return@withLock HealthPathDiagnosticResult(
+                testRunId, role, "INCONCLUSIVE", null,
+                "Failed to send diagnostic request: ${error.message}"
+            )
+        }
+        val completed = withTimeoutOrNull(timeoutMs) { response.await() }
+        if (completed != null) {
+            DiagnosticLogger.record(
+                category = "NETWORK_PATH_DIAGNOSTICS",
+                event = "PATH_DIAGNOSTIC_CLIENT_RESULT",
+                level = if (completed.status == "SUCCESS") "INFO" else "WARN",
+                module = "XrayHealthClient",
+                fields = mapOf(
+                    "testRunId" to testRunId,
+                    "path" to role,
+                    "status" to completed.status
+                )
+            )
+            completed
+        } else {
+            if (outstandingProbeId == requestId) outstandingProbeId = null
+            HealthPathDiagnosticResult(
+                testRunId, role, "INCONCLUSIVE", null,
+                "Path diagnostic timed out after ${timeoutMs}ms"
+            )
+        }
+    }
 
     /** Releases the persistent Reserve core as soon as the Reserve role is removed. */
     fun clearReserveCore() {
