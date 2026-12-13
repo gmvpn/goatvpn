@@ -42,7 +42,7 @@ class IpFamilySelectorService : Service() {
         const val KEY_CONFIG = "config"
         const val KEY_GENERATION = "generation"
 
-        private const val DOWNLOAD_BYTES = 128 * 1024
+        private const val DOWNLOAD_BYTES = 16 * 1024
         private const val DOWNLOAD_URL = "https://speed.cloudflare.com/__down?bytes=" + DOWNLOAD_BYTES
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val READ_TIMEOUT_MS = 5_000
@@ -80,6 +80,9 @@ class IpFamilySelectorService : Service() {
     @Volatile private var libXrayInitialized = false
     @Volatile private var bridgeAcquired = false
     private var sessionFuture: Future<*>? = null
+    private var consecutiveWinner: String? = null
+    private var consecutiveWinnerCount = 0
+    private var lastRequestedFamily: String? = null
 
     private val dialerController = object : DialerController {
         override fun protectFd(fd: Long): Boolean = BridgeConnectionManager.protect(fd)
@@ -179,6 +182,9 @@ class IpFamilySelectorService : Service() {
             module = TAG,
             fields = mapOf("configId" to session.configId, "generation" to session.generation)
         )
+        consecutiveWinner = null
+        consecutiveWinnerCount = 0
+        lastRequestedFamily = null
         try {
             while (isCurrent(session)) {
                 val ipv4 = measureFamily(session, XrayIpFamilyPolicy.IPV4)
@@ -208,7 +214,32 @@ class IpFamilySelectorService : Service() {
                         "thresholdPercent" to 10
                     )
                 )
-                if (winner != null) requestMainFamilySwitch(session, winner)
+                if (winner == null) {
+                    consecutiveWinner = null
+                    consecutiveWinnerCount = 0
+                } else {
+                    if (consecutiveWinner == winner) {
+                        consecutiveWinnerCount++
+                    } else {
+                        consecutiveWinner = winner
+                        consecutiveWinnerCount = 1
+                    }
+                    DiagnosticLogger.record(
+                        category = "IP_FAMILY",
+                        event = "IP_FAMILY_WINNER_CONFIRMATION",
+                        module = TAG,
+                        fields = mapOf(
+                            "candidate" to winner,
+                            "consecutiveComparisons" to consecutiveWinnerCount,
+                            "requiredComparisons" to 2,
+                            "lastRequestedFamily" to lastRequestedFamily
+                        )
+                    )
+                    if (consecutiveWinnerCount >= 2 && lastRequestedFamily != winner) {
+                        requestMainFamilySwitch(session, winner)
+                        lastRequestedFamily = winner
+                    }
+                }
                 sleepGap(CYCLE_GAP_MS)
             }
         } catch (interrupted: InterruptedException) {
@@ -254,30 +285,64 @@ class IpFamilySelectorService : Service() {
     }
 
     private fun measureFamily(session: ActiveSession, family: String): SpeedResult {
-        if (!isCurrent(session)) {
-            return SpeedResult(family, null, 0, null, "CANCELLED", "Active changed before test")
-        }
-        return try {
-            startCore(session, family)
-            if (!isCurrent(session)) {
-                SpeedResult(family, null, 0, null, "CANCELLED", "Active changed during Core startup")
-            } else {
-                downloadThroughSocks(family)
-            }
-        } catch (interrupted: InterruptedException) {
-            Thread.currentThread().interrupt()
-            SpeedResult(family, null, 0, null, "CANCELLED", "Selector session interrupted")
-        } catch (error: Exception) {
-            Log.w(TAG, "FAMILY_TEST_FAILED family=" + family +
-                " configId=" + session.configId + " error=" + error.javaClass.simpleName)
-            SpeedResult(
-                family, null, 0, null, "FAIL",
-                error.javaClass.simpleName + ": " + error.message.orEmpty()
+        val startedAt = SystemClock.elapsedRealtime()
+        DiagnosticLogger.record(
+            category = "IP_FAMILY",
+            event = "IP_FAMILY_TEST_STARTED",
+            module = TAG,
+            fields = mapOf(
+                "family" to family,
+                "configId" to session.configId,
+                "generation" to session.generation,
+                "targetBytes" to DOWNLOAD_BYTES
             )
-        } finally {
-            activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
-            stopCore()
+        )
+        var result = if (!isCurrent(session)) {
+            SpeedResult(family, null, 0, null, "CANCELLED", "Active changed before test")
+        } else {
+            try {
+                startCore(session, family)
+                if (!isCurrent(session)) {
+                    SpeedResult(family, null, 0, null, "CANCELLED", "Active changed during Core startup")
+                } else {
+                    downloadThroughSocks(family)
+                }
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                SpeedResult(family, null, 0, null, "CANCELLED", "Selector session interrupted")
+            } catch (error: Exception) {
+                Log.w(TAG, "FAMILY_TEST_FAILED family=" + family +
+                    " configId=" + session.configId + " error=" + error.javaClass.simpleName)
+                SpeedResult(
+                    family, null, 0, null, "FAIL",
+                    error.javaClass.simpleName + ": " + error.message.orEmpty()
+                )
+            }
         }
+        activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+        val coreStopped = stopCore()
+        val totalElapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
+        DiagnosticLogger.record(
+            category = "IP_FAMILY",
+            event = "IP_FAMILY_TEST_COMPLETED",
+            level = if (result.status == "SUCCESS" && coreStopped) "INFO" else "WARN",
+            module = TAG,
+            message = result.reason,
+            fields = mapOf(
+                "family" to family,
+                "status" to result.status,
+                "bytes" to result.bytes,
+                "speedKbps" to result.speedKbps,
+                "transferElapsedMs" to result.elapsedMs,
+                "totalElapsedMs" to totalElapsedMs,
+                "coreStopped" to coreStopped,
+                "reason" to result.reason
+            )
+        )
+        if (!coreStopped && result.status == "SUCCESS") {
+            result = result.copy(status = "FAIL", speedKbps = null, reason = "Selector Core shutdown unconfirmed")
+        }
+        return result
     }
 
     private fun startCore(session: ActiveSession, family: String) {

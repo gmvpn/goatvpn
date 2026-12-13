@@ -101,7 +101,11 @@ internal class IpFamilySelectorClient(context: Context) {
         if (lastSentGeneration == desiredGeneration) return
 
         val message = if (desired == null) {
-            Message.obtain(null, IpFamilySelectorService.MSG_CLEAR_ACTIVE)
+            Message.obtain(null, IpFamilySelectorService.MSG_CLEAR_ACTIVE).apply {
+                data = Bundle().apply {
+                    putLong(IpFamilySelectorService.KEY_GENERATION, desiredGeneration)
+                }
+            }
         } else {
             val active = desired!!
             Message.obtain(null, IpFamilySelectorService.MSG_SET_ACTIVE).apply {
