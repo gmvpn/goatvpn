@@ -804,6 +804,9 @@ class XrayTestClient(
                     XrayTestService.EXTRA_TEST_TYPE,
                     testType
                 )
+                if (!diagnosticRunId.isNullOrBlank()) {
+                    putString(XrayTestService.EXTRA_DIAGNOSTIC_RUN_ID, diagnosticRunId)
+                }
 
                 putBoolean(
                     XrayTestService.EXTRA_IS_RETRY,
@@ -1270,7 +1273,8 @@ class XrayTestClient(
         isRetry: Boolean = false,
         slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS,
         coordinationConfigId: String? = null,
-        coordinationLockKey: String? = null
+        coordinationLockKey: String? = null,
+        diagnosticRunId: String? = null
     ): XrayTestResult {
 
         if (shareLink.isBlank()) {
