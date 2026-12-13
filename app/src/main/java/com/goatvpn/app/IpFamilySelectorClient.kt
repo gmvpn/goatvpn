@@ -31,7 +31,7 @@ internal class IpFamilySelectorClient(context: Context) {
     private var desiredGeneration = 0L
     private var lastSentGeneration = Long.MIN_VALUE
 
-    private val connection = object : ServiceConnection {
+    private val connection: ServiceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             synchronized(lock) {
                 messenger = service?.let { Messenger(it) }

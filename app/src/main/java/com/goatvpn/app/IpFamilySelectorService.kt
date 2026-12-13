@@ -13,6 +13,7 @@ import android.os.Messenger
 import android.os.SystemClock
 import android.util.Log
 import libXray.LibXray
+import libXray.DialerController
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -80,7 +81,7 @@ class IpFamilySelectorService : Service() {
     @Volatile private var bridgeAcquired = false
     private var sessionFuture: Future<*>? = null
 
-    private val dialerController = object : libXray.DialerController {
+    private val dialerController = object : DialerController {
         override fun protectFd(fd: Long): Boolean = BridgeConnectionManager.protect(fd)
     }
 
