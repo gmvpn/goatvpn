@@ -330,7 +330,7 @@ class IpFamilySelectorService : Service() {
             event = "IP_FAMILY_TEST_COMPLETED",
             level = if (result.status == "SUCCESS" && coreStopped) "INFO" else "WARN",
             module = TAG,
-            message = result.reason,
+            message = result.reason.orEmpty(),
             fields = mapOf(
                 "family" to family,
                 "status" to result.status,
