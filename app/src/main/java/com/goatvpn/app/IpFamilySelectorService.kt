@@ -1,8 +1,10 @@
 package com.goatvpn.app
 
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.os.Bundle
 import android.os.Handler
@@ -85,6 +87,49 @@ class IpFamilySelectorService : Service() {
     private var consecutiveWinner: String? = null
     private var consecutiveWinnerCount = 0
     private var lastRequestedFamily: String? = null
+    @Volatile private var pendingSwitchFamily: String? = null
+    @Volatile private var pendingSwitchConfigId: String? = null
+    @Volatile private var pendingSwitchGeneration: Long = Long.MIN_VALUE
+    @Volatile private var pendingSwitchAtMs: Long = 0L
+
+    private val switchResultReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != GoatVpnService.ACTION_IP_FAMILY_SWITCH_RESULT) return
+            val configId = intent.getStringExtra(GoatVpnService.EXTRA_IP_CONFIG_ID).orEmpty()
+            val generation = intent.getLongExtra(GoatVpnService.EXTRA_IP_GENERATION, Long.MIN_VALUE)
+            val family = intent.getStringExtra(GoatVpnService.EXTRA_IP_FAMILY).orEmpty()
+            val success = intent.getBooleanExtra(GoatVpnService.EXTRA_IP_SWITCH_SUCCESS, false)
+            val current = activeSession
+            if (current?.configId != configId || current.generation != generation ||
+                pendingSwitchConfigId != configId || pendingSwitchGeneration != generation ||
+                pendingSwitchFamily != family
+            ) return
+
+            pendingSwitchFamily = null
+            pendingSwitchConfigId = null
+            pendingSwitchGeneration = Long.MIN_VALUE
+            pendingSwitchAtMs = 0L
+            if (success) {
+                lastRequestedFamily = family
+            } else {
+                lastRequestedFamily = null
+                consecutiveWinner = null
+                consecutiveWinnerCount = 0
+            }
+            DiagnosticLogger.record(
+                category = "IP_FAMILY",
+                event = if (success) "IP_FAMILY_SWITCH_ACK_SUCCESS" else "IP_FAMILY_SWITCH_ACK_FAILED",
+                level = if (success) "INFO" else "WARN",
+                module = TAG,
+                fields = mapOf(
+                    "configId" to configId,
+                    "generation" to generation,
+                    "family" to family,
+                    "success" to success
+                )
+            )
+        }
+    }
 
     private val dialerController = object : DialerController {
         override fun protectFd(fd: Long): Boolean = BridgeConnectionManager.protect(fd)
@@ -115,6 +160,13 @@ class IpFamilySelectorService : Service() {
     override fun onCreate() {
         super.onCreate()
         DiagnosticLogger.initialize(applicationContext)
+        val resultFilter = IntentFilter(GoatVpnService.ACTION_IP_FAMILY_SWITCH_RESULT)
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(switchResultReceiver, resultFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(switchResultReceiver, resultFilter)
+        }
         val acquired = BridgeConnectionManager.acquire(applicationContext)
         bridgeAcquired = acquired
         Log.i(TAG, "SELECTOR_SERVICE_CREATED pid=" + android.os.Process.myPid() +
@@ -138,6 +190,11 @@ class IpFamilySelectorService : Service() {
 
             latestGeneration = session.generation
             activeSession = session
+            pendingSwitchFamily = null
+            pendingSwitchConfigId = null
+            pendingSwitchGeneration = Long.MIN_VALUE
+            pendingSwitchAtMs = 0L
+            lastRequestedFamily = null
             activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
             sessionFuture?.cancel(true)
             sessionFuture = worker.submit { runSession(session) }
@@ -156,6 +213,11 @@ class IpFamilySelectorService : Service() {
             if (generation < latestGeneration) return
             latestGeneration = generation
             activeSession = null
+            pendingSwitchFamily = null
+            pendingSwitchConfigId = null
+            pendingSwitchGeneration = Long.MIN_VALUE
+            pendingSwitchAtMs = 0L
+            lastRequestedFamily = null
             activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
             sessionFuture?.cancel(true)
             sessionFuture = worker.submit {
@@ -218,6 +280,7 @@ class IpFamilySelectorService : Service() {
                         "thresholdPercent" to 10
                     )
                 )
+                expirePendingSwitchIfNeeded(session)
                 if (winner == null) {
                     consecutiveWinner = null
                     consecutiveWinnerCount = 0
@@ -239,10 +302,11 @@ class IpFamilySelectorService : Service() {
                             "lastRequestedFamily" to lastRequestedFamily
                         )
                     )
-                    if (consecutiveWinnerCount >= 2 && lastRequestedFamily != winner) {
-                        if (requestMainFamilySwitch(session, winner)) {
-                            lastRequestedFamily = winner
-                        }
+                    if (consecutiveWinnerCount >= 2 &&
+                        lastRequestedFamily != winner &&
+                        pendingSwitchFamily == null
+                    ) {
+                        requestMainFamilySwitch(session, winner)
                     }
                 }
                 sleepGap(CYCLE_GAP_MS)
@@ -435,12 +499,24 @@ class IpFamilySelectorService : Service() {
                     .put("ip", "127.0.0.1")
             )
 
+        val errorLogFile = File(filesDir, "xray-ip-selector-error.log")
+        val accessLogFile = File(filesDir, "xray-ip-selector-access.log")
+        // Keep Core logs scoped to this family run; the diagnostic exporter
+        // must never attach a previous session's resolver errors to this one.
+        runCatching {
+            errorLogFile.writeText("")
+            accessLogFile.writeText("")
+        }.onFailure { error ->
+            Log.w(TAG, "SELECTOR_CORE_LOG_RESET_FAILED", error)
+        }
+
         val config = JSONObject()
             .put(
                 "log",
                 JSONObject()
                     .put("loglevel", "warning")
-                    .put("error", File(filesDir, "xray-ip-selector-error.log").absolutePath)
+                    .put("error", errorLogFile.absolutePath)
+                    .put("access", accessLogFile.absolutePath)
             )
             .put("inbounds", JSONArray().put(inbound))
             .put("outbounds", outbounds)
@@ -627,8 +703,45 @@ class IpFamilySelectorService : Service() {
         }
     }
 
+    private fun expirePendingSwitchIfNeeded(session: ActiveSession) {
+        val pending = pendingSwitchFamily ?: return
+        if (pendingSwitchConfigId != session.configId ||
+            pendingSwitchGeneration != session.generation
+        ) {
+            pendingSwitchFamily = null
+            pendingSwitchConfigId = null
+            pendingSwitchGeneration = Long.MIN_VALUE
+            pendingSwitchAtMs = 0L
+            return
+        }
+        if (SystemClock.elapsedRealtime() - pendingSwitchAtMs < 15_000L) return
+
+        DiagnosticLogger.record(
+            category = "IP_FAMILY",
+            event = "IP_FAMILY_SWITCH_ACK_TIMEOUT",
+            level = "WARN",
+            module = TAG,
+            fields = mapOf(
+                "configId" to session.configId,
+                "generation" to session.generation,
+                "family" to pending
+            )
+        )
+        pendingSwitchFamily = null
+        pendingSwitchConfigId = null
+        pendingSwitchGeneration = Long.MIN_VALUE
+        pendingSwitchAtMs = 0L
+        lastRequestedFamily = null
+        consecutiveWinner = null
+        consecutiveWinnerCount = 0
+    }
+
     private fun requestMainFamilySwitch(session: ActiveSession, family: String): Boolean {
-        if (!isCurrent(session)) return false
+        if (!isCurrent(session) || pendingSwitchFamily != null) return false
+        pendingSwitchFamily = family
+        pendingSwitchConfigId = session.configId
+        pendingSwitchGeneration = session.generation
+        pendingSwitchAtMs = SystemClock.elapsedRealtime()
         try {
             val request = Intent(applicationContext, GoatVpnService::class.java)
                 .setAction(GoatVpnService.ACTION_SET_IP_FAMILY)
@@ -650,6 +763,10 @@ class IpFamilySelectorService : Service() {
             )
             return true
         } catch (error: Exception) {
+            pendingSwitchFamily = null
+            pendingSwitchConfigId = null
+            pendingSwitchGeneration = Long.MIN_VALUE
+            pendingSwitchAtMs = 0L
             Log.e(TAG, "IP_FAMILY_SWITCH_REQUEST_FAILED family=" + family, error)
             DiagnosticLogger.error(
                 category = "IP_FAMILY",
@@ -845,6 +962,7 @@ class IpFamilySelectorService : Service() {
             isDaemon = true
             start()
         }
+        runCatching { unregisterReceiver(switchResultReceiver) }
         DiagnosticLogger.record(
             category = "IP_FAMILY",
             event = "IP_FAMILY_SELECTOR_SERVICE_DESTROYED",
