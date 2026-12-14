@@ -86,9 +86,9 @@ class IpFamilySelectorService : Service() {
     @Volatile private var libXrayInitialized = false
     @Volatile private var bridgeAcquired = false
     private var sessionFuture: Future<*>? = null
-    private var consecutiveWinner: String? = null
-    private var consecutiveWinnerCount = 0
-    private var lastRequestedFamily: String? = null
+    @Volatile private var consecutiveWinner: String? = null
+    @Volatile private var consecutiveWinnerCount = 0
+    @Volatile private var lastRequestedFamily: String? = null
     @Volatile private var pendingSwitchFamily: String? = null
     @Volatile private var pendingSwitchConfigId: String? = null
     @Volatile private var pendingSwitchGeneration: Long = Long.MIN_VALUE
@@ -102,7 +102,7 @@ class IpFamilySelectorService : Service() {
             val family = intent.getStringExtra(GoatVpnService.EXTRA_IP_FAMILY).orEmpty()
             val success = intent.getBooleanExtra(GoatVpnService.EXTRA_IP_SWITCH_SUCCESS, false)
             val current = activeSession
-            if (current?.configId != configId || current.generation != generation ||
+            if (current?.configId != configId || current?.generation != generation ||
                 pendingSwitchConfigId != configId || pendingSwitchGeneration != generation ||
                 pendingSwitchFamily != family
             ) return
