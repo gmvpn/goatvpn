@@ -284,10 +284,26 @@ class ProbeGitHubQueueClient(context: Context, private val isCellularReady: () -
         val token = store.loadToken() ?: return false
         val issueNumber = pending.issueNumber
         val comment = pending.comment
-        if (!hasActiveClaim(issueNumber, pending.batchId, pending.probeId)) return false
         val comments = request("GET", "/issues/$issueNumber/comments?per_page=100", token) as? JSONArray
             ?: return false
-        val exists = (0 until comments.length()).any { comments.optJSONObject(it)?.optString("body") == comment }
+        val owner = winningActiveClaim(comments, pending.batchId)?.optString("probe_id")
+        if (owner != pending.probeId) {
+            // Do not deadlock this Probe forever on a report whose lease was
+            // taken over or whose Issue has already been requeued/completed.
+            val issue = request("GET", "/issues/$issueNumber", token) as? JSONObject
+            val labels = issue?.optJSONArray("labels") ?: JSONArray()
+            val labelNames = (0 until labels.length()).mapNotNull { labels.optJSONObject(it)?.optString("name") }
+            val isRequeuedOrFinished = issue?.optString("state") == "closed" ||
+                labelNames.contains("probe:queued") || labelNames.contains("probe:completed")
+            if (owner != null || isRequeuedOrFinished) {
+                store.clearPendingReport()
+                store.clearActiveBatch()
+                Log.w(TAG, "PROBE_STALE_PENDING_REPORT_DISCARDED issue=$issueNumber owner=$owner")
+                return true
+            }
+            return false
+        }
+        val exists = (0 until comments.length()).any { list -> comments.optJSONObject(list)?.optString("body") == comment }
         if (!exists) request("POST", "/issues/$issueNumber/comments", token, JSONObject().put("body", comment))
         if (!hasActiveClaim(issueNumber, pending.batchId, pending.probeId)) return false
         request("POST", "/issues/$issueNumber/labels", token,
