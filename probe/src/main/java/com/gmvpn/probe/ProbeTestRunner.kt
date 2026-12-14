@@ -33,6 +33,7 @@ class ProbeTestRunner(
     private val appContext = context.applicationContext
     private val coreExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "GMVPN-Probe-Xray-Core").apply { isDaemon = true } }
     private val corePoisoned: Boolean get() = PROCESS_CORE_POISONED.get()
+    @Volatile private var healthFailureDetails: String = ""
 
     data class Result(
         val type: String,
@@ -337,8 +338,10 @@ class ProbeTestRunner(
     }
 
     private fun runHealth(port: Int): Result {
+        healthFailureDetails = ""
         val proxy204TtfbMs = health204Latency(HEALTH_URL_PRIMARY, port)
             ?: health204Latency(HEALTH_URL_SECONDARY, port)
+        val proxyFailureDetails = healthFailureDetails.ifBlank { "no HTTP 204 failure detail captured" }
         val proxy204 = proxy204TtfbMs != null
         requireCellularReady()
         if (!proxy204) {
@@ -356,9 +359,9 @@ class ProbeTestRunner(
                 bytesRead = 0,
                 ttfbMs = null,
                 reason = if (directHealthy) {
-                    "Both proxied HTTP 204 health endpoints failed while direct IranCell HTTP 204 succeeded"
+                    "Both proxied HTTP 204 health endpoints failed ($proxyFailureDetails) while direct IranCell HTTP 204 succeeded"
                 } else {
-                    "Proxy and direct IranCell HTTP 204 controls could not be verified"
+                    "Proxy HTTP 204 failed ($proxyFailureDetails) and direct IranCell HTTP 204 control could not be verified"
                 }
             )
         }
@@ -396,15 +399,16 @@ class ProbeTestRunner(
             bytesRead = primary.bytes + secondary.bytes,
             ttfbMs = proxy204TtfbMs,
             reason = if (directHealthy) {
-                "Proxied HTTP 204 succeeded but neither proxy completed the 8 KiB health transfer; direct IranCell control succeeded"
+                "Proxied HTTP 204 succeeded but neither proxy completed the 8 KiB health transfer (Cloudflare=${primary.reason}; CacheFly=${secondary.reason}); direct IranCell control succeeded"
             } else {
-                "Proxy health transfer failed and direct IranCell HTTP 204 control could not be verified"
+                "Proxy health transfer failed (Cloudflare=${primary.reason}; CacheFly=${secondary.reason}) and direct IranCell HTTP 204 control could not be verified"
             }
         )
     }
 
     private fun runSpeed(port: Int): Result {
         val primary = download(DOWNLOAD_CLOUDFLARE, PROXY_SPEED_BYTES, port)
+        Log.i(TAG, "PROBE_SPEED_TARGET_RESULT target=CLOUDFLARE complete=${primary.complete} bytes=${primary.bytes} speedKbps=${primary.speedKbps} ttfbMs=${primary.ttfbMs} reason=${primary.reason}")
         if (primary.complete) {
             return Result(
                 "SPEED", "PASS", null, "CLOUDFLARE", primary.speedKbps, null,
@@ -414,6 +418,7 @@ class ProbeTestRunner(
 
         requireCellularReady()
         val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port, useRange = true)
+        Log.i(TAG, "PROBE_SPEED_TARGET_RESULT target=CACHEFLY complete=${secondary.complete} bytes=${secondary.bytes} speedKbps=${secondary.speedKbps} ttfbMs=${secondary.ttfbMs} reason=${secondary.reason}")
         if (secondary.complete) {
             return Result(
                 "SPEED", "PASS", null, "CACHEFLY", secondary.speedKbps, null,
@@ -467,7 +472,9 @@ class ProbeTestRunner(
                 selected == "INCONCLUSIVE" ->
                     "Proxy targets did not complete and direct cellular control could not be verified: ${direct.reason}"
                 else ->
-                    "Neither proxy target completed the required 256 KiB transfer while direct cellular internet was healthy"
+                    "Neither proxy target completed 256 KiB while direct cellular internet was healthy; " +
+                        "Cloudflare=${primary.bytes}/${PROXY_SPEED_BYTES} bytes, ${primary.speedKbps} KB/s (${primary.reason}); " +
+                        "CacheFly=${secondary.bytes}/${PROXY_SPEED_BYTES} bytes, ${secondary.speedKbps} KB/s (${secondary.reason})"
             }
         )
     }
@@ -619,11 +626,16 @@ class ProbeTestRunner(
             connection.useCaches = false
             connection.instanceFollowRedirects = false
             connection.setRequestProperty("Cache-Control", "no-cache")
-            val passed = connection.responseCode == HttpURLConnection.HTTP_NO_CONTENT
+            val responseCode = connection.responseCode
+            val passed = responseCode == HttpURLConnection.HTTP_NO_CONTENT
             requireCellularReady()
-            if (passed) elapsedMs(started) else null
+            if (passed) elapsedMs(started) else {
+                recordHealthFailure("$urlString HTTP $responseCode (expected 204)")
+                null
+            }
         } catch (error: Exception) {
             requireCellularReady()
+            recordHealthFailure("$urlString ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
             Log.w(TAG, "HEALTH_204_FAILED url=$urlString", error)
             null
         } finally {
@@ -715,6 +727,13 @@ class ProbeTestRunner(
             )
         } finally {
             runCatching { connection?.disconnect() }
+        }
+    }
+
+    private fun recordHealthFailure(detail: String) {
+        synchronized(this) {
+            healthFailureDetails = listOf(healthFailureDetails, detail)
+                .filter { it.isNotBlank() }.joinToString(" | ").take(1200)
         }
     }
 
