@@ -632,9 +632,11 @@ class IpFamilySelectorService : Service() {
             }
             ensureBridgeReady()
 
-            // Prefer the DNS server advertised by the validated physical
-            // network. This also supports networks whose resolver is IPv6-only.
-            val endpoint = getDirectDnsEndpoint()
+            // The selector runs in :xray_ip_selector and must configure its
+            // own process-scoped resolver. Never install Android loopback DNS
+            // (for example ::1) into libXray's raw UDP resolver.
+            val selection = getDirectDnsSelection()
+            val endpoint = selection.endpoint
             if (!dnsConfigured || configuredDnsEndpoint != endpoint) {
                 if (dnsConfigured) {
                     LibXray.resetDNS()
@@ -644,7 +646,19 @@ class IpFamilySelectorService : Service() {
                 LibXray.setDNS(dialerController, endpoint)
                 configuredDnsEndpoint = endpoint
                 dnsConfigured = true
-                Log.i(TAG, "SELECTOR_DNS_CONFIGURED endpoint=" + endpoint)
+                Log.i(TAG, "SELECTOR_DNS_CONFIGURED endpoint=" + endpoint +
+                    " source=" + selection.source)
+                DiagnosticLogger.record(
+                    category = "IP_FAMILY",
+                    event = "SELECTOR_DNS_CONFIGURED",
+                    level = if (selection.source == "CLOUDFLARE_FALLBACK") "WARN" else "INFO",
+                    module = TAG,
+                    fields = mapOf(
+                        "endpoint" to endpoint,
+                        "source" to selection.source,
+                        "rejectedServers" to selection.rejectedServers
+                    )
+                )
             }
         }
     }
@@ -658,7 +672,7 @@ class IpFamilySelectorService : Service() {
         }
     }
 
-    private fun getDirectDnsEndpoint(): String {
+    private fun getDirectDnsSelection(): DirectDnsResolver.Selection {
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val candidates = manager.allNetworks.mapNotNull { network ->
             val capabilities = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
@@ -674,13 +688,25 @@ class IpFamilySelectorService : Service() {
             network to priority
         }.sortedBy { it.second }
 
+        val rejected = mutableListOf<String>()
         for ((network, _) in candidates) {
-            val dns = manager.getLinkProperties(network)?.dnsServers?.firstOrNull()
-                ?: continue
-            val host = dns.hostAddress?.substringBefore("%") ?: continue
-            return if (host.contains(":")) "[" + host + "]:53" else host + ":53"
+            val dnsServers = manager.getLinkProperties(network)?.dnsServers.orEmpty()
+            val selection = DirectDnsResolver.select(dnsServers)
+            if (selection != null) {
+                val allRejected = rejected + selection.rejectedServers
+                Log.i(TAG, "SELECTOR_DNS_CANDIDATE network=$network endpoint=" +
+                    selection.endpoint + " source=" + selection.source)
+                return selection.copy(rejectedServers = allRejected)
+            }
+            rejected += dnsServers.map { it.hostAddress ?: it.toString() }
         }
-        throw IllegalStateException("No validated physical network DNS server is available")
+
+        // Do not fail the selector merely because Android supplied an unusable
+        // local resolver. libXray's DialerController protects this direct DNS
+        // socket so it can reach the physical network outside the VPN tunnel.
+        Log.w(TAG, "SELECTOR_DNS_FALLBACK endpoint=" + DirectDnsResolver.FALLBACK_ENDPOINT +
+            " rejected=" + rejected)
+        return DirectDnsResolver.fallback(rejected)
     }
 
     private fun getFreePort(): Int {
