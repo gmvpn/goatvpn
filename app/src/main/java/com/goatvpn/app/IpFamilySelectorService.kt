@@ -84,6 +84,7 @@ class IpFamilySelectorService : Service() {
     @Volatile private var socksPort: Int? = null
     @Volatile private var dnsConfigured = false
     @Volatile private var configuredDnsEndpoint: String? = null
+    @Volatile private var configuredDnsNetwork: android.net.Network? = null
     @Volatile private var selectedUnderlyingNetwork: android.net.Network? = null
     @Volatile private var libXrayInitialized = false
     @Volatile private var bridgeAcquired = false
@@ -935,7 +936,11 @@ class IpFamilySelectorService : Service() {
             // (for example ::1) into libXray's raw UDP resolver.
             val selection = getDirectDnsSelection()
             val endpoint = selection.endpoint
-            if (!dnsConfigured || configuredDnsEndpoint != endpoint) {
+            val network = selectedUnderlyingNetwork
+            if (!dnsConfigured ||
+                configuredDnsEndpoint != endpoint ||
+                configuredDnsNetwork != network
+            ) {
                 if (dnsConfigured) {
                     LibXray.resetDNS()
                     dnsConfigured = false
@@ -943,6 +948,7 @@ class IpFamilySelectorService : Service() {
                 }
                 LibXray.setDNS(dialerController, endpoint)
                 configuredDnsEndpoint = endpoint
+                configuredDnsNetwork = network
                 dnsConfigured = true
                 Log.i(TAG, "SELECTOR_DNS_CONFIGURED endpoint=" + endpoint +
                     " source=" + selection.source)
@@ -953,6 +959,7 @@ class IpFamilySelectorService : Service() {
                     module = TAG,
                     fields = mapOf(
                         "endpoint" to endpoint,
+                        "network" to network?.toString(),
                         "source" to selection.source,
                         "rejectedServers" to selection.rejectedServers
                     )
@@ -1068,6 +1075,7 @@ class IpFamilySelectorService : Service() {
                     .onFailure { Log.e(TAG, "SELECTOR_DNS_RESET_FAILED", it) }
                 dnsConfigured = false
                 configuredDnsEndpoint = null
+                configuredDnsNetwork = null
             }
             if (stopped) selectedUnderlyingNetwork = null
             if (stopped && bridgeAcquired) {
