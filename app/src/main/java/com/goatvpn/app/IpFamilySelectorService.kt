@@ -46,7 +46,9 @@ class IpFamilySelectorService : Service() {
 
         private const val DOWNLOAD_BYTES = 16 * 1024
         private const val DOWNLOAD_URL = "https://speed.cloudflare.com/__down?bytes=" + DOWNLOAD_BYTES
-        private const val CONNECT_TIMEOUT_MS = 5_000
+        // Match the canonical libXray RPC speed-test engine's 8s
+        // DNS/TCP/TLS/HTTP-header budget; retain its 5s body-transfer cap.
+        private const val CONNECT_TIMEOUT_MS = 8_000
         private const val READ_TIMEOUT_MS = 5_000
         private const val SOCKS_READY_TIMEOUT_MS = 5_000L
         private const val FAMILY_GAP_MS = 5_000L
