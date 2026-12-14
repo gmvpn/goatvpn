@@ -239,8 +239,13 @@ object DiagnosticLogger {
      * Credentials, UUIDs, proxy links and account identifiers are redacted.
      */
     private fun appendXrayCoreLogEvents(context: Context, output: MutableList<String>) {
-        listOf("error", "access").forEach { stream ->
-            val file = File(context.filesDir, "xray-test-$stream.log")
+        listOf(
+            "xray-test-error.log" to "error",
+            "xray-test-access.log" to "access",
+            "xray-ip-selector-error.log" to "selector_error",
+            "xray-main-error.log" to "main_error"
+        ).forEach { (fileName, stream) ->
+            val file = File(context.filesDir, fileName)
             val exists = file.isFile
             val fileBytes = if (exists) file.length() else 0L
             val tail = if (exists) readXrayLogTail(file) else emptyList()
@@ -272,7 +277,7 @@ object DiagnosticLogger {
                             put("timestamp", System.currentTimeMillis())
                             put("category", "XRAY_CORE")
                             put("event", "XRAY_CORE_LOG_LINE")
-                            put("level", if (stream == "error") "WARN" else "INFO")
+                            put("level", if (stream.contains("error")) "WARN" else "INFO")
                             put("module", "XrayCore")
                             put("stream", stream)
                             put("sourceFile", file.name)
