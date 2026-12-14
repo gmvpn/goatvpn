@@ -95,5 +95,10 @@ data class ConfigEntity(
     // Consecutive failures from General/public tests only.
     // Local diagnostics have their own legacy consecutiveFailures counter.
     @ColumnInfo(defaultValue = "0")
-    val consecutiveGeneralFailures: Int = 0
+    val consecutiveGeneralFailures: Int = 0,
+
+    // Consecutive General test measurements below 40 KB/s.
+    // Any recorded result without a below-threshold speed resets this streak.
+    @ColumnInfo(defaultValue = "0")
+    val consecutiveGeneralSlow: Int = 0
 )

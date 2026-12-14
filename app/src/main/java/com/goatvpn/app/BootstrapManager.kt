@@ -7,7 +7,9 @@ import com.goatvpn.app.data.ConfigDao
 import com.goatvpn.app.data.ConfigEntity
 import com.goatvpn.app.data.ConfigRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 /**
  * Owns Bootstrap's two persistent roles.
@@ -38,21 +40,16 @@ class BootstrapManager(
         val config: ConfigEntity,
         val result: XrayTestResult
     ) {
+        // Only FAIL, INCONCLUSIVE and CANCELLED are ineligible.
+        // Throughput is used for ranking, never as an acceptance gate.
         val healthy: Boolean
-            get() = (result.isPassed || result.isSlow) &&
-                result.downloadSpeedKbps?.let {
-                    it.isFinite() && it >= MINIMUM_SPEED_KBPS
-                } == true
+            get() = !result.isFailed && !result.isInconclusive && !result.isCancelled
 
         val speed: Double
             get() = result.downloadSpeedKbps ?: 0.0
 
         val statusRank: Int
-            get() = when {
-                result.isPassed -> 0
-                result.isSlow -> 1
-                else -> 2
-            }
+            get() = if (healthy) 0 else 1
     }
 
     /**
@@ -211,20 +208,20 @@ class BootstrapManager(
                 it.lastGeneralTestAt != null ||
                 it.lastGeneralValidAt != null
         }
-        if (
-            !hasPriorLocalTesting &&
-            poolSnapshot.any { it.backendTestStatus.isNullOrBlank() }
-        ) {
-            repository.refreshBackendRankingMetadata()
+        if (!hasPriorLocalTesting) {
+            val refresh = repository.refreshSubscriptionRankingMetadata()
+            if (refresh.isFailure) {
+                Log.w(TAG, "INITIAL_SUBSCRIPTION_RANK_REFRESH_FAILED", refresh.exceptionOrNull())
+            }
         }
         val candidates = if (hasPriorLocalTesting) {
             rankedCandidates(excludedIds = excludedIds, includeFailed = true)
         } else {
-            rankedInitialBackendCandidates(excludedIds)
+            rankedInitialSubscriptionCandidates(excludedIds)
         }
         Log.i(
             TAG,
-            "INITIAL_CANDIDATE_RANKING_SOURCE source=${if (hasPriorLocalTesting) "LOCAL" else "BACKEND"} " +
+            "INITIAL_CANDIDATE_RANKING_SOURCE source=${if (hasPriorLocalTesting) "LOCAL" else "SUBSCRIPTION"} " +
                 "count=${candidates.size}"
         )
 
@@ -320,7 +317,24 @@ class BootstrapManager(
         return false
     }
 
-    suspend fun checkActiveHealth(reason: String): XrayTestResult? {
+    suspend fun checkActiveHealth(
+        reason: String,
+        validateReserveAfterHealthy: Boolean = true
+    ): XrayTestResult? {
+        val activeId = service.activeConfigId
+        return if (activeId.isNullOrBlank()) {
+            checkActiveHealthGuarded(reason, validateReserveAfterHealthy)
+        } else {
+            ConfigFullTestRegistry.withGuard(activeId, "ACTIVE_HEALTH:$reason") {
+                checkActiveHealthGuarded(reason, validateReserveAfterHealthy)
+            }
+        }
+    }
+
+    private suspend fun checkActiveHealthGuarded(
+        reason: String,
+        validateReserveAfterHealthy: Boolean
+    ): XrayTestResult? {
         val activeId = service.activeConfigId
         DiagnosticLogger.record(
             category = "ACTIVE", event = "ACTIVE_HEALTH_STARTED",
@@ -349,9 +363,10 @@ class BootstrapManager(
         }
 
         val activeComparisonThreshold = slowThreshold(active)
-        val result = testClient.testActiveHealthDetailedAwait(
-            timeoutMs = ACTIVE_HEALTH_TIMEOUT_MS,
-            slowThresholdKbps = activeComparisonThreshold
+        val result = testActiveHealthWithTunnelVerification(
+            activeId = activeId,
+            slowThresholdKbps = activeComparisonThreshold,
+            trigger = reason
         )
 
         if (service.activeConfigId != activeId) {
@@ -402,25 +417,38 @@ class BootstrapManager(
                 if (result.isSlow) {
                     Log.w(TAG, "ACTIVE_HEALTH_SLOW comparingReserveImmediately=true id=$activeId speed=${result.downloadSpeedKbps}")
                 }
-                // Reuse this Active sample in Reserve comparison to avoid a duplicate test.
-                validateReserve(
-                    activeHealthResult = result,
-                    comparisonThresholdKbps = activeComparisonThreshold
-                )
+                if (validateReserveAfterHealthy) {
+                    // Legacy callers may still request the combined Reserve validation path.
+                    // The five-second monitor deliberately keeps Reserve health independent.
+                    validateReserve(
+                        activeHealthResult = result,
+                        comparisonThresholdKbps = activeComparisonThreshold
+                    )
+                } else {
+                    Log.i(
+                        TAG,
+                        "ACTIVE_FULL_TEST_PASSED reserveFullTestSkipped=true reserveHasIndependentHealthProbe=true"
+                    )
+                }
             }
 
-            (result.isPassed || result.isSlow) && !isHealthy(result) -> {
-                persistLocalOutcome(activeId, result)
-                Log.e(
-                    TAG,
-                    "ACTIVE_HEALTH_BELOW_MINIMUM_SPEED id=$activeId speed=${result.downloadSpeedKbps} minimum=$MINIMUM_SPEED_KBPS"
-                )
-                recoverActive(activeId, "ACTIVE_HEALTH_BELOW_MINIMUM_SPEED")
-            }
-
-            (result.isFailed || result.isInconclusive) &&
+            !isHealthy(result) &&
                 result.directHealthy == true -> {
                 persistLocalOutcome(activeId, result)
+
+                // An INCONCLUSIVE Active result with a healthy direct path is
+                // config-specific evidence. Promote the already-validated
+                // Reserve immediately instead of spending another probe on it.
+                if (
+                    result.isInconclusive &&
+                    promoteValidatedReserveWithoutRetest(
+                        failedActiveId = activeId,
+                        reason = reason
+                    )
+                ) {
+                    return result
+                }
+
                 recoverActive(activeId, "ACTIVE_HEALTH_${result.status}")
             }
 
@@ -433,6 +461,277 @@ class BootstrapManager(
         }
 
         return result
+    }
+
+    /**
+     * Active Health is meaningful only when the app's live TUN data plane
+     * is ready and the measured download is reflected by both the TUN inbound
+     * and Xray outbound counters. If that cannot be demonstrated, classify
+     * the test as environmental INCONCLUSIVE and never punish the config.
+     */
+    private suspend fun testActiveHealthWithTunnelVerification(
+        activeId: String,
+        slowThresholdKbps: Double,
+        trigger: String
+    ): XrayTestResult {
+        if (service.activeConfigId != activeId) {
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "Active changed before tunnel verification: expected=$activeId current=${service.activeConfigId}"
+            )
+        }
+
+        if (!service.awaitActiveTunnelReady()) {
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "Live TUN/Core data plane was not ready before Active Health; config was not judged"
+            )
+        }
+
+        val before = service.captureActiveTunnelTrafficSnapshot()
+        if (
+            before == null ||
+            !before.tunDownloadCounterAvailable ||
+            !before.tunUploadCounterAvailable
+        ) {
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "Active TUN traffic counters are unavailable before the test; config was not judged"
+            )
+        }
+
+        val result = testClient.testActiveHealthDetailedAwait(
+            timeoutMs = ACTIVE_HEALTH_TIMEOUT_MS,
+            slowThresholdKbps = slowThresholdKbps,
+            configId = activeId
+        )
+
+        if (
+            result.isCancelled ||
+            service.activeConfigId != activeId
+        ) {
+            return result
+        }
+
+        val after = service.captureActiveTunnelTrafficSnapshot()
+        if (
+            after == null ||
+            !after.tunDownloadCounterAvailable ||
+            !after.tunUploadCounterAvailable
+        ) {
+            val vpnBoundOutcome =
+                result.isPassed ||
+                    result.isSlow ||
+                    (result.isFailed && result.directHealthy == true)
+            val reason = "Active TUN counters became unavailable during verification; " +
+                "originalStatus=${result.status}; vpnBoundOutcome=$vpnBoundOutcome"
+            Log.w(TAG, "ACTIVE_TUNNEL_EVIDENCE_UNAVAILABLE id=$activeId trigger=$trigger")
+            DiagnosticLogger.record(
+                category = "ACTIVE",
+                event = "ACTIVE_TUNNEL_METRICS_UNAVAILABLE",
+                level = "WARN",
+                module = "BootstrapManager",
+                message = reason,
+                fields = mapOf(
+                    "activeId" to activeId,
+                    "trigger" to trigger,
+                    "originalStatus" to result.status,
+                    "directHealthy" to result.directHealthy,
+                    "vpnBoundOutcome" to vpnBoundOutcome
+                )
+            )
+            return if (vpnBoundOutcome) {
+                result
+            } else {
+                result.copy(
+                    status = "INCONCLUSIVE",
+                    directHealthy = result.directHealthy,
+                    reason = reason
+                )
+            }
+        }
+
+        val tunDownloadDelta =
+            (after.tunDownloadBytes - before.tunDownloadBytes).coerceAtLeast(0L)
+        val tunUploadDelta =
+            (after.tunUploadBytes - before.tunUploadBytes).coerceAtLeast(0L)
+        val outboundDownloadDelta =
+            (after.outboundDownloadBytes - before.outboundDownloadBytes).coerceAtLeast(0L)
+        val outboundUploadDelta =
+            (after.outboundUploadBytes - before.outboundUploadBytes).coerceAtLeast(0L)
+        val measuredProxyBytes = result.proxyBytesRead
+        val requiredDownloadEvidenceBytes = if (measuredProxyBytes > 0L) {
+            minOf(
+                maxOf(measuredProxyBytes / 4L, 1L),
+                ACTIVE_TUN_EVIDENCE_MAX_BYTES
+            )
+        } else {
+            0L
+        }
+
+        // A response proves the downlink path; when no response bytes arrive,
+        // paired upload counters can still prove that the test request crossed
+        // both the TUN and Xray outbound boundaries before the remote failure.
+        val downloadPathConfirmed =
+            measuredProxyBytes > 0L &&
+                tunDownloadDelta >= requiredDownloadEvidenceBytes &&
+                outboundDownloadDelta >= requiredDownloadEvidenceBytes
+        val uploadPathConfirmed =
+            tunUploadDelta >= ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES &&
+                outboundUploadDelta >= ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES
+        // Active Health now opens its HTTP connections on the Android
+        // TRANSPORT_VPN Network explicitly. A completed/slow measurement, or
+        // a VPN failure with a healthy physical-network control, therefore
+        // has an explicit route selection even when Xray's counters lag.
+        val vpnBoundOutcome =
+            result.isPassed ||
+                result.isSlow ||
+                (result.isFailed && result.directHealthy == true)
+        val tunnelTrafficConfirmed = vpnBoundOutcome || if (measuredProxyBytes > 0L) {
+            downloadPathConfirmed
+        } else {
+            uploadPathConfirmed
+        }
+
+        DiagnosticLogger.record(
+            category = "ACTIVE",
+            event = "ACTIVE_TUNNEL_TRAFFIC_EVIDENCE",
+            level = if (tunnelTrafficConfirmed) "INFO" else "WARN",
+            module = "BootstrapManager",
+            message = when {
+                vpnBoundOutcome && (downloadPathConfirmed || uploadPathConfirmed) ->
+                    "VPN-bound Active Health result is corroborated by TUN/Xray counter deltas"
+                vpnBoundOutcome ->
+                    "Active Health request was explicitly VPN-bound; counter deltas are diagnostic only"
+                tunnelTrafficConfirmed ->
+                    "Active Health traffic was observed at both TUN and Xray outbound boundaries"
+                else ->
+                    "Active Health traffic could not be confirmed through the live TUN"
+            },
+            fields = mapOf(
+                "activeId" to activeId,
+                "trigger" to trigger,
+                "testStatus" to result.status,
+                "proxyBytesRead" to measuredProxyBytes,
+                "tunDownloadDelta" to tunDownloadDelta,
+                "tunUploadDelta" to tunUploadDelta,
+                "outboundDownloadDelta" to outboundDownloadDelta,
+                "outboundUploadDelta" to outboundUploadDelta,
+                "requiredDownloadEvidenceBytes" to requiredDownloadEvidenceBytes,
+                "downloadPathConfirmed" to downloadPathConfirmed,
+                "uploadPathConfirmed" to uploadPathConfirmed,
+                "vpnBoundOutcome" to vpnBoundOutcome,
+                "confirmed" to tunnelTrafficConfirmed,
+                "beforeSampleElapsedMs" to before.capturedAtElapsedMs,
+                "afterSampleElapsedMs" to after.capturedAtElapsedMs
+            )
+        )
+
+        if (tunnelTrafficConfirmed) {
+            Log.i(
+                TAG,
+                "ACTIVE_TUNNEL_TRAFFIC_CONFIRMED id=$activeId trigger=$trigger " +
+                    "proxyBytes=$measuredProxyBytes tunDownload=$tunDownloadDelta " +
+                    "tunUpload=$tunUploadDelta outboundDownload=$outboundDownloadDelta " +
+                    "outboundUpload=$outboundUploadDelta"
+            )
+            return result
+        }
+
+        val reason = "Neither explicit VPN Network binding nor TUN counter evidence verified this Active Health run; " +
+            "originalStatus=${result.status}; proxyBytes=$measuredProxyBytes; " +
+            "tunDownloadDelta=$tunDownloadDelta; tunUploadDelta=$tunUploadDelta; " +
+            "outboundDownloadDelta=$outboundDownloadDelta; " +
+            "outboundUploadDelta=$outboundUploadDelta; " +
+            "requiredDownloadEvidence=$requiredDownloadEvidenceBytes; " +
+            "requiredUploadEvidence=$ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES. Config was not judged."
+        Log.w(TAG, "ACTIVE_TUNNEL_TRAFFIC_NOT_CONFIRMED id=$activeId trigger=$trigger $reason")
+
+        return result.copy(
+            status = "INCONCLUSIVE",
+            directHealthy = result.directHealthy,
+            reason = reason
+        )
+    }
+
+    /**
+     * Promote the currently assigned, previously validated Reserve without
+     * another network probe when Active Health is INCONCLUSIVE but direct
+     * connectivity is healthy. The failed Active must not become Reserve.
+     */
+    private suspend fun promoteValidatedReserveWithoutRetest(
+        failedActiveId: String,
+        reason: String
+    ): Boolean {
+        val state = repository.getBootstrapState()
+        val reserveId = state.reserveConfigId
+            ?.takeUnless { it == failedActiveId }
+            ?: return false
+        val reserve = dao.getConfigById(reserveId) ?: return false
+
+        val statusIsEligible =
+            reserve.lastOverallTestStatus == "PASS" ||
+                reserve.lastOverallTestStatus == "SLOW"
+        if (!statusIsEligible) {
+            Log.w(
+                TAG,
+                "ACTIVE_HEALTH_RESERVE_NOT_ELIGIBLE_FOR_DIRECT_PROMOTION " +
+                    "reserve=$reserveId status=\${reserve.lastOverallTestStatus} " +
+                    "speed=\${reserve.downloadSpeedKbps}"
+            )
+            return false
+        }
+
+        if (service.activeConfigId != failedActiveId) {
+            Log.w(
+                TAG,
+                "ACTIVE_HEALTH_RESERVE_PROMOTION_ABORTED activeChanged=true " +
+                    "expected=$failedActiveId current=\${service.activeConfigId}"
+            )
+            return false
+        }
+
+        val switched = service.switchActiveConfig(
+            newConfig = reserve,
+            allowBootstrapSwitch = false,
+            allowFormerActiveAsReserve = false
+        )
+        if (!switched) {
+            Log.e(
+                TAG,
+                "ACTIVE_HEALTH_RESERVE_DIRECT_PROMOTION_FAILED " +
+                    "reserve=$reserveId failedActive=$failedActiveId"
+            )
+            return false
+        }
+
+        // Do not retain the inconclusive former Active as Reserve.
+        repository.setBootstrapRoles(
+            activeConfigId = reserveId,
+            reserveConfigId = null
+        )
+
+        Log.w(
+            TAG,
+            "ACTIVE_HEALTH_INCONCLUSIVE_RESERVE_PROMOTED_WITHOUT_RETEST " +
+                "active=$reserveId formerActive=$failedActiveId reason=$reason"
+        )
+        DiagnosticLogger.record(
+            category = "ACTIVE",
+            event = "ACTIVE_HEALTH_INCONCLUSIVE_RESERVE_PROMOTED_WITHOUT_RETEST",
+            level = "WARN",
+            module = "BootstrapManager",
+            fields = mapOf(
+                "activeId" to reserveId,
+                "formerActiveId" to failedActiveId,
+                "reason" to reason,
+                "reserveStatus" to reserve.lastOverallTestStatus,
+                "reserveSpeedKbps" to reserve.downloadSpeedKbps,
+                "probeRepeated" to false,
+                "formerActiveRetainedAsReserve" to false
+            )
+        )
+        return true
     }
 
     /**
@@ -516,7 +815,13 @@ class BootstrapManager(
             !failedActiveId.isNullOrBlank() &&
             service.activeConfigId == failedActiveId
         ) {
-            service.clearActiveForRecovery(reason = "ACTIVE_AND_RESERVE_UNAVAILABLE_$reason")
+            val cleared = service.clearActiveForRecovery(
+                reason = "ACTIVE_AND_RESERVE_UNAVAILABLE_$reason"
+            )
+            if (!cleared) {
+                Log.e(TAG, "ACTIVE_RECOVERY_ABORTED runtimeClearOrPersistenceFailed=true active=$failedActiveId")
+                return false
+            }
             repository.setBootstrapRoles(
                 activeConfigId = null,
                 reserveConfigId = preservedReserve?.id
@@ -707,8 +1012,100 @@ class BootstrapManager(
     }
 
     /**
-     * Periodically retests Reserve. A confirmed Reserve failure clears that
-     * role and immediately starts discovery; network uncertainty preserves it.
+     * Full-test fallback for a Reserve that failed its lightweight probe while
+     * the direct path was healthy. This intentionally does not run an Active
+     * comparison when the Reserve Full Test passes: the role remains unchanged.
+     *
+     * A network-unknown Full Test is not evidence against the Reserve.
+     */
+    suspend fun checkReserveHealthFullTest(
+        expectedReserveId: String
+    ): XrayTestResult? {
+        val stateBefore = repository.getBootstrapState()
+        if (stateBefore.reserveConfigId != expectedReserveId) {
+            Log.i(
+                TAG,
+                "RESERVE_FULL_TEST_SKIPPED staleRequest=true expected=$expectedReserveId current=${stateBefore.reserveConfigId}"
+            )
+            return null
+        }
+
+        val reserve = dao.getConfigById(expectedReserveId)
+        if (reserve == null) {
+            repository.setBootstrapRoles(service.activeConfigId, null)
+            Log.w(TAG, "RESERVE_FULL_TEST_CONFIG_MISSING id=$expectedReserveId")
+            discoverReserve(excludedIds = setOf(expectedReserveId))
+            return null
+        }
+
+        DiagnosticLogger.record(
+            category = "RESERVE",
+            event = "RESERVE_LIGHTWEIGHT_FAILURE_FULL_TEST_STARTED",
+            module = "BootstrapManager",
+            fields = mapOf("reserveId" to expectedReserveId)
+        )
+
+        val result = testConfigWithBoundedRetry(
+            reserve,
+            testType = TEST_TYPE_RESERVE_COMPARISON,
+            fixedThreshold = COMPARISON_THRESHOLD_KBPS
+        )
+        if (result.isCancelled) throw CancellationException(result.reason)
+
+        val stateAfter = repository.getBootstrapState()
+        if (stateAfter.reserveConfigId != expectedReserveId) {
+            Log.w(
+                TAG,
+                "RESERVE_FULL_TEST_RESULT_IGNORED roleChanged=true tested=$expectedReserveId current=${stateAfter.reserveConfigId}"
+            )
+            return result
+        }
+
+        if (!isHealthy(result) && result.directHealthy != true) {
+            Log.w(
+                TAG,
+                "RESERVE_FULL_TEST_NETWORK_UNKNOWN keepReserve=true id=$expectedReserveId " +
+                    "status=${result.status} directHealthy=${result.directHealthy} reason=${result.reason}"
+            )
+            return result
+        }
+
+        persistLocalOutcome(expectedReserveId, result)
+        if (isHealthy(result)) {
+            Log.i(
+                TAG,
+                "RESERVE_FULL_TEST_PASSED keepReserve=true id=$expectedReserveId status=${result.status} speed=${result.downloadSpeedKbps}"
+            )
+            DiagnosticLogger.record(
+                category = "RESERVE",
+                event = "RESERVE_FULL_TEST_PASSED",
+                module = "BootstrapManager",
+                fields = mapOf(
+                    "reserveId" to expectedReserveId,
+                    "status" to result.status,
+                    "speedKbps" to result.downloadSpeedKbps,
+                    "rolePreserved" to true
+                )
+            )
+            return result
+        }
+
+        Log.w(
+            TAG,
+            "RESERVE_FULL_TEST_CONFIRMED_UNHEALTHY id=$expectedReserveId status=${result.status} " +
+                "directHealthy=${result.directHealthy}; replacingReserve=true"
+        )
+        repository.setBootstrapRoles(
+            activeConfigId = service.activeConfigId,
+            reserveConfigId = null
+        )
+        discoverReserve(excludedIds = setOf(expectedReserveId))
+        return result
+    }
+
+    /**
+     * Legacy combined Reserve validation path. The five-second monitor uses
+     * checkReserveHealthFullTest() only after a failed lightweight Reserve probe.
      */
     suspend fun validateReserve(
         activeHealthResult: XrayTestResult? = null,
@@ -853,9 +1250,9 @@ class BootstrapManager(
                 TAG,
                 "GENERAL_OUTRANKS_BOOTSTRAP_ROLE candidate=${bestGeneral.id} " +
                     "speed=${bestGeneral.lastGeneralDownloadSpeedKbps} " +
-                    "testedAt=${bestGeneral.lastGeneralValidAt}; startingThreeWayComparison=true"
+                    "testedAt=${bestGeneral.lastGeneralValidAt}; " +
+                    "threeWayComparisonMustBeScheduledAtOptimizationPriority=true"
             )
-            optimizeThreeWay(bestGeneral.id)
         }
 
         return true
@@ -874,8 +1271,8 @@ class BootstrapManager(
         val cutoff = System.currentTimeMillis() - GENERAL_RETEST_INTERVAL_MS
 
         // General is the complete config inventory, including the current
-        // Active and Reserve roles. Their dedicated three-minute checks remain
-        // separate; this hourly scan must not exclude either role.
+        // Active and Reserve roles. Their lightweight health probes are separate;
+        // this hourly scan must not exclude either role.
         val candidate = dao.getGeneralTestCandidates(cutoff)
             .firstOrNull {
                 repository.isSupportedConfig(it.config)
@@ -924,31 +1321,96 @@ class BootstrapManager(
         return GeneralScanResult(candidate.id, healthy)
     }
 
+    suspend fun findBestGeneralCandidateForPeriodicComparison(): String? {
+        val state = repository.getBootstrapState()
+        val activeId = service.activeConfigId ?: return null
+        val reserveId = state.reserveConfigId ?: return null
+        if (state.activeConfigId != activeId) return null
+        return findBestRecentlyTestedGeneral(setOf(activeId, reserveId))?.id
+    }
+
+    suspend fun findCompetitiveGeneralCandidateForOptimization(): String? {
+        val activeId = service.activeConfigId ?: return null
+        val reserveId = repository.getBootstrapState().reserveConfigId ?: return null
+        val candidate = findBestRecentlyTestedGeneral(
+            excludedIds = setOf(activeId, reserveId)
+        ) ?: return null
+        return candidate.id.takeIf { shouldOptimizeThreeWay(it) }
+    }
+
+    /**
+     * Avoid expensive three-way retests unless the latest Full Test snapshots
+     * for both managed roles are recent and the General result outranks at
+     * least one of them. optimizeThreeWay() then re-measures all three atomically.
+     */
+    suspend fun shouldOptimizeThreeWay(generalCandidateId: String): Boolean {
+        val state = repository.getBootstrapState()
+        val activeId = service.activeConfigId ?: state.activeConfigId ?: return false
+        val reserveId = state.reserveConfigId ?: return false
+        if (generalCandidateId == activeId || generalCandidateId == reserveId) return false
+
+        val active = dao.getConfigById(activeId) ?: return false
+        val reserve = dao.getConfigById(reserveId) ?: return false
+        val general = dao.getConfigById(generalCandidateId) ?: return false
+
+        val now = System.currentTimeMillis()
+        fun hasFreshFullTest(config: ConfigEntity): Boolean {
+            val testedAt = config.lastTestedAt ?: return false
+            val status = config.lastOverallTestStatus?.uppercase()
+            val speed = config.downloadSpeedKbps
+            return now - testedAt in 0..GENERAL_RETEST_INTERVAL_MS &&
+                (status == "PASS" || status == "SLOW") &&
+                speed != null && speed.isFinite() && speed >= MINIMUM_ACTIVE_SPEED_KBPS
+        }
+
+        if (!hasFreshFullTest(active) || !hasFreshFullTest(reserve)) {
+            Log.d(
+                TAG,
+                "THREE_WAY_OPTIMIZATION_SKIPPED staleOrUnhealthyRoleSnapshot=true " +
+                    "active=$activeId activeTestedAt=${active.lastTestedAt} " +
+                    "reserve=$reserveId reserveTestedAt=${reserve.lastTestedAt}"
+            )
+            return false
+        }
+
+        val activeSnapshot = XrayTestResult(
+            status = active.lastOverallTestStatus ?: "INCONCLUSIVE",
+            downloadSpeedKbps = active.downloadSpeedKbps
+        )
+        val reserveSnapshot = XrayTestResult(
+            status = reserve.lastOverallTestStatus ?: "INCONCLUSIVE",
+            downloadSpeedKbps = reserve.downloadSpeedKbps
+        )
+        val competitive =
+            isGeneralBetterThanResult(general, activeSnapshot) ||
+                isGeneralBetterThanResult(general, reserveSnapshot)
+
+        Log.i(
+            TAG,
+            "THREE_WAY_OPTIMIZATION_CANDIDATE_EVALUATED candidate=$generalCandidateId " +
+                "competitive=$competitive active=$activeId reserve=$reserveId " +
+                "generalStatus=${general.lastGeneralValidStatus} " +
+                "generalSpeed=${general.lastGeneralDownloadSpeedKbps}"
+        )
+        return competitive
+    }
+
     /**
      * One indivisible comparison task: Active, Reserve, General candidate.
      * All use the same threshold and the same test path. A network change
      * invalidates the entire comparison and leaves roles untouched.
      */
     suspend fun optimizeThreeWay(generalCandidateId: String): Boolean {
-        val state = repository.getBootstrapState()
-        DiagnosticLogger.record(
-            category = "OPTIMIZATION", event = "THREE_WAY_OPTIMIZATION_STARTED",
-            module = "BootstrapManager",
-            fields = mapOf(
-                "activeId" to service.activeConfigId,
-                "reserveId" to state.reserveConfigId,
-                "generalCandidateId" to generalCandidateId
-            )
-        )
+        val roleSnapshot = repository.getBootstrapState()
         val activeId = service.activeConfigId ?: return false
-        val reserveId = state.reserveConfigId ?: return false
-        if (
-            generalCandidateId == activeId ||
-            generalCandidateId == reserveId
-        ) return false
+        val reserveId = roleSnapshot.reserveConfigId ?: return false
+        if (roleSnapshot.activeConfigId != activeId) return false
+        if (generalCandidateId == activeId || generalCandidateId == reserveId) return false
 
-        val configs = listOf(activeId, reserveId, generalCandidateId)
-            .mapNotNull { dao.getConfigById(it) }
+        val configs = mutableListOf<ConfigEntity>()
+        for (id in listOf(activeId, reserveId, generalCandidateId)) {
+            configs.add(dao.getConfigById(id) ?: return false)
+        }
         if (configs.size != 3) return false
 
         val networkBefore = directNetworkFingerprint()
@@ -958,141 +1420,191 @@ class BootstrapManager(
         }
 
         val measured = mutableListOf<RankedMeasurement>()
-
         for ((index, config) in configs.withIndex()) {
-            val comparisonTestType = when (index) {
+            val testType = when (index) {
                 0 -> TEST_TYPE_ACTIVE_COMPARISON
                 1 -> TEST_TYPE_RESERVE_COMPARISON
                 else -> TEST_TYPE_OPTIMIZATION
             }
             val result = testConfigWithBoundedRetry(
-                config,
-                testType = comparisonTestType,
-                fixedThreshold = COMPARISON_THRESHOLD_KBPS
+                config, testType = testType, fixedThreshold = COMPARISON_THRESHOLD_KBPS
             )
-
             if (result.isCancelled) throw CancellationException(result.reason)
-            if (isNetworkUnavailable(result)) {
-                Log.w(TAG, "OPTIMIZATION_INVALID networkUnavailable=true config=${config.id}")
+            if (result.directHealthy != true) {
+                Log.w(TAG, "OPTIMIZATION_INVALID directNetworkUnhealthyOrUnknown=true config=${config.id} status=${result.status} directHealthy=${result.directHealthy}")
                 return false
             }
-
-            persistLocalOutcome(config.id, result)
-
             val networkAfterCurrentTest = directNetworkFingerprint()
-            if (
-                networkAfterCurrentTest == null ||
-                networkAfterCurrentTest != networkBefore
-            ) {
-                Log.w(
-                    TAG,
-                    "OPTIMIZATION_INVALID networkChangedDuringSequence=true config=${config.id} " +
-                        "before=$networkBefore after=$networkAfterCurrentTest"
-                )
+            if (networkAfterCurrentTest == null || networkAfterCurrentTest != networkBefore) {
+                Log.w(TAG, "OPTIMIZATION_INVALID networkChangedDuringSequence=true config=${config.id} before=$networkBefore after=$networkAfterCurrentTest")
                 return false
             }
-
             DiagnosticLogger.record(
                 category = "OPTIMIZATION", event = "THREE_WAY_MEASUREMENT",
                 level = if (isHealthy(result)) "INFO" else "WARN",
                 module = "BootstrapManager", message = result.reason.orEmpty(),
                 fields = mapOf(
-                    "configId" to config.id,
-                    "position" to index + 1,
+                    "configId" to config.id, "position" to index + 1,
                     "role" to listOf("ACTIVE", "RESERVE", "GENERAL")[index],
-                    "status" to result.status,
-                    "speedKbps" to result.downloadSpeedKbps,
-                    "directHealthy" to result.directHealthy,
-                    "healthy" to isHealthy(result)
+                    "status" to result.status, "speedKbps" to result.downloadSpeedKbps,
+                    "directHealthy" to result.directHealthy, "healthy" to isHealthy(result)
                 )
             )
             measured.add(RankedMeasurement(config, result))
-
-            if (index == 0 && !isHealthy(result)) {
-                recoverActive(activeId, "ACTIVE_FAILED_DURING_OPTIMIZATION")
-                return false
-            }
-            if (index == 1 && !isHealthy(result)) {
-                repository.setBootstrapRoles(activeId, null)
-                discoverReserve(excludedIds = setOf(reserveId))
-                return false
-            }
         }
 
         val networkAfter = directNetworkFingerprint()
-        if (
-            networkBefore == null ||
-            networkAfter == null ||
-            networkBefore != networkAfter
-        ) {
+        if (networkAfter == null || networkAfter != networkBefore) {
             Log.w(TAG, "OPTIMIZATION_INVALID directNetworkChangedOrUnknown=true before=$networkBefore after=$networkAfter")
             return false
         }
 
-        val ranked = measured
-            .filter { it.healthy }
-            .sortedWith(
-                compareBy<RankedMeasurement> { it.statusRank }
-                    .thenByDescending { it.speed }
-            )
+        // Persist only after every measurement and the final network identity
+        // have been validated. A partial comparison must not contaminate history.
+        for (measurement in measured) {
+            persistLocalOutcome(measurement.config.id, measurement.result)
+        }
 
-        if (ranked.isEmpty()) return false
+        // Healthy PASS/SLOW measurements rank first; failed/inconclusive and
+        // below-minimum measurements stay at the end in their original order.
+        val ranked = measured.sortedWith(Comparator { left, right ->
+            when {
+                left.healthy && !right.healthy -> -1
+                !left.healthy && right.healthy -> 1
+                !left.healthy && !right.healthy -> 0
+                left.statusRank != right.statusRank -> left.statusRank.compareTo(right.statusRank)
+                else -> right.speed.compareTo(left.speed)
+            }
+        })
+        if (ranked.size != 3) return false
+        val activeMeasurement = measured.firstOrNull { it.config.id == activeId } ?: return false
+        // A failed/inconclusive measurement must never be assigned to either
+        // managed role. If no candidate passed the status gate, leave roles
+        // untouched so the existing recovery path can handle the outage.
+        val winner = ranked.firstOrNull { it.healthy } ?: run {
+            Log.w(TAG, "OPTIMIZATION_NO_ROLE_ELIGIBLE_CANDIDATE allThreeFailedOrInconclusive=true")
+            return false
+        }
+        val promoteWinner = winner.config.id != activeId &&
+            (!activeMeasurement.healthy || winner.speed > activeMeasurement.speed * 1.10)
+        val finalActive = if (promoteWinner) winner.config else activeMeasurement.config
+        val finalReserve = ranked.firstOrNull {
+            it.config.id != finalActive.id && it.healthy
+        }?.config
+        val finalGeneral = ranked.firstOrNull {
+            it.config.id != finalActive.id && it.config.id != finalReserve?.id
+        }?.config
 
-        val winner = ranked.first()
         DiagnosticLogger.record(
             category = "OPTIMIZATION", event = "THREE_WAY_RANKING_COMPLETED",
             module = "BootstrapManager",
             fields = mapOf(
-                "winnerId" to winner.config.id,
-                "winnerStatus" to winner.result.status,
-                "winnerSpeedKbps" to winner.result.downloadSpeedKbps,
+                "originalActiveId" to activeId, "rankedWinnerId" to winner.config.id,
+                "activePromoted" to promoteWinner, "activeImprovementThresholdPercent" to 10,
+                "activeSpeedKbps" to activeMeasurement.speed, "winnerSpeedKbps" to winner.speed,
+                "newActiveId" to finalActive.id, "newReserveId" to finalReserve?.id,
+                "generalId" to finalGeneral?.id,
                 "rankedCandidates" to ranked.map {
-                    mapOf("configId" to it.config.id, "status" to it.result.status, "speedKbps" to it.result.downloadSpeedKbps)
+                    mapOf("configId" to it.config.id, "status" to it.result.status,
+                        "speedKbps" to it.result.downloadSpeedKbps, "healthy" to it.healthy)
                 }
             )
         )
-        // The comparison already measured all three candidates with the same profile.
-        // Promote the actual rank-1 candidate; do not apply a second 10% hurdle.
-        val promoteWinner = winner.config.id != activeId
 
-        if (!promoteWinner) {
-            // Active is already rank 1. Assign the best remaining healthy
-            // candidate to Reserve without changing the Active role.
-            val bestReserve = ranked.firstOrNull {
-                it.config.id != activeId
-            }?.config
-
-            repository.setBootstrapRoles(activeId, bestReserve?.id)
-            Log.i(
-                TAG,
-                "OPTIMIZATION_ACTIVE_RETAINED active=$activeId " +
-                    "reserve=${bestReserve?.id} comparisonWinner=${winner.config.id} " +
-                    "activeRank=1"
+        return withContext(NonCancellable) {
+            val latestState = repository.getBootstrapState()
+            if (latestState.activeConfigId != roleSnapshot.activeConfigId ||
+                latestState.reserveConfigId != roleSnapshot.reserveConfigId ||
+                latestState.updatedAt != roleSnapshot.updatedAt ||
+                service.activeConfigId != activeId) {
+                Log.w(TAG, "OPTIMIZATION_ROLE_COMMIT_REJECTED staleRoleSnapshot=true")
+                return@withContext false
+            }
+            if (promoteWinner) {
+                val switched = service.switchActiveConfig(
+                    newConfig = winner.config, allowBootstrapSwitch = true,
+                    allowFormerActiveAsReserve = false, persistBootstrapRoles = false
+                )
+                if (!switched) {
+                    Log.e(TAG, "OPTIMIZATION_ACTIVE_CORE_SWITCH_FAILED candidate=${winner.config.id}")
+                    return@withContext false
+                }
+            }
+            val committed = repository.compareAndSetBootstrapRoles(
+                expectedActiveConfigId = roleSnapshot.activeConfigId,
+                expectedReserveConfigId = roleSnapshot.reserveConfigId,
+                expectedUpdatedAt = roleSnapshot.updatedAt,
+                activeConfigId = finalActive.id, reserveConfigId = finalReserve?.id
             )
-            return true
-        }
+            if (!committed) {
+                // Another Health/Recovery/Bootstrap writer changed the role
+                // snapshot after our measurement. The Core switch may already
+                // have happened, so reconcile runtime to the latest persisted
+                // Active instead of leaving DB and Core on different configs.
+                val currentState = repository.getBootstrapState()
+                val persistedActiveId = currentState.activeConfigId
+                var runtimeReconciled = persistedActiveId == service.activeConfigId
 
-        val second = ranked.firstOrNull {
-            it.config.id != winner.config.id
-        }?.config
-        val fallback = dao.getConfigById(activeId)
-        val switched = switchAndVerify(
-            candidate = winner.config,
-            reserveAfterSwitch = second,
-            fallbackActive = fallback
-        )
+                if (!runtimeReconciled) {
+                    runtimeReconciled = if (persistedActiveId.isNullOrBlank()) {
+                        service.clearActiveForRecovery(
+                            reason = "OPTIMIZATION_ROLE_CAS_REJECTED_PERSISTED_ACTIVE_NULL"
+                        )
+                    } else {
+                        val persistedActive = dao.getConfigById(persistedActiveId)
+                        if (persistedActive == null) {
+                            service.clearActiveForRecovery(
+                                reason = "OPTIMIZATION_ROLE_CAS_REJECTED_PERSISTED_ACTIVE_MISSING"
+                            )
+                        } else {
+                            service.switchActiveConfig(
+                                newConfig = persistedActive,
+                                allowPersistedCandidate = true,
+                                allowFormerActiveAsReserve = false
+                            )
+                        }
+                    }
+                }
 
-        if (switched != SwitchOutcome.FAILED) {
-            repository.setBootstrapRoles(winner.config.id, second?.id)
-            Log.i(
-                TAG,
-                "OPTIMIZATION_PROMOTION_SUCCESS active=${winner.config.id} reserve=${second?.id} formerActive=$activeId"
-            )
+                val stateAfterReconcile = repository.getBootstrapState()
+                val aligned = runtimeReconciled &&
+                    service.activeConfigId == stateAfterReconcile.activeConfigId
+                Log.w(
+                    TAG,
+                    "OPTIMIZATION_ROLE_COMMIT_REJECTED compareAndSet=false " +
+                        "persistedActive=$persistedActiveId runtimeActive=${service.activeConfigId} " +
+                        "runtimeReconciled=$runtimeReconciled aligned=$aligned"
+                )
+                return@withContext false
+            }
+            Log.i(TAG, "OPTIMIZATION_ROLES_COMMITTED active=${finalActive.id} reserve=${finalReserve?.id} general=${finalGeneral?.id} rankedWinner=${winner.config.id} promoted=$promoteWinner")
+            true
         }
-        return switched != SwitchOutcome.FAILED
+    }
+    private suspend fun switchAndVerify(
+        candidate: ConfigEntity,
+        reserveAfterSwitch: ConfigEntity?,
+        fallbackActive: ConfigEntity?
+    ): SwitchOutcome {
+        val previousActiveId = service.activeConfigId
+        val switchAndVerifyCandidate: suspend () -> SwitchOutcome = {
+            ConfigFullTestRegistry.withGuard(
+                candidate.id,
+                "POST_SWITCH_VERIFY"
+            ) {
+                switchAndVerifyGuarded(candidate, reserveAfterSwitch, fallbackActive)
+            }
+        }
+        return if (previousActiveId.isNullOrBlank() || previousActiveId == candidate.id) {
+            switchAndVerifyCandidate()
+        } else {
+            ConfigFullTestRegistry.withGuard(previousActiveId, "ACTIVE_SWITCH_OLD_ROLE") {
+                switchAndVerifyCandidate()
+            }
+        }
     }
 
-    private suspend fun switchAndVerify(
+    private suspend fun switchAndVerifyGuarded(
         candidate: ConfigEntity,
         reserveAfterSwitch: ConfigEntity?,
         fallbackActive: ConfigEntity?
@@ -1127,14 +1639,31 @@ class BootstrapManager(
             return SwitchOutcome.UNVERIFIED
         }
 
-        val verification = testClient.testActiveHealthDetailedAwait(
-            timeoutMs = ACTIVE_HEALTH_TIMEOUT_MS,
-            slowThresholdKbps = slowThreshold(candidate)
+        val verification = testActiveHealthWithTunnelVerification(
+            activeId = candidate.id,
+            slowThresholdKbps = slowThreshold(candidate),
+            trigger = "POST_SWITCH_VERIFY"
         )
 
         if (service.activeConfigId != candidate.id) return SwitchOutcome.FAILED
 
         when {
+            verification.isCancelled -> {
+                // Cancellation is not evidence that the new Active is broken.
+                // Keep the running candidate and leave it eligible for a later
+                // health verification instead of rolling it back or clearing it.
+                repository.setBootstrapRoles(
+                    candidate.id,
+                    reserveAfterSwitch?.id
+                )
+                Log.w(
+                    TAG,
+                    "POST_SWITCH_VERIFY_CANCELLED active=${candidate.id}; " +
+                        "keepingCurrentCore=true verificationPending=true"
+                )
+                return SwitchOutcome.UNVERIFIED
+            }
+
             isHealthy(verification) -> {
                 persistLocalOutcome(candidate.id, verification)
                 repository.setBootstrapRoles(
@@ -1191,9 +1720,13 @@ class BootstrapManager(
                 }
 
                 if (!rollbackSucceeded && service.activeConfigId == candidate.id) {
-                    service.clearActiveForRecovery(
+                    val cleared = service.clearActiveForRecovery(
                         reason = "POST_SWITCH_VERIFICATION_FAILED_${verification.status}"
                     )
+                    if (!cleared) {
+                        Log.e(TAG, "POST_SWITCH_CLEAR_ABORTED runtimeClearOrPersistenceFailed=true active=${candidate.id}")
+                        return SwitchOutcome.FAILED
+                    }
                     repository.setBootstrapRoles(
                         activeConfigId = null,
                         reserveConfigId = reserveAfterSwitch?.id
@@ -1208,78 +1741,25 @@ class BootstrapManager(
      * First-ever connection ranking: Backend's latest PASS measurement.
      * Speed contributes 60 points and recency contributes 40 points (24h half-life).
      */
-    private suspend fun rankedInitialBackendCandidates(
+    private suspend fun rankedInitialSubscriptionCandidates(
         excludedIds: Set<String>
     ): List<ConfigEntity> {
-        data class BackendScore(
-            val config: ConfigEntity,
-            val statusRank: Int,
-            val speed: Double,
-            val testedAt: Long?,
-            val freshness: Double,
-            val speedPoints: Double,
-            val total: Double
-        )
-
-        val candidates = dao.getAllConfigs().filter {
-            it.id !in excludedIds && repository.isSupportedConfig(it.config)
-        }
-        val now = System.currentTimeMillis()
-        val newestTestAt = candidates.mapNotNull { it.backendLastTestedAt }
-            .filter { it <= now }
-            .maxOrNull()
-        val fastestSpeed = candidates.mapNotNull { config ->
-            config.downloadSpeedKbps?.takeIf { it.isFinite() && it > 0.0 }
-        }.maxOrNull() ?: 0.0
-
-        val ranked = candidates.map { config ->
-            val status = config.backendTestStatus?.uppercase()
-            val speed = config.downloadSpeedKbps
-                ?.takeIf { it.isFinite() && it > 0.0 } ?: 0.0
-            val testedAt = config.backendLastTestedAt?.takeIf { it <= now }
-            val freshness = if (testedAt != null && newestTestAt != null) {
-                val ageBehindNewest = (newestTestAt - testedAt).coerceAtLeast(0L)
-                40.0 * Math.pow(
-                    0.5,
-                    ageBehindNewest.toDouble() / RECENCY_HALF_LIFE_MS.toDouble()
-                )
-            } else {
-                0.0
-            }
-            val speedPoints = if (fastestSpeed > 0.0) {
-                60.0 * (speed / fastestSpeed).coerceIn(0.0, 1.0)
-            } else {
-                0.0
-            }
-            BackendScore(
-                config = config,
-                statusRank = if (status == "PASS") 0 else 1,
-                speed = speed,
-                testedAt = testedAt,
-                freshness = freshness,
-                speedPoints = speedPoints,
-                total = freshness + speedPoints
+        val ranked = dao.getAllConfigs()
+            .filter { it.id !in excludedIds && repository.isSupportedConfig(it.config) }
+            .sortedWith(
+                compareBy<ConfigEntity> { it.backendRank ?: Int.MAX_VALUE }
+                    .thenBy { it.addedAt }
+                    .thenBy { it.id }
             )
-        }.sortedWith(
-            compareBy<BackendScore> { it.statusRank }
-                .thenByDescending { it.total }
-                .thenByDescending { it.speed }
-                .thenByDescending { it.testedAt ?: Long.MIN_VALUE }
-                .thenBy { it.config.backendRank ?: Int.MAX_VALUE }
-                .thenBy { it.config.id }
-        )
 
-        ranked.take(10).forEachIndexed { index, score ->
+        ranked.take(10).forEachIndexed { index, config ->
             Log.i(
                 TAG,
-                "INITIAL_BACKEND_CANDIDATE_SCORE rank=${index + 1} " +
-                    "id=${score.config.id} status=${score.config.backendTestStatus} " +
-                    "speed=${score.speed} testedAt=${score.testedAt} " +
-                    "speedPoints=${score.speedPoints} freshnessPoints=${score.freshness} " +
-                    "total=${score.total}"
+                "INITIAL_SUBSCRIPTION_CANDIDATE_SCORE rank=${index + 1} " +
+                    "id=${config.id} feedRank=${config.backendRank}"
             )
         }
-        return ranked.map { it.config }
+        return ranked
     }
 
     private suspend fun findBestRecentlyTestedGeneral(
@@ -1300,16 +1780,12 @@ class BootstrapManager(
             }
             .filter {
                 it.lastGeneralDownloadSpeedKbps?.let { speed ->
-                    speed.isFinite() && speed >= MINIMUM_SPEED_KBPS
+                    speed.isFinite() && speed >= MINIMUM_ACTIVE_SPEED_KBPS
                 } == true
             }
             .sortedWith(
                 compareBy<ConfigEntity> {
-                    when (it.lastGeneralValidStatus) {
-                        "PASS" -> 0
-                        "SLOW" -> 1
-                        else -> 2
-                    }
+                    if (it.lastGeneralValidStatus in setOf("PASS", "SLOW")) 0 else 2
                 }.thenByDescending { it.lastGeneralDownloadSpeedKbps ?: 0.0 }
                     .thenByDescending { it.lastGeneralValidAt ?: 0L }
             )
@@ -1320,23 +1796,18 @@ class BootstrapManager(
         general: ConfigEntity,
         measured: XrayTestResult
     ): Boolean {
-        val generalStatusRank = when (general.lastGeneralValidStatus) {
-            "PASS" -> 0
-            "SLOW" -> 1
-            else -> 2
-        }
-        val measuredStatusRank = when {
-            measured.isPassed -> 0
-            measured.isSlow -> 1
-            else -> 2
-        }
-        if (generalStatusRank != measuredStatusRank) {
-            return generalStatusRank < measuredStatusRank
-        }
-        val generalSpeed = general.lastGeneralDownloadSpeedKbps ?: return false
-        val measuredSpeed = measured.downloadSpeedKbps ?: return false
-        return generalSpeed.isFinite() && measuredSpeed.isFinite() &&
-            generalSpeed > measuredSpeed
+        val generalHealthy = general.lastGeneralValidStatus in setOf("PASS", "SLOW")
+        val measuredHealthy = !measured.isFailed && !measured.isInconclusive &&
+            !measured.isCancelled &&
+            measured.downloadSpeedKbps?.let {
+                it.isFinite() && it >= MINIMUM_ACTIVE_SPEED_KBPS
+            } == true
+        if (!generalHealthy || !measuredHealthy) return false
+        val generalSpeed = general.lastGeneralDownloadSpeedKbps
+            ?.takeIf { it.isFinite() && it >= MINIMUM_ACTIVE_SPEED_KBPS } ?: return false
+        val measuredSpeed = measured.downloadSpeedKbps
+            ?.takeIf { it.isFinite() && it >= MINIMUM_ACTIVE_SPEED_KBPS } ?: return false
+        return generalSpeed > measuredSpeed * 1.10
     }
 
     private suspend fun rankedCandidates(
@@ -1402,7 +1873,7 @@ class BootstrapManager(
                 testedAt != null &&
                     testedAt <= now &&
                     it.isFinite() &&
-                    it >= MINIMUM_SPEED_KBPS
+                    it >= MINIMUM_ACTIVE_SPEED_KBPS
             }
 
             Triple(config, status, testedAt) to measuredSpeed
@@ -1438,10 +1909,9 @@ class BootstrapManager(
                 0.0
             }
 
-            val statusRank = when (status) {
-                "PASS", "SLOW" -> 0
-                null -> 1
-                "INCONCLUSIVE", "FAIL" -> 2
+            val statusRank = when {
+                (status == "PASS" || status == "SLOW") && speed != null -> 0
+                status == null -> 1
                 else -> 2
             }
 
@@ -1473,7 +1943,7 @@ class BootstrapManager(
                     // Rotate failures oldest-first; do not repeatedly retry
                     // one just-failed config ahead of untouched candidates.
                     .thenBy {
-                        if (it.statusRank == 3) {
+                        if (it.statusRank == 2) {
                             it.testedAt ?: Long.MIN_VALUE
                         } else {
                             0L
@@ -1506,8 +1976,24 @@ class BootstrapManager(
         config: ConfigEntity,
         testType: String,
         fixedThreshold: Double?
+    ): XrayTestResult = ConfigFullTestRegistry.withGuard(
+        config.id,
+        "FULL_CONFIG:$testType"
+    ) {
+        testConfigWithBoundedRetryGuarded(config, testType, fixedThreshold)
+    }
+
+    private suspend fun testConfigWithBoundedRetryGuarded(
+        config: ConfigEntity,
+        testType: String,
+        fixedThreshold: Double?
     ): XrayTestResult {
         val threshold = fixedThreshold ?: slowThreshold(config)
+        val coordinationLockKey = if (service.activeConfigId == config.id) {
+            ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+        } else {
+            config.id
+        }
         val ready = testClient.connectAndAwaitReady()
         if (!ready) {
             return XrayTestResult(
@@ -1520,7 +2006,9 @@ class BootstrapManager(
             shareLink = config.config,
             testType = testType,
             isRetry = false,
-            slowThresholdKbps = threshold
+            slowThresholdKbps = threshold,
+            coordinationConfigId = config.id,
+            coordinationLockKey = coordinationLockKey
         )
 
         if (
@@ -1544,7 +2032,9 @@ class BootstrapManager(
             shareLink = config.config,
             testType = testType,
             isRetry = true,
-            slowThresholdKbps = threshold
+            slowThresholdKbps = threshold,
+            coordinationConfigId = config.id,
+            coordinationLockKey = coordinationLockKey
         )
     }
 
@@ -1592,10 +2082,13 @@ class BootstrapManager(
         )
     }
 
+    // Active/Reserve require a conclusive result and at least 40 KB/s.
     private fun isHealthy(result: XrayTestResult): Boolean =
-        (result.isPassed || result.isSlow) &&
+        !result.isFailed &&
+            !result.isInconclusive &&
+            !result.isCancelled &&
             result.downloadSpeedKbps?.let {
-                it.isFinite() && it >= MINIMUM_SPEED_KBPS
+                it.isFinite() && it >= MINIMUM_ACTIVE_SPEED_KBPS
             } == true
 
     private fun isNetworkUnavailable(result: XrayTestResult): Boolean =
@@ -1607,21 +2100,18 @@ class BootstrapManager(
     ): Boolean {
         if (!isHealthy(candidate) || !isHealthy(active)) return false
 
-        // PASS outranks SLOW independent of the measured speed.
-        if (candidate.isPassed && active.isSlow) return true
-        if (candidate.isSlow && active.isPassed) return false
-
-        val candidateSpeed = candidate.downloadSpeedKbps ?: return false
-        val activeSpeed = active.downloadSpeedKbps ?: return false
-        return candidateSpeed > activeSpeed
+        val candidateSpeed = candidate.downloadSpeedKbps
+            ?.takeIf { it.isFinite() && it >= 0.0 } ?: return false
+        val activeSpeed = active.downloadSpeedKbps
+            ?.takeIf { it.isFinite() && it > 0.0 } ?: return candidateSpeed > 0.0
+        return candidateSpeed > activeSpeed * 1.10
     }
 
     private suspend fun slowThreshold(config: ConfigEntity): Double {
-        // Health classification uses the fixed acceptance floor. Historical
-        // speed affects candidate ranking only, never the PASS/SLOW boundary.
         Log.d(
             TAG,
-            "FIXED_SLOW_THRESHOLD id=${config.id} threshold=$BASE_SLOW_THRESHOLD_KBPS"
+            "MINIMUM_PROXY_SPEED_REQUIRED id=${config.id} " +
+                "threshold=${MINIMUM_ACTIVE_SPEED_KBPS}KB/s"
         )
         return BASE_SLOW_THRESHOLD_KBPS
     }
@@ -1650,6 +2140,7 @@ class BootstrapManager(
                 }
                 .sorted()
                 .joinToString("|")
+                .takeIf { it.isNotBlank() }
         } catch (error: Exception) {
             Log.w(TAG, "NETWORK_FINGERPRINT_FAILED", error)
             null
@@ -1673,12 +2164,14 @@ class BootstrapManager(
         private const val TEST_TYPE_OPTIMIZATION = "OPTIMIZATION"
         private const val TEST_TYPE_GENERAL = "GENERAL"
 
-        private const val MINIMUM_SPEED_KBPS = 125.0
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
-        private const val BASE_SLOW_THRESHOLD_KBPS = 125.0
-        private const val COMPARISON_THRESHOLD_KBPS = 125.0
+        private const val MINIMUM_ACTIVE_SPEED_KBPS = 40.0
+        private const val BASE_SLOW_THRESHOLD_KBPS = MINIMUM_ACTIVE_SPEED_KBPS
+        private const val COMPARISON_THRESHOLD_KBPS = MINIMUM_ACTIVE_SPEED_KBPS
         private const val ACTIVE_HEALTH_TIMEOUT_MS = 120_000L
+        private const val ACTIVE_TUN_EVIDENCE_MAX_BYTES = 16L * 1024L
+        private const val ACTIVE_TUN_UPLOAD_EVIDENCE_MIN_BYTES = 512L
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
         private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
         private const val RECENCY_HALF_LIFE_MS = 24L * 60L * 60L * 1_000L

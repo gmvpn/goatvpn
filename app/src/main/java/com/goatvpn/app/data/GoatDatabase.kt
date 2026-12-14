@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         MaintenanceStateEntity::class,
         MaintenanceQueueEntity::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = false
 )
 abstract class GoatDatabase : RoomDatabase() {
@@ -280,6 +280,15 @@ abstract class GoatDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
                     "ALTER TABLE configs ADD COLUMN consecutiveGeneralFailures INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
+        // Track consecutive SLOW results independently from General FAILs.
+        val MIGRATION_16_17 = object : Migration(16, 17) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE configs ADD COLUMN consecutiveGeneralSlow INTEGER NOT NULL DEFAULT 0"
                 )
             }
         }

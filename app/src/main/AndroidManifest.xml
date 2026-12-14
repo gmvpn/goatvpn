@@ -54,6 +54,14 @@
             android:name=".XrayTestService"
             android:process=":xray_test"
             android:exported="false" />
+        <service
+            android:name=".XrayHealthService"
+            android:process=":xray_health"
+            android:exported="false" />
+        <service
+            android:name=".IpFamilySelectorService"
+            android:process=":xray_ip_selector"
+            android:exported="false" />
     </application>
 
 </manifest>

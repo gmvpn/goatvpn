@@ -39,7 +39,9 @@ object ProcessTestGate {
             return block()
         }
 
-        preemptBelow(priority)
+        // Routine health/maintenance requests wait for the current owner;
+        // only emergency Active recovery may cancel it.
+        if (priority == 0) preemptBelow(priority)
 
         val requestedAt = System.currentTimeMillis()
         return mutex.withLock {

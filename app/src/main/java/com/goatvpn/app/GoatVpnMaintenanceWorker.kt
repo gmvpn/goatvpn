@@ -202,7 +202,9 @@ class GoatVpnMaintenanceWorker(
                         shareLink = config.config,
                         testType = "GENERAL",
                         isRetry = false,
-                        slowThresholdKbps = DEFAULT_SLOW_THRESHOLD_KBPS
+                        slowThresholdKbps = DEFAULT_SLOW_THRESHOLD_KBPS,
+                        coordinationConfigId = config.id,
+                        coordinationLockKey = config.id
                     )
                 }
 
@@ -336,9 +338,6 @@ class GoatVpnMaintenanceWorker(
             throw CancellationException("Foreground VPN started before offline optimization")
         }
 
-        var activeFailed = false
-        var reserveFailed = false
-
         val optimized = ProcessTestGate.run(
             TestCoordinator.Priority.OPTIMIZATION.order
         ) {
@@ -379,16 +378,14 @@ class GoatVpnMaintenanceWorker(
             )
 
             if (result.isCancelled) throw CancellationException(result.reason)
-            if (isNetworkUnknown(result)) {
-                Log.w(TAG, "OFFLINE_OPTIMIZATION_INVALID networkUnknown=true id=${config.id}")
-                throw CancellationException("Direct network unavailable during offline optimization")
+            if (result.directHealthy != true || isNetworkUnknown(result)) {
+                Log.w(
+                    TAG,
+                    "OFFLINE_OPTIMIZATION_INVALID directHealthUnconfirmed=true " +
+                        "id=${config.id} status=${result.status} directHealthy=${result.directHealthy}"
+                )
+                throw CancellationException("Direct network health unavailable during offline optimization")
             }
-
-            repository.recordTestResult(
-                configId = config.id,
-                result = result,
-                isGeneralTest = false
-            )
 
             val networkAfterCurrentTest = directNetworkFingerprint()
             if (
@@ -405,35 +402,13 @@ class GoatVpnMaintenanceWorker(
 
             measured.add(config to result)
 
-            if (index == 0 && !isHealthy(result)) {
-                if (!setBootstrapRolesWhileVpnOff(
-                        repository = repository,
-                        activeId = null,
-                        reserveId = reserveId,
-                        priority = TestCoordinator.Priority.ACTIVE_RECOVERY.order
-                    )
-                ) return@run false
-                activeFailed = true
-                Log.w(TAG, "OFFLINE_OPTIMIZATION_ACTIVE_FAILED id=$activeId")
-                return@run false
-            }
-
-            if (index == 1 && !isHealthy(result)) {
-                if (!setBootstrapRolesWhileVpnOff(
-                        repository = repository,
-                        activeId = activeId,
-                        reserveId = null,
-                        priority = TestCoordinator.Priority.RESERVE_DISCOVERY.order
-                    )
-                ) return@run false
-                reserveFailed = true
-                Log.w(TAG, "OFFLINE_OPTIMIZATION_RESERVE_FAILED id=$reserveId")
-                return@run false
-            }
-
-            if (index == 2 && !isHealthy(result)) {
-                Log.i(TAG, "OFFLINE_OPTIMIZATION_CANDIDATE_REJECTED id=$candidateId status=${result.status}")
-                return@run false
+            if (!isHealthy(result)) {
+                Log.w(
+                    TAG,
+                    "OFFLINE_OPTIMIZATION_MEASUREMENT_UNHEALTHY " +
+                        "role=${listOf("ACTIVE", "RESERVE", "GENERAL")[index]} " +
+                        "id=${config.id} status=${result.status}; continueComparison=true"
+                )
             }
         }
 
@@ -445,6 +420,16 @@ class GoatVpnMaintenanceWorker(
         ) {
             Log.w(TAG, "OFFLINE_OPTIMIZATION_INVALID directNetworkChangedOrUnknown=true before=$networkBefore after=$networkAfter")
             throw CancellationException("Direct network changed during offline optimization")
+        }
+
+        // Persist only after all three results and the final network identity
+        // have been validated. Partial comparison data must not affect ranking.
+        for ((config, result) in measured) {
+            repository.recordTestResult(
+                configId = config.id,
+                result = result,
+                isGeneralTest = false
+            )
         }
 
         val ranked = measured.sortedWith(
@@ -459,16 +444,30 @@ class GoatVpnMaintenanceWorker(
             }
         )
 
-        val winner = ranked.first()
+        val winner = ranked.firstOrNull { isHealthy(it.second) }
+        if (winner == null) {
+            Log.w(TAG, "OFFLINE_OPTIMIZATION_NO_HEALTHY_CANDIDATE allThreeUnhealthy=true")
+            return@run false
+        }
 
-        // All three candidates were measured with the same test profile.
-        // The rank-1 candidate becomes Active without an extra percentage hurdle.
-        val winnerIsBetter = winner.first.id != activeId
+        // Match foreground policy: a healthy Active is replaced only when
+        // the winner is more than 10% faster. An unhealthy Active is replaced
+        // by the best healthy measurement without a percentage hurdle.
+        val activeMeasurement = measured.firstOrNull { it.first.id == activeId } ?: return@run false
+        val activeHealthy = isHealthy(activeMeasurement.second)
+        val activeSpeed = activeMeasurement.second.downloadSpeedKbps
+            ?.takeIf { it.isFinite() && it > 0.0 }
+        val winnerSpeed = winner.second.downloadSpeedKbps
+            ?.takeIf { it.isFinite() && it > 0.0 } ?: return@run false
+        val winnerIsBetter = winner.first.id != activeId &&
+            (!activeHealthy || (activeSpeed != null && winnerSpeed > activeSpeed * 1.10))
 
         if (!winnerIsBetter) {
             // Active is already rank 1. Assign the best remaining healthy
             // candidate to Reserve without changing the Active role.
-            val bestReserve = ranked.firstOrNull { it.first.id != activeId }?.first
+            val bestReserve = ranked.firstOrNull {
+                it.first.id != activeId && isHealthy(it.second)
+            }?.first
             if (!setBootstrapRolesWhileVpnOff(
                     repository = repository,
                     activeId = activeId,
@@ -486,7 +485,9 @@ class GoatVpnMaintenanceWorker(
             return@run true
         }
 
-        val second = ranked.firstOrNull { it.first.id != winner.first.id }?.first
+        val second = ranked.firstOrNull {
+            it.first.id != winner.first.id && isHealthy(it.second)
+        }?.first
         if (!setBootstrapRolesWhileVpnOff(
                 repository = repository,
                 activeId = winner.first.id,
@@ -500,18 +501,6 @@ class GoatVpnMaintenanceWorker(
             "OFFLINE_OPTIMIZATION_PROMOTION active=${winner.first.id} reserve=${second?.id} formerActive=$activeId"
         )
         true
-        }
-
-        // Emergency work is reacquired only after the comparison gate has
-        // been released; it must not be trapped behind Optimization priority.
-        if (activeFailed) {
-            ProcessTestGate.run(TestCoordinator.Priority.ACTIVE_RECOVERY.order) {
-                maintainActiveAndReserve(dao, repository, testClient)
-            }
-        } else if (reserveFailed) {
-            ProcessTestGate.run(TestCoordinator.Priority.RESERVE_DISCOVERY.order) {
-                maintainActiveAndReserve(dao, repository, testClient)
-            }
         }
 
         return optimized
@@ -540,7 +529,7 @@ class GoatVpnMaintenanceWorker(
                 }.sorted().joinToString(",")
 
                 "${network}:$transports"
-            }.sorted().joinToString("|")
+            }.sorted().joinToString("|").takeIf { it.isNotBlank() }
         } catch (error: Exception) {
             Log.w(TAG, "OFFLINE_NETWORK_FINGERPRINT_FAILED", error)
             null
@@ -644,8 +633,8 @@ class GoatVpnMaintenanceWorker(
             }
         }
 
-        val activeSpeed = active?.downloadSpeedKbps?.takeIf { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
-        val reserveSpeed = reserve?.downloadSpeedKbps?.takeIf { it.isFinite() && it >= MINIMUM_SPEED_KBPS }
+        val activeSpeed = active?.downloadSpeedKbps?.takeIf { it.isFinite() && it > 0.0 }
+        val reserveSpeed = reserve?.downloadSpeedKbps?.takeIf { it.isFinite() && it > 0.0 }
 
         val activeHealthy = active != null &&
             activeResultNow in setOf("PASS", "SLOW") &&
@@ -1009,12 +998,19 @@ class GoatVpnMaintenanceWorker(
                 shareLink = config.config,
                 testType = type,
                 isRetry = false,
-                slowThresholdKbps = threshold
+                slowThresholdKbps = threshold,
+                coordinationConfigId = config.id,
+                coordinationLockKey = config.id
             )
 
             if (GoatVpnService.isVpnServiceActive()) {
                 throw CancellationException(
                     "Foreground VPN started while offline test was running"
+                )
+            }
+            if (result.isCancelled) {
+                throw CancellationException(
+                    result.reason ?: "Offline config test was cancelled"
                 )
             }
             result
@@ -1111,7 +1107,7 @@ class GoatVpnMaintenanceWorker(
                 testedAt != null &&
                     testedAt <= now &&
                     it.isFinite() &&
-                    it >= MINIMUM_SPEED_KBPS
+                    it > 0.0
             }
 
             Triple(config, status, testedAt) to speed
@@ -1175,7 +1171,7 @@ class GoatVpnMaintenanceWorker(
                 .thenBy {
                     // Rotate failures oldest-first so one recent failure
                     // cannot monopolize the bounded background discovery batch.
-                    if (it.statusRank == 3) it.testedAt ?: Long.MIN_VALUE else 0L
+                    if (it.statusRank == 2) it.testedAt ?: Long.MIN_VALUE else 0L
                 }
                 .thenBy { it.config.backendRank ?: Int.MAX_VALUE }
                 .thenBy { it.config.addedAt }
@@ -1202,7 +1198,7 @@ class GoatVpnMaintenanceWorker(
     private fun isHealthy(result: XrayTestResult): Boolean =
         (result.isPassed || result.isSlow) &&
             result.downloadSpeedKbps?.let {
-                it.isFinite() && it >= MINIMUM_SPEED_KBPS
+                it.isFinite() && it > 0.0
             } == true
 
     private fun isNetworkUnknown(result: XrayTestResult): Boolean =
@@ -1214,8 +1210,14 @@ class GoatVpnMaintenanceWorker(
         currentStatus: String?,
         currentSpeed: Double?
     ): Boolean {
-        if (candidateStatus !in setOf("PASS", "SLOW") || candidateSpeed == null) return false
-        if (currentStatus !in setOf("PASS", "SLOW") || currentSpeed == null) return true
+        if (
+            candidateStatus !in setOf("PASS", "SLOW") ||
+            candidateSpeed?.let { it.isFinite() && it > 0.0 } != true
+        ) return false
+        if (
+            currentStatus !in setOf("PASS", "SLOW") ||
+            currentSpeed?.let { it.isFinite() && it > 0.0 } != true
+        ) return true
         if (candidateStatus == "PASS" && currentStatus == "SLOW") return true
         if (candidateStatus == "SLOW" && currentStatus == "PASS") return false
         return candidateSpeed > currentSpeed
@@ -1234,7 +1236,6 @@ class GoatVpnMaintenanceWorker(
         private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
         private const val RECENCY_HALF_LIFE_MS = 24L * 60L * 60L * 1_000L
         private const val DEFAULT_SLOW_THRESHOLD_KBPS = 125.0
-        private const val MINIMUM_SPEED_KBPS = 125.0
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
         private const val WORKER_TIME_BUDGET_MS = 7 * 60 * 1_000L

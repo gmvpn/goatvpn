@@ -29,6 +29,8 @@ data class XrayTestResult(
     val target1SpeedKbps: Double? = null,
     val target2SpeedKbps: Double? = null,
     val successfulDownloadTarget: String? = null,
+    val bestMeasuredTarget: String? = null,
+    val proxyBytesRead: Long = 0L,
     val directHealthy: Boolean? = null,
     val slowThresholdKbps: Double? = null,
     val target1TtfbMs: Long? = null,
@@ -234,6 +236,12 @@ class XrayTestClient(
                                         "successfulDownloadTarget"
                                     ),
 
+                                bestMeasuredTarget =
+                                    json.optNullableString("bestMeasuredTarget"),
+
+                                proxyBytesRead = json.optLong("proxyBytesRead", 0L)
+                                    .coerceAtLeast(0L),
+
                                 directHealthy = json.optNullableBoolean(
                                     "directHealthy"
                                 ),
@@ -298,6 +306,8 @@ class XrayTestClient(
                                 "target1=${result.target1SpeedKbps}, " +
                                 "target2=${result.target2SpeedKbps}, " +
                                 "successfulTarget=${result.successfulDownloadTarget}, " +
+                                "bestMeasuredTarget=${result.bestMeasuredTarget}, " +
+                                "proxyBytesRead=${result.proxyBytesRead}, " +
                                 "target1Ttfb=${result.target1TtfbMs}ms, " +
                                 "target2Ttfb=${result.target2TtfbMs}ms, " +
                                 "directTtfb=${result.directTtfbMs}ms, " +
@@ -547,7 +557,7 @@ class XrayTestClient(
             val bound = appContext.bindService(
                 intent,
                 connection,
-                Context.BIND_AUTO_CREATE
+                Context.BIND_AUTO_CREATE or Context.BIND_IMPORTANT
             )
 
             synchronized(stateLock) {
@@ -633,27 +643,39 @@ class XrayTestClient(
             }
         }
 
-        if (ready == null) {
+        if (ready != true) {
 
-            Log.e(
-                TAG,
+            val reason = if (ready == null) {
                 "Test service connection timeout after ${timeoutMs}ms"
-            )
+            } else {
+                "Test service reported not ready"
+            }
+            Log.e(TAG, "$reason")
             DiagnosticLogger.record(
-                category = "TEST", event = "TEST_SERVICE_READY_TIMEOUT",
-                level = "ERROR", module = "XrayTestClient",
+                category = "TEST",
+                event = if (ready == null) {
+                    "TEST_SERVICE_READY_TIMEOUT"
+                } else {
+                    "TEST_SERVICE_NOT_READY"
+                },
+                level = "ERROR",
+                module = "XrayTestClient",
+                message = reason,
                 fields = mapOf("timeoutMs" to timeoutMs)
             )
 
+            // A dead remote process can leave the old binding registered.
+            // Clear it so the next request performs a fresh bindService().
+            disconnect()
             return false
         }
 
         DiagnosticLogger.record(
             category = "TEST", event = "TEST_SERVICE_READINESS_RESULT",
-            level = if (ready) "INFO" else "ERROR", module = "XrayTestClient",
-            fields = mapOf("ready" to ready, "timeoutMs" to timeoutMs)
+            level = "INFO", module = "XrayTestClient",
+            fields = mapOf("ready" to true, "timeoutMs" to timeoutMs)
         )
-        return ready
+        return true
     }
 
     // ---------------------------------------------------------
@@ -666,6 +688,9 @@ class XrayTestClient(
         testType: String,
         isRetry: Boolean,
         slowThresholdKbps: Double,
+        coordinationConfigId: String?,
+        coordinationLockKey: String?,
+        diagnosticRunId: String? = null,
         callback: (XrayTestResult) -> Unit
     ) {
 
@@ -708,7 +733,7 @@ class XrayTestClient(
 
         if (
             !slowThresholdKbps.isFinite() ||
-            slowThresholdKbps <= 0.0
+            slowThresholdKbps < 0.0
         ) {
 
             releaseReservedSlot(
@@ -768,9 +793,21 @@ class XrayTestClient(
                 )
 
                 putString(
+                    XrayTestService.EXTRA_CONFIG_ID,
+                    coordinationConfigId.orEmpty()
+                )
+                putString(
+                    XrayTestService.EXTRA_TRAFFIC_LOCK_KEY,
+                    coordinationLockKey.orEmpty()
+                )
+
+                putString(
                     XrayTestService.EXTRA_TEST_TYPE,
                     testType
                 )
+                if (!diagnosticRunId.isNullOrBlank()) {
+                    putString(XrayTestService.EXTRA_DIAGNOSTIC_RUN_ID, diagnosticRunId)
+                }
 
                 putBoolean(
                     XrayTestService.EXTRA_IS_RETRY,
@@ -932,6 +969,7 @@ class XrayTestClient(
 
     private fun startActiveHealthWithReservedSlot(
         requestId: Long,
+        configId: String,
         slowThresholdKbps: Double,
         callback: (XrayTestResult) -> Unit
     ) {
@@ -956,7 +994,7 @@ class XrayTestClient(
 
         if (
             !slowThresholdKbps.isFinite() ||
-            slowThresholdKbps <= 0.0
+            slowThresholdKbps < 0.0
         ) {
 
             releaseReservedSlot(
@@ -996,6 +1034,7 @@ class XrayTestClient(
 
             message.data = Bundle().apply {
 
+                putString(XrayTestService.EXTRA_CONFIG_ID, configId)
                 putDouble(
                     EXTRA_MINIMUM_ACCEPTABLE_SPEED_KBPS,
                     slowThresholdKbps
@@ -1034,6 +1073,7 @@ class XrayTestClient(
 
     private fun startActiveSpeedWithReservedSlot(
         requestId: Long,
+        configId: String,
         slowThresholdKbps: Double,
         callback: (XrayTestResult) -> Unit
     ) {
@@ -1063,7 +1103,7 @@ class XrayTestClient(
 
         if (
             !slowThresholdKbps.isFinite() ||
-            slowThresholdKbps <= 0.0
+            slowThresholdKbps < 0.0
         ) {
 
             releaseReservedSlot(
@@ -1117,6 +1157,7 @@ class XrayTestClient(
 
             message.data = Bundle().apply {
 
+                putString(XrayTestService.EXTRA_CONFIG_ID, configId)
                 putDouble(
                     EXTRA_MINIMUM_ACCEPTABLE_SPEED_KBPS,
                     slowThresholdKbps
@@ -1231,7 +1272,10 @@ class XrayTestClient(
         timeoutMs: Long = 120_000L,
         testType: String = "GENERAL",
         isRetry: Boolean = false,
-        slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS
+        slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS,
+        coordinationConfigId: String? = null,
+        coordinationLockKey: String? = null,
+        diagnosticRunId: String? = null
     ): XrayTestResult {
 
         if (shareLink.isBlank()) {
@@ -1244,7 +1288,7 @@ class XrayTestClient(
 
         if (
             !slowThresholdKbps.isFinite() ||
-            slowThresholdKbps <= 0.0
+            slowThresholdKbps < 0.0
         ) {
 
             return XrayTestResult(
@@ -1267,16 +1311,7 @@ class XrayTestClient(
             )
         }
 
-        val requestId = withTimeoutOrNull(timeoutMs) {
-
-            testSlotMutex.lock()
-
-            val id = REQUEST_ID_COUNTER.getAndIncrement()
-            synchronized(stateLock) {
-                activeSlotRequestId = id
-            }
-            id
-        }
+        val requestId = acquireTestSlot(timeoutMs)
 
         if (requestId == null) {
 
@@ -1320,7 +1355,10 @@ class XrayTestClient(
                     shareLink = shareLink,
                     testType = testType,
                     isRetry = isRetry,
-                    slowThresholdKbps = slowThresholdKbps
+                    slowThresholdKbps = slowThresholdKbps,
+                    coordinationConfigId = coordinationConfigId,
+                    coordinationLockKey = coordinationLockKey,
+                    diagnosticRunId = diagnosticRunId
                 ) { testResult ->
 
                     if (continuation.isActive) {
@@ -1395,16 +1433,7 @@ class XrayTestClient(
             )
         }
 
-        val requestId = withTimeoutOrNull(timeoutMs) {
-
-            testSlotMutex.lock()
-
-            val id = REQUEST_ID_COUNTER.getAndIncrement()
-            synchronized(stateLock) {
-                activeSlotRequestId = id
-            }
-            id
-        }
+        val requestId = acquireTestSlot(timeoutMs)
 
         if (requestId == null) {
 
@@ -1502,12 +1531,20 @@ class XrayTestClient(
 
     suspend fun testActiveHealthDetailedAwait(
         timeoutMs: Long = 120_000L,
-        slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS
+        slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS,
+        configId: String? = null
     ): XrayTestResult {
+
+        if (configId.isNullOrBlank()) {
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "Missing config ID; cross-process traffic guard cannot be acquired"
+            )
+        }
 
         if (
             !slowThresholdKbps.isFinite() ||
-            slowThresholdKbps <= 0.0
+            slowThresholdKbps < 0.0
         ) {
 
             return XrayTestResult(
@@ -1518,16 +1555,7 @@ class XrayTestClient(
 
         cancelLowerPriorityTestForActiveHealth()
 
-        val requestId = withTimeoutOrNull(timeoutMs) {
-
-            testSlotMutex.lock()
-
-            val id = REQUEST_ID_COUNTER.getAndIncrement()
-            synchronized(stateLock) {
-                activeSlotRequestId = id
-            }
-            id
-        }
+        val requestId = acquireTestSlot(timeoutMs)
 
         if (requestId == null) {
 
@@ -1561,6 +1589,7 @@ class XrayTestClient(
 
                 startActiveHealthWithReservedSlot(
                     requestId = requestId,
+                    configId = configId,
                     slowThresholdKbps = slowThresholdKbps
                 ) { testResult ->
 
@@ -1598,12 +1627,20 @@ class XrayTestClient(
 
     suspend fun testActiveSpeedDetailedAwait(
         timeoutMs: Long = 120_000L,
-        slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS
+        slowThresholdKbps: Double = DEFAULT_MINIMUM_SPEED_KBPS,
+        configId: String? = null
     ): XrayTestResult {
+
+        if (configId.isNullOrBlank()) {
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "Missing config ID; cross-process traffic guard cannot be acquired"
+            )
+        }
 
         if (
             !slowThresholdKbps.isFinite() ||
-            slowThresholdKbps <= 0.0
+            slowThresholdKbps < 0.0
         ) {
 
             return XrayTestResult(
@@ -1626,16 +1663,7 @@ class XrayTestClient(
             )
         }
 
-        val requestId = withTimeoutOrNull(timeoutMs) {
-
-            testSlotMutex.lock()
-
-            val id = REQUEST_ID_COUNTER.getAndIncrement()
-            synchronized(stateLock) {
-                activeSlotRequestId = id
-            }
-            id
-        }
+        val requestId = acquireTestSlot(timeoutMs)
 
         if (requestId == null) {
 
@@ -1676,6 +1704,7 @@ class XrayTestClient(
 
                 startActiveSpeedWithReservedSlot(
                     requestId = requestId,
+                    configId = configId,
                     slowThresholdKbps = slowThresholdKbps
                 ) { testResult ->
 
@@ -1705,6 +1734,27 @@ class XrayTestClient(
         }
 
         return result
+    }
+
+    /**
+     * Acquires the process-local slot and transfers ownership to a request.
+     * If cancellation wins immediately after lock acquisition, release it.
+     */
+    private suspend fun acquireTestSlot(timeoutMs: Long): Long? {
+        return withTimeoutOrNull(timeoutMs) {
+            testSlotMutex.lock()
+            var ownershipTransferred = false
+            try {
+                val requestId = REQUEST_ID_COUNTER.getAndIncrement()
+                synchronized(stateLock) {
+                    activeSlotRequestId = requestId
+                }
+                ownershipTransferred = true
+                requestId
+            } finally {
+                if (!ownershipTransferred) testSlotMutex.unlock()
+            }
+        }
     }
 
     // ---------------------------------------------------------
@@ -1943,6 +1993,9 @@ class XrayTestClient(
                 "directHealthy" to result.directHealthy,
                 "target1SpeedKbps" to result.target1SpeedKbps,
                 "target2SpeedKbps" to result.target2SpeedKbps,
+                "successfulTarget" to result.successfulDownloadTarget,
+                "bestMeasuredTarget" to result.bestMeasuredTarget,
+                "proxyBytesRead" to result.proxyBytesRead,
                 "thresholdKbps" to result.slowThresholdKbps
             )
         )

@@ -1,20 +1,17 @@
 package com.goatvpn.app
 
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.ServiceConnection
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Bundle
 import android.os.Handler
-import android.os.IBinder
 import android.os.Looper
+import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
-import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.goatvpn.app.data.DatabaseProvider
 import kotlinx.coroutines.Dispatchers
@@ -37,12 +34,9 @@ import java.net.Socket
 import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.CompletableFuture
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
@@ -58,14 +52,17 @@ class XrayTestService : VpnService() {
     private lateinit var messenger: Messenger
 
     private val testIdCounter = AtomicLong(1)
-    private var bridgeMessenger: Messenger? = null
-
-    private val bridgeReady = CountDownLatch(1)
-    private val requestIdCounter = AtomicInteger(1)
+    private val bridgeLeaseAcquired = AtomicBoolean(false)
 
     private val testRunning = AtomicBoolean(false)
     private val testCancelled = AtomicBoolean(false)
     private val testFinishing = AtomicBoolean(false)
+    // If native Core shutdown cannot be confirmed, keep the test slot poisoned.
+    // This prevents another test from starting in the same process over a possibly live Core.
+    private val testCoreShutdownUnconfirmed = AtomicBoolean(false)
+    // This service runs in its isolated :xray_test process. A poisoned native
+    // Core can only be safely cleared by terminating that process.
+    private val poisonedProcessRestartScheduled = AtomicBoolean(false)
 
     private val testStateLock = Any()
     private var activeTestType: String? = null
@@ -75,12 +72,12 @@ class XrayTestService : VpnService() {
     private val activeDownloadConnection =
         AtomicReference<java.net.HttpURLConnection?>(null)
 
+    private val activeDownloadOperationId =
+        AtomicReference<String?>(null)
+
     // سوکت مستقل تست IPv6 برای امکان لغو فوری توسط Active Health
     private val activeIpv6Socket =
         AtomicReference<Socket?>(null)
-
-    private val pendingRequests =
-        ConcurrentHashMap<Int, CompletableFuture<Boolean>>()
 
     companion object {
 
@@ -96,8 +93,11 @@ class XrayTestService : VpnService() {
 
         // درخواست مستقل تست قابلیت IPv6
         const val MSG_TEST_IPV6 = 8
+        const val EXTRA_DIAGNOSTIC_RUN_ID = "diagnostic_run_id"
 
         const val EXTRA_CONFIG = "config"
+        const val EXTRA_CONFIG_ID = "config_id"
+        const val EXTRA_TRAFFIC_LOCK_KEY = "traffic_lock_key"
         const val EXTRA_SUCCESS = "success"
         const val EXTRA_RESULT = "result"
         const val EXTRA_ERROR = "error"
@@ -126,9 +126,9 @@ class XrayTestService : VpnService() {
 
         private const val PROXY_DOWNLOAD_SIZE_BYTES = 512L * 1024L
         private const val DIRECT_DOWNLOAD_SIZE_BYTES = 128L * 1024L
+        private const val MINIMUM_DIRECT_SPEED_FOR_CONFIG_FAILURE_KBPS = 300.0
 
-        private const val MINIMUM_DIRECT_SPEED_KBPS = 125.0
-        private const val DEFAULT_SLOW_THRESHOLD_KBPS = 125.0
+        private const val DEFAULT_SLOW_THRESHOLD_KBPS = 0.0
 
         private const val DOWNLOAD_CONNECT_TIMEOUT = 10_000
         private const val DOWNLOAD_READ_TIMEOUT = 15_000
@@ -163,41 +163,35 @@ class XrayTestService : VpnService() {
 
     private val dialerController = object : libXray.DialerController {
         override fun protectFd(fd: Long): Boolean {
-            return protectThroughBridge(fd)
-        }
-    }
-
-    private val bridgeConnection = object : ServiceConnection {
-
-        override fun onServiceConnected(
-            name: ComponentName?,
-            service: IBinder?
-        ) {
-            bridgeMessenger = service?.let { Messenger(it) }
-            bridgeReady.countDown()
-            Log.d(TAG, "Bridge service connected")
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            bridgeMessenger = null
-            Log.e(TAG, "Bridge service disconnected")
-        }
-    }
-
-    private val bridgeReplyMessenger = Messenger(
-        Handler(Looper.getMainLooper()) { msg ->
-
-            if (msg.what == BridgeService.MSG_PROTECT_RESULT) {
-                val requestId = msg.arg1
-                val success = msg.arg2 == 1
-
-                pendingRequests.remove(requestId)?.complete(success)
-                true
-            } else {
+            val startedAt = System.nanoTime()
+            val protected = try {
+                protectThroughBridge(fd)
+            } catch (error: Exception) {
+                DiagnosticLogger.error(
+                    category = "XRAY_SOCKET",
+                    event = "DIALER_PROTECT_CALLBACK_EXCEPTION",
+                    module = "XrayTestService",
+                    error = error,
+                    fields = mapOf("bridgeLeaseAcquired" to bridgeLeaseAcquired.get())
+                )
                 false
             }
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
+            DiagnosticLogger.record(
+                category = "XRAY_SOCKET",
+                event = "DIALER_PROTECT_CALLBACK_RESULT",
+                level = if (protected) "INFO" else "ERROR",
+                module = "XrayTestService",
+                fields = mapOf(
+                    "protected" to protected,
+                    "elapsedMs" to elapsedMs,
+                    "bridgeLeaseAcquired" to bridgeLeaseAcquired.get(),
+                    "testRunning" to testRunning.get()
+                )
+            )
+            return protected
         }
-    )
+    }
 
     private class TestCancelledException :
         InterruptedException("Test cancelled by a higher-priority task")
@@ -271,6 +265,8 @@ class XrayTestService : VpnService() {
                 "target1SpeedKbps" to finalOutcome.target1SpeedKbps,
                 "target2SpeedKbps" to finalOutcome.target2SpeedKbps,
                 "successfulTarget" to finalOutcome.successfulDownloadTarget,
+                "bestMeasuredTarget" to finalOutcome.bestMeasuredTarget,
+                "proxyBytesRead" to finalOutcome.proxyBytesRead,
                 "thresholdKbps" to finalOutcome.slowThresholdKbps,
                 "pingMs" to finalOutcome.pingMs,
                 "target1TtfbMs" to finalOutcome.target1TtfbMs,
@@ -285,7 +281,6 @@ class XrayTestService : VpnService() {
     }
 
     private fun releaseTestSlot(worker: Thread) {
-
         activeDownloadConnection.getAndSet(null)?.let {
             try {
                 it.disconnect()
@@ -300,6 +295,11 @@ class XrayTestService : VpnService() {
             } catch (e: Exception) {
                 Log.w(TAG, "Final IPv6 socket close failed", e)
             }
+        }
+
+        if (testCoreShutdownUnconfirmed.get()) {
+            Log.e(TAG, "TEST_SLOT_RELEASE_BLOCKED reason=CORE_SHUTDOWN_UNCONFIRMED")
+            return
         }
 
         synchronized(testStateLock) {
@@ -349,6 +349,8 @@ class XrayTestService : VpnService() {
         val target1SpeedKbps: Double? = null,
         val target2SpeedKbps: Double? = null,
         val successfulDownloadTarget: String? = null,
+        val bestMeasuredTarget: String? = null,
+        val proxyBytesRead: Long = 0L,
         val slowThresholdKbps: Double? = null,
         val target1TtfbMs: Long? = null,
         val target2TtfbMs: Long? = null,
@@ -372,6 +374,8 @@ class XrayTestService : VpnService() {
                     "successfulDownloadTarget",
                     successfulDownloadTarget ?: JSONObject.NULL
                 )
+                put("bestMeasuredTarget", bestMeasuredTarget ?: JSONObject.NULL)
+                put("proxyBytesRead", proxyBytesRead)
                 put(
                     "slowThresholdKbps",
                     slowThresholdKbps ?: JSONObject.NULL
@@ -411,57 +415,11 @@ class XrayTestService : VpnService() {
     // ---------------------------------------------------------
 
     private fun protectThroughBridge(fd: Long): Boolean {
-
-        if (!bridgeReady.await(5, TimeUnit.SECONDS)) {
-            Log.e(TAG, "Bridge connection timeout")
-            return false
-        }
-
-        val bridge = bridgeMessenger ?: return false
-        val requestId = requestIdCounter.getAndIncrement()
-
-        Log.d(TAG, "PROTECT_BRIDGE_REQUEST fd=$fd")
-
-        val future = CompletableFuture<Boolean>()
-        pendingRequests[requestId] = future
-
-        var pfd: ParcelFileDescriptor? = null
-
-        try {
-            pfd = ParcelFileDescriptor.fromFd(fd.toInt())
-
-            val message = Message.obtain(
-                null,
-                BridgeService.MSG_PROTECT_FD
-            ).apply {
-                arg1 = requestId
-                replyTo = bridgeReplyMessenger
-
-                data = Bundle().apply {
-                    putParcelable(BridgeService.EXTRA_FD, pfd)
-                }
-            }
-
-            bridge.send(message)
-
-            val result = future.get(10, TimeUnit.SECONDS)
-
-            Log.d(TAG, "PROTECT_BRIDGE_RESULT=$result")
-            return result
-
-        } catch (e: Exception) {
-            Log.e(TAG, "Protect through bridge failed", e)
-            return false
-
-        } finally {
-            pendingRequests.remove(requestId)
-
-            try {
-                pfd?.close()
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to close duplicated FD", e)
-            }
-        }
+        // Do not gate native callbacks on this Service instance's lease flag.
+        // LibXray may invoke the registered controller asynchronously after
+        // the worker finishes or this Service is destroyed. The process-scoped
+        // BridgeConnectionManager keeps the socket-protection channel alive.
+        return BridgeConnectionManager.protect(fd)
     }
 
     // ---------------------------------------------------------
@@ -481,15 +439,9 @@ class XrayTestService : VpnService() {
             "PROCESS_CHECK pid=${android.os.Process.myPid()}"
         )
 
-        val bridgeIntent = Intent(this, BridgeService::class.java)
-
-        val bound = bindService(
-            bridgeIntent,
-            bridgeConnection,
-            Context.BIND_AUTO_CREATE
-        )
-
-        Log.d(TAG, "Bridge bind requested: $bound")
+        val bound = BridgeConnectionManager.acquire(applicationContext)
+        bridgeLeaseAcquired.set(bound)
+        Log.d(TAG, "Bridge lease requested: $bound")
 
         LibXray.touch()
         LibXray.registerDialerController(dialerController)
@@ -580,42 +532,109 @@ class XrayTestService : VpnService() {
             )
         }
 
+        val rejectedDnsServers = mutableListOf<String>()
         for ((network, _, _) in candidates) {
             ensureTestNotCancelled()
 
-            val linkProperties =
-                connectivityManager.getLinkProperties(network)
-
-            val dnsAddress =
-                linkProperties?.dnsServers?.firstOrNull()
-                    ?: continue
-
-            val dnsHost = dnsAddress.hostAddress
-                ?.substringBefore("%")
-                ?: continue
-
-            val dnsServer = if (dnsHost.contains(":")) {
-                "[$dnsHost]:53"
-            } else {
-                "$dnsHost:53"
+            val linkProperties = connectivityManager.getLinkProperties(network)
+            val dnsServers = linkProperties?.dnsServers.orEmpty()
+            val selection = DirectDnsResolver.select(dnsServers)
+            if (selection == null) {
+                rejectedDnsServers += dnsServers.map { it.hostAddress ?: it.toString() }
+                continue
             }
 
+            val allRejected = rejectedDnsServers + selection.rejectedServers
             Log.i(
                 TAG,
-                "DIRECT_NETWORK_SELECTED network=$network dns=$dnsServer"
+                "DIRECT_NETWORK_SELECTED network=$network dns=${selection.endpoint} " +
+                    "dnsSource=${selection.source}"
+            )
+            DiagnosticLogger.record(
+                category = "TEST",
+                event = "DIRECT_NETWORK_DNS_SELECTED",
+                module = TAG,
+                fields = mapOf(
+                    "network" to network.toString(),
+                    "dnsEndpoint" to selection.endpoint,
+                    "dnsSource" to selection.source,
+                    "rejectedDnsServers" to allRejected,
+                    "privateDnsActive" to (linkProperties?.isPrivateDnsActive == true),
+                    "privateDnsServerName" to linkProperties?.privateDnsServerName
+                )
             )
 
             return DirectNetworkInfo(
                 network = network,
-                dnsServer = dnsServer
+                dnsServer = selection.endpoint
+            )
+        }
+
+        // A validated physical network exists, but Android exposed no usable
+        // unicast resolver. Use the same protected public fallback as the
+        // selector rather than passing ::1/127.0.0.1 into libXray.
+        val fallbackNetwork = candidates.firstOrNull()?.first
+        if (fallbackNetwork != null) {
+            val fallback = DirectDnsResolver.fallback(rejectedDnsServers)
+            Log.w(
+                TAG,
+                "DIRECT_NETWORK_DNS_FALLBACK network=$fallbackNetwork " +
+                    "dns=${fallback.endpoint} rejected=$rejectedDnsServers"
+            )
+            DiagnosticLogger.record(
+                category = "TEST",
+                event = "DIRECT_NETWORK_DNS_FALLBACK",
+                level = "WARN",
+                module = TAG,
+                fields = mapOf(
+                    "network" to fallbackNetwork.toString(),
+                    "dnsEndpoint" to fallback.endpoint,
+                    "dnsSource" to fallback.source,
+                    "rejectedDnsServers" to fallback.rejectedServers
+                )
+            )
+            return DirectNetworkInfo(
+                network = fallbackNetwork,
+                dnsServer = fallback.endpoint
             )
         }
 
         return DirectNetworkInfo(
             network = null,
             dnsServer = null,
-            reason = "Direct network DNS is unavailable"
+            reason = "No validated direct network available"
         )
+    }
+
+    /**
+     * Returns the Android Network that represents the app's active VPN.
+     * Active Health must bind to this Network, not to an implicit process
+     * default route that could bypass the VPN after a Core switch.
+     */
+    private fun getActiveVpnNetwork(): Network? {
+        val connectivityManager =
+            getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+        val vpnNetworks = connectivityManager.allNetworks.filter { network ->
+            val capabilities = connectivityManager.getNetworkCapabilities(network)
+            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        }
+        val selected = connectivityManager.activeNetwork
+            ?.takeIf { active -> vpnNetworks.any { it == active } }
+            ?: vpnNetworks.firstOrNull()
+
+        DiagnosticLogger.record(
+            category = "ACTIVE",
+            event = "ACTIVE_HEALTH_VPN_NETWORK_LOOKUP",
+            level = if (selected != null) "INFO" else "WARN",
+            module = "XrayTestService",
+            fields = mapOf(
+                "selected" to (selected != null),
+                "networkHandle" to selected?.networkHandle,
+                "vpnNetworkCount" to vpnNetworks.size
+            )
+        )
+        return selected
     }
 
     // ---------------------------------------------------------
@@ -768,6 +787,31 @@ class XrayTestService : VpnService() {
         )
     }
 
+    /**
+     * A direct path below 300 KB/s is considered inconclusive only when the
+     * proxy measurement is itself below the configured acceptance floor.
+     * If proxy throughput already meets the floor, preserve the normal
+     * positive-direct-connectivity check.
+     */
+    private fun isDirectHealthyForProxyResult(
+        directSpeedKbps: Double?,
+        proxySpeedKbps: Double?,
+        minimumProxySpeedKbps: Double
+    ): Boolean {
+        val directSpeed = directSpeedKbps ?: return false
+        if (!directSpeed.isFinite()) return false
+
+        val proxyBelowFloor = proxySpeedKbps?.let {
+            !it.isFinite() || it < minimumProxySpeedKbps
+        } ?: true
+
+        return if (proxyBelowFloor) {
+            directSpeed >= MINIMUM_DIRECT_SPEED_FOR_CONFIG_FAILURE_KBPS
+        } else {
+            directSpeed > 0.0
+        }
+    }
+
     // ---------------------------------------------------------
     // Download measurement
     // ---------------------------------------------------------
@@ -775,18 +819,47 @@ class XrayTestService : VpnService() {
     private fun downloadSpeed(
         urlString: String,
         network: Network? = null,
+        vpnNetwork: Network? = null,
         proxy: Proxy? = null
     ): DownloadMeasurement {
+
+        // Shared Go/libXray engine for ordinary Active Speed and
+        // temporary-Xray Reserve/General throughput tests. Keep explicit
+        // Android Network-bound controls on their existing bound path.
+        val selectedEngine = if (network == null && vpnNetwork == null) {
+            "LIBXRAY_RPC"
+        } else {
+            "KOTLIN_HTTP_NETWORK_BOUND"
+        }
+        DiagnosticLogger.record(
+            category = "TEST",
+            event = "SPEEDTEST_ENGINE_SELECTED",
+            module = "XrayTestService",
+            fields = mapOf(
+                "testType" to activeTestType,
+                "engine" to selectedEngine,
+                "networkBound" to (network != null || vpnNetwork != null),
+                "proxyConfigured" to (proxy != null),
+                "targetUrl" to urlString
+            )
+        )
+        if (network == null && vpnNetwork == null) {
+            return downloadSpeedViaLibXray(urlString, proxy)
+        }
 
         var connection: java.net.HttpURLConnection? = null
         var targetHost = "unknown"
         val downloadPath = when {
+            vpnNetwork != null -> "VPN_NETWORK"
             network != null -> "DIRECT"
             proxy != null -> "PROXY"
             else -> "DEFAULT"
         }
 
-        val targetBytes = if (network != null) {
+        // A VPN-bound Active health download is still a proxy-path test.
+        // Only an explicitly selected physical network uses the smaller
+        // direct-control payload.
+        val targetBytes = if (network != null && vpnNetwork == null) {
             DIRECT_DOWNLOAD_SIZE_BYTES
         } else {
             PROXY_DOWNLOAD_SIZE_BYTES
@@ -867,6 +940,7 @@ class XrayTestService : VpnService() {
             targetHost = url.host
 
             val rawConnection = when {
+                vpnNetwork != null -> vpnNetwork.openConnection(url)
                 network != null -> network.openConnection(url)
                 proxy != null -> url.openConnection(proxy)
                 else -> url.openConnection()
@@ -900,7 +974,7 @@ class XrayTestService : VpnService() {
             Log.d(
                 TAG,
                 "DOWNLOAD_START url=$urlString targetBytes=$targetBytes " +
-                    "path=${if (network != null) "DIRECT" else if (proxy != null) "PROXY" else "DEFAULT"} " +
+                    "path=$downloadPath " +
                     "responseTimeout=${if (hasProxyTransferLimit) PROXY_RESPONSE_TIMEOUT_MS else "NONE"}ms " +
                     "transferTimeout=${if (hasProxyTransferLimit) PROXY_TRANSFER_TIMEOUT_MS else "NONE"}ms"
             )
@@ -1287,6 +1361,140 @@ class XrayTestService : VpnService() {
         }
     }
 
+    private fun downloadSpeedViaLibXray(
+        urlString: String,
+        proxy: Proxy?
+    ): DownloadMeasurement {
+        val operationId =
+            "goatvpn-${System.nanoTime()}-${Thread.currentThread().id}"
+        activeDownloadOperationId.set(operationId)
+
+        try {
+            ensureTestNotCancelled()
+
+            val payload = JSONObject()
+                .put("url", urlString)
+                .put("maxBytes", PROXY_DOWNLOAD_SIZE_BYTES)
+                .put("responseTimeoutMs", PROXY_RESPONSE_TIMEOUT_MS)
+                .put("transferTimeoutMs", PROXY_TRANSFER_TIMEOUT_MS)
+                .put("operationId", operationId)
+
+            if (proxy != null) {
+                val address = proxy.address() as? InetSocketAddress
+                    ?: throw IllegalArgumentException("Download proxy address is invalid")
+                if (proxy.type() != Proxy.Type.SOCKS) {
+                    throw IllegalArgumentException("Only the local SOCKS proxy is supported")
+                }
+                val host = address.hostString
+                val proxyHost = if (host.contains(":") && !host.startsWith("[")) {
+                    "[$host]"
+                } else {
+                    host
+                }
+                payload.put("proxy", "socks5://$proxyHost:${address.port}")
+            }
+
+            val response = invokeLibXray("downloadTest", payload)
+            val data = response.optJSONObject("data")
+                ?: throw IllegalStateException("downloadTest returned no measurement data")
+
+            ensureTestNotCancelled()
+
+            val bytesRead = data.optLong("bytesRead", 0L).coerceAtLeast(0L)
+            val rawSpeed = if (data.has("speedKbps") && !data.isNull("speedKbps")) {
+                data.optDouble("speedKbps", Double.NaN)
+            } else {
+                Double.NaN
+            }
+            val speed = rawSpeed.takeIf { it.isFinite() && it > 0.0 }
+            val reason = data.optString("error").takeIf { it.isNotBlank() }
+            val measurement = DownloadMeasurement(
+                speedKbps = speed,
+                bytesRead = bytesRead,
+                elapsedMs = data.optLong("elapsedMs", 0L).coerceAtLeast(0L),
+                completed = data.optBoolean("completed", false),
+                reason = reason,
+                ttfbMs = data.optLong("ttfbMs", 0L).takeIf { it > 0L },
+                transferElapsedMs = data.optLong(
+                    "transferElapsedMs",
+                    0L
+                ).takeIf { it > 0L },
+                transferTimedOut = data.optBoolean("timedOut", false)
+            )
+
+            Log.i(
+                TAG,
+                "LIBXRAY_DOWNLOAD_RESULT url=$urlString " +
+                    "proxy=${proxy != null} " +
+                    "bytes=${measurement.bytesRead}/$PROXY_DOWNLOAD_SIZE_BYTES " +
+                    "speed=${measurement.speedKbps}KB/s " +
+                    "ttfb=${measurement.ttfbMs}ms " +
+                    "transferElapsed=${measurement.transferElapsedMs}ms " +
+                    "completed=${measurement.completed} " +
+                    "timedOut=${measurement.transferTimedOut} " +
+                    "reason=${measurement.reason}"
+            )
+            DiagnosticLogger.record(
+                category = "TEST",
+                event = "XRAY_DOWNLOAD_MEASUREMENT",
+                level = if (measurement.completed) "INFO" else "WARN",
+                module = "XrayTestService",
+                message = measurement.reason.orEmpty(),
+                fields = mapOf(
+                    "testType" to activeTestType,
+                    "path" to if (proxy != null) "PROXY_RPC" else "DEFAULT_RPC",
+                    "bytesRead" to measurement.bytesRead,
+                    "targetBytes" to PROXY_DOWNLOAD_SIZE_BYTES,
+                    "elapsedMs" to measurement.elapsedMs,
+                    "ttfbMs" to measurement.ttfbMs,
+                    "transferElapsedMs" to measurement.transferElapsedMs,
+                    "speedKbps" to measurement.speedKbps,
+                    "completed" to measurement.completed,
+                    "transferTimedOut" to measurement.transferTimedOut,
+                    "engine" to "libXray.downloadTest"
+                )
+            )
+            return measurement
+        } catch (error: Exception) {
+            if (testCancelled.get() || Thread.currentThread().isInterrupted) {
+                throw TestCancelledException()
+            }
+            Log.e(TAG, "LIBXRAY_DOWNLOAD_FAILED url=$urlString", error)
+            return DownloadMeasurement(
+                speedKbps = null,
+                bytesRead = 0L,
+                elapsedMs = 0L,
+                completed = false,
+                reason = "${error.javaClass.simpleName}: ${error.message ?: "Download RPC failed"}"
+            )
+        } finally {
+            activeDownloadOperationId.compareAndSet(operationId, null)
+        }
+    }
+
+    private fun cancelActiveDownloadRpc(reason: String) {
+        val operationId = activeDownloadOperationId.get() ?: return
+        try {
+            val response = invokeLibXray(
+                "cancelDownloadTest",
+                JSONObject().put("operationId", operationId)
+            )
+            val cancelled = response.optJSONObject("data")
+                ?.optBoolean("cancelled", false) == true
+            Log.i(
+                TAG,
+                "LIBXRAY_DOWNLOAD_CANCEL reason=$reason " +
+                    "operationId=$operationId cancelled=$cancelled"
+            )
+        } catch (error: Exception) {
+            Log.w(
+                TAG,
+                "LIBXRAY_DOWNLOAD_CANCEL_FAILED operationId=$operationId",
+                error
+            )
+        }
+    }
+
     // ---------------------------------------------------------
     // Download result evaluation
     // ---------------------------------------------------------
@@ -1302,13 +1510,15 @@ class XrayTestService : VpnService() {
         val target1TtfbMs: Long?,
         val target2TtfbMs: Long?,
         val target1TransferElapsedMs: Long?,
-        val target2TransferElapsedMs: Long?
+        val target2TransferElapsedMs: Long?,
+        val bestMeasuredTarget: String? = successfulTarget
     )
 
     private fun testTwoProxyDownloadTargets(
-        proxy: Proxy,
+        proxy: Proxy?,
         slowThresholdKbps: Double,
-        testId: Long
+        testId: Long,
+        vpnNetwork: Network? = null
     ): ProxyDownloadEvaluation {
 
         Log.i(
@@ -1321,6 +1531,7 @@ class XrayTestService : VpnService() {
 
         val target1 = downloadSpeed(
             urlString = DOWNLOAD_URL_TARGET_1,
+            vpnNetwork = vpnNetwork,
             proxy = proxy
         )
 
@@ -1350,7 +1561,7 @@ class XrayTestService : VpnService() {
                 "status=${when {
                     target1Passed -> "PASS"
                     target1.transferTimedOut && target1Measured -> "TIME_LIMIT_MEASURED"
-                    target1Measured -> "MEASURED_BELOW_THRESHOLD"
+                    target1Measured -> "MEASURED_INCOMPLETE"
                     else -> "INCOMPLETE"
                 }} " +
                 "speed=$target1Speed " +
@@ -1393,6 +1604,7 @@ class XrayTestService : VpnService() {
 
         val target2 = downloadSpeed(
             urlString = DOWNLOAD_URL_TARGET_2,
+            vpnNetwork = vpnNetwork,
             proxy = proxy
         )
 
@@ -1422,7 +1634,7 @@ class XrayTestService : VpnService() {
                 "status=${when {
                     target2Passed -> "PASS"
                     target2.transferTimedOut && target2Measured -> "TIME_LIMIT_MEASURED"
-                    target2Measured -> "MEASURED_BELOW_THRESHOLD"
+                    target2Measured -> "MEASURED_INCOMPLETE"
                     else -> "INCOMPLETE"
                 }} " +
                 "speed=$target2Speed " +
@@ -1442,7 +1654,7 @@ class XrayTestService : VpnService() {
                 target2SpeedKbps = target2Speed,
                 successfulTarget = "CACHEFLY",
                 reason = if (target1Measured) {
-                    "CacheFly passed after Cloudflare was below threshold"
+                    "CacheFly passed after Cloudflare transfer did not complete"
                 } else {
                     "CacheFly passed after Cloudflare download failed"
                 },
@@ -1450,7 +1662,11 @@ class XrayTestService : VpnService() {
                 target1TtfbMs = target1.ttfbMs,
                 target2TtfbMs = target2.ttfbMs,
                 target1TransferElapsedMs = target1.transferElapsedMs,
-                target2TransferElapsedMs = target2.transferElapsedMs
+                target2TransferElapsedMs = target2.transferElapsedMs,
+                bestMeasuredTarget = when {
+                    target1Speed != null && target1Speed > (target2Speed ?: 0.0) -> "CLOUDFLARE"
+                    else -> "CACHEFLY"
+                }
             )
         }
 
@@ -1472,21 +1688,31 @@ class XrayTestService : VpnService() {
 
                 else -> null
             }
+            val bestCompletedTarget = when {
+                target1.completed && target2.completed -> when {
+                    target1.speedKbps != null &&
+                        target2.speedKbps != null &&
+                        target1.speedKbps >= target2.speedKbps -> "CLOUDFLARE"
+                    else -> "CACHEFLY"
+                }
+                target1.completed -> "CLOUDFLARE"
+                target2.completed -> "CACHEFLY"
+                else -> null
+            }
 
             return ProxyDownloadEvaluation(
                 status = "SLOW",
                 selectedSpeedKbps = bestSpeed,
                 target1SpeedKbps = target1Speed,
                 target2SpeedKbps = target2Speed,
-                successfulTarget = bestTarget,
-                reason =
-                    "Both proxy targets failed to reach " +
-                        "$slowThresholdKbps KB/s",
+                successfulTarget = bestCompletedTarget,
+                reason = "Proxy transfers did not complete; partial throughput was measured",
                 totalBytesRead = target1.bytesRead + target2.bytesRead,
                 target1TtfbMs = target1.ttfbMs,
                 target2TtfbMs = target2.ttfbMs,
                 target1TransferElapsedMs = target1.transferElapsedMs,
-                target2TransferElapsedMs = target2.transferElapsedMs
+                target2TransferElapsedMs = target2.transferElapsedMs,
+                bestMeasuredTarget = bestTarget
             )
         }
 
@@ -1702,10 +1928,37 @@ class XrayTestService : VpnService() {
                 )
             }
 
+            if (selectedSpeed?.let {
+                    it.isFinite() && it >= slowThresholdKbps
+                } == true
+            ) {
+                Log.i(
+                    TAG,
+                    "ACTIVE_SPEED[$testId] DIRECT_TEST_SKIPPED " +
+                        "reason=PROXY_SPEED_MEETS_THRESHOLD speed=$selectedSpeed " +
+                        "threshold=$slowThresholdKbps"
+                )
+                return TestOutcome(
+                    status = "SLOW",
+                    downloadSpeedKbps = selectedSpeed,
+                    reason = "Partial proxy throughput meets the minimum speed threshold",
+                    target1SpeedKbps = target1Speed,
+                    target2SpeedKbps = target2Speed,
+                    successfulDownloadTarget = selectedTarget,
+                    bestMeasuredTarget = selectedTarget,
+                    proxyBytesRead = proxyBytes,
+                    slowThresholdKbps = slowThresholdKbps,
+                    target1TtfbMs = target1TtfbMs,
+                    target2TtfbMs = target2TtfbMs,
+                    target1TransferElapsedMs = target1TransferElapsedMs,
+                    target2TransferElapsedMs = target2TransferElapsedMs
+                )
+            }
+
             Log.i(
                 TAG,
                 "ACTIVE_SPEED[$testId] DIRECT_TEST_START " +
-                    "reason=NO_PROXY_TARGET_PASSED"
+                    "reason=PROXY_SPEED_BELOW_THRESHOLD_OR_UNMEASURED"
             )
 
             ensureTestNotCancelled()
@@ -1719,10 +1972,11 @@ class XrayTestService : VpnService() {
             directTtfbMs = directResult.ttfbMs
             directTransferElapsedMs = directResult.transferElapsedMs
 
-            val directHealthy =
-                directSpeed != null &&
-                    directSpeed.isFinite() &&
-                    directSpeed >= MINIMUM_DIRECT_SPEED_KBPS
+            val directHealthy = isDirectHealthyForProxyResult(
+                directSpeedKbps = directSpeed,
+                proxySpeedKbps = selectedSpeed,
+                minimumProxySpeedKbps = slowThresholdKbps
+            )
 
             Log.i(
                 TAG,
@@ -1780,7 +2034,7 @@ class XrayTestService : VpnService() {
                     directSpeedKbps = directSpeed,
                     downloadSpeedKbps = selectedSpeed,
                     reason =
-                        "Both proxy targets were below threshold; " +
+                        "No proxy target completed; " +
                             "highest measured proxy speed selected",
                     directHealthy = true,
                     target1SpeedKbps = target1Speed,
@@ -1902,186 +2156,202 @@ class XrayTestService : VpnService() {
     // Active Health Test
     // ---------------------------------------------------------
 
+    /**
+     * Runs two short VPN-bound probes after a failed Active Health download:
+     *  1. DNS: resolve a hostname through the VPN network.
+     *  2. Data plane: HTTPS request to an IP literal (no DNS involved).
+     * Results are logged as ACTIVE_HEALTH_VPN_PROBE and never affect the verdict.
+     *   dns=FAIL, ip=OK   -> DNS inside the tunnel is broken (UDP/53 not carried)
+     *   dns=FAIL, ip=FAIL -> the tunnel carries no data
+     *   dns=OK            -> failure is in the download itself
+     */
+    private fun probeVpnDataPlane(testId: Long, vpnNetwork: Network) {
+        var dnsOk = false
+        var dnsError: String? = null
+        val dnsStart = System.nanoTime()
+        try {
+            dnsOk = vpnNetwork.getAllByName("speed.cloudflare.com").isNotEmpty()
+        } catch (e: Exception) {
+            dnsError = e.javaClass.simpleName
+        }
+        val dnsMs = (System.nanoTime() - dnsStart) / 1_000_000L
+
+        var ipOk = false
+        var ipStatus: Int? = null
+        var ipError: String? = null
+        val ipStart = System.nanoTime()
+        var connection: java.net.HttpURLConnection? = null
+        try {
+            connection = vpnNetwork.openConnection(
+                java.net.URL("https://1.1.1.1/")
+            ) as java.net.HttpURLConnection
+            connection.connectTimeout = 4_000
+            connection.readTimeout = 4_000
+            connection.instanceFollowRedirects = false
+            ipStatus = connection.responseCode
+            ipOk = true
+        } catch (e: Exception) {
+            ipError = e.javaClass.simpleName
+        } finally {
+            runCatching { connection?.disconnect() }
+        }
+        val ipMs = (System.nanoTime() - ipStart) / 1_000_000L
+
+        Log.i(
+            TAG,
+            "ACTIVE_HEALTH[$testId] VPN_PROBE dns=$dnsOk(${dnsMs}ms,$dnsError) " +
+                "ipLiteral=$ipOk(${ipMs}ms,status=$ipStatus,$ipError)"
+        )
+        DiagnosticLogger.record(
+            category = "ACTIVE",
+            event = "ACTIVE_HEALTH_VPN_PROBE",
+            level = "WARN",
+            module = "XrayTestService",
+            fields = mapOf(
+                "testId" to testId,
+                "dnsOk" to dnsOk,
+                "dnsElapsedMs" to dnsMs,
+                "dnsError" to dnsError,
+                "ipLiteralOk" to ipOk,
+                "ipLiteralHttpStatus" to ipStatus,
+                "ipLiteralElapsedMs" to ipMs,
+                "ipLiteralError" to ipError
+            )
+        )
+    }
+
     private fun testActiveHealth(
         testId: Long,
         slowThresholdKbps: Double
     ): TestOutcome {
-
         var directBytes = 0L
         var activeBytes = 0L
-
+        var measuredBestTarget: String? = null
         var directSpeed: Double? = null
-        var activeSpeed: Double? = null
-
+        var measuredProxySpeed: Double? = null
         var directTtfbMs: Long? = null
         var directTransferElapsedMs: Long? = null
-        var activeTtfbMs: Long? = null
-        var activeTransferElapsedMs: Long? = null
-        var target1Speed: Double? = null
-        var target2Speed: Double? = null
-        var successfulTarget: String? = null
-
         val testStartTime = System.nanoTime()
 
         Log.i(TAG, "========================================")
-        Log.i(
-            TAG,
-            "ACTIVE_HEALTH[$testId] START threshold=$slowThresholdKbps"
-        )
+        Log.i(TAG, "ACTIVE_HEALTH[$testId] START threshold=$slowThresholdKbps")
 
         try {
             ensureTestNotCancelled()
 
-            Log.i(TAG, "ACTIVE_HEALTH[$testId] PROXY_DOWNLOAD_START target=CLOUDFLARE")
-
-            val target1 = downloadSpeed(
-                urlString = DOWNLOAD_URL_TARGET_1
-            )
-
-            ensureTestNotCancelled()
-
-            target1Speed = target1.speedKbps.takeIf {
-                (target1.completed || target1.transferTimedOut) &&
-                    it != null && it.isFinite()
+            // Bind this health request to the Android VPN Network itself.
+            // An implicit default route can be affected by process/network
+            // binding and must never silently test the physical connection.
+            val vpnNetwork = getActiveVpnNetwork()
+            if (vpnNetwork == null) {
+                val reason = "Android did not expose an active VPN Network; Active Health was not sent over the default route"
+                Log.w(TAG, "ACTIVE_HEALTH[$testId] VPN_NETWORK_UNAVAILABLE")
+                DiagnosticLogger.record(
+                    category = "ACTIVE",
+                    event = "ACTIVE_HEALTH_VPN_NETWORK_UNAVAILABLE",
+                    level = "WARN",
+                    module = "XrayTestService",
+                    fields = mapOf("testId" to testId)
+                )
+                return TestOutcome(status = "INCONCLUSIVE", reason = reason)
             }
-
-            activeBytes = target1.bytesRead
-            activeTtfbMs = target1.ttfbMs
-            activeTransferElapsedMs = target1.transferElapsedMs
 
             Log.i(
                 TAG,
-                "ACTIVE_HEALTH[$testId] PROXY_RESULT " +
-                    "target=CLOUDFLARE speed=${target1Speed}KB/s " +
-                    "bytes=${target1.bytesRead} elapsed=${target1.elapsedMs}ms " +
-                    "ttfb=${target1.ttfbMs}ms transferElapsed=${target1.transferElapsedMs}ms " +
-                    "transferTimedOut=${target1.transferTimedOut} completed=${target1.completed} " +
-                    "reason=${target1.reason}"
+                "ACTIVE_HEALTH[$testId] VPN_NETWORK_SELECTED handle=${vpnNetwork.networkHandle}"
+            )
+            DiagnosticLogger.record(
+                category = "ACTIVE",
+                event = "ACTIVE_HEALTH_VPN_NETWORK_SELECTED",
+                module = "XrayTestService",
+                fields = mapOf(
+                    "testId" to testId,
+                    "networkHandle" to vpnNetwork.networkHandle
+                )
             )
 
-            val target1Passed =
-                target1.completed &&
-                    target1.speedKbps != null &&
-                    target1.speedKbps.isFinite() &&
-                    target1.speedKbps >= slowThresholdKbps
+            val proxyEvaluation = testTwoProxyDownloadTargets(
+                proxy = null,
+                slowThresholdKbps = slowThresholdKbps,
+                testId = testId,
+                vpnNetwork = vpnNetwork
+            )
+            activeBytes = proxyEvaluation.totalBytesRead
+            measuredBestTarget = proxyEvaluation.bestMeasuredTarget
+            measuredProxySpeed = proxyEvaluation.selectedSpeedKbps
 
-            var target2: DownloadMeasurement? = null
+            Log.i(
+                TAG,
+                "ACTIVE_HEALTH[$testId] PROXY_EVALUATION " +
+                    "status=${proxyEvaluation.status} " +
+                    "speed=${proxyEvaluation.selectedSpeedKbps} " +
+                    "bestMeasuredTarget=${proxyEvaluation.bestMeasuredTarget} " +
+                    "completedTarget=${proxyEvaluation.successfulTarget} " +
+                    "bytes=${proxyEvaluation.totalBytesRead} " +
+                    "target1Ttfb=${proxyEvaluation.target1TtfbMs}ms " +
+                    "target2Ttfb=${proxyEvaluation.target2TtfbMs}ms"
+            )
 
-            if (target1Passed) {
-                activeSpeed = target1.speedKbps
-                successfulTarget = "CLOUDFLARE"
-            } else {
-                Log.i(
-                    TAG,
-                    "ACTIVE_HEALTH[$testId] PROXY_DOWNLOAD_START target=CACHEFLY reason=TARGET_1_NOT_PASS"
+            if (proxyEvaluation.status == "PASS") {
+                return TestOutcome(
+                    status = "PASS",
+                    downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
+                    target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
+                    target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
+                    successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                    bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                    proxyBytesRead = proxyEvaluation.totalBytesRead,
+                    slowThresholdKbps = slowThresholdKbps,
+                    target1TtfbMs = proxyEvaluation.target1TtfbMs,
+                    target2TtfbMs = proxyEvaluation.target2TtfbMs,
+                    target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
+                    target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs
                 )
-
-                ensureTestNotCancelled()
-
-                target2 = downloadSpeed(
-                    urlString = DOWNLOAD_URL_TARGET_2
-                )
-
-                ensureTestNotCancelled()
-
-                target2Speed = target2.speedKbps.takeIf {
-                    (target2.completed || target2.transferTimedOut) &&
-                        it != null && it.isFinite()
-                }
-
-                activeBytes += target2.bytesRead
-
-                Log.i(
-                    TAG,
-                    "ACTIVE_HEALTH[$testId] PROXY_RESULT " +
-                        "target=CACHEFLY speed=${target2Speed}KB/s " +
-                        "bytes=${target2.bytesRead} elapsed=${target2.elapsedMs}ms " +
-                        "ttfb=${target2.ttfbMs}ms transferElapsed=${target2.transferElapsedMs}ms " +
-                        "transferTimedOut=${target2.transferTimedOut} completed=${target2.completed} " +
-                        "reason=${target2.reason}"
-                )
-
-                val target2Passed =
-                    target2.completed &&
-                        target2.speedKbps != null &&
-                        target2.speedKbps.isFinite() &&
-                        target2.speedKbps >= slowThresholdKbps
-
-                if (target2Passed) {
-                    activeSpeed = target2.speedKbps
-                    activeTtfbMs = target2.ttfbMs
-                    activeTransferElapsedMs = target2.transferElapsedMs
-                    successfulTarget = "CACHEFLY"
-                } else {
-                    val completedMeasurements = listOfNotNull(
-                        target1.takeIf { it.completed && it.speedKbps?.isFinite() == true },
-                        target2.takeIf { it.completed && it.speedKbps?.isFinite() == true }
-                    )
-
-                    val bestCompleted = completedMeasurements.maxByOrNull {
-                        it.speedKbps ?: 0.0
-                    }
-
-                    val bestMeasured = listOfNotNull(
-                        target1.takeIf { target1Speed != null },
-                        target2.takeIf { target2Speed != null }
-                    ).maxByOrNull {
-                        it.speedKbps ?: 0.0
-                    }
-
-                    activeSpeed = bestCompleted?.speedKbps ?: bestMeasured?.speedKbps
-                    if (bestCompleted != null) {
-                        val isFirst = bestCompleted === target1
-                        activeTtfbMs = bestCompleted.ttfbMs
-                        activeTransferElapsedMs = bestCompleted.transferElapsedMs
-                        successfulTarget = if (isFirst) "CLOUDFLARE" else "CACHEFLY"
-                    } else if (bestMeasured != null) {
-                        val isFirst = bestMeasured === target1
-                        activeTtfbMs = bestMeasured.ttfbMs
-                        activeTransferElapsedMs = bestMeasured.transferElapsedMs
-                        successfulTarget = if (isFirst) "CLOUDFLARE" else "CACHEFLY"
-                    }
-                }
             }
 
             if (
-                target1Passed ||
-                (
-                    target2 != null &&
-                    target2.completed &&
-                    target2.speedKbps != null &&
-                    target2.speedKbps.isFinite() &&
-                    target2.speedKbps >= slowThresholdKbps
-                )
+                proxyEvaluation.status == "SLOW" &&
+                proxyEvaluation.selectedSpeedKbps?.let {
+                    it.isFinite() && it >= slowThresholdKbps
+                } == true
             ) {
                 Log.i(
                     TAG,
-                    "ACTIVE_HEALTH[$testId] RESULT=PASS target=$successfulTarget speed=$activeSpeed"
+                    "ACTIVE_HEALTH[$testId] DIRECT_TEST_SKIPPED " +
+                        "reason=PROXY_SPEED_MEETS_THRESHOLD " +
+                        "speed=${proxyEvaluation.selectedSpeedKbps} threshold=$slowThresholdKbps"
                 )
-
                 return TestOutcome(
-                    status = "PASS",
-                    downloadSpeedKbps = activeSpeed,
-                    target1SpeedKbps = target1Speed,
-                    target2SpeedKbps = target2Speed,
-                    successfulDownloadTarget = successfulTarget,
+                    status = "SLOW",
+                    downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
+                    reason = "Partial VPN throughput meets the minimum speed threshold",
+                    target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
+                    target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
+                    successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                    bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                    proxyBytesRead = proxyEvaluation.totalBytesRead,
                     slowThresholdKbps = slowThresholdKbps,
-                    target1TtfbMs = target1.ttfbMs,
-                    target2TtfbMs = target2?.ttfbMs,
-                    target1TransferElapsedMs = target1.transferElapsedMs,
-                    target2TransferElapsedMs = target2?.transferElapsedMs
+                    target1TtfbMs = proxyEvaluation.target1TtfbMs,
+                    target2TtfbMs = proxyEvaluation.target2TtfbMs,
+                    target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
+                    target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs
                 )
+            }
+
+            // Diagnostic only: never changes the outcome. Separates "DNS inside
+            // the tunnel is broken" from "the tunnel carries no data at all".
+            if (proxyEvaluation.status != "PASS") {
+                probeVpnDataPlane(testId, vpnNetwork)
             }
 
             Log.i(
                 TAG,
-                "ACTIVE_HEALTH[$testId] DIRECT_TEST_START reason=BOTH_PROXY_TARGETS_NOT_PASS"
+                "ACTIVE_HEALTH[$testId] DIRECT_TEST_START " +
+                    "reason=PROXY_SPEED_BELOW_THRESHOLD_OR_UNMEASURED"
             )
-
             ensureTestNotCancelled()
 
             val directResult = testDirectInternetSpeed()
-
             ensureTestNotCancelled()
 
             directBytes = directResult.bytesRead
@@ -2089,10 +2359,11 @@ class XrayTestService : VpnService() {
             directTtfbMs = directResult.ttfbMs
             directTransferElapsedMs = directResult.transferElapsedMs
 
-            val directHealthy =
-                directSpeed != null &&
-                    directSpeed.isFinite() &&
-                    directSpeed >= MINIMUM_DIRECT_SPEED_KBPS
+            val directHealthy = isDirectHealthyForProxyResult(
+                directSpeedKbps = directSpeed,
+                proxySpeedKbps = proxyEvaluation.selectedSpeedKbps,
+                minimumProxySpeedKbps = slowThresholdKbps
+            )
 
             Log.i(
                 TAG,
@@ -2102,88 +2373,46 @@ class XrayTestService : VpnService() {
                     "transferElapsed=$directTransferElapsedMs reason=${directResult.reason}"
             )
 
-            if (!directHealthy) {
-                Log.w(
-                    TAG,
-                    "ACTIVE_HEALTH[$testId] RESULT=INCONCLUSIVE reason=DIRECT_INTERNET_NOT_HEALTHY"
-                )
-
-                return TestOutcome(
-                    status = "INCONCLUSIVE",
-                    directSpeedKbps = directSpeed,
-                    downloadSpeedKbps = activeSpeed,
-                    reason = directResult.reason ?: "Direct internet is not healthy",
-                    directHealthy = false,
-                    target1SpeedKbps = target1Speed,
-                    target2SpeedKbps = target2Speed,
-                    successfulDownloadTarget = successfulTarget,
-                    slowThresholdKbps = slowThresholdKbps,
-                    target1TtfbMs = target1.ttfbMs,
-                    target2TtfbMs = target2?.ttfbMs,
-                    directTtfbMs = directTtfbMs,
-                    target1TransferElapsedMs = target1.transferElapsedMs,
-                    target2TransferElapsedMs = target2?.transferElapsedMs,
-                    directTransferElapsedMs = directTransferElapsedMs
-                )
+            val finalStatus = when {
+                !directHealthy -> "INCONCLUSIVE"
+                proxyEvaluation.status == "SLOW" -> "SLOW"
+                else -> "FAIL"
+            }
+            val finalReason = when (finalStatus) {
+                "INCONCLUSIVE" -> directResult.reason
+                    ?: "Direct internet health could not be confirmed"
+                "SLOW" -> proxyEvaluation.reason
+                    ?: "Proxy traffic was measured below the slow threshold"
+                else -> "Both Active VPN download targets produced no usable measurement. " +
+                    "Cloudflare=${proxyEvaluation.reason}"
             }
 
-            val hasCompletedProxyMeasurement =
-                target1.completed || target2?.completed == true
-
-            if (hasCompletedProxyMeasurement && activeSpeed != null) {
-                Log.w(
-                    TAG,
-                    "ACTIVE_HEALTH[$testId] RESULT=SLOW proxySpeed=$activeSpeed threshold=$slowThresholdKbps directHealthy=true"
-                )
-
-                return TestOutcome(
-                    status = "SLOW",
-                    directSpeedKbps = directSpeed,
-                    downloadSpeedKbps = activeSpeed,
-                    reason = "Both proxy targets completed below the dynamic threshold",
-                    directHealthy = true,
-                    target1SpeedKbps = target1Speed,
-                    target2SpeedKbps = target2Speed,
-                    successfulDownloadTarget = successfulTarget,
-                    slowThresholdKbps = slowThresholdKbps,
-                    target1TtfbMs = target1.ttfbMs,
-                    target2TtfbMs = target2?.ttfbMs,
-                    directTtfbMs = directTtfbMs,
-                    target1TransferElapsedMs = target1.transferElapsedMs,
-                    target2TransferElapsedMs = target2?.transferElapsedMs,
-                    directTransferElapsedMs = directTransferElapsedMs
-                )
-            }
-
-            val failureReason =
-                "Both Active VPN download targets failed to complete. " +
-                    "Cloudflare=${target1.bytesRead}/$PROXY_DOWNLOAD_SIZE_BYTES " +
-                    "(${target1.reason}); CacheFly=${target2?.bytesRead ?: 0}/$PROXY_DOWNLOAD_SIZE_BYTES " +
-                    "(${target2?.reason})"
-
-            Log.e(
+            Log.i(
                 TAG,
-                "ACTIVE_HEALTH[$testId] RESULT=FAIL directHealthy=true reason=$failureReason"
+                "ACTIVE_HEALTH[$testId] RESULT=$finalStatus " +
+                    "directHealthy=$directHealthy proxyStatus=${proxyEvaluation.status} " +
+                    "proxyBytes=${proxyEvaluation.totalBytesRead} reason=$finalReason"
             )
 
             return TestOutcome(
-                status = "FAIL",
+                status = finalStatus,
                 directSpeedKbps = directSpeed,
-                downloadSpeedKbps = activeSpeed,
-                reason = failureReason,
-                directHealthy = true,
-                target1SpeedKbps = target1Speed,
-                target2SpeedKbps = target2Speed,
-                successfulDownloadTarget = successfulTarget,
+                downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
+                reason = finalReason,
+                directHealthy = directHealthy,
+                target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
+                target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
+                successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                proxyBytesRead = proxyEvaluation.totalBytesRead,
                 slowThresholdKbps = slowThresholdKbps,
-                target1TtfbMs = target1.ttfbMs,
-                target2TtfbMs = target2?.ttfbMs,
+                target1TtfbMs = proxyEvaluation.target1TtfbMs,
+                target2TtfbMs = proxyEvaluation.target2TtfbMs,
                 directTtfbMs = directTtfbMs,
-                target1TransferElapsedMs = target1.transferElapsedMs,
-                target2TransferElapsedMs = target2?.transferElapsedMs,
+                target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
+                target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs,
                 directTransferElapsedMs = directTransferElapsedMs
             )
-
         } catch (e: TestCancelledException) {
             throw e
         } catch (e: Exception) {
@@ -2193,39 +2422,31 @@ class XrayTestService : VpnService() {
 
             val reason = "${e.javaClass.simpleName}: ${e.message ?: "Unknown active health error"}"
             Log.e(TAG, "ACTIVE_HEALTH[$testId] EXCEPTION", e)
-
-            val directHealthy =
-                directSpeed != null &&
-                    directSpeed.isFinite() &&
-                    directSpeed >= MINIMUM_DIRECT_SPEED_KBPS
+            val directHealthy = isDirectHealthyForProxyResult(
+                directSpeedKbps = directSpeed,
+                proxySpeedKbps = measuredProxySpeed,
+                minimumProxySpeedKbps = slowThresholdKbps
+            )
 
             return TestOutcome(
                 status = if (directHealthy) "FAIL" else "INCONCLUSIVE",
                 directSpeedKbps = directSpeed,
-                downloadSpeedKbps = activeSpeed,
                 reason = reason,
                 directHealthy = directHealthy,
-                target1SpeedKbps = target1Speed,
-                target2SpeedKbps = target2Speed,
-                successfulDownloadTarget = successfulTarget,
+                bestMeasuredTarget = measuredBestTarget,
+                proxyBytesRead = activeBytes,
                 slowThresholdKbps = slowThresholdKbps,
-                target1TtfbMs = activeTtfbMs,
                 directTtfbMs = directTtfbMs,
-                target1TransferElapsedMs = activeTransferElapsedMs,
                 directTransferElapsedMs = directTransferElapsedMs
             )
         } finally {
             markTestFinishing()
-
-            val elapsed =
-                (System.nanoTime() - testStartTime) / 1_000_000L
-
+            val elapsed = (System.nanoTime() - testStartTime) / 1_000_000L
             Log.i(
                 TAG,
                 "ACTIVE_HEALTH[$testId] FINISHED elapsed=${elapsed}ms " +
                     "directBytes=$directBytes activeBytes=$activeBytes"
             )
-
             if (!testCancelled.get()) {
                 saveTestTrafficStats(
                     testType = "ACTIVE",
@@ -2236,7 +2457,6 @@ class XrayTestService : VpnService() {
             } else {
                 Log.w(TAG, "ACTIVE_HEALTH[$testId] CANCELLED_TRAFFIC_NOT_SAVED")
             }
-
             Log.i(TAG, "========================================")
         }
     }
@@ -2578,7 +2798,9 @@ class XrayTestService : VpnService() {
     ): TestOutcome {
 
         var dnsConfigured = false
-        var xrayStarted = false
+        var xrayStartAttempted = false
+        var xrayShutdownConfirmed = true
+        var xrayPort: Int? = null
 
         val testStartTime = System.nanoTime()
 
@@ -2641,7 +2863,10 @@ class XrayTestService : VpnService() {
 
             ensureTestNotCancelled()
 
-            val outbounds = convertShareLink(shareLink)
+            val outbounds = XrayConfigConverter.convertShareLinksToOutbounds(
+                links = shareLink,
+                logTag = TAG
+            )
 
             ensureTestNotCancelled()
 
@@ -2661,15 +2886,15 @@ class XrayTestService : VpnService() {
             ensureTestNotCancelled()
 
             val port = getFreePort()
+            xrayPort = port
 
             ensureTestNotCancelled()
 
+            xrayStartAttempted = true
             startXrayForDownload(
                 outbounds = outbounds,
                 port = port
             )
-
-            xrayStarted = true
 
             ensureTestNotCancelled()
 
@@ -2871,11 +3096,15 @@ class XrayTestService : VpnService() {
                 }
             }
 
-            if (xrayStarted) {
-                stopTemporaryXray()
+            if (xrayStartAttempted) {
+                xrayShutdownConfirmed = stopTemporaryXray(xrayPort)
+                if (!xrayShutdownConfirmed) {
+                    testCoreShutdownUnconfirmed.set(true)
+                    Log.e(TAG, "IPV6_TEST[$testId] TEST_SLOT_POISONED coreShutdownUnconfirmed=true")
+                }
             }
 
-            if (dnsConfigured) {
+            if (dnsConfigured && xrayShutdownConfirmed) {
                 try {
                     LibXray.resetDNS()
                     Log.i(
@@ -2911,44 +3140,6 @@ class XrayTestService : VpnService() {
     // ---------------------------------------------------------
     // Xray conversion
     // ---------------------------------------------------------
-
-    private fun convertShareLink(
-        shareLink: String
-    ): JSONArray {
-
-        val payload = JSONObject()
-            .put("text", shareLink)
-
-        val request = JSONObject()
-            .put("apiVersion", 3)
-            .put("method", "convertShareLinksToXrayJson")
-            .put("payload", payload)
-
-        val response = JSONObject(
-            LibXray.invoke(request.toString())
-        )
-
-        if (!response.optBoolean("success")) {
-
-            val error = response.optString(
-                "error",
-                "Config conversion failed"
-            )
-
-            Log.e(
-                TAG,
-                "CONFIG_CONVERSION_FAILED error=$error"
-            )
-
-            throw IllegalStateException(error)
-        }
-
-        val data = response.optJSONObject("data")
-            ?: throw IllegalStateException("Missing conversion data")
-
-        return data.optJSONArray("outbounds")
-            ?: throw IllegalStateException("No outbounds returned")
-    }
 
     // ---------------------------------------------------------
     // libXray helper
@@ -3049,12 +3240,53 @@ class XrayTestService : VpnService() {
         Log.d(TAG, "Temporary Xray started")
     }
 
-    private fun stopTemporaryXray() {
+    private fun stopTemporaryXray(port: Int?): Boolean {
+        if (port == null) {
+            Log.e(TAG, "Temporary Xray stop cannot be verified: SOCKS port is unknown")
+            return false
+        }
+
         try {
             invokeLibXray("stopXray")
-            Log.d(TAG, "Temporary Xray stopped")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to stop temporary Xray", e)
+        } catch (error: Exception) {
+            // A closed listener alone cannot prove the native Core stopped:
+            // it may have failed before binding its inbound.
+            Log.e(TAG, "TEMPORARY_XRAY_STOP_UNCONFIRMED reason=STOP_CALL_FAILED port=$port", error)
+            return false
+        }
+
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2)
+        while (System.nanoTime() < deadline) {
+            if (!isTemporarySocksListenerAlive(port)) {
+                Log.d(TAG, "Temporary Xray stop confirmed port=$port")
+                return true
+            }
+            try {
+                Thread.sleep(100L)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                Log.e(TAG, "TEMPORARY_XRAY_STOP_UNCONFIRMED reason=INTERRUPTED port=$port")
+                return false
+            }
+        }
+
+        Log.e(TAG, "TEMPORARY_XRAY_STOP_UNCONFIRMED reason=SOCKS_LISTENER_STILL_ALIVE port=$port")
+        return false
+    }
+
+    private fun isTemporarySocksListenerAlive(port: Int): Boolean {
+        return try {
+            java.net.Socket().use { socket ->
+                socket.connect(java.net.InetSocketAddress("127.0.0.1", port), 300)
+                socket.soTimeout = 300
+                socket.getOutputStream().write(byteArrayOf(0x05, 0x01, 0x00))
+                socket.getOutputStream().flush()
+                val version = socket.getInputStream().read()
+                val method = socket.getInputStream().read()
+                version == 0x05 && method == 0x00
+            }
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -3067,11 +3299,14 @@ class XrayTestService : VpnService() {
         testId: Long,
         testType: String,
         isRetry: Boolean,
-        slowThresholdKbps: Double
+        slowThresholdKbps: Double,
+        diagnosticRunId: String? = null
     ): TestOutcome {
 
         var dnsConfigured = false
-        var xrayStarted = false
+        var xrayStartAttempted = false
+        var xrayShutdownConfirmed = true
+        var xrayPort: Int? = null
 
         var currentStage = "INITIALIZATION"
 
@@ -3207,7 +3442,10 @@ class XrayTestService : VpnService() {
 
             ensureTestNotCancelled()
 
-            val outbounds = convertShareLink(shareLink)
+            val outbounds = XrayConfigConverter.convertShareLinksToOutbounds(
+                links = shareLink,
+                logTag = TAG
+            )
 
             ensureTestNotCancelled()
 
@@ -3242,6 +3480,7 @@ class XrayTestService : VpnService() {
             stepStart = System.nanoTime()
 
             val port = getFreePort()
+            xrayPort = port
 
             ensureTestNotCancelled()
 
@@ -3255,9 +3494,10 @@ class XrayTestService : VpnService() {
 
             stepStart = System.nanoTime()
 
+            // Mark before entering native startup: runXray can partially start
+            // and then throw, in which case cleanup must still stop it.
+            xrayStartAttempted = true
             startXrayForDownload(outbounds, port)
-
-            xrayStarted = true
 
             ensureTestNotCancelled()
 
@@ -3275,6 +3515,29 @@ class XrayTestService : VpnService() {
                 Proxy.Type.SOCKS,
                 InetSocketAddress("127.0.0.1", port)
             )
+
+            if (testType.equals("NETWORK_PATH_DIAGNOSTICS_GENERAL", ignoreCase = true)) {
+                val runId = diagnosticRunId?.takeIf { it.isNotBlank() }
+                    ?: throw IllegalArgumentException("Diagnostic run ID is required")
+                val readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+                while (isTemporarySocksListenerAlive(port).not() && System.nanoTime() < readyDeadline) {
+                    ensureTestNotCancelled()
+                    Thread.sleep(100L)
+                }
+                if (!isTemporarySocksListenerAlive(port)) {
+                    throw IllegalStateException("General Xray SOCKS listener did not become ready")
+                }
+                val report = NetworkPathDiagnosticRunner.run(
+                    path = "GENERAL",
+                    testRunId = runId,
+                    proxy = proxy
+                )
+                return TestOutcome(
+                    status = "PASS",
+                    reason = "NETWORK_PATH_DIAGNOSTICS_COMPLETED:$report",
+                    slowThresholdKbps = slowThresholdKbps
+                )
+            }
 
             Log.i(
                 TAG,
@@ -3327,6 +3590,75 @@ class XrayTestService : VpnService() {
 
                 stageSuccess("PROXY_DOWNLOAD", stepStart)
 
+                // Three-way comparisons require independent direct-path
+                // validation even when the proxy download succeeds.
+                val requiresIndependentDirectHealth = testType.uppercase() in setOf(
+                    "ACTIVE_COMPARISON",
+                    "RESERVE_COMPARISON",
+                    "OPTIMIZATION",
+                    "ACTIVE_COMPARISON_OFFLINE",
+                    "RESERVE_COMPARISON_OFFLINE",
+                    "OPTIMIZATION_OFFLINE"
+                )
+                if (requiresIndependentDirectHealth) {
+                    stage("DIRECT_COMPARISON_HEALTH_TEST")
+                    stepStart = System.nanoTime()
+                    val directComparison = testDirectInternetSpeed(
+                        preferredNetwork = directNetworkInfo.network
+                    )
+                    ensureTestNotCancelled()
+                    measuredDirectBytes = directComparison.bytesRead
+                    measuredDirectSpeed = directComparison.speedKbps
+                    measuredDirectTtfbMs = directComparison.ttfbMs
+                    measuredDirectTransferElapsedMs = directComparison.transferElapsedMs
+                    val directHealthy = measuredDirectSpeed != null &&
+                        measuredDirectSpeed.isFinite() &&
+                        measuredDirectSpeed > 0.0
+                    stageSuccess("DIRECT_COMPARISON_HEALTH_TEST", stepStart)
+                    Log.i(
+                        TAG,
+                        "TEST[$testId] DIRECT_COMPARISON_HEALTH " +
+                            "healthy=$directHealthy speed=${measuredDirectSpeed}KB/s " +
+                            "positiveMeasuredSpeedRequired=true reason=${directComparison.reason}"
+                    )
+                    if (!directHealthy) {
+                        return TestOutcome(
+                            status = "INCONCLUSIVE",
+                            directSpeedKbps = measuredDirectSpeed,
+                            reason = directComparison.reason
+                                ?: "Direct internet health could not be independently confirmed",
+                            directHealthy = false,
+                            target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
+                            target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
+                            successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                            bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                            proxyBytesRead = proxyEvaluation.totalBytesRead,
+                            slowThresholdKbps = slowThresholdKbps,
+                            directTtfbMs = measuredDirectTtfbMs,
+                            directTransferElapsedMs = measuredDirectTransferElapsedMs
+                        )
+                    }
+                    return TestOutcome(
+                        status = "PASS",
+                        directSpeedKbps = measuredDirectSpeed,
+                        downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
+                        reason = proxyEvaluation.reason,
+                        directHealthy = true,
+                        target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
+                        target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
+                        successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                        bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                        proxyBytesRead = proxyEvaluation.totalBytesRead,
+                        slowThresholdKbps = slowThresholdKbps,
+                        target1TtfbMs = proxyEvaluation.target1TtfbMs,
+                        target2TtfbMs = proxyEvaluation.target2TtfbMs,
+                        directTtfbMs = measuredDirectTtfbMs,
+                        target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
+                        target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs,
+                        directTransferElapsedMs = measuredDirectTransferElapsedMs
+                    )
+                }
+
                 val outcome = TestOutcome(
                     status = "PASS",
                     downloadSpeedKbps =
@@ -3339,6 +3671,8 @@ class XrayTestService : VpnService() {
                         proxyEvaluation.target2SpeedKbps,
                     successfulDownloadTarget =
                         proxyEvaluation.successfulTarget,
+                    bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                    proxyBytesRead = proxyEvaluation.totalBytesRead,
                     slowThresholdKbps = slowThresholdKbps,
                     target1TtfbMs = proxyEvaluation.target1TtfbMs,
                     target2TtfbMs = proxyEvaluation.target2TtfbMs,
@@ -3354,6 +3688,37 @@ class XrayTestService : VpnService() {
                 )
 
                 return outcome
+            }
+
+            if (
+                proxyEvaluation.status == "SLOW" &&
+                proxyEvaluation.selectedSpeedKbps?.let {
+                    it.isFinite() && it >= slowThresholdKbps
+                } == true
+            ) {
+                stageSuccess("PROXY_DOWNLOAD", stepStart)
+                Log.i(
+                    TAG,
+                    "TEST[$testId] DIRECT_FALLBACK_SKIPPED " +
+                        "reason=PROXY_SPEED_MEETS_THRESHOLD " +
+                        "speed=${proxyEvaluation.selectedSpeedKbps} threshold=$slowThresholdKbps"
+                )
+                return TestOutcome(
+                    status = "SLOW",
+                    downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
+                    reason = "Partial proxy throughput meets the minimum speed threshold",
+                    directHealthy = null,
+                    target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
+                    target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
+                    successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                    bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                    proxyBytesRead = proxyEvaluation.totalBytesRead,
+                    slowThresholdKbps = slowThresholdKbps,
+                    target1TtfbMs = proxyEvaluation.target1TtfbMs,
+                    target2TtfbMs = proxyEvaluation.target2TtfbMs,
+                    target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
+                    target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs
+                )
             }
 
             // 8. Direct internet fallback
@@ -3382,10 +3747,11 @@ class XrayTestService : VpnService() {
             measuredDirectTransferElapsedMs =
                 directResult.transferElapsedMs
 
-            val directHealthy =
-                measuredDirectSpeed != null &&
-                    measuredDirectSpeed.isFinite() &&
-                    measuredDirectSpeed >= MINIMUM_DIRECT_SPEED_KBPS
+            val directHealthy = isDirectHealthyForProxyResult(
+                directSpeedKbps = measuredDirectSpeed,
+                proxySpeedKbps = proxyEvaluation.selectedSpeedKbps,
+                minimumProxySpeedKbps = slowThresholdKbps
+            )
 
             Log.i(
                 TAG,
@@ -3416,7 +3782,7 @@ class XrayTestService : VpnService() {
                         reason = if (directHealthy) {
                             proxyEvaluation.reason
                         } else {
-                            "Proxy speed measured below threshold; " +
+                            "Proxy download did not complete; partial throughput was measured; " +
                                 "direct internet could not be confirmed healthy"
                         },
                         directHealthy = directHealthy,
@@ -3426,6 +3792,8 @@ class XrayTestService : VpnService() {
                             proxyEvaluation.target2SpeedKbps,
                         successfulDownloadTarget =
                             proxyEvaluation.successfulTarget,
+                        bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                        proxyBytesRead = proxyEvaluation.totalBytesRead,
                         slowThresholdKbps = slowThresholdKbps,
                         target1TtfbMs = proxyEvaluation.target1TtfbMs,
                         target2TtfbMs = proxyEvaluation.target2TtfbMs,
@@ -3452,6 +3820,9 @@ class XrayTestService : VpnService() {
                             proxyEvaluation.target1SpeedKbps,
                         target2SpeedKbps =
                             proxyEvaluation.target2SpeedKbps,
+                        successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                        bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                        proxyBytesRead = proxyEvaluation.totalBytesRead,
                         slowThresholdKbps = slowThresholdKbps,
                         target1TtfbMs = proxyEvaluation.target1TtfbMs,
                         target2TtfbMs = proxyEvaluation.target2TtfbMs,
@@ -3479,6 +3850,9 @@ class XrayTestService : VpnService() {
                             proxyEvaluation.target1SpeedKbps,
                         target2SpeedKbps =
                             proxyEvaluation.target2SpeedKbps,
+                        successfulDownloadTarget = proxyEvaluation.successfulTarget,
+                        bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
+                        proxyBytesRead = proxyEvaluation.totalBytesRead,
                         slowThresholdKbps = slowThresholdKbps,
                         target1TtfbMs = proxyEvaluation.target1TtfbMs,
                         target2TtfbMs = proxyEvaluation.target2TtfbMs,
@@ -3529,6 +3903,7 @@ class XrayTestService : VpnService() {
                 reason =
                     "$currentStage: ${e.message ?: "Unknown test error"}",
                 directHealthy = null,
+                proxyBytesRead = measuredProxyBytes,
                 slowThresholdKbps = slowThresholdKbps,
                 directTtfbMs = measuredDirectTtfbMs,
                 directTransferElapsedMs =
@@ -3547,14 +3922,18 @@ class XrayTestService : VpnService() {
 
             Log.i(TAG, "TEST[$testId] CLEANUP_START")
 
-            if (xrayStarted) {
+            if (xrayStartAttempted) {
                 Log.i(TAG, "TEST[$testId] STOPPING_TEMPORARY_XRAY")
-                stopTemporaryXray()
+                xrayShutdownConfirmed = stopTemporaryXray(xrayPort)
+                if (!xrayShutdownConfirmed) {
+                    testCoreShutdownUnconfirmed.set(true)
+                    Log.e(TAG, "TEST[$testId] TEST_SLOT_POISONED coreShutdownUnconfirmed=true")
+                }
             } else {
-                Log.i(TAG, "TEST[$testId] XRAY_WAS_NOT_STARTED")
+                Log.i(TAG, "TEST[$testId] XRAY_START_NOT_ATTEMPTED")
             }
 
-            if (dnsConfigured) {
+            if (dnsConfigured && xrayShutdownConfirmed) {
                 try {
                     LibXray.resetDNS()
                     Log.i(TAG, "TEST[$testId] DNS_RESET_SUCCESS")
@@ -3579,14 +3958,16 @@ class XrayTestService : VpnService() {
                 "TEST[$testId] FINISHED total=${totalElapsed}ms"
             )
 
-            if (!testCancelled.get()) {
+            if (!testCancelled.get() &&
+                !testType.equals("NETWORK_PATH_DIAGNOSTICS_GENERAL", ignoreCase = true)
+            ) {
                 saveTestTrafficStats(
                     testType = testType,
                     isRetry = isRetry,
                     directBytes = measuredDirectBytes,
                     proxyBytes = measuredProxyBytes
                 )
-            } else {
+            } else if (testCancelled.get()) {
                 Log.w(
                     TAG,
                     "TEST[$testId] CANCELLED_TRAFFIC_NOT_SAVED"
@@ -3733,6 +4114,8 @@ class XrayTestService : VpnService() {
                             activeWorker.get()
                         }
 
+                    cancelActiveDownloadRpc("TEST_CANCELLED")
+
                     activeDownloadConnection.getAndSet(null)?.let { connection ->
 
                         try {
@@ -3770,6 +4153,25 @@ class XrayTestService : VpnService() {
                     }
 
                     workerToCancel?.interrupt()
+
+                    // If blocking network/native code ignores interruption,
+                    // restart only the isolated :xray_test process after a grace period.
+                    if (workerToCancel != null) {
+                        Thread({
+                            try {
+                                workerToCancel.join(10_000L)
+                            } catch (_: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                            }
+                            if (workerToCancel.isAlive) {
+                                Log.e(TAG, "CANCEL_WATCHDOG_PROCESS_RESTART worker=" + workerToCancel.name)
+                                android.os.Process.killProcess(android.os.Process.myPid())
+                            }
+                        }, "GoatVPN-TestCancelWatchdog").apply {
+                            isDaemon = true
+                            start()
+                        }
+                    }
                 }
 
                 MSG_PING -> {
@@ -3786,10 +4188,14 @@ class XrayTestService : VpnService() {
                 MSG_TEST_CONFIG -> {
 
                     val shareLink = msg.data.getString(EXTRA_CONFIG)
+                    val coordinationConfigId = msg.data.getString(EXTRA_CONFIG_ID).orEmpty()
+                    val coordinationLockKey = msg.data.getString(EXTRA_TRAFFIC_LOCK_KEY)
+                        ?.takeIf { it.isNotBlank() } ?: coordinationConfigId
                     val replyTo = msg.replyTo
 
                     val testType =
                         msg.data.getString(EXTRA_TEST_TYPE) ?: "GENERAL"
+                    val diagnosticRunId = msg.data.getString(EXTRA_DIAGNOSTIC_RUN_ID)
 
                     val isRetry =
                         msg.data.getBoolean(EXTRA_IS_RETRY, false)
@@ -3799,6 +4205,18 @@ class XrayTestService : VpnService() {
                             EXTRA_MINIMUM_ACCEPTABLE_SPEED_KBPS,
                             DEFAULT_SLOW_THRESHOLD_KBPS
                         )
+
+                    if (testCoreShutdownUnconfirmed.get()) {
+                        sendTestResult(
+                            replyTo,
+                            TestOutcome(
+                                status = "INCONCLUSIVE",
+                                reason = "Previous test Core shutdown is unconfirmed; restart the test service before retrying",
+                                slowThresholdKbps = slowThresholdKbps
+                            )
+                        )
+                        return
+                    }
 
                     if (!testRunning.compareAndSet(false, true)) {
 
@@ -3860,13 +4278,31 @@ class XrayTestService : VpnService() {
                                     "TEST[$testId] CONFIG_LENGTH=${shareLink.length}"
                                 )
 
-                                val result = testConfig(
-                                    shareLink = shareLink,
-                                    testId = testId,
-                                    testType = testType,
-                                    isRetry = isRetry,
-                                    slowThresholdKbps = slowThresholdKbps
-                                )
+                                val result = if (coordinationConfigId.isBlank()) {
+                                    testConfig(
+                                        shareLink = shareLink,
+                                        testId = testId,
+                                        testType = testType,
+                                        isRetry = isRetry,
+                                        slowThresholdKbps = slowThresholdKbps,
+                                        diagnosticRunId = diagnosticRunId
+                                    )
+                                } else {
+                                    ConfigTrafficGate.withRoleAndConfigLocks(
+                                        context = this@XrayTestService,
+                                        configId = coordinationConfigId,
+                                        owner = "FULL_CONFIG:$testType",
+                                        roleLockKey = coordinationLockKey
+                                    ) {
+                                        testConfig(
+                                            shareLink = shareLink,
+                                            testId = testId,
+                                            testType = testType,
+                                            isRetry = isRetry,
+                                            slowThresholdKbps = slowThresholdKbps
+                                        )
+                                    }
+                                }
 
                                 Log.d(
                                     TAG,
@@ -3914,7 +4350,11 @@ class XrayTestService : VpnService() {
                             "TEST_FINAL_RESULT=${finalOutcome.toJson()}"
                         )
 
-                        releaseTestSlot(Thread.currentThread())
+                        if (testCoreShutdownUnconfirmed.get()) {
+                            Log.e(TAG, "TEST_SLOT_RELEASE_BLOCKED reason=CORE_SHUTDOWN_UNCONFIRMED")
+                        } else {
+                            releaseTestSlot(Thread.currentThread())
+                        }
 
                         sendTestResult(replyTo, finalOutcome)
                     }
@@ -3931,12 +4371,25 @@ class XrayTestService : VpnService() {
                 MSG_TEST_ACTIVE_HEALTH -> {
 
                     val replyTo = msg.replyTo
+                    val coordinationConfigId = msg.data.getString(EXTRA_CONFIG_ID).orEmpty()
 
                     val slowThresholdKbps =
                         msg.data.getDouble(
                             EXTRA_MINIMUM_ACCEPTABLE_SPEED_KBPS,
                             DEFAULT_SLOW_THRESHOLD_KBPS
                         )
+
+                    if (testCoreShutdownUnconfirmed.get()) {
+                        sendTestResult(
+                            replyTo,
+                            TestOutcome(
+                                status = "INCONCLUSIVE",
+                                reason = "Previous test Core shutdown is unconfirmed; restart the test service before retrying",
+                                slowThresholdKbps = slowThresholdKbps
+                            )
+                        )
+                        return
+                    }
 
                     if (!testRunning.compareAndSet(false, true)) {
 
@@ -3971,10 +4424,25 @@ class XrayTestService : VpnService() {
                                     "threshold=$slowThresholdKbps"
                             )
 
-                            testActiveHealth(
-                                testId = testId,
-                                slowThresholdKbps = slowThresholdKbps
-                            )
+                            if (coordinationConfigId.isBlank()) {
+                                TestOutcome(
+                                    status = "INCONCLUSIVE",
+                                    reason = "Missing Active config ID; cross-process traffic guard was not acquired",
+                                    slowThresholdKbps = slowThresholdKbps
+                                )
+                            } else {
+                                ConfigTrafficGate.withRoleAndConfigLocks(
+                                    context = this@XrayTestService,
+                                    configId = coordinationConfigId,
+                                    owner = "FULL_ACTIVE_HEALTH",
+                                    roleLockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+                                ) {
+                                    testActiveHealth(
+                                        testId = testId,
+                                        slowThresholdKbps = slowThresholdKbps
+                                    )
+                                }
+                            }
 
                         } catch (e: TestCancelledException) {
 
@@ -4039,12 +4507,25 @@ class XrayTestService : VpnService() {
                 MSG_TEST_ACTIVE_SPEED -> {
 
                     val replyTo = msg.replyTo
+                    val coordinationConfigId = msg.data.getString(EXTRA_CONFIG_ID).orEmpty()
 
                     val slowThresholdKbps =
                         msg.data.getDouble(
                             EXTRA_MINIMUM_ACCEPTABLE_SPEED_KBPS,
                             DEFAULT_SLOW_THRESHOLD_KBPS
                         )
+
+                    if (testCoreShutdownUnconfirmed.get()) {
+                        sendTestResult(
+                            replyTo,
+                            TestOutcome(
+                                status = "INCONCLUSIVE",
+                                reason = "Previous test Core shutdown is unconfirmed; restart the test service before retrying",
+                                slowThresholdKbps = slowThresholdKbps
+                            )
+                        )
+                        return
+                    }
 
                     if (!testRunning.compareAndSet(false, true)) {
 
@@ -4079,10 +4560,25 @@ class XrayTestService : VpnService() {
                                     "threshold=$slowThresholdKbps"
                             )
 
-                            testActiveSpeed(
-                                testId = testId,
-                                slowThresholdKbps = slowThresholdKbps
-                            )
+                            if (coordinationConfigId.isBlank()) {
+                                TestOutcome(
+                                    status = "INCONCLUSIVE",
+                                    reason = "Missing Active config ID; cross-process traffic guard was not acquired",
+                                    slowThresholdKbps = slowThresholdKbps
+                                )
+                            } else {
+                                ConfigTrafficGate.withRoleAndConfigLocks(
+                                    context = this@XrayTestService,
+                                    configId = coordinationConfigId,
+                                    owner = "FULL_ACTIVE_SPEED",
+                                    roleLockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+                                ) {
+                                    testActiveSpeed(
+                                        testId = testId,
+                                        slowThresholdKbps = slowThresholdKbps
+                                    )
+                                }
+                            }
 
                         } catch (e: TestCancelledException) {
 
@@ -4153,6 +4649,17 @@ class XrayTestService : VpnService() {
 
                     val shareLink = msg.data.getString(EXTRA_CONFIG)
                     val replyTo = msg.replyTo
+
+                    if (testCoreShutdownUnconfirmed.get()) {
+                        sendTestResult(
+                            replyTo,
+                            TestOutcome(
+                                status = "INCONCLUSIVE",
+                                reason = "Previous test Core shutdown is unconfirmed; restart the test service before retrying"
+                            )
+                        )
+                        return
+                    }
 
                     if (!testRunning.compareAndSet(false, true)) {
 
@@ -4321,6 +4828,29 @@ class XrayTestService : VpnService() {
                 module = "XrayTestService", error = e,
                 fields = mapOf("status" to outcome.status)
             )
+        } finally {
+            restartPoisonedProcessIfNeeded()
+        }
+    }
+
+    /**
+     * Never reuse a process after native Core shutdown became unconfirmed.
+     * Queue the reply first, then terminate only the isolated test process.
+     */
+    private fun restartPoisonedProcessIfNeeded() {
+        if (!testCoreShutdownUnconfirmed.get() ||
+            !poisonedProcessRestartScheduled.compareAndSet(false, true)
+        ) return
+
+        Log.e(TAG, "POISONED_TEST_PROCESS_RESTART_SCHEDULED")
+        Thread({
+            try { Thread.sleep(300L) } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            android.os.Process.killProcess(android.os.Process.myPid())
+        }, "GoatVPN-TestProcessRecovery").apply {
+            isDaemon = true
+            start()
         }
     }
 
@@ -4328,12 +4858,19 @@ class XrayTestService : VpnService() {
     // Destroy
     // ---------------------------------------------------------
 
+    private fun releaseBridgeLeaseIfSafe() {
+        if (bridgeLeaseAcquired.compareAndSet(true, false)) {
+            BridgeConnectionManager.release()
+        }
+    }
+
     override fun onDestroy() {
 
         synchronized(testStateLock) {
             testCancelled.set(true)
         }
 
+        cancelActiveDownloadRpc("SERVICE_DESTROYED")
         activeDownloadConnection.getAndSet(null)?.disconnect()
 
         activeIpv6Socket.getAndSet(null)?.let {
@@ -4344,19 +4881,36 @@ class XrayTestService : VpnService() {
             }
         }
 
-        activeWorker.get()?.interrupt()
+        val workerToJoin = activeWorker.get()
+        workerToJoin?.interrupt()
 
-        try {
-            unbindService(bridgeConnection)
-        } catch (e: Exception) {
-            Log.e(TAG, "Bridge unbind failed", e)
+        // The process-scoped manager owns the binding, not this Service.
+        // Keep its lease until the worker/Core has actually stopped.
+        if (testCoreShutdownUnconfirmed.get()) {
+            Log.e(TAG, "TEST_DESTROY_CORE_SHUTDOWN_UNCONFIRMED; bridgeLeaseRetained=true")
+        } else if (workerToJoin == null || !workerToJoin.isAlive) {
+            releaseBridgeLeaseIfSafe()
+        } else {
+            Thread({
+                var interrupted = false
+                while (workerToJoin.isAlive) {
+                    try {
+                        workerToJoin.join()
+                    } catch (_: InterruptedException) {
+                        interrupted = true
+                    }
+                }
+                if (testCoreShutdownUnconfirmed.get()) {
+                    Log.e(TAG, "TEST_DESTROY_CORE_SHUTDOWN_UNCONFIRMED; bridgeLeaseRetained=true")
+                } else {
+                    releaseBridgeLeaseIfSafe()
+                }
+                if (interrupted) Thread.currentThread().interrupt()
+            }, "GoatVPN-TestDestroyCleanup").apply {
+                isDaemon = true
+                start()
+            }
         }
-
-        pendingRequests.values.forEach {
-            it.complete(false)
-        }
-
-        pendingRequests.clear()
 
         super.onDestroy()
     }

@@ -20,6 +20,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -28,20 +30,31 @@ import libXray.LibXray
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigInteger
+import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.URL
+import java.util.concurrent.atomic.AtomicLong
 
 class GoatVpnService : VpnService() {
 
     companion object {
+        const val MAIN_CORE_LOG_NAME = "xray-main-error.log"
+
         const val CHANNEL_ID = "goatvpn_channel"
         const val NOTIFICATION_ID = 1001
 
         const val ACTION_VPN_STATUS = "com.goatvpn.app.VPN_STATUS"
         const val EXTRA_STATUS = "status"
         const val ACTION_STOP_VPN = "com.goatvpn.app.ACTION_STOP_VPN"
+        const val ACTION_SET_IP_FAMILY = "com.goatvpn.app.ACTION_SET_IP_FAMILY"
+        const val EXTRA_IP_FAMILY = "ip_family"
+        const val EXTRA_IP_CONFIG_ID = "ip_config_id"
+        const val EXTRA_IP_GENERATION = "ip_generation"
 
         const val STATUS_STARTING = "STARTING"
         const val STATUS_CORE_RUNNING = "CORE_RUNNING"
+        const val STATUS_STOPPING = "STOPPING"
+        const val STATUS_STOP_FAILED = "STOP_FAILED"
         const val STATUS_FAILED = "FAILED"
         const val STATUS_DISCONNECTED = "DISCONNECTED"
 
@@ -51,7 +64,6 @@ class GoatVpnService : VpnService() {
         const val EXTRA_TOTAL_USAGE = "total_usage"
         const val EXTRA_DURATION = "duration"
 
-        private const val MINIMUM_SWITCH_SPEED_KBPS = 125.0
 
         @Volatile
         private var currentStatus: String = STATUS_DISCONNECTED
@@ -113,8 +125,21 @@ class GoatVpnService : VpnService() {
 
     private var statsJob: Job? = null
 
+    @Volatile
+    private var xrayMetricsPort: Int? = null
+
+    @Volatile
+    private var xrayMetricsReadyLogged = false
+
+    // Outbound counters describe traffic crossing Xray's proxy outbounds.
     private var lastRxBytes: Long? = null
     private var lastTxBytes: Long? = null
+
+    // The tun-in inbound counters provide the second observation point:
+    // traffic entering/leaving Xray at the Android TUN boundary.
+    private var lastTunRxBytes: Long? = null
+    private var lastTunTxBytes: Long? = null
+
     private var totalUsage = 0L
     private var connectionStartTime = 0L
 
@@ -122,17 +147,40 @@ class GoatVpnService : VpnService() {
 
     private var healthDownloadBytes = 0L
     private var healthUploadBytes = 0L
+    private var healthTunDownloadBytes = 0L
+    private var healthTunUploadBytes = 0L
+    private var healthTunDownloadCounterAvailable = false
+    private var healthTunUploadCounterAvailable = false
+    private var healthTrafficSampleCount = 0
     private var healthTrafficLastUpdatedAt = 0L
 
     data class HealthTrafficSnapshot(
         val downloadBytes: Long,
         val uploadBytes: Long,
+        val tunDownloadBytes: Long,
+        val tunUploadBytes: Long,
+        val tunDownloadCounterAvailable: Boolean,
+        val tunUploadCounterAvailable: Boolean,
         val sampledAt: Long
+    )
+
+    data class ActiveTunnelTrafficSnapshot(
+        val tunDownloadBytes: Long,
+        val tunUploadBytes: Long,
+        val outboundDownloadBytes: Long,
+        val outboundUploadBytes: Long,
+        val tunDownloadCounterAvailable: Boolean,
+        val tunUploadCounterAvailable: Boolean,
+        val capturedAtElapsedMs: Long
     )
 
     private data class XrayTrafficSnapshot(
         val downloadBytes: Long,
-        val uploadBytes: Long
+        val uploadBytes: Long,
+        val tunDownloadBytes: Long,
+        val tunUploadBytes: Long,
+        val tunDownloadCounterAvailable: Boolean,
+        val tunUploadCounterAvailable: Boolean
     )
 
     private val serviceJob = SupervisorJob()
@@ -141,11 +189,28 @@ class GoatVpnService : VpnService() {
         serviceJob + Dispatchers.IO
     )
 
+    // Independent scope: serviceJob is cancelled during shutdown.
+    // Native Xray teardown must never block Android's main thread.
+    private val shutdownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var shutdownRequested = false
+
+    @Volatile
+    private var shutdownCompleted = false
+
     private val configDao: ConfigDao by lazy {
         DatabaseProvider.getDatabase(this).configDao()
     }
 
     private var configRepository: ConfigRepository? = null
+
+    @Volatile
+    private var activeIpFamily: String = XrayIpFamilyPolicy.AUTO
+    @Volatile
+    private var selectorPublishedActiveId: String? = null
+    private val selectorGeneration = AtomicLong(SystemClock.elapsedRealtimeNanos())
+    private var ipFamilySelectorClient: IpFamilySelectorClient? = null
 
     private var xrayTestClient: XrayTestClient? = null
     private var configTestScheduler: ConfigTestScheduler? = null
@@ -174,6 +239,7 @@ class GoatVpnService : VpnService() {
         )
 
         activeInstance = this
+        ipFamilySelectorClient = IpFamilySelectorClient(applicationContext)
 
         // Foreground VPN startup has priority over every VPN-off maintenance test.
         ProcessTestGate.preemptAll("FOREGROUND_VPN_SERVICE_CREATED")
@@ -201,6 +267,43 @@ class GoatVpnService : VpnService() {
      * This must remain configured across Xray restarts and
      * Active config switches.
      */
+    /**
+     * DNS endpoint for resolving proxy-server hostnames inside the main core.
+     *
+     * A hard-coded public resolver (1.1.1.1) can be intercepted on some
+     * networks and answer with a bogus private address (observed: 10.10.34.36,
+     * dial -> connection refused), while the carrier resolver answers
+     * correctly. Prefer the validated physical network's resolver, the same
+     * choice the test processes make, and fall back to the public one.
+     */
+    private fun selectMainCoreDnsEndpoint(): Pair<String, String> {
+        return runCatching {
+            val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
+                as android.net.ConnectivityManager
+            val candidates = manager.allNetworks.mapNotNull { network ->
+                val caps = manager.getNetworkCapabilities(network)
+                    ?: return@mapNotNull null
+                if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                    !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                    !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                ) return@mapNotNull null
+                val priority = when {
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 0
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
+                    else -> 2
+                }
+                network to priority
+            }.sortedBy { it.second }
+
+            for ((network, _) in candidates) {
+                val servers = manager.getLinkProperties(network)?.dnsServers.orEmpty()
+                val selection = DirectDnsResolver.select(servers)
+                if (selection != null) return@runCatching selection.endpoint to selection.source
+            }
+            XRAY_DNS_ENDPOINT to "FALLBACK_NO_PHYSICAL_DNS"
+        }.getOrElse { XRAY_DNS_ENDPOINT to "FALLBACK_ERROR" }
+    }
+
     private fun ensureXrayDnsResolverConfigured() {
 
         if (xrayDnsResolverConfigured) {
@@ -215,15 +318,17 @@ class GoatVpnService : VpnService() {
 
             try {
 
+                val (dnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
+
                 Log.i(
                     "GoatVPN",
                     "XRAY_DNS_RESOLVER_CONFIGURING " +
-                        "endpoint=$XRAY_DNS_ENDPOINT"
+                        "endpoint=$dnsEndpoint source=$dnsSource"
                 )
 
                 LibXray.setDNS(
                     dialerController,
-                    XRAY_DNS_ENDPOINT
+                    dnsEndpoint
                 )
 
                 xrayDnsResolverConfigured = true
@@ -231,8 +336,18 @@ class GoatVpnService : VpnService() {
                 Log.i(
                     "GoatVPN",
                     "XRAY_DNS_RESOLVER_CONFIGURED " +
-                        "endpoint=$XRAY_DNS_ENDPOINT " +
+                        "endpoint=$dnsEndpoint source=$dnsSource " +
                         "protected=true"
+                )
+                DiagnosticLogger.record(
+                    category = "VPN",
+                    event = "MAIN_CORE_DNS_CONFIGURED",
+                    level = if (dnsSource.startsWith("FALLBACK")) "WARN" else "INFO",
+                    module = "GoatVpnService",
+                    fields = mapOf(
+                        "endpoint" to dnsEndpoint,
+                        "source" to dnsSource
+                    )
                 )
 
             } catch (e: Exception) {
@@ -308,6 +423,37 @@ class GoatVpnService : VpnService() {
             .putExtra(EXTRA_STATUS, status)
 
         sendBroadcast(intent)
+        syncIpFamilySelector(status)
+    }
+
+    private fun syncIpFamilySelector(status: String) {
+        synchronized(this) {
+            val id = activeConfigId
+            val config = activeConfig
+            if (status == STATUS_CORE_RUNNING && !id.isNullOrBlank() && config != null) {
+                if (selectorPublishedActiveId != id) {
+                    val generation = selectorGeneration.incrementAndGet()
+                    selectorPublishedActiveId = id
+                    ipFamilySelectorClient?.setActive(id, config.config, generation)
+                }
+            } else if (selectorPublishedActiveId != null) {
+                val generation = selectorGeneration.incrementAndGet()
+                selectorPublishedActiveId = null
+                ipFamilySelectorClient?.clear(generation)
+            }
+        }
+    }
+
+    private fun pauseIpFamilySelector(reason: String) {
+        synchronized(this) {
+            val generation = selectorGeneration.incrementAndGet()
+            selectorPublishedActiveId = null
+            ipFamilySelectorClient?.clear(generation)
+        }
+        DiagnosticLogger.record(
+            category = "IP_FAMILY", event = "IP_FAMILY_SELECTOR_PAUSED_FOR_ACTIVE_TRANSITION",
+            module = "GoatVpnService", fields = mapOf("reason" to reason)
+        )
     }
 
     private fun isSupportedConfig(config: String): Boolean {
@@ -316,7 +462,9 @@ class GoatVpnService : VpnService() {
         return normalized.startsWith("vless://") ||
             normalized.startsWith("vmess://") ||
             normalized.startsWith("trojan://") ||
-            normalized.startsWith("ss://")
+            normalized.startsWith("ss://") ||
+            normalized.startsWith("hysteria2://") ||
+            normalized.startsWith("hy2://")
     }
 
     private suspend fun logDatabaseConfigReport() {
@@ -387,48 +535,185 @@ class GoatVpnService : VpnService() {
         return response
     }
 
-    private fun getXrayTrafficSnapshot(): XrayTrafficSnapshot {
-        val response = invokeLibXray(
-            method = "getXrayStats"
-        )
+    /**
+     * The public libXray v3 API does not expose a getXrayStats invoke method.
+     * Xray's supported metrics listener exports the same cumulative counters
+     * through /debug/vars, so reserve one loopback port and read that endpoint.
+     *
+     * Metrics are optional for VPN startup: if port allocation fails, the VPN
+     * still connects, but traffic-based health monitoring remains unavailable.
+     */
+    private fun ensureXrayMetricsPort(): Int? {
+        xrayMetricsPort?.let { return it }
 
-        val data = response.optJSONObject("data")
-            ?: throw IllegalStateException(
-                "Missing Xray stats response data"
-            )
+        synchronized(this) {
+            xrayMetricsPort?.let { return it }
 
-        val counters = data.optJSONArray("counters")
-            ?: throw IllegalStateException(
-                "Missing Xray stats counters"
-            )
+            return try {
+                val request = JSONObject()
+                    .put("apiVersion", 3)
+                    .put("method", "getFreePorts")
+                    .put(
+                        "payload",
+                        JSONObject().put("count", 1)
+                    )
 
-        var downloadBytes = 0L
-        var uploadBytes = 0L
-
-        for (index in 0 until counters.length()) {
-            val counter = counters.optJSONObject(index) ?: continue
-            val name = counter.optString("name")
-            val value = counter.optLong("value", 0L).coerceAtLeast(0L)
-
-            if (!name.startsWith("outbound>>>")) {
-                continue
-            }
-
-            when {
-                name.endsWith(">>>traffic>>>downlink") -> {
-                    downloadBytes += value
+                val response = JSONObject(LibXray.invoke(request.toString()))
+                if (!response.optBoolean("success")) {
+                    throw IllegalStateException(
+                        response.optString("error", "Unable to allocate Xray metrics port")
+                    )
                 }
 
-                name.endsWith(">>>traffic>>>uplink") -> {
-                    uploadBytes += value
+                val ports = response.optJSONObject("data")
+                    ?.optJSONArray("ports")
+                    ?: throw IllegalStateException("Missing getFreePorts response")
+
+                val port = ports.optInt(0, 0)
+                if (port !in 1..65535) {
+                    throw IllegalStateException("Invalid Xray metrics port: " + port)
                 }
+
+                xrayMetricsPort = port
+                Log.i("GoatVPN", "XRAY_METRICS_PORT_ALLOCATED port=" + port)
+                DiagnosticLogger.record(
+                    category = "VPN",
+                    event = "XRAY_METRICS_PORT_ALLOCATED",
+                    module = "GoatVpnService",
+                    fields = mapOf("port" to port, "listenAddress" to "127.0.0.1")
+                )
+                port
+            } catch (error: Exception) {
+                Log.e("GoatVPN", "XRAY_METRICS_PORT_ALLOCATION_FAILED", error)
+                DiagnosticLogger.record(
+                    category = "VPN",
+                    event = "XRAY_METRICS_PORT_ALLOCATION_FAILED",
+                    level = "ERROR",
+                    module = "GoatVpnService",
+                    message = error.message.orEmpty()
+                )
+                null
             }
         }
+    }
 
-        return XrayTrafficSnapshot(
-            downloadBytes = downloadBytes,
-            uploadBytes = uploadBytes
-        )
+    private fun getXrayTrafficSnapshot(): XrayTrafficSnapshot {
+        val port = xrayMetricsPort
+            ?: throw IllegalStateException("Xray metrics listener is not configured")
+
+        val connection = URL(
+            "http://127.0.0.1:" + port + "/debug/vars"
+        ).openConnection() as HttpURLConnection
+
+        try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 1_000
+            connection.readTimeout = 1_000
+            connection.useCaches = false
+            connection.doInput = true
+
+            val responseCode = connection.responseCode
+            if (responseCode !in 200..299) {
+                val errorBody = connection.errorStream?.use {
+                    String(it.readBytes(), Charsets.UTF_8)
+                }.orEmpty()
+                throw IllegalStateException(
+                    "Xray metrics HTTP " + responseCode + ": " + errorBody.take(256)
+                )
+            }
+
+            val responseText = connection.inputStream.use {
+                String(it.readBytes(), Charsets.UTF_8)
+            }
+            val root = JSONObject(responseText)
+            val stats = root.optJSONObject("stats")
+                ?: throw IllegalStateException("Missing Xray metrics stats object")
+
+            val inboundStats = stats.optJSONObject("inbound")
+            val tunStats = inboundStats?.optJSONObject("tun-in")
+
+            val tunDownloadCounterAvailable =
+                tunStats != null && tunStats.has("downlink") && !tunStats.isNull("downlink")
+            val tunUploadCounterAvailable =
+                tunStats != null && tunStats.has("uplink") && !tunStats.isNull("uplink")
+
+            val tunDownloadBytes = if (tunDownloadCounterAvailable) {
+                tunStats!!.optLong("downlink", 0L).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            val tunUploadBytes = if (tunUploadCounterAvailable) {
+                tunStats!!.optLong("uplink", 0L).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+
+            val outboundStats = stats.optJSONObject("outbound")
+                ?: throw IllegalStateException("Missing Xray metrics outbound object")
+
+            var downloadBytes = 0L
+            var uploadBytes = 0L
+            var downloadCounterAvailable = false
+            var uploadCounterAvailable = false
+
+            val outboundTags = outboundStats.keys()
+            while (outboundTags.hasNext()) {
+                val outbound = outboundStats.optJSONObject(outboundTags.next()) ?: continue
+
+                if (outbound.has("downlink") && !outbound.isNull("downlink")) {
+                    downloadCounterAvailable = true
+                    downloadBytes += outbound.optLong("downlink", 0L).coerceAtLeast(0L)
+                }
+
+                if (outbound.has("uplink") && !outbound.isNull("uplink")) {
+                    uploadCounterAvailable = true
+                    uploadBytes += outbound.optLong("uplink", 0L).coerceAtLeast(0L)
+                }
+            }
+
+            if (!downloadCounterAvailable || !uploadCounterAvailable) {
+                throw IllegalStateException(
+                    "Xray metrics outbound counters unavailable " +
+                        "download=" + downloadCounterAvailable +
+                        " upload=" + uploadCounterAvailable
+                )
+            }
+
+            if (!xrayMetricsReadyLogged) {
+                xrayMetricsReadyLogged = true
+                Log.i(
+                    "GoatVPN",
+                    "XRAY_METRICS_SNAPSHOT_READY " +
+                        "tunInboundPresent=" + (tunStats != null) +
+                        " tunDownloadAvailable=" + tunDownloadCounterAvailable +
+                        " tunUploadAvailable=" + tunUploadCounterAvailable +
+                        " outboundTags=" + outboundStats.length()
+                )
+                DiagnosticLogger.record(
+                    category = "VPN",
+                    event = "XRAY_METRICS_SNAPSHOT_READY",
+                    module = "GoatVpnService",
+                    fields = mapOf(
+                        "port" to port,
+                        "tunInboundPresent" to (tunStats != null),
+                        "tunDownloadCounterAvailable" to tunDownloadCounterAvailable,
+                        "tunUploadCounterAvailable" to tunUploadCounterAvailable,
+                        "outboundTagCount" to outboundStats.length()
+                    )
+                )
+            }
+
+            return XrayTrafficSnapshot(
+                downloadBytes = downloadBytes,
+                uploadBytes = uploadBytes,
+                tunDownloadBytes = tunDownloadBytes,
+                tunUploadBytes = tunUploadBytes,
+                tunDownloadCounterAvailable = tunDownloadCounterAvailable,
+                tunUploadCounterAvailable = tunUploadCounterAvailable
+            )
+        } finally {
+            connection.disconnect()
+        }
     }
 
     suspend fun consumeTrafficForHealth(): HealthTrafficSnapshot =
@@ -437,11 +722,22 @@ class GoatVpnService : VpnService() {
             val snapshot = HealthTrafficSnapshot(
                 downloadBytes = healthDownloadBytes,
                 uploadBytes = healthUploadBytes,
+                tunDownloadBytes = healthTunDownloadBytes,
+                tunUploadBytes = healthTunUploadBytes,
+                tunDownloadCounterAvailable =
+                    healthTrafficSampleCount > 0 && healthTunDownloadCounterAvailable,
+                tunUploadCounterAvailable =
+                    healthTrafficSampleCount > 0 && healthTunUploadCounterAvailable,
                 sampledAt = healthTrafficLastUpdatedAt
             )
 
             healthDownloadBytes = 0L
             healthUploadBytes = 0L
+            healthTunDownloadBytes = 0L
+            healthTunUploadBytes = 0L
+            healthTunDownloadCounterAvailable = false
+            healthTunUploadCounterAvailable = false
+            healthTrafficSampleCount = 0
 
             snapshot
         }
@@ -450,22 +746,47 @@ class GoatVpnService : VpnService() {
         healthTrafficMutex.withLock {
             healthDownloadBytes = 0L
             healthUploadBytes = 0L
+            healthTunDownloadBytes = 0L
+            healthTunUploadBytes = 0L
+            healthTunDownloadCounterAvailable = false
+            healthTunUploadCounterAvailable = false
+            healthTrafficSampleCount = 0
             healthTrafficLastUpdatedAt = SystemClock.elapsedRealtime()
         }
     }
 
     private suspend fun addHealthTraffic(
         downloadBytes: Long,
-        uploadBytes: Long
+        uploadBytes: Long,
+        tunDownloadBytes: Long,
+        tunUploadBytes: Long,
+        tunDownloadCounterAvailable: Boolean,
+        tunUploadCounterAvailable: Boolean
     ) {
         healthTrafficMutex.withLock {
             healthDownloadBytes += downloadBytes.coerceAtLeast(0L)
             healthUploadBytes += uploadBytes.coerceAtLeast(0L)
+            healthTunDownloadBytes += tunDownloadBytes.coerceAtLeast(0L)
+            healthTunUploadBytes += tunUploadBytes.coerceAtLeast(0L)
+            if (healthTrafficSampleCount == 0) {
+                healthTunDownloadCounterAvailable = tunDownloadCounterAvailable
+                healthTunUploadCounterAvailable = tunUploadCounterAvailable
+            } else {
+                // A single failed/missing sample invalidates the entire window.
+                // This is deliberately conservative: partial stats must never
+                // be interpreted as a confirmed one-way traffic failure.
+                healthTunDownloadCounterAvailable =
+                    healthTunDownloadCounterAvailable && tunDownloadCounterAvailable
+                healthTunUploadCounterAvailable =
+                    healthTunUploadCounterAvailable && tunUploadCounterAvailable
+            }
+            healthTrafficSampleCount++
             healthTrafficLastUpdatedAt = SystemClock.elapsedRealtime()
         }
     }
 
     private fun startXray(xrayJson: String) {
+        xrayMetricsReadyLogged = false
 
         /*
          * Must be configured before the first runXray call.
@@ -512,20 +833,132 @@ class GoatVpnService : VpnService() {
         }.getOrNull()
     }
 
+    /**
+     * Wait until the live Core is running and its TUN counters can be read.
+     * A running native process alone is not proof that the VPN data plane is ready.
+     */
+    suspend fun awaitActiveTunnelReady(timeoutMs: Long = 8_000L): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(0L)
+        var lastCoreState: Boolean? = null
+        var lastTunCountersAvailable = false
+
+        do {
+            if (!activeConfigId.isNullOrBlank() && tunInterface != null) {
+                lastCoreState = isMainCoreRunning()
+                val snapshot = captureActiveTunnelTrafficSnapshot()
+                lastTunCountersAvailable =
+                    snapshot?.tunDownloadCounterAvailable == true &&
+                        snapshot.tunUploadCounterAvailable
+
+                if (lastCoreState == true && lastTunCountersAvailable) {
+                    Log.i(
+                        "GoatVPN",
+                        "ACTIVE_TUNNEL_READY active=$activeConfigId " +
+                            "tunCountersAvailable=true"
+                    )
+                    DiagnosticLogger.record(
+                        category = "VPN",
+                        event = "ACTIVE_TUNNEL_READY",
+                        module = "GoatVpnService",
+                        fields = mapOf(
+                            "activeId" to activeConfigId,
+                            "coreRunning" to true,
+                            "tunCountersAvailable" to true
+                        )
+                    )
+                    return true
+                }
+            }
+
+            if (SystemClock.elapsedRealtime() >= deadline) break
+            delay(250L)
+        } while (true)
+
+        Log.w(
+            "GoatVPN",
+            "ACTIVE_TUNNEL_READY_TIMEOUT active=$activeConfigId " +
+                "coreRunning=$lastCoreState tunCountersAvailable=$lastTunCountersAvailable " +
+                "timeoutMs=$timeoutMs"
+        )
+        DiagnosticLogger.record(
+            category = "VPN",
+            event = "ACTIVE_TUNNEL_READY_TIMEOUT",
+            level = "WARN",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "activeId" to activeConfigId,
+                "coreRunning" to lastCoreState,
+                "tunCountersAvailable" to lastTunCountersAvailable,
+                "timeoutMs" to timeoutMs
+            )
+        )
+        return false
+    }
+
+    /**
+     * Takes an atomic snapshot of the main Core counters around an Active Health
+     * request. The TUN inbound and Xray outbound counters are independent
+     * observation points for confirming that the request crossed the VPN path.
+     */
+    suspend fun captureActiveTunnelTrafficSnapshot(): ActiveTunnelTrafficSnapshot? =
+        xrayStatsMutex.withLock {
+            if (!connectionStarted || tunInterface == null || activeConfigId.isNullOrBlank()) {
+                return@withLock null
+            }
+
+            val snapshot = runCatching {
+                getXrayTrafficSnapshot()
+            }.onFailure { error ->
+                Log.w("GoatVPN", "ACTIVE_TUNNEL_METRICS_SNAPSHOT_FAILED", error)
+            }.getOrNull() ?: return@withLock null
+
+            ActiveTunnelTrafficSnapshot(
+                tunDownloadBytes = snapshot.tunDownloadBytes,
+                tunUploadBytes = snapshot.tunUploadBytes,
+                outboundDownloadBytes = snapshot.downloadBytes,
+                outboundUploadBytes = snapshot.uploadBytes,
+                tunDownloadCounterAvailable = snapshot.tunDownloadCounterAvailable,
+                tunUploadCounterAvailable = snapshot.tunUploadCounterAvailable,
+                capturedAtElapsedMs = SystemClock.elapsedRealtime()
+            )
+        }
+
     private fun stopXrayStrict() {
         invokeLibXray(method = "stopXray")
     }
 
-    private fun stopXraySafely() {
+    /**
+     * Best-effort shutdown with an authoritative postcondition check.
+     * A swallowed stop exception must never be treated as proof that the
+     * previous Core is gone; starting a rollback Core on top of it is unsafe.
+     */
+    private fun stopXraySafely(): Boolean {
+        val wasRunning = try {
+            isXrayRunning()
+        } catch (error: Exception) {
+            Log.e("GoatVPN", "XRAY_STOP_STATE_UNKNOWN; attemptingStrictStop=true", error)
+            null
+        }
+
+        if (wasRunning == false) return true
+
         try {
             stopXrayStrict()
-        } catch (e: Exception) {
-            Log.e(
-                "GoatVPN",
-                "Failed to stop Xray",
-                e
-            )
+        } catch (error: Exception) {
+            Log.e("GoatVPN", "XRAY_STOP_CALL_FAILED; verifyingActualState=true", error)
         }
+
+        val stopped = try {
+            !isXrayRunning()
+        } catch (error: Exception) {
+            Log.e("GoatVPN", "XRAY_STOP_VERIFY_FAILED", error)
+            false
+        }
+
+        if (!stopped) {
+            Log.e("GoatVPN", "XRAY_STOP_NOT_CONFIRMED; refusingToStartAnotherCore=true")
+        }
+        return stopped
     }
 
     // ---------------------------------------------------------
@@ -536,10 +969,16 @@ class GoatVpnService : VpnService() {
         val addressSpaceEnd = 1L shl 32
 
         val excludedRanges = listOf(
+            // "This network", loopback, private LAN, link-local, multicast
+            // and reserved address space must never be forwarded into Xray.
+            0x00000000L..0x00FFFFFFL,
             0x0A000000L..0x0AFFFFFFL,
+            0x7F000000L..0x7FFFFFFFL,
+            0xA9FE0000L..0xA9FEFFFFL,
             0xAC100000L..0xAC1FFFFFL,
             0xC0A80000L..0xC0A8FFFFL,
-            0xA9FE0000L..0xA9FEFFFFL
+            0xE0000000L..0xEFFFFFFFL,
+            0xF0000000L..0xFFFFFFFFL
         ).sortedBy { it.first }
 
         var current = 0L
@@ -805,10 +1244,34 @@ class GoatVpnService : VpnService() {
             Context.MODE_PRIVATE
         )
 
-        val selectedApps = preferences.getStringSet(
+        val storedSelectedApps = preferences.getStringSet(
             "selected_apps",
             emptySet()
         )?.toSet() ?: emptySet()
+
+        // All processes declared by this package (including :xray_test and
+        // :xray_health) share the app UID. Never allow a stale setting to
+        // bypass the VPN for GoatVPN itself.
+        val selectedApps = storedSelectedApps
+            .filterNot { it == packageName }
+            .toSet()
+
+        if (selectedApps != storedSelectedApps) {
+            preferences.edit()
+                .putStringSet("selected_apps", selectedApps)
+                .apply()
+            Log.w(
+                "GoatVPN",
+                "SELF_PACKAGE_REMOVED_FROM_VPN_BYPASS package=$packageName"
+            )
+            DiagnosticLogger.record(
+                category = "VPN",
+                event = "SELF_PACKAGE_BYPASS_SANITIZED",
+                level = "WARN",
+                module = "GoatVpnService",
+                fields = mapOf("packageName" to packageName)
+            )
+        }
 
         // برنامه‌های انتخاب‌شده از VPN خارج می‌شوند.
         // سایر برنامه‌ها از VPN استفاده خواهند کرد.
@@ -869,6 +1332,13 @@ class GoatVpnService : VpnService() {
     // ساخت کانفیگ Xray
     // ---------------------------------------------------------
 
+    private fun mainCoreLogFile(): java.io.File {
+        val file = java.io.File(filesDir, MAIN_CORE_LOG_NAME)
+        // Append across core restarts so failed switches stay visible; cap size.
+        runCatching { if (file.length() > 2_000_000L) file.delete() }
+        return file
+    }
+
     private fun createXrayConfig(
         fd: Int,
         outbounds: JSONArray
@@ -895,10 +1365,12 @@ class GoatVpnService : VpnService() {
             )
             .put(
                 "log",
-                JSONObject().put(
-                    "loglevel",
-                    "debug"
-                )
+                // "info" keeps dispatcher routing lines (e.g. UDP/53 DNS
+                // routing) while avoiding the cost of "debug". The file is
+                // appended across restarts (capped at 2 MB) and exported with diagnostics.
+                JSONObject()
+                    .put("loglevel", "info")
+                    .put("error", mainCoreLogFile().absolutePath)
             )
             .put(
                 "inbounds",
@@ -918,60 +1390,27 @@ class GoatVpnService : VpnService() {
                 )
             )
 
-        return config.toString()
-    }
-
-    private fun convertShareLinksToOutbounds(
-        links: String
-    ): JSONArray {
-
-        val payload = JSONObject()
-            .put("text", links)
-
-        val request = JSONObject()
-            .put("apiVersion", 3)
-            .put("method", "convertShareLinksToXrayJson")
-            .put("payload", payload)
-
-        val responseText = LibXray.invoke(request.toString())
-        val response = JSONObject(responseText)
-
-        if (!response.optBoolean("success")) {
-            throw IllegalStateException(
-                response.optString(
-                    "error",
-                    "Failed to convert proxy links"
-                )
+        ensureXrayMetricsPort()?.let { port ->
+            config.put(
+                "metrics",
+                JSONObject().put("listen", "127.0.0.1:" + port)
             )
         }
 
-        val data = response.optJSONObject("data")
-            ?: throw IllegalStateException(
-                "Missing conversion data"
-            )
-
-        val outbounds = data.optJSONArray("outbounds")
-            ?: throw IllegalStateException(
-                "No valid outbounds returned"
-            )
-
-        // Do not log outbound JSON: it can contain UUIDs, passwords and tokens.
-        Log.d(
-            "GoatVPN",
-            "OUTBOUND_CONVERSION_SUCCESS count=${outbounds.length()}"
-        )
-
-        return outbounds
+        return config.toString()
     }
 
     private fun buildXrayConfig(
         fd: Int,
-        shareLink: String
+        shareLink: String,
+        ipFamily: String = XrayIpFamilyPolicy.AUTO
     ): String {
 
-        val outbounds = convertShareLinksToOutbounds(
-            shareLink
+        val outbounds = XrayConfigConverter.convertShareLinksToOutbounds(
+            links = shareLink,
+            logTag = "GoatVPN"
         )
+        XrayIpFamilyPolicy.apply(outbounds, ipFamily)
 
         return createXrayConfig(
             fd = fd,
@@ -1036,7 +1475,9 @@ class GoatVpnService : VpnService() {
     suspend fun switchActiveConfig(
         newConfig: ConfigEntity,
         allowBootstrapSwitch: Boolean = false,
-        allowPersistedCandidate: Boolean = false
+        allowPersistedCandidate: Boolean = false,
+        allowFormerActiveAsReserve: Boolean = true,
+        persistBootstrapRoles: Boolean = true
     ): Boolean = configSwitchMutex.withLock {
         val switchStartedAt = System.currentTimeMillis()
         DiagnosticLogger.record(
@@ -1047,6 +1488,7 @@ class GoatVpnService : VpnService() {
                 "candidateId" to newConfig.id,
                 "allowBootstrapSwitch" to allowBootstrapSwitch,
                 "allowPersistedCandidate" to allowPersistedCandidate,
+                "allowFormerActiveAsReserve" to allowFormerActiveAsReserve,
                 "vpnReady" to connectionStarted,
                 "tunAvailable" to (tunInterface != null)
             )
@@ -1089,10 +1531,12 @@ class GoatVpnService : VpnService() {
         val eligibleStatus =
             testStatus == "PASS" || testStatus == "SLOW"
 
+        // PASS/SLOW status is the eligibility gate. 125 KB/s classifies
+        // SLOW; it is not a minimum speed for using a healthy config.
         val validSpeed =
             downloadSpeed != null &&
                 downloadSpeed.isFinite() &&
-                downloadSpeed >= MINIMUM_SWITCH_SPEED_KBPS
+                downloadSpeed > 0.0
 
         val normalEligibility =
             eligibleStatus && validSpeed
@@ -1156,6 +1600,7 @@ class GoatVpnService : VpnService() {
         }
 
         val oldConfig = activeConfig
+        val oldIpFamily = activeIpFamily
 
         // Query the old Core state under the same mutex used by traffic stats.
         // A confirmed stopped Core must not make stopXrayStrict() abort the
@@ -1215,7 +1660,8 @@ class GoatVpnService : VpnService() {
             oldConfig?.let {
                 buildXrayConfig(
                     fd = fd,
-                    shareLink = it.config
+                    shareLink = it.config,
+                    ipFamily = oldIpFamily
                 )
             }
         } catch (error: Exception) {
@@ -1233,9 +1679,19 @@ class GoatVpnService : VpnService() {
                 "old=${oldConfig?.id} new=${latestConfig.id}"
         )
 
+        // The selector must not keep probing a Core while Active is being replaced.
+        pauseIpFamilySelector("ACTIVE_CONFIG_SWITCH")
+
+
+        // Track whether the replacement start was attempted so a stop failure
+        // cannot accidentally relabel the still-running old Core as the new one.
+        var replacementStartAttempted = false
+
         xrayStatsMutex.withLock {
             lastRxBytes = null
             lastTxBytes = null
+            lastTunRxBytes = null
+            lastTunTxBytes = null
 
             resetHealthTrafficCounters()
 
@@ -1256,6 +1712,7 @@ class GoatVpnService : VpnService() {
                     )
                 }
 
+                replacementStartAttempted = true
                 startXray(newXrayJson)
 
                 if (!isXrayRunning()) {
@@ -1266,39 +1723,49 @@ class GoatVpnService : VpnService() {
 
                 activeConfig = latestConfig
                 activeConfigId = latestConfig.id
+                activeIpFamily = XrayIpFamilyPolicy.AUTO
 
                 /*
                  * Persist the new Active only after Xray has actually started.
                  * If the selected config was the previous Reserve, the former
-                 * Active becomes Reserve. Otherwise the existing Reserve is
-                 * retained; an unvalidated former Active is never promoted.
+                 * Active becomes Reserve only when the caller permits it.
+                 * Recovery from an inconclusive Active Health explicitly opts
+                 * out so an unvalidated former Active is never promoted.
                  */
-                try {
-                    val nextReserveId =
-                        if (previousBootstrapState?.reserveConfigId == latestConfig.id) {
-                            oldConfig?.id
-                        } else {
-                            previousBootstrapState?.reserveConfigId
-                                ?.takeUnless { it == latestConfig.id }
-                        }
-
-                    configDao.updateBootstrapRoles(
-                        activeId = latestConfig.id,
-                        reserveId = nextReserveId,
-                        updatedAt = System.currentTimeMillis()
-                    )
-
-                    Log.i(
-                        "GoatVPN",
-                        "BOOTSTRAP_ROLE_PERSISTED active=${latestConfig.id} " +
-                            "reserve=$nextReserveId"
-                    )
-                } catch (roleError: Exception) {
-                    Log.e(
-                        "GoatVPN",
-                        "BOOTSTRAP_ROLE_PERSIST_FAILED active=${latestConfig.id}",
-                        roleError
-                    )
+                if (persistBootstrapRoles) {
+                    try {
+                        val nextReserveId =
+                            if (previousBootstrapState?.reserveConfigId == latestConfig.id) {
+                                oldConfig?.id.takeIf { allowFormerActiveAsReserve }
+                            } else {
+                                previousBootstrapState?.reserveConfigId
+                                    ?.takeUnless { it == latestConfig.id }
+                            }
+    
+                        configDao.updateBootstrapRoles(
+                            activeId = latestConfig.id,
+                            reserveId = nextReserveId,
+                            updatedAt = System.currentTimeMillis()
+                        )
+    
+                        Log.i(
+                            "GoatVPN",
+                            "BOOTSTRAP_ROLE_PERSISTED active=${latestConfig.id} " +
+                                "reserve=$nextReserveId"
+                        )
+                    } catch (roleError: Exception) {
+                        Log.e(
+                            "GoatVPN",
+                            "BOOTSTRAP_ROLE_PERSIST_FAILED active=${latestConfig.id}; rollingBackCore=true",
+                            roleError
+                        )
+                        throw IllegalStateException(
+                            "Failed to persist Bootstrap roles for Active ${latestConfig.id}",
+                            roleError
+                        )
+                    }
+    
+    
                 }
 
                 broadcastStatus(STATUS_CORE_RUNNING)
@@ -1338,7 +1805,41 @@ class GoatVpnService : VpnService() {
                     )
                 )
 
-                stopXraySafely()
+                val replacementStopped = stopXraySafely()
+                if (!replacementStopped) {
+                    // Do not launch the old Core while the failed replacement
+                    // may still be alive. Keep the runtime pointer aligned with
+                    // the Core that is actually reported as running.
+                    val observedCoreRunning = runCatching { isXrayRunning() }.getOrNull()
+                    when (observedCoreRunning) {
+                        true -> {
+                            val runningConfig = if (replacementStartAttempted) {
+                                latestConfig
+                            } else {
+                                oldConfig?.takeIf { oldCoreRunning }
+                            }
+                            activeConfig = runningConfig
+                            activeConfigId = runningConfig?.id
+                            activeIpFamily = if (runningConfig?.id == oldConfig?.id) {
+                                oldIpFamily
+                            } else {
+                                XrayIpFamilyPolicy.AUTO
+                            }
+                        }
+                        false, null -> {
+                            activeConfig = null
+                            activeConfigId = null
+                            activeIpFamily = XrayIpFamilyPolicy.AUTO
+                        }
+                    }
+                    broadcastStatus(STATUS_FAILED)
+                    Log.e(
+                        "GoatVPN",
+                        "ROLLBACK_ABORTED replacementCoreStopUnconfirmed=true " +
+                            "observedCoreRunning=$observedCoreRunning runtimeActive=$activeConfigId"
+                    )
+                    return@withLock false
+                }
 
                 if (oldConfig != null) {
                     try {
@@ -1361,32 +1862,38 @@ class GoatVpnService : VpnService() {
                         activeConfig = oldConfig
                         activeConfigId = oldConfig.id
 
-                        try {
-                            if (previousBootstrapState != null) {
-                                configDao.saveBootstrapState(
-                                    previousBootstrapState.copy(
+                        if (persistBootstrapRoles) {
+                            try {
+                                if (previousBootstrapState != null) {
+                                    configDao.saveBootstrapState(
+                                        previousBootstrapState.copy(
+                                            updatedAt = System.currentTimeMillis()
+                                        )
+                                    )
+                                } else {
+                                    configDao.updateBootstrapRoles(
+                                        activeId = oldConfig.id,
+                                        reserveId = null,
                                         updatedAt = System.currentTimeMillis()
                                     )
-                                )
-                            } else {
-                                configDao.updateBootstrapRoles(
-                                    activeId = oldConfig.id,
-                                    reserveId = null,
-                                    updatedAt = System.currentTimeMillis()
+                                }
+                            } catch (roleError: Exception) {
+                                Log.e(
+                                    "GoatVPN",
+                                    "BOOTSTRAP_ROLE_ROLLBACK_PERSIST_FAILED active=${oldConfig.id}",
+                                    roleError
                                 )
                             }
-                        } catch (roleError: Exception) {
-                            Log.e(
-                                "GoatVPN",
-                                "BOOTSTRAP_ROLE_ROLLBACK_PERSIST_FAILED active=${oldConfig.id}",
-                                roleError
-                            )
+    
+    
                         }
 
+                        activeIpFamily = oldIpFamily
                         Log.i(
                             "GoatVPN",
                             "ROLLBACK_SUCCESS id=${oldConfig.id}"
                         )
+                        broadcastStatus(STATUS_CORE_RUNNING)
                         DiagnosticLogger.record(
                             category = "SWITCH", event = "ACTIVE_SWITCH_ROLLBACK_SUCCEEDED",
                             level = "WARN", module = "GoatVpnService",
@@ -1415,7 +1922,31 @@ class GoatVpnService : VpnService() {
 
                         activeConfig = null
                         activeConfigId = null
+                        activeIpFamily = XrayIpFamilyPolicy.AUTO
 
+                        if (persistBootstrapRoles) {
+                            try {
+                                configDao.updateBootstrapRoles(
+                                    activeId = null,
+                                    reserveId = previousBootstrapState?.reserveConfigId,
+                                    updatedAt = System.currentTimeMillis()
+                                )
+                            } catch (roleError: Exception) {
+                                Log.e(
+                                    "GoatVPN",
+                                    "BOOTSTRAP_ROLE_CLEAR_FAILED",
+                                    roleError
+                                )
+                            }
+                        }
+
+                        broadcastStatus(STATUS_FAILED)
+                    }
+                } else {
+                    activeConfig = null
+                    activeConfigId = null
+
+                    if (persistBootstrapRoles) {
                         try {
                             configDao.updateBootstrapRoles(
                                 activeId = null,
@@ -1429,25 +1960,6 @@ class GoatVpnService : VpnService() {
                                 roleError
                             )
                         }
-
-                        broadcastStatus(STATUS_FAILED)
-                    }
-                } else {
-                    activeConfig = null
-                    activeConfigId = null
-
-                    try {
-                        configDao.updateBootstrapRoles(
-                            activeId = null,
-                            reserveId = previousBootstrapState?.reserveConfigId,
-                            updatedAt = System.currentTimeMillis()
-                        )
-                    } catch (roleError: Exception) {
-                        Log.e(
-                            "GoatVPN",
-                            "BOOTSTRAP_ROLE_CLEAR_FAILED",
-                            roleError
-                        )
                     }
 
                     Log.w(
@@ -1486,15 +1998,20 @@ class GoatVpnService : VpnService() {
                     }
                 } catch (error: Exception) {
                     Log.e("GoatVPN", "CLEAR_ACTIVE_CORE_STOP_ERROR old=$oldId", error)
-                    stopXraySafely()
+                    if (!stopXraySafely()) {
+                        Log.e(
+                            "GoatVPN",
+                            "CLEAR_ACTIVE_ABORTED coreStopUnconfirmed=true old=$oldId"
+                        )
+                        return@withLock false
+                    }
                 }
 
-                activeConfig = null
-                activeConfigId = null
-                lastRxBytes = null
-                lastTxBytes = null
-                resetHealthTrafficCounters()
-                broadcastStats(0L, 0L)
+                val coreStopped = runCatching { !isXrayRunning() }.getOrDefault(false)
+                if (!coreStopped) {
+                    Log.e("GoatVPN", "CLEAR_ACTIVE_ABORTED coreStillRunning=true old=$oldId")
+                    return@withLock false
+                }
 
                 try {
                     val state = configDao.getBootstrapState()
@@ -1504,14 +2021,151 @@ class GoatVpnService : VpnService() {
                         updatedAt = System.currentTimeMillis()
                     )
                 } catch (error: Exception) {
-                    Log.e("GoatVPN", "CLEAR_ACTIVE_ROLE_PERSIST_FAILED", error)
+                    Log.e("GoatVPN", "CLEAR_ACTIVE_ROLE_PERSIST_FAILED; runtimeStatePreserved=true", error)
+                    return@withLock false
                 }
 
+                activeConfig = null
+                activeConfigId = null
+                activeIpFamily = XrayIpFamilyPolicy.AUTO
+                lastRxBytes = null
+                lastTxBytes = null
+                lastTunRxBytes = null
+                lastTunTxBytes = null
+                resetHealthTrafficCounters()
+                broadcastStats(0L, 0L)
                 broadcastStatus(STATUS_STARTING)
                 Log.w("GoatVPN", "ACTIVE_CORE_CLEARED_FOR_RECOVERY old=$oldId reason=$reason tunPreserved=true")
                 true
             }
         }
+
+    /**
+     * Applies an IP-family decision to the existing Active config only.
+     * This method never changes Active identity, Bootstrap roles, or test queues.
+     */
+    private suspend fun switchActiveIpFamily(
+        expectedConfigId: String,
+        expectedGeneration: Long,
+        requestedFamily: String
+    ): Boolean = configSwitchMutex.withLock configLock@ {
+        val current = activeConfig
+        if (shutdownRequested || !connectionStarted || tunInterface == null ||
+            current == null || activeConfigId != expectedConfigId ||
+            selectorPublishedActiveId != expectedConfigId ||
+            selectorGeneration.get() != expectedGeneration
+        ) {
+            DiagnosticLogger.record(
+                category = "IP_FAMILY", event = "IP_FAMILY_SWITCH_REQUEST_STALE",
+                level = "WARN", module = "GoatVpnService",
+                fields = mapOf(
+                    "requestedConfigId" to expectedConfigId,
+                    "activeConfigId" to activeConfigId,
+                    "requestedGeneration" to expectedGeneration,
+                    "currentGeneration" to selectorGeneration.get()
+                )
+            )
+            return@configLock false
+        }
+        if (requestedFamily != XrayIpFamilyPolicy.IPV4 &&
+            requestedFamily != XrayIpFamilyPolicy.IPV6
+        ) return@configLock false
+        if (activeIpFamily == requestedFamily) return@configLock true
+
+        val fd = tunInterface?.fd ?: return@configLock false
+        val previousFamily = activeIpFamily
+        val newJson = try {
+            buildXrayConfig(fd, current.config, requestedFamily)
+        } catch (error: Exception) {
+            DiagnosticLogger.error(
+                category = "IP_FAMILY", event = "IP_FAMILY_MAIN_CONFIG_BUILD_FAILED",
+                module = "GoatVpnService", error = error,
+                fields = mapOf("configId" to expectedConfigId, "family" to requestedFamily)
+            )
+            return@configLock false
+        }
+        val rollbackJson = try {
+            buildXrayConfig(fd, current.config, previousFamily)
+        } catch (error: Exception) {
+            Log.e("GoatVPN", "IP_FAMILY_ROLLBACK_CONFIG_BUILD_FAILED", error)
+            return@configLock false
+        }
+
+        xrayStatsMutex.withLock statsLock@ {
+            val running = runCatching { isXrayRunning() }.getOrNull()
+            if (running != true) {
+                Log.w("GoatVPN", "IP_FAMILY_SWITCH_REJECTED coreRunning=" + running)
+                return@statsLock false
+            }
+
+            try {
+                stopXrayStrict()
+                startXray(newJson)
+                if (!isXrayRunning()) {
+                    throw IllegalStateException("Main Core did not start with " + requestedFamily)
+                }
+                activeIpFamily = requestedFamily
+                resetHealthTrafficCounters()
+                lastRxBytes = null
+                lastTxBytes = null
+                lastTunRxBytes = null
+                lastTunTxBytes = null
+                broadcastStatus(STATUS_CORE_RUNNING)
+                DiagnosticLogger.record(
+                    category = "IP_FAMILY", event = "IP_FAMILY_MAIN_SWITCH_SUCCEEDED",
+                    module = "GoatVpnService",
+                    fields = mapOf(
+                        "configId" to expectedConfigId,
+                        "family" to requestedFamily,
+                        "previousFamily" to previousFamily,
+                        "generation" to expectedGeneration
+                    )
+                )
+                true
+            } catch (switchError: Exception) {
+                Log.e("GoatVPN", "IP_FAMILY_MAIN_SWITCH_FAILED family=" + requestedFamily, switchError)
+                val stopped = stopXraySafely()
+                if (stopped) {
+                    try {
+                        startXray(rollbackJson)
+                        if (!isXrayRunning()) {
+                            throw IllegalStateException("Previous IP-family Core did not recover")
+                        }
+                        activeIpFamily = previousFamily
+                        broadcastStatus(STATUS_CORE_RUNNING)
+                        DiagnosticLogger.record(
+                            category = "IP_FAMILY", event = "IP_FAMILY_MAIN_SWITCH_ROLLED_BACK",
+                            level = "WARN", module = "GoatVpnService",
+                            fields = mapOf(
+                                "configId" to expectedConfigId,
+                                "requestedFamily" to requestedFamily,
+                                "restoredFamily" to previousFamily
+                            )
+                        )
+                    } catch (rollbackError: Exception) {
+                        Log.e("GoatVPN", "IP_FAMILY_MAIN_ROLLBACK_FAILED", rollbackError)
+                        activeConfig = null
+                        activeConfigId = null
+                        activeIpFamily = XrayIpFamilyPolicy.AUTO
+                        broadcastStatus(STATUS_FAILED)
+                        DiagnosticLogger.error(
+                            category = "IP_FAMILY", event = "IP_FAMILY_MAIN_ROLLBACK_FAILED",
+                            module = "GoatVpnService", error = rollbackError,
+                            fields = mapOf("configId" to expectedConfigId)
+                        )
+                    }
+                } else {
+                    Log.e("GoatVPN", "IP_FAMILY_MAIN_CORE_STOP_UNCONFIRMED; refusing rollback start")
+                    DiagnosticLogger.record(
+                        category = "IP_FAMILY", event = "IP_FAMILY_MAIN_CORE_STOP_UNCONFIRMED",
+                        level = "ERROR", module = "GoatVpnService",
+                        fields = mapOf("configId" to expectedConfigId)
+                    )
+                }
+                false
+            }
+        }
+    }
 
     // ---------------------------------------------------------
     // آمار ترافیک
@@ -1554,6 +2208,8 @@ class GoatVpnService : VpnService() {
 
         lastRxBytes = null
         lastTxBytes = null
+        lastTunRxBytes = null
+        lastTunTxBytes = null
         totalUsage = 0L
         connectionStartTime = SystemClock.elapsedRealtime()
 
@@ -1571,6 +2227,14 @@ class GoatVpnService : VpnService() {
                 if (activeConfigId == null) {
                     lastRxBytes = null
                     lastTxBytes = null
+                    lastTunRxBytes = null
+                    lastTunTxBytes = null
+                    continue
+                }
+
+                // A missing metrics port is a monitoring limitation, not a
+                // reason to repeatedly throw from the one-second sampler.
+                if (xrayMetricsPort == null) {
                     continue
                 }
 
@@ -1580,16 +2244,27 @@ class GoatVpnService : VpnService() {
 
                         val previousRx = lastRxBytes
                         val previousTx = lastTxBytes
+                        val previousTunRx = lastTunRxBytes
+                        val previousTunTx = lastTunTxBytes
 
                         lastRxBytes = snapshot.downloadBytes
                         lastTxBytes = snapshot.uploadBytes
+                        lastTunRxBytes = snapshot.tunDownloadBytes
+                        lastTunTxBytes = snapshot.tunUploadBytes
 
-                        if (previousRx == null || previousTx == null) {
+                        if (
+                            previousRx == null ||
+                            previousTx == null ||
+                            previousTunRx == null ||
+                            previousTunTx == null
+                        ) {
                             Log.d(
                                 "GoatVPN",
                                 "XRAY_STATS_BASELINE " +
-                                    "download=${snapshot.downloadBytes}, " +
-                                    "upload=${snapshot.uploadBytes}"
+                                    "proxyDownload=${snapshot.downloadBytes}, " +
+                                    "proxyUpload=${snapshot.uploadBytes}, " +
+                                    "tunDownload=${snapshot.tunDownloadBytes}, " +
+                                    "tunUpload=${snapshot.tunUploadBytes}"
                             )
                         } else {
                             val downloadDelta =
@@ -1600,11 +2275,23 @@ class GoatVpnService : VpnService() {
                                 (snapshot.uploadBytes - previousTx)
                                     .coerceAtLeast(0L)
 
+                            val tunDownloadDelta =
+                                (snapshot.tunDownloadBytes - previousTunRx)
+                                    .coerceAtLeast(0L)
+
+                            val tunUploadDelta =
+                                (snapshot.tunUploadBytes - previousTunTx)
+                                    .coerceAtLeast(0L)
+
                             totalUsage += downloadDelta + uploadDelta
 
                             addHealthTraffic(
                                 downloadBytes = downloadDelta,
-                                uploadBytes = uploadDelta
+                                uploadBytes = uploadDelta,
+                                tunDownloadBytes = tunDownloadDelta,
+                                tunUploadBytes = tunUploadDelta,
+                                tunDownloadCounterAvailable = snapshot.tunDownloadCounterAvailable,
+                                tunUploadCounterAvailable = snapshot.tunUploadCounterAvailable
                             )
 
                             broadcastStats(
@@ -1617,6 +2304,16 @@ class GoatVpnService : VpnService() {
                             "GoatVPN",
                             "XRAY_STATS_READ_FAILED",
                             e
+                        )
+                        // Mark this sample unavailable so a partial window
+                        // cannot trigger Active Health from incomplete counters.
+                        addHealthTraffic(
+                            downloadBytes = 0L,
+                            uploadBytes = 0L,
+                            tunDownloadBytes = 0L,
+                            tunUploadBytes = 0L,
+                            tunDownloadCounterAvailable = false,
+                            tunUploadCounterAvailable = false
                         )
                     }
                 }
@@ -1634,13 +2331,25 @@ class GoatVpnService : VpnService() {
         startId: Int
     ): Int {
 
+        if (intent?.action == ACTION_SET_IP_FAMILY) {
+            val family = intent.getStringExtra(EXTRA_IP_FAMILY).orEmpty()
+            val configId = intent.getStringExtra(EXTRA_IP_CONFIG_ID).orEmpty()
+            val generation = intent.getLongExtra(EXTRA_IP_GENERATION, Long.MIN_VALUE)
+            if (family == XrayIpFamilyPolicy.IPV4 || family == XrayIpFamilyPolicy.IPV6) {
+                serviceScope.launch {
+                    switchActiveIpFamily(configId, generation, family)
+                }
+            }
+            return START_STICKY
+        }
+
         if (intent?.action == ACTION_STOP_VPN) {
             Log.i("GoatVPN", "VPN_STOP_REQUEST_RECEIVED")
             DiagnosticLogger.record(
                 category = "VPN", event = "VPN_STOP_REQUEST_RECEIVED",
                 module = "GoatVpnService", fields = mapOf("startId" to startId)
             )
-            stopSelf(startId)
+            requestGracefulShutdown(startId)
             return START_NOT_STICKY
         }
 
@@ -1758,7 +2467,12 @@ class GoatVpnService : VpnService() {
                         )
                     }
 
-                    broadcastStatus(STATUS_STARTING)
+                    // A successful persisted-Active restore already emitted CORE_RUNNING
+                    // from switchActiveConfig(). Do not overwrite that live state with
+                    // STARTING after the restore has completed.
+                    if (activeConfigId.isNullOrBlank() || currentStatus != STATUS_CORE_RUNNING) {
+                        broadcastStatus(STATUS_STARTING)
+                    }
 
                     startStatsMonitoring()
 
@@ -1786,7 +2500,8 @@ class GoatVpnService : VpnService() {
                     )
 
                     // اگر Active ذخیره‌شده بازیابی نشده باشد، Bootstrap اولیه اجرا می‌شود.
-                    // در صورت بازیابی، Active Health اولیه آن را بلافاصله اعتبارسنجی می‌کند.
+                    // در صورت بازیابی، Health Monitor سبک آن را بررسی می‌کند و فقط
+                    // در صورت شکست Probe همراه با Direct سالم، Full Test اجرا می‌شود.
                     if (activeConfigId == null) {
                         scheduler.startBootstrapWithoutActive(
                             reason = "APP_STARTUP_BOOTSTRAP"
@@ -1799,7 +2514,7 @@ class GoatVpnService : VpnService() {
                     } else {
                         Log.i(
                             "GoatVPN",
-                            "PERSISTED_ACTIVE_RESTORED_PENDING_HEALTH_CHECK active=$activeConfigId"
+                            "PERSISTED_ACTIVE_RESTORED_PENDING_LIGHTWEIGHT_PROBE active=$activeConfigId"
                         )
                     }
 
@@ -1857,26 +2572,165 @@ class GoatVpnService : VpnService() {
                         e
                     )
 
-                    configTestScheduler?.stop()
+                    val schedulerToStop = configTestScheduler
+                    schedulerToStop?.stop()
                     configTestScheduler = null
 
                     xrayTestClient?.disconnect()
                     xrayTestClient = null
 
-                    stopXraySafely()
-                    releaseTunInterface()
+                    val schedulerStopped = try {
+                        withTimeoutOrNull(2_500L) {
+                            schedulerToStop?.awaitStopped()
+                            true
+                        } ?: false
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (shutdownError: Exception) {
+                        Log.e("GoatVPN", "STARTUP_FAILURE_SCHEDULER_JOIN_FAILED", shutdownError)
+                        false
+                    }
 
-                    activeConfig = null
-                    activeConfigId = null
-
-                    connectionStarted = false
-
-                    stopSelf()
+                    val coreStopped = if (schedulerStopped) {
+                        stopXraySafely()
+                    } else {
+                        Log.e(
+                            "GoatVPN",
+                            "STARTUP_FAILURE_SCHEDULER_STILL_RUNNING; skippingConcurrentCoreStop=true"
+                        )
+                        false
+                    }
+                    if (coreStopped) {
+                        resetXrayDnsResolverSafely()
+                        releaseTunInterface()
+                        activeConfig = null
+                        activeConfigId = null
+                        connectionStarted = false
+                        stopSelf()
+                    } else {
+                        // Keep this service alive so the native Core retains
+                        // its DialerController/protect callback and can be
+                        // stopped by a later recovery attempt. Do not clear the
+                        // runtime identity or release its TUN underneath it.
+                        Log.e(
+                            "GoatVPN",
+                            "VPN_START_FAILURE_CLEANUP_UNCONFIRMED; serviceRetained=true"
+                        )
+                    }
                 }
             }
         }
 
-        return START_NOT_STICKY
+        // If Android reclaims this foreground VPN process, ask it to
+        // recreate the service so the TUN/Core can be rebuilt from persisted roles.
+        // Explicit user disconnect still returns START_NOT_STICKY above.
+        return START_STICKY
+    }
+
+    // ---------------------------------------------------------
+    // Controlled VPN shutdown
+    // ---------------------------------------------------------
+
+    private fun requestGracefulShutdown(startId: Int) {
+        if (shutdownCompleted) {
+            stopSelf(startId)
+            return
+        }
+        if (shutdownRequested) {
+            Log.i("GoatVPN", "VPN_SHUTDOWN_ALREADY_IN_PROGRESS")
+            return
+        }
+
+        shutdownRequested = true
+        broadcastStatus(STATUS_STOPPING)
+        DiagnosticLogger.record(
+            category = "VPN",
+            event = "VPN_GRACEFUL_SHUTDOWN_STARTED",
+            module = "GoatVpnService",
+            fields = mapOf("startId" to startId, "activeId" to activeConfigId)
+        )
+
+        shutdownScope.launch {
+            val schedulerToStop = configTestScheduler
+            try {
+                schedulerToStop?.stop()
+                serviceJob.cancel()
+
+                val workersStopped = withTimeoutOrNull(15_000L) {
+                    schedulerToStop?.awaitStopped()
+                    serviceJob.join()
+                    true
+                } ?: false
+
+                if (!workersStopped) {
+                    shutdownRequested = false
+                    Log.e("GoatVPN", "VPN_SHUTDOWN_ABORTED workersStillRunning=true; coreAndTunPreserved=true")
+                    DiagnosticLogger.record(
+                        category = "VPN", event = "VPN_SHUTDOWN_INCOMPLETE",
+                        level = "ERROR", module = "GoatVpnService",
+                        fields = mapOf("reason" to "WORKERS_STILL_RUNNING")
+                    )
+                    broadcastStatus(STATUS_STOP_FAILED)
+                    return@launch
+                }
+
+                val coreStopped = stopXraySafely()
+                if (!coreStopped) {
+                    shutdownRequested = false
+                    Log.e("GoatVPN", "VPN_SHUTDOWN_ABORTED coreStopUnconfirmed=true; tunAndProtectionPreserved=true")
+                    DiagnosticLogger.record(
+                        category = "VPN", event = "VPN_SHUTDOWN_INCOMPLETE",
+                        level = "ERROR", module = "GoatVpnService",
+                        fields = mapOf("reason" to "XRAY_STOP_UNCONFIRMED")
+                    )
+                    broadcastStatus(STATUS_STOP_FAILED)
+                    return@launch
+                }
+
+                resetXrayDnsResolverSafely()
+                if (activeInstance === this@GoatVpnService) {
+                    activeInstance = null
+                }
+                activeConfig = null
+                activeConfigId = null
+                releaseTunInterface()
+                connectionStarted = false
+
+                statsJob?.cancel()
+                statsJob = null
+                configTestScheduler = null
+                xrayTestClient?.disconnect()
+                xrayTestClient = null
+                configRepository = null
+
+                shutdownCompleted = true
+                shutdownRequested = false
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
+
+                DiagnosticLogger.record(
+                    category = "VPN",
+                    event = "VPN_GRACEFUL_SHUTDOWN_COMPLETED",
+                    module = "GoatVpnService",
+                    fields = mapOf("coreStopped" to true, "tunReleased" to (tunInterface == null))
+                )
+                broadcastStatus(STATUS_DISCONNECTED)
+                stopSelf(startId)
+            } catch (cancelled: CancellationException) {
+                shutdownRequested = false
+                Log.w("GoatVPN", "VPN_GRACEFUL_SHUTDOWN_CANCELLED", cancelled)
+                broadcastStatus(STATUS_STOP_FAILED)
+                throw cancelled
+            } catch (error: Exception) {
+                shutdownRequested = false
+                Log.e("GoatVPN", "VPN_GRACEFUL_SHUTDOWN_FAILED", error)
+                DiagnosticLogger.error(
+                    category = "VPN", event = "VPN_GRACEFUL_SHUTDOWN_FAILED",
+                    module = "GoatVpnService", error = error
+                )
+                broadcastStatus(STATUS_STOP_FAILED)
+            }
+        }
     }
 
     // ---------------------------------------------------------
@@ -1891,7 +2745,8 @@ class GoatVpnService : VpnService() {
         )
         broadcastStatus(STATUS_DISCONNECTED)
 
-        configTestScheduler?.stop()
+        val schedulerToStop = configTestScheduler
+        schedulerToStop?.stop()
         configTestScheduler = null
 
         xrayTestClient?.disconnect()
@@ -1904,37 +2759,79 @@ class GoatVpnService : VpnService() {
             "CONFIG_TEST_SCHEDULER_STOPPED"
         )
 
+        // Cancel every owner that can mutate the Active Core, then wait for
+        // both the scheduler/coordinator action and service startup jobs to
+        // exit. A bounded wait avoids an ANR; on timeout we fail closed and
+        // retain the Core's TUN/protection resources instead of racing stopXray.
+        serviceJob.cancel()
+        val teardownJobsStopped = try {
+            runBlocking {
+                withTimeoutOrNull(1_000L) {
+                    schedulerToStop?.awaitStopped()
+                    serviceJob.join()
+                    true
+                } ?: false
+            }
+        } catch (error: Exception) {
+            Log.e("GoatVPN", "VPN_TEARDOWN_JOBS_JOIN_FAILED", error)
+            false
+        }
+
         /*
          * Stop the main Core before restoring Go's previous resolver.
          * Keep activeInstance available until Core shutdown is attempted,
          * because its DialerController may still need VpnService.protect().
          */
-        stopXraySafely()
-
-        resetXrayDnsResolverSafely()
-
-        if (activeInstance === this) {
-            activeInstance = null
+        val coreStopped = if (teardownJobsStopped) {
+            stopXraySafely()
+        } else {
+            Log.e(
+                "GoatVPN",
+                "VPN_TEARDOWN_JOBS_STILL_RUNNING; skippingConcurrentCoreStop=true"
+            )
+            false
+        }
+        if (!coreStopped) {
+            Log.e(
+                "GoatVPN",
+                "VPN_DESTROY_CORE_STOP_UNCONFIRMED; refusingDnsResetAndRuntimeStateClear=true"
+            )
+            // Keep the resolver and runtime identity intact: a Core that may
+            // still be alive can depend on both while the process is winding down.
+        } else {
+            resetXrayDnsResolverSafely()
         }
 
-        releaseTunInterface()
-
-        activeConfig = null
-        activeConfigId = null
-
-        connectionStarted = false
+        if (coreStopped) {
+            if (activeInstance === this) {
+                activeInstance = null
+            }
+            activeConfig = null
+            activeConfigId = null
+            releaseTunInterface()
+            connectionStarted = false
+        } else {
+            // The native Core may still be using both the TUN FD and the
+            // VpnService protection callback. Do not close either resource
+            // while shutdown is unconfirmed; the OS will reclaim them when
+            // the process itself exits.
+            Log.e(
+                "GoatVPN",
+                "VPN_DESTROY_RESOURCES_RETAINED reason=CORE_STOP_UNCONFIRMED " +
+                    "tunOpen=${tunInterface != null} activeId=$activeConfigId"
+            )
+        }
 
         statsJob?.cancel()
         statsJob = null
-
-        serviceScope.cancel()
-        serviceJob.cancel()
 
         Log.i(
             "GoatVPN",
             "VPN service destroyed"
         )
 
+        ipFamilySelectorClient?.shutdown()
+        ipFamilySelectorClient = null
         super.onDestroy()
     }
 

@@ -82,6 +82,25 @@ interface ConfigDao {
         updatedAt: Long
     )
 
+    @Query("""
+        UPDATE bootstrap_state
+        SET activeConfigId = :activeId,
+            reserveConfigId = :reserveId,
+            updatedAt = :updatedAt
+        WHERE id = 1
+          AND activeConfigId IS :expectedActiveId
+          AND reserveConfigId IS :expectedReserveId
+          AND updatedAt = :expectedUpdatedAt
+    """)
+    suspend fun compareAndSetBootstrapRoles(
+        expectedActiveId: String?,
+        expectedReserveId: String?,
+        expectedUpdatedAt: Long,
+        activeId: String?,
+        reserveId: String?,
+        updatedAt: Long
+    ): Int
+
 
     // --------------------------------------------------
     // کاندیدهای اولیه Active
@@ -100,10 +119,11 @@ interface ConfigDao {
                 (
                     lastGeneralValidStatus IN ('PASS', 'SLOW')
                     AND lastGeneralDownloadSpeedKbps IS NOT NULL
-                    AND lastGeneralDownloadSpeedKbps >= 125
+                    AND lastGeneralDownloadSpeedKbps >= 40
                 )
             )
             AND consecutiveGeneralFailures < 3
+            AND consecutiveGeneralSlow < 3
             AND (
                 lastOverallTestStatus IS NULL
                 OR lastOverallTestStatus != 'FAIL'
@@ -141,8 +161,18 @@ interface ConfigDao {
         testDurationMs: Long?
     )
 
+    @Query("UPDATE configs SET backendRank = NULL")
+    suspend fun clearBackendRanks()
+
+    @Query("UPDATE configs SET backendRank = :rank WHERE id = :id")
+    suspend fun updateSubscriptionRank(id: String, rank: Int)
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertConfigs(configs: List<ConfigEntity>)
+
+    // Atomic single-config insertion used by the General failure replacement flow.
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insertConfig(config: ConfigEntity): Long
 
     @Query("DELETE FROM configs WHERE id = :id")
     suspend fun deleteConfig(id: String)
@@ -287,6 +317,11 @@ interface ConfigDao {
                 ELSE consecutiveGeneralFailures + 1
             END,
 
+            consecutiveGeneralSlow = CASE
+                WHEN :slowSpeed = 1 THEN consecutiveGeneralSlow + 1
+                ELSE 0
+            END,
+
             consecutiveGeneralInconclusive = CASE
                 WHEN :inconclusive = 1
                     THEN consecutiveGeneralInconclusive + 1
@@ -299,7 +334,8 @@ interface ConfigDao {
         id: String,
         testedAt: Long,
         passed: Boolean,
-        inconclusive: Boolean
+        inconclusive: Boolean,
+        slowSpeed: Boolean
     )
 
     // Bootstrap probes update timing but never affect Local-General deletion streak.
