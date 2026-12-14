@@ -70,6 +70,7 @@ class IpFamilySelectorService : Service() {
         Thread(runnable, "GoatVPN-IpFamilySelector").apply { isDaemon = true }
     }
     private val activeConnection = AtomicReference<HttpURLConnection?>(null)
+    @Volatile private var currentTestStage: String = "IDLE"
     private val lock = Any()
     @Volatile private var activeSession: ActiveSession? = null
     @Volatile private var latestGeneration = Long.MIN_VALUE
@@ -285,8 +286,29 @@ class IpFamilySelectorService : Service() {
         return null
     }
 
+    private fun recordTestStage(
+        session: ActiveSession,
+        family: String,
+        stage: String,
+        extraFields: Map<String, Any?> = emptyMap()
+    ) {
+        currentTestStage = stage
+        DiagnosticLogger.record(
+            category = "IP_FAMILY",
+            event = "IP_FAMILY_TEST_STAGE",
+            module = TAG,
+            fields = mapOf(
+                "family" to family,
+                "configId" to session.configId,
+                "generation" to session.generation,
+                "stage" to stage
+            ) + extraFields
+        )
+    }
+
     private fun measureFamily(session: ActiveSession, family: String): SpeedResult {
         val startedAt = SystemClock.elapsedRealtime()
+        recordTestStage(session, family, "TEST_STARTED")
         DiagnosticLogger.record(
             category = "IP_FAMILY",
             event = "IP_FAMILY_TEST_STARTED",
@@ -312,8 +334,23 @@ class IpFamilySelectorService : Service() {
                 Thread.currentThread().interrupt()
                 SpeedResult(family, null, 0, null, "CANCELLED", "Selector session interrupted")
             } catch (error: Exception) {
+                val failedAtStage = currentTestStage
                 Log.w(TAG, "FAMILY_TEST_FAILED family=" + family +
-                    " configId=" + session.configId + " error=" + error.javaClass.simpleName)
+                    " configId=" + session.configId + " stage=" + failedAtStage +
+                    " error=" + error.javaClass.simpleName, error)
+                DiagnosticLogger.error(
+                    category = "IP_FAMILY",
+                    event = "IP_FAMILY_TEST_FAILED",
+                    module = TAG,
+                    error = error,
+                    fields = mapOf(
+                        "family" to family,
+                        "configId" to session.configId,
+                        "generation" to session.generation,
+                        "stage" to failedAtStage,
+                        "socksPort" to socksPort
+                    )
+                )
                 SpeedResult(
                     family, null, 0, null, "FAIL",
                     error.javaClass.simpleName + ": " + error.message.orEmpty()
@@ -321,8 +358,15 @@ class IpFamilySelectorService : Service() {
             }
         }
         activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+        recordTestStage(session, family, "CORE_STOPPING")
         val wasInterrupted = Thread.interrupted()
         val coreStopped = stopCore()
+        recordTestStage(
+            session,
+            family,
+            if (coreStopped) "SOCKS_LISTENER_CLOSED" else "CORE_STOP_UNCONFIRMED",
+            mapOf("socksListenerClosed" to coreStopped)
+        )
         if (wasInterrupted) Thread.currentThread().interrupt()
         val totalElapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
         DiagnosticLogger.record(
@@ -339,29 +383,40 @@ class IpFamilySelectorService : Service() {
                 "transferElapsedMs" to result.elapsedMs,
                 "totalElapsedMs" to totalElapsedMs,
                 "coreStopped" to coreStopped,
+                "socksListenerClosed" to coreStopped,
+                "failureStage" to currentTestStage,
                 "reason" to result.reason
             )
         )
         if (!coreStopped && result.status == "SUCCESS") {
             result = result.copy(status = "FAIL", speedKbps = null, reason = "Selector Core shutdown unconfirmed")
         }
+        currentTestStage = "IDLE"
         return result
     }
 
     private fun startCore(session: ActiveSession, family: String) {
+        recordTestStage(session, family, "BRIDGE_INITIALIZATION")
         ensureBridgeReady()
+        recordTestStage(session, family, "BRIDGE_READY")
         if (coreRunning && !stopCore()) {
             throw IllegalStateException("Previous selector Core shutdown is unconfirmed")
         }
+        recordTestStage(session, family, "LIBXRAY_INITIALIZATION")
         ensureLibXrayInitialized()
+        recordTestStage(session, family, "LIBXRAY_INITIALIZED")
 
+        recordTestStage(session, family, "OUTBOUND_CONVERSION")
         val outbounds = XrayConfigConverter.convertShareLinksToOutbounds(
             links = session.shareLink,
             logTag = TAG
         )
         XrayIpFamilyPolicy.apply(outbounds, family)
+        recordTestStage(session, family, "OUTBOUND_READY")
 
+        recordTestStage(session, family, "SOCKS_PORT_ALLOCATION")
         val port = getFreePort()
+        recordTestStage(session, family, "SOCKS_PORT_ALLOCATED", mapOf("socksPort" to port))
         val inbound = JSONObject()
             .put("tag", "ip-family-socks-in")
             .put("listen", "127.0.0.1")
@@ -388,13 +443,16 @@ class IpFamilySelectorService : Service() {
         // Record cleanup state before native invocation: runXray can partially start.
         coreRunning = true
         socksPort = port
+        recordTestStage(session, family, "CORE_START_REQUESTED", mapOf("socksPort" to port))
         invokeLibXray("runXray", JSONObject().put("xrayJson", config.toString()))
 
+        recordTestStage(session, family, "SOCKS_READY_WAIT", mapOf("socksPort" to port))
         val deadline = SystemClock.elapsedRealtime() + SOCKS_READY_TIMEOUT_MS
         while (SystemClock.elapsedRealtime() < deadline) {
             if (Thread.currentThread().isInterrupted) throw InterruptedException()
             if (isSocksListenerAlive(port)) {
                 Log.d(TAG, "SELECTOR_CORE_READY family=" + family + " socksPort=" + port)
+                recordTestStage(session, family, "SOCKS_READY", mapOf("socksPort" to port))
                 return
             }
             Thread.sleep(100L)
@@ -403,7 +461,9 @@ class IpFamilySelectorService : Service() {
     }
 
     private fun downloadThroughSocks(family: String): SpeedResult {
+        val session = activeSession ?: throw IllegalStateException("Active session is missing")
         val port = socksPort ?: throw IllegalStateException("Selector SOCKS port is missing")
+        recordTestStage(session, family, "SOCKS_CONNECT_AND_HTTP_RESPONSE", mapOf("socksPort" to port))
         var connection: HttpURLConnection? = null
         try {
             val proxy = Proxy(
@@ -423,10 +483,17 @@ class IpFamilySelectorService : Service() {
             connection.setRequestProperty("Range", "bytes=0-" + (DOWNLOAD_BYTES - 1))
 
             val statusCode = connection.responseCode
+            recordTestStage(
+                session,
+                family,
+                "HTTP_HEADERS_RECEIVED",
+                mapOf("httpStatus" to statusCode, "socksPort" to port)
+            )
             if (statusCode !in 200..299) {
                 throw IllegalStateException("Download HTTP " + statusCode)
             }
 
+            recordTestStage(session, family, "HTTP_BODY_READ", mapOf("httpStatus" to statusCode))
             val input = connection.inputStream
             val first = input.read()
             if (first < 0) throw IllegalStateException("Download returned an empty body")
@@ -448,6 +515,12 @@ class IpFamilySelectorService : Service() {
             }
 
             val speed = total.toDouble() * 1000.0 / elapsedMs.toDouble() / 1024.0
+            recordTestStage(
+                session,
+                family,
+                "HTTP_BODY_COMPLETE",
+                mapOf("bytes" to total, "elapsedMs" to elapsedMs, "speedKbps" to speed)
+            )
             val result = SpeedResult(family, speed, total, elapsedMs, "SUCCESS")
             DiagnosticLogger.record(
                 category = "IP_FAMILY",
