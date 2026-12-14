@@ -328,7 +328,7 @@ class IpFamilySelectorService : Service() {
                 if (!isCurrent(session)) {
                     SpeedResult(family, null, 0, null, "CANCELLED", "Active changed during Core startup")
                 } else {
-                    downloadThroughSocks(family)
+                    downloadThroughSocks(session, family)
                 }
             } catch (interrupted: InterruptedException) {
                 Thread.currentThread().interrupt()
@@ -358,6 +358,7 @@ class IpFamilySelectorService : Service() {
             }
         }
         activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+        val measurementStage = currentTestStage
         recordTestStage(session, family, "CORE_STOPPING")
         val wasInterrupted = Thread.interrupted()
         val coreStopped = stopCore()
@@ -384,7 +385,8 @@ class IpFamilySelectorService : Service() {
                 "totalElapsedMs" to totalElapsedMs,
                 "coreStopped" to coreStopped,
                 "socksListenerClosed" to coreStopped,
-                "failureStage" to currentTestStage,
+                "measurementStage" to measurementStage,
+                "finalStage" to currentTestStage,
                 "reason" to result.reason
             )
         )
@@ -460,8 +462,7 @@ class IpFamilySelectorService : Service() {
         throw IllegalStateException("Selector SOCKS listener did not become ready")
     }
 
-    private fun downloadThroughSocks(family: String): SpeedResult {
-        val session = activeSession ?: throw IllegalStateException("Active session is missing")
+    private fun downloadThroughSocks(session: ActiveSession, family: String): SpeedResult {
         val port = socksPort ?: throw IllegalStateException("Selector SOCKS port is missing")
         recordTestStage(session, family, "SOCKS_CONNECT_AND_HTTP_RESPONSE", mapOf("socksPort" to port))
         var connection: HttpURLConnection? = null
