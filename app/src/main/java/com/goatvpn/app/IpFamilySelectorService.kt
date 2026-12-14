@@ -341,6 +341,13 @@ class IpFamilySelectorService : Service() {
     }
 
     private fun chooseWinner(ipv4: SpeedResult, ipv6: SpeedResult): String? {
+        // A skipped/cancelled/inconclusive sample is not evidence that its
+        // address family is slower. Both samples must reach a conclusive
+        // SUCCESS or FAIL verdict before a family decision is allowed.
+        if (ipv4.status !in setOf("SUCCESS", "FAIL") ||
+            ipv6.status !in setOf("SUCCESS", "FAIL")
+        ) return null
+
         val v4 = ipv4.speedKbps
         val v6 = ipv6.speedKbps
         if (v4 != null && v6 != null) {
