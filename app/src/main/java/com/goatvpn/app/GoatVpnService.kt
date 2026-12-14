@@ -1544,8 +1544,8 @@ class GoatVpnService : VpnService() {
         val eligibleStatus =
             testStatus == "PASS" || testStatus == "SLOW"
 
-        // PASS/SLOW status is the eligibility gate. 125 KB/s classifies
-        // SLOW; it is not a minimum speed for using a healthy config.
+        // PASS/SLOW status is the eligibility gate. The configured 40 KB/s
+        // threshold classifies SLOW; it is not a separate eviction rule here.
         val validSpeed =
             downloadSpeed != null &&
                 downloadSpeed.isFinite() &&
