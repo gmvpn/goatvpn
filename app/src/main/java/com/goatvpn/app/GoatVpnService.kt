@@ -267,6 +267,43 @@ class GoatVpnService : VpnService() {
      * This must remain configured across Xray restarts and
      * Active config switches.
      */
+    /**
+     * DNS endpoint for resolving proxy-server hostnames inside the main core.
+     *
+     * A hard-coded public resolver (1.1.1.1) can be intercepted on some
+     * networks and answer with a bogus private address (observed: 10.10.34.36,
+     * dial -> connection refused), while the carrier resolver answers
+     * correctly. Prefer the validated physical network's resolver, the same
+     * choice the test processes make, and fall back to the public one.
+     */
+    private fun selectMainCoreDnsEndpoint(): Pair<String, String> {
+        return runCatching {
+            val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
+                as android.net.ConnectivityManager
+            val candidates = manager.allNetworks.mapNotNull { network ->
+                val caps = manager.getNetworkCapabilities(network)
+                    ?: return@mapNotNull null
+                if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                    !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                    !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                ) return@mapNotNull null
+                val priority = when {
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 0
+                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
+                    else -> 2
+                }
+                network to priority
+            }.sortedBy { it.second }
+
+            for ((network, _) in candidates) {
+                val servers = manager.getLinkProperties(network)?.dnsServers.orEmpty()
+                val selection = DirectDnsResolver.select(servers)
+                if (selection != null) return@runCatching selection.endpoint to selection.source
+            }
+            XRAY_DNS_ENDPOINT to "FALLBACK_NO_PHYSICAL_DNS"
+        }.getOrElse { XRAY_DNS_ENDPOINT to "FALLBACK_ERROR" }
+    }
+
     private fun ensureXrayDnsResolverConfigured() {
 
         if (xrayDnsResolverConfigured) {
@@ -281,15 +318,17 @@ class GoatVpnService : VpnService() {
 
             try {
 
+                val (dnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
+
                 Log.i(
                     "GoatVPN",
                     "XRAY_DNS_RESOLVER_CONFIGURING " +
-                        "endpoint=$XRAY_DNS_ENDPOINT"
+                        "endpoint=$dnsEndpoint source=$dnsSource"
                 )
 
                 LibXray.setDNS(
                     dialerController,
-                    XRAY_DNS_ENDPOINT
+                    dnsEndpoint
                 )
 
                 xrayDnsResolverConfigured = true
@@ -297,8 +336,18 @@ class GoatVpnService : VpnService() {
                 Log.i(
                     "GoatVPN",
                     "XRAY_DNS_RESOLVER_CONFIGURED " +
-                        "endpoint=$XRAY_DNS_ENDPOINT " +
+                        "endpoint=$dnsEndpoint source=$dnsSource " +
                         "protected=true"
+                )
+                DiagnosticLogger.record(
+                    category = "VPN",
+                    event = "MAIN_CORE_DNS_CONFIGURED",
+                    level = if (dnsSource.startsWith("FALLBACK")) "WARN" else "INFO",
+                    module = "GoatVpnService",
+                    fields = mapOf(
+                        "endpoint" to dnsEndpoint,
+                        "source" to dnsSource
+                    )
                 )
 
             } catch (e: Exception) {
