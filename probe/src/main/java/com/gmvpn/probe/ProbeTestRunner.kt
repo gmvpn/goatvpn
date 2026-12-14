@@ -147,7 +147,10 @@ class ProbeTestRunner(
         val boundedTimeoutMillis = timeoutMillis.coerceIn(
             1L, TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)
         )
-combined worker        return try {
+        val task = coreExecutor.submit<CombinedResult> {
+            PROCESS_CORE_LOCK.withLock { runHealthAndSpeedInternal(shareLink, boundedTimeoutMillis) }
+        }
+        return try {
             task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
             PROCESS_CORE_POISONED.set(true)
