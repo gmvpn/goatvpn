@@ -826,6 +826,23 @@ class XrayTestService : VpnService() {
         // Shared Go/libXray engine for ordinary Active Speed and
         // temporary-Xray Reserve/General throughput tests. Keep explicit
         // Android Network-bound controls on their existing bound path.
+        val selectedEngine = if (network == null && vpnNetwork == null) {
+            "LIBXRAY_RPC"
+        } else {
+            "KOTLIN_HTTP_NETWORK_BOUND"
+        }
+        DiagnosticLogger.record(
+            category = "TEST",
+            event = "SPEEDTEST_ENGINE_SELECTED",
+            module = "XrayTestService",
+            fields = mapOf(
+                "testType" to activeTestType,
+                "engine" to selectedEngine,
+                "networkBound" to (network != null || vpnNetwork != null),
+                "proxyConfigured" to (proxy != null),
+                "targetUrl" to urlString
+            )
+        )
         if (network == null && vpnNetwork == null) {
             return downloadSpeedViaLibXray(urlString, proxy)
         }
