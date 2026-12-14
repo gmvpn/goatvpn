@@ -882,22 +882,40 @@ class IpFamilySelectorService : Service() {
                 !capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
                 !capabilities.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             ) return@mapNotNull null
-            val priority = when {
+            val linkProperties = manager.getLinkProperties(network)
+            val hasDefaultRoute = linkProperties?.routes?.any { it.isDefaultRoute } == true
+            val transportPriority = when {
                 capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 0
                 capabilities.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
                 else -> 2
             }
-            network to priority
-        }.sortedBy { it.second }
+            Triple(network, hasDefaultRoute, transportPriority)
+        }.sortedWith(
+            compareByDescending<Triple<android.net.Network, Boolean, Int>> { it.second }
+                .thenBy { it.third }
+        )
 
         val rejected = mutableListOf<String>()
-        for ((network, _) in candidates) {
+        for ((network, hasDefaultRoute, transportPriority) in candidates) {
             val dnsServers = manager.getLinkProperties(network)?.dnsServers.orEmpty()
             val selection = DirectDnsResolver.select(dnsServers)
             if (selection != null) {
                 val allRejected = rejected + selection.rejectedServers
-                Log.i(TAG, "SELECTOR_DNS_CANDIDATE network=$network endpoint=" +
+                Log.i(TAG, "SELECTOR_DNS_CANDIDATE network=$network defaultRoute=$hasDefaultRoute " +
+                    "transportPriority=$transportPriority endpoint=" +
                     selection.endpoint + " source=" + selection.source)
+                DiagnosticLogger.record(
+                    category = "IP_FAMILY",
+                    event = "SELECTOR_DNS_NETWORK_SELECTED",
+                    module = TAG,
+                    fields = mapOf(
+                        "network" to network.toString(),
+                        "defaultRoute" to hasDefaultRoute,
+                        "transportPriority" to transportPriority,
+                        "endpoint" to selection.endpoint,
+                        "source" to selection.source
+                    )
+                )
                 return selection.copy(rejectedServers = allRejected)
             }
             rejected += dnsServers.map { it.hostAddress ?: it.toString() }
