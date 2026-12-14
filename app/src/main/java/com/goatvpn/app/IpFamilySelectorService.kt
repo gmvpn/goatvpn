@@ -376,6 +376,39 @@ class IpFamilySelectorService : Service() {
     }
 
     private fun measureFamily(session: ActiveSession, family: String): SpeedResult {
+        val measured = ConfigTrafficGate.tryWithLock(
+            context = applicationContext,
+            configId = session.configId,
+            owner = "IP_FAMILY_SELECTOR:$family",
+            lockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+        ) {
+            measureFamilyUnlocked(session, family)
+        }
+        if (measured != null) return measured
+
+        DiagnosticLogger.record(
+            category = "IP_FAMILY",
+            event = "IP_FAMILY_TEST_SKIPPED_TRAFFIC_GATE_BUSY",
+            level = "INFO",
+            module = TAG,
+            fields = mapOf(
+                "configId" to session.configId,
+                "generation" to session.generation,
+                "family" to family,
+                "lockKey" to ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+            )
+        )
+        return SpeedResult(
+            family = family,
+            speedKbps = null,
+            bytes = 0,
+            elapsedMs = null,
+            status = "SKIPPED",
+            reason = "Active tunnel traffic is reserved by another test"
+        )
+    }
+
+    private fun measureFamilyUnlocked(session: ActiveSession, family: String): SpeedResult {
         val startedAt = SystemClock.elapsedRealtime()
         recordTestStage(session, family, "TEST_STARTED")
         DiagnosticLogger.record(
