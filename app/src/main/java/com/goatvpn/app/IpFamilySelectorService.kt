@@ -379,25 +379,24 @@ class IpFamilySelectorService : Service() {
     }
 
     private fun chooseWinner(ipv4: SpeedResult, ipv6: SpeedResult): String? {
-        // A skipped/cancelled/inconclusive sample is not evidence that its
-        // address family is slower. Both samples must reach a conclusive
-        // SUCCESS or FAIL verdict before a family decision is allowed.
-        if (ipv4.status !in setOf("SUCCESS", "FAIL") ||
-            ipv6.status !in setOf("SUCCESS", "FAIL")
-        ) return null
+        // A family switch is a performance decision, not a failure fallback.
+        // Require two complete, positive measurements from the same cycle.
+        // A timeout, partial transfer, DNS error, skipped gate, or cancelled
+        // sample is inconclusive and must never be interpreted as 0 KB/s.
+        if (ipv4.status != "SUCCESS" || ipv6.status != "SUCCESS") return null
 
         val v4 = ipv4.speedKbps
+            ?.takeIf { it.isFinite() && it > 0.0 }
+            ?: return null
         val v6 = ipv6.speedKbps
-        if (v4 != null && v6 != null) {
-            return when {
-                v4 > v6 * 1.10 -> XrayIpFamilyPolicy.IPV4
-                v6 > v4 * 1.10 -> XrayIpFamilyPolicy.IPV6
-                else -> null
-            }
+            ?.takeIf { it.isFinite() && it > 0.0 }
+            ?: return null
+
+        return when {
+            v4 > v6 * 1.10 -> XrayIpFamilyPolicy.IPV4
+            v6 > v4 * 1.10 -> XrayIpFamilyPolicy.IPV6
+            else -> null
         }
-        if (v4 != null && v6 == null) return XrayIpFamilyPolicy.IPV4
-        if (v6 != null && v4 == null) return XrayIpFamilyPolicy.IPV6
-        return null
     }
 
     private fun recordTestStage(
