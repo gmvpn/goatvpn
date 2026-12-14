@@ -3211,11 +3211,18 @@ class XrayTestService : VpnService() {
                     .put("ip", "127.0.0.1")
             )
 
-        val errorLogPath =
-            File(filesDir, "xray-test-error.log").absolutePath
-
-        val accessLogPath =
-            File(filesDir, "xray-test-access.log").absolutePath
+        val errorLogFile = File(filesDir, "xray-test-error.log")
+        val accessLogFile = File(filesDir, "xray-test-access.log")
+        // Every temporary Core test gets a clean log boundary. Old DNS or
+        // transport errors must not be appended to a later test's evidence.
+        runCatching {
+            errorLogFile.writeText("")
+            accessLogFile.writeText("")
+        }.onFailure { error ->
+            Log.w(TAG, "TEST_CORE_LOG_RESET_FAILED", error)
+        }
+        val errorLogPath = errorLogFile.absolutePath
+        val accessLogPath = accessLogFile.absolutePath
 
         val logConfig = JSONObject()
             .put("loglevel", "debug")
