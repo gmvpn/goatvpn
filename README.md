@@ -75,7 +75,7 @@ The app currently calls:
 
 The config endpoint is expected to return an `items` array and, when pagination is available, a `next_cursor` (or `nextCursor`) value. Each config item should include `id`, `config`, `protocol`, and preferably `rank`, `probe_latency_ms`, `download_speed_kbps`, and `test_duration_ms`.
 
-**Backend compatibility is not yet verified from source.** The Android client sends `exclude_ids` and `cursor`, but the server must implement and return those fields for complete paging beyond the first page. The configured base URL is currently a private-LAN HTTP endpoint; do not expose the Bearer token over an untrusted network. HTTPS should be used when the Backend is reachable outside a trusted LAN.
+**Backend compatibility is not yet verified from source.** The Android client sends `exclude_ids` and `cursor`, but the server must implement and return those fields for complete paging beyond the first page. The configured base URL is currently a private-LAN HTTP endpoint sent through the app's protected raw-socket client. Keep that endpoint and its Bearer token on a trusted LAN only; use HTTPS whenever the Backend is reachable over an untrusted network. Subscription downloads use HTTPS.
 
 ## Build
 
@@ -95,4 +95,4 @@ The Bootstrap Manager and its foreground test coordinator are present on `main`.
 - The selector runs in its own Android process (`:xray_ip_selector`), separate from the live VPN Core, the full-test process, and the health process.
 - The main scheduler retains its existing priority and cadence: Active recovery/health, Reserve health/discovery, three-way optimization every five minutes, General scan hourly, and low-priority IPv6 maintenance.
 
-Cleartext HTTP is permitted only for the local Xray metrics listener at loopback. Remote control-plane and subscription traffic must use HTTPS.
+Android's platform HTTP stack permits cleartext only for the local Xray metrics listener at loopback. The custom protected-socket Backend client can still reach a private-LAN HTTP endpoint; that endpoint must remain on a trusted LAN, while any remote/untrusted Backend deployment must use HTTPS. Subscription downloads use HTTPS.
