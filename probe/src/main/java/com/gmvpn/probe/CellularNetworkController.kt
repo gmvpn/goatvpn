@@ -5,6 +5,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.TelephonyNetworkSpecifier
+import android.os.Build
 import android.telephony.SubscriptionManager
 import android.telephony.TelephonyManager
 import android.Manifest
@@ -49,8 +51,22 @@ class CellularNetworkController(context: Context) {
             clearCallback()
         }
 
+        if (appContext.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+            onState(false, "NOT READY: grant Phone permission to verify IranCell")
+            return
+        }
+        val dataSubscriptionId = SubscriptionManager.getDefaultDataSubscriptionId()
+        if (dataSubscriptionId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+            onState(false, "NOT READY: Android has no default mobile-data SIM")
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            onState(false, "NOT READY: this Android version cannot prove the cellular Network-to-SIM mapping")
+            return
+        }
         verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
         val request = NetworkRequest.Builder()
+            .setNetworkSpecifier(TelephonyNetworkSpecifier.Builder().setSubscriptionId(dataSubscriptionId).build())
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             // Explicitly request the underlying network, never a VpnService tunnel.
@@ -69,7 +85,9 @@ class CellularNetworkController(context: Context) {
                 val isNotVpn = caps != null &&
                     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
                     !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                if (!isCellular || !hasInternet || !isNotVpn) {
+                val networkSubscriptionId = (caps?.networkSpecifier as? TelephonyNetworkSpecifier)?.subscriptionId
+                if (!isCellular || !hasInternet || !isNotVpn || networkSubscriptionId != dataSubscriptionId ||
+                    SubscriptionManager.getDefaultDataSubscriptionId() != dataSubscriptionId) {
                     ready = false
                     cellularNetwork = null
                     verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
@@ -77,26 +95,6 @@ class CellularNetworkController(context: Context) {
                     // so its scheduled retry can issue a fresh cellular request.
                     clearCallback()
                     onState(false, "Rejected network: Probe requires direct cellular internet, not a VPN transport")
-                    return
-                }
-
-                if (appContext.checkSelfPermission(Manifest.permission.READ_PHONE_STATE)
-                    != PackageManager.PERMISSION_GRANTED) {
-                    ready = false
-                    cellularNetwork = null
-                    verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
-                    onState(false, "NOT READY: grant Phone permission to verify IranCell")
-                    clearCallback()
-                    return
-                }
-
-                val dataSubscriptionId = SubscriptionManager.getDefaultDataSubscriptionId()
-                if (dataSubscriptionId == SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
-                    ready = false
-                    cellularNetwork = null
-                    verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
-                    onState(false, "NOT READY: Android has no default mobile-data SIM")
-                    clearCallback()
                     return
                 }
 
@@ -176,10 +174,14 @@ class CellularNetworkController(context: Context) {
      */
     fun isReady(): Boolean {
         if (!isBoundAndVerified()) return false
+        val network = cellularNetwork ?: return false
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            (connectivity.getNetworkCapabilities(network)?.networkSpecifier as? TelephonyNetworkSpecifier)?.subscriptionId != verifiedDataSubscriptionId) {
+            ready = false
+            return false
+        }
         val dataSubscriptionId = SubscriptionManager.getDefaultDataSubscriptionId()
-        if (dataSubscriptionId == SubscriptionManager.INVALID_SUBSCRIPTION_ID ||
-            dataSubscriptionId != verifiedDataSubscriptionId
-        ) {
+        if (dataSubscriptionId == SubscriptionManager.INVALID_SUBSCRIPTION_ID || dataSubscriptionId != verifiedDataSubscriptionId) {
             ready = false
             return false
         }
@@ -209,8 +211,12 @@ class CellularNetworkController(context: Context) {
         val hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
         val isNotVpn = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        val networkSubscriptionId = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+            (caps.networkSpecifier as? TelephonyNetworkSpecifier)?.subscriptionId
+        else null
         val processStillBound = connectivity.boundNetworkForProcess == network
-        if (!stillCellular || !hasInternet || !isNotVpn || !processStillBound) {
+        if (!stillCellular || !hasInternet || !isNotVpn || !processStillBound ||
+            networkSubscriptionId == null || networkSubscriptionId != verifiedDataSubscriptionId) {
             ready = false
             return false
         }
@@ -228,11 +234,15 @@ class CellularNetworkController(context: Context) {
     @Synchronized
     fun stop() {
         ready = false
+        val previousNetwork = cellularNetwork
         cellularNetwork = null
         verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
         clearCallback()
-        // Only called when the Probe service itself is stopped.
-        connectivity.bindProcessToNetwork(null)
+        // Only release the binding owned by this controller; never clear a
+        // different component's process binding.
+        if (previousNetwork != null && connectivity.boundNetworkForProcess == previousNetwork) {
+            connectivity.bindProcessToNetwork(null)
+        }
     }
 
     companion object {

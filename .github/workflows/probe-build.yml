@@ -12,6 +12,7 @@ on:
       - test
   pull_request:
     branches:
+      - main
       - feature/probe-github-job-queue
       - feature/probe-vpn-isolation
       - feature/probe-verdict-rules

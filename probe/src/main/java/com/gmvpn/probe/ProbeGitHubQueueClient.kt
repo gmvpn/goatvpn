@@ -15,14 +15,14 @@ import java.security.MessageDigest
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
-class ProbeGitHubQueueClient(context: Context) {
+class ProbeGitHubQueueClient(context: Context, private val isCellularReady: () -> Boolean = { true }) {
     data class Config(val jobId: String, val linkHash: String, val protocol: String, val configLink: String)
     data class Job(val issueNumber: Int, val batchId: String, val configs: List<Config>, val leaseSeconds: Long, val queuedAtEpochMs: Long)
 
     private val appContext = context.applicationContext
     private val store = ProbeSecureStore(appContext)
     private val repository = "gmvpn/gmvpn-backend"
-    fun hasCredential(): Boolean = !store.loadToken().isNullOrBlank()
+    fun hasCredential(): Boolean = runCatching { !store.loadToken().isNullOrBlank() }.getOrDefault(false)
 
     /**
      * Independent backend watchdog. The Probe device checks the authoritative
@@ -164,24 +164,42 @@ class ProbeGitHubQueueClient(context: Context) {
                         .apply { timeZone = TimeZone.getTimeZone("UTC") }
                         .parse(issue.optString("created_at"))?.time ?: System.currentTimeMillis()
                 }.getOrDefault(System.currentTimeMillis()))
-            val labels = request("POST", "/issues/$issueNumber/labels", token,
-                JSONObject().put("labels", JSONArray().put("probe:claimed"))) as? JSONArray ?: continue
-            if ((0 until labels.length()).none { labels.optJSONObject(it)?.optString("name") == "probe:claimed" }) continue
-            request("DELETE", "/issues/$issueNumber/labels/probe%3Aqueued", token)
-            val claimedAt = System.currentTimeMillis()
-            val claim = JSONObject().put("batch_id", batchId).put("probe_id", store.probeId())
-                .put("lease_until", isoTime(claimedAt + job.leaseSeconds * 1000L))
-                .put("claimed_at", isoTime(claimedAt))
-            request("POST", "/issues/$issueNumber/comments", token, JSONObject().put("body", CLAIM_MARKER + claim))
-            val comments = request("GET", "/issues/$issueNumber/comments?per_page=100", token) as? JSONArray ?: continue
-            if (winningActiveClaim(comments, batchId)?.optString("probe_id") != store.probeId()) {
-                Log.i(TAG, "PROBE_BATCH_CLAIM_LOST issue=$issueNumber")
-                continue
+            var claimLabelTouched = false
+            try {
+                val labels = request("POST", "/issues/$issueNumber/labels", token,
+                    JSONObject().put("labels", JSONArray().put("probe:claimed"))) as? JSONArray ?: continue
+                if ((0 until labels.length()).none { labels.optJSONObject(it)?.optString("name") == "probe:claimed" }) continue
+                claimLabelTouched = true
+                request("DELETE", "/issues/$issueNumber/labels/probe%3Aqueued", token)
+                val claimedAt = System.currentTimeMillis()
+                val claim = JSONObject().put("batch_id", batchId).put("probe_id", store.probeId())
+                    .put("lease_until", isoTime(claimedAt + job.leaseSeconds * 1000L))
+                    .put("claimed_at", isoTime(claimedAt))
+                request("POST", "/issues/$issueNumber/comments", token, JSONObject().put("body", CLAIM_MARKER + claim))
+                val comments = request("GET", "/issues/$issueNumber/comments?per_page=100", token) as? JSONArray
+                    ?: throw IllegalStateException("Could not verify Probe claim ownership")
+                if (winningActiveClaim(comments, batchId)?.optString("probe_id") != store.probeId()) {
+                    Log.i(TAG, "PROBE_BATCH_CLAIM_LOST issue=$issueNumber")
+                    if (winningActiveClaim(comments, batchId) == null) rollbackUnownedClaim(issueNumber, batchId, token)
+                    continue
+                }
+                Log.i(TAG, "PROBE_BATCH_CLAIMED issue=$issueNumber configs=${configs.size}")
+                return job
+            } catch (error: Exception) {
+                if (claimLabelTouched) runCatching { rollbackUnownedClaim(issueNumber, batchId, token) }
+                throw error
             }
-            Log.i(TAG, "PROBE_BATCH_CLAIMED issue=$issueNumber configs=${configs.size}")
-            return job
         }
         return null
+    }
+
+    private fun rollbackUnownedClaim(issueNumber: Int, batchId: String, token: String) {
+        val comments = request("GET", "/issues/$issueNumber/comments?per_page=100", token) as? JSONArray
+            ?: throw IllegalStateException("Cannot safely roll back an unverified Probe claim")
+        if (winningActiveClaim(comments, batchId) != null) return
+        request("DELETE", "/issues/$issueNumber/labels/probe%3Aclaimed", token)
+        request("POST", "/issues/$issueNumber/labels", token,
+            JSONObject().put("labels", JSONArray().put("probe:queued")))
     }
 
     private fun parseConfig(item: JSONObject): Config? {
@@ -255,24 +273,28 @@ class ProbeGitHubQueueClient(context: Context) {
     }
 
     fun persistAndSubmit(issueNumber: Int, batchId: String, results: JSONArray): Boolean {
-        val report = JSONObject().put("batch_id", batchId).put("probe_id", store.probeId()).put("results", results)
-        store.savePendingReport(issueNumber, BATCH_RESULT_MARKER + report)
+        val probeId = store.probeId()
+        val report = JSONObject().put("batch_id", batchId).put("probe_id", probeId).put("results", results)
+        store.savePendingReport(issueNumber, batchId, probeId, BATCH_RESULT_MARKER + report)
         return retryPendingReport()
     }
 
     fun retryPendingReport(): Boolean {
-        val pending = store.loadPendingReport() ?: return true
+        val pending = store.loadPendingReportDetails() ?: return !store.hasPendingReport()
         val token = store.loadToken() ?: return false
-        val issueNumber = pending.first
-        val comment = pending.second
+        val issueNumber = pending.issueNumber
+        val comment = pending.comment
+        if (!hasActiveClaim(issueNumber, pending.batchId, pending.probeId)) return false
         val comments = request("GET", "/issues/$issueNumber/comments?per_page=100", token) as? JSONArray
-        val exists = comments?.let { list -> (0 until list.length()).any { list.optJSONObject(it)?.optString("body") == comment } } == true
+            ?: return false
+        val exists = (0 until comments.length()).any { comments.optJSONObject(it)?.optString("body") == comment }
         if (!exists) request("POST", "/issues/$issueNumber/comments", token, JSONObject().put("body", comment))
-        request("POST", "/issues/$issueNumber/labels", token, JSONObject().put("labels", JSONArray().put("probe:completed")))
+        if (!hasActiveClaim(issueNumber, pending.batchId, pending.probeId)) return false
+        request("POST", "/issues/$issueNumber/labels", token,
+            JSONObject().put("labels", JSONArray().put("probe:completed")))
+        if (!hasActiveClaim(issueNumber, pending.batchId, pending.probeId)) return false
         request("DELETE", "/issues/$issueNumber/labels/probe%3Aclaimed", token)
         store.clearPendingReport()
-        // The encrypted active-batch checkpoint is safe to remove only after
-        // GitHub confirms the single batch result comment is present.
         store.clearActiveBatch()
         Log.i(TAG, "PROBE_BATCH_RESULT_SUBMITTED issue=$issueNumber")
         return true
@@ -297,6 +319,7 @@ class ProbeGitHubQueueClient(context: Context) {
         return runCatching { JSONObject(body.substring(from, end)) }.getOrNull()
     }
     private fun request(method: String, path: String, token: String, body: JSONObject? = null): Any? {
+        check(isCellularReady()) { "IranCell cellular binding is not verified; GitHub request blocked" }
         var connection: HttpURLConnection? = null
         try {
             connection = URL("https://api.github.com/repos/$repository$path").openConnection() as HttpURLConnection
@@ -321,6 +344,7 @@ class ProbeGitHubQueueClient(context: Context) {
                 while (true) { val count = input.read(buffer); if (count < 0) break; output.write(buffer, 0, count) }
                 output.toString("UTF-8")
             }.orEmpty()
+            check(isCellularReady()) { "IranCell cellular binding was lost during GitHub request" }
             if (status !in 200..299) throw IllegalStateException("GitHub API HTTP $status: ${response.take(500)}")
             if (response.isBlank()) return null
             return if (response.trimStart().startsWith("[")) JSONArray(response) else JSONObject(response)

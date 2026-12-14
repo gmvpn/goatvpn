@@ -210,6 +210,10 @@ class MainActivity : Activity() {
             registerReceiver(statusReceiver, filter)
         }
         receiverRegistered = true
+        // Rehydrate the last in-process service state when Activity is recreated.
+        val snapshot = ProbeForegroundService.currentUiSnapshot()
+        status.text = snapshot.resultJson?.let(::renderResult)
+            ?: if (snapshot.ready) "READY — ${snapshot.message}" else "NOT READY — ${snapshot.message}"
     }
 
     override fun onStop() {

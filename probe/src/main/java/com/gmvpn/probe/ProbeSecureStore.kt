@@ -10,10 +10,12 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
+import org.json.JSONObject
 import java.util.UUID
 
 /** Stores the replaceable, Issues-only GitHub credential and pending report encrypted at rest. */
 class ProbeSecureStore(context: Context) {
+    data class PendingReport(val issueNumber: Int, val batchId: String, val probeId: String, val comment: String)
     private val prefs = context.applicationContext.getSharedPreferences(
         PREFS_NAME, Context.MODE_PRIVATE
     )
@@ -23,7 +25,9 @@ class ProbeSecureStore(context: Context) {
         prefs.edit().putString(KEY_TOKEN, encrypt(token.trim())).apply()
     }
 
-    fun loadToken(): String? = prefs.getString(KEY_TOKEN, null)?.let(::decrypt)
+    fun loadToken(): String? = prefs.getString(KEY_TOKEN, null)?.let { encrypted ->
+        runCatching { decrypt(encrypted) }.getOrNull()
+    }
 
     fun clearToken() {
         prefs.edit().remove(KEY_TOKEN).apply()
@@ -37,19 +41,42 @@ class ProbeSecureStore(context: Context) {
         return created
     }
 
-    fun savePendingReport(issueNumber: Int, resultComment: String) {
-        val payload = "$issueNumber\n$resultComment"
-        prefs.edit().putString(KEY_PENDING_REPORT, encrypt(payload)).apply()
+    fun savePendingReport(issueNumber: Int, batchId: String, probeId: String, resultComment: String) {
+        val payload = JSONObject().put("issue_number", issueNumber).put("batch_id", batchId)
+            .put("probe_id", probeId).put("comment", resultComment).toString()
+        check(prefs.edit().putString(KEY_PENDING_REPORT, encrypt(payload)).commit()) {
+            "Could not durably checkpoint pending Probe report"
+        }
     }
 
-    fun loadPendingReport(): Pair<Int, String>? {
+    fun loadPendingReportDetails(): PendingReport? {
         val encrypted = prefs.getString(KEY_PENDING_REPORT, null) ?: return null
         val raw = runCatching { decrypt(encrypted) }.getOrNull() ?: return null
+        val current = runCatching {
+            val json = JSONObject(raw)
+            PendingReport(json.getInt("issue_number"), json.getString("batch_id"),
+                json.getString("probe_id"), json.getString("comment"))
+        }.getOrNull()
+        if (current != null) return current
+
+        // Migrate the previous encrypted "issue\\ncomment" format without
+        // dropping a report checkpointed by an older Probe build.
         val separator = raw.indexOf('\n')
         if (separator <= 0) return null
         val issue = raw.substring(0, separator).toIntOrNull() ?: return null
-        return issue to raw.substring(separator + 1)
+        val comment = raw.substring(separator + 1)
+        val marker = "GMVPN_PROBE_BATCH_RESULT "
+        if (!comment.startsWith(marker)) return null
+        val report = runCatching { JSONObject(comment.removePrefix(marker)) }.getOrNull() ?: return null
+        val batch = report.optString("batch_id")
+        val probe = report.optString("probe_id")
+        if (batch.isBlank() || probe.isBlank()) return null
+        val migrated = PendingReport(issue, batch, probe, comment)
+        savePendingReport(issue, batch, probe, comment)
+        return migrated
     }
+
+    fun hasPendingReport(): Boolean = prefs.contains(KEY_PENDING_REPORT)
 
     fun clearPendingReport() {
         prefs.edit().remove(KEY_PENDING_REPORT).apply()

@@ -173,7 +173,7 @@ class ProbeForegroundService : Service() {
 
     private fun startQueuePolling() {
         if (!queuePollingEnabled || queueTask != null) return
-        if (!ProbeGitHubQueueClient(this).hasCredential()) {
+        if (!ProbeGitHubQueueClient(this) { networkController?.isReady() == true }.hasCredential()) {
             broadcastStatus(false, "GitHub Probe token is missing; configure an Issues-only token")
             updateNotification("GitHub Probe token required")
             return
@@ -199,7 +199,7 @@ class ProbeForegroundService : Service() {
         val controller = networkController ?: return
         if (!queuePollingEnabled || !controller.isReady() || isServiceStopping) return
         try {
-            val result = ProbeGitHubQueueClient(this).checkBackendSchedulerAndWake()
+            val result = ProbeGitHubQueueClient(this) { networkController?.isReady() == true }.checkBackendSchedulerAndWake()
             if (result != "watchdog_not_due" && result != "watchdog_request_pending") {
                 Log.i(TAG, "BACKEND_SCHEDULER_WATCHDOG result=" + result)
             }
@@ -212,7 +212,7 @@ class ProbeForegroundService : Service() {
         val controller = networkController ?: return
         if (!queuePollingEnabled || testRunning.get() || pendingTest != null) return
         if (!controller.isReady()) { ensureCellularNetwork(); return }
-        val client = ProbeGitHubQueueClient(this)
+        val client = ProbeGitHubQueueClient(this) { networkController?.isReady() == true }
         val store = ProbeSecureStore(this)
         try {
             if (!client.retryPendingReport()) return
@@ -277,6 +277,12 @@ class ProbeForegroundService : Service() {
                     val results = initialCheckpoint.optJSONArray("results") ?: JSONArray()
                     var nextIndex = initialCheckpoint.optInt("next_index", 0).coerceIn(0, job.configs.size)
                     while (nextIndex < job.configs.size) {
+                        if (runner?.canRunTests() != true) {
+                            throw IllegalStateException("Xray worker is poisoned or unavailable; batch checkpoint retained")
+                        }
+                        if (!controller.isReady()) {
+                            throw IllegalStateException("IranCell binding was lost; batch checkpoint retained")
+                        }
                         if (leaseRenewalFailed.get()) {
                             throw IllegalStateException("Probe GitHub claim lease could not be renewed; batch checkpoint retained")
                         }
@@ -471,6 +477,7 @@ class ProbeForegroundService : Service() {
         leaseRenewalScheduler.shutdownNow()
         testWorker.shutdownNow()
         val controller = networkController
+        val capturedRunner = runner
         // Do not unbind the process while a native Xray call or download is
         // still unwinding. Release the cellular binding after the worker exits.
         Thread({
@@ -486,6 +493,9 @@ class ProbeForegroundService : Service() {
                 while (!testWorker.isTerminated) {
                     testWorker.awaitTermination(1, TimeUnit.SECONDS)
                 }
+                // The runner owns a separate executor because native Xray calls
+                // may outlive the service's queue/test worker interruption.
+                capturedRunner?.shutdownAndAwait()
             } catch (error: InterruptedException) {
                 Thread.currentThread().interrupt()
             } finally {
@@ -544,6 +554,7 @@ class ProbeForegroundService : Service() {
     }
 
     private fun broadcastStatus(ready: Boolean, message: String) {
+        uiSnapshot = UiSnapshot(ready, message, null)
         sendBroadcast(
             Intent(ACTION_STATUS)
                 .setPackage(packageName)
@@ -553,6 +564,7 @@ class ProbeForegroundService : Service() {
     }
 
     private fun broadcastResult(result: ProbeTestRunner.Result) {
+        uiSnapshot = UiSnapshot(networkController?.isReady() == true, "${result.type}: ${result.status}", result.toJson())
         sendBroadcast(
             Intent(ACTION_STATUS)
                 .setPackage(packageName)
@@ -562,7 +574,12 @@ class ProbeForegroundService : Service() {
         )
     }
 
+    data class UiSnapshot(val ready: Boolean, val message: String, val resultJson: String?)
+
     companion object {
+        @Volatile private var uiSnapshot = UiSnapshot(false, "Probe service has not reported status", null)
+        fun currentUiSnapshot(): UiSnapshot = uiSnapshot
+
         const val ACTION_START = "com.gmvpn.probe.START"
         const val ACTION_STOP = "com.gmvpn.probe.STOP"
         const val ACTION_TEST_HEALTH = "com.gmvpn.probe.TEST_HEALTH"

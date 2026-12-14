@@ -106,7 +106,7 @@ jobs:
       - name: Assemble GoatVPN and Probe debug APKs
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon :app:assembleDebug :probe:assembleDebug
+          ./gradlew --no-daemon :probe:testDebugUnitTest :app:assembleDebug :probe:assembleDebug
 
       - name: Upload debug APKs
         uses: actions/upload-artifact@v4

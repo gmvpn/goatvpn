@@ -11,7 +11,10 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
-import java.util.concurrent.FutureTask
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
@@ -28,7 +31,8 @@ class ProbeTestRunner(
     private val isCellularBindingReady: () -> Boolean = isCellularReady
 ) {
     private val appContext = context.applicationContext
-    @Volatile private var corePoisoned = false
+    private val coreExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "GMVPN-Probe-Xray-Core").apply { isDaemon = true } }
+    private val corePoisoned: Boolean get() = PROCESS_CORE_POISONED.get()
 
     data class Result(
         val type: String,
@@ -78,6 +82,8 @@ class ProbeTestRunner(
 
     companion object {
         private const val TAG = "GMVPNProbeRunner"
+        private val PROCESS_CORE_POISONED = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val PROCESS_CORE_LOCK = ReentrantLock()
         private const val API_VERSION = 3
         private const val HEALTH_BYTES = 8L * 1024L
         private const val PROXY_SPEED_BYTES = 256L * 1024L
@@ -86,7 +92,6 @@ class ProbeTestRunner(
         private const val HEALTH_CONNECT_TIMEOUT_MS = 3_000
         private const val RESPONSE_TIMEOUT_MS = 5_000
         private const val TRANSFER_TIMEOUT_MS = 5_000
-        private const val SPEED_WINDOW_MS = 5_000L
         private const val HARD_CONFIG_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_CLOUDFLARE =
             "https://speed.cloudflare.com/__down?bytes=262144"
@@ -100,41 +105,23 @@ class ProbeTestRunner(
 
     fun run(type: String, shareLink: String, timeoutMillis: Long = TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)): Result {
         val normalizedType = type.uppercase()
-        val task = FutureTask { runInternal(normalizedType, shareLink) }
-        Thread(task, "GMVPN-Probe-$normalizedType").apply {
-            isDaemon = true
-            start()
-        }
+        val task = coreExecutor.submit<Result> { PROCESS_CORE_LOCK.withLock { runInternal(normalizedType, shareLink) } }
         return try {
             val boundedTimeoutMillis = timeoutMillis.coerceIn(
                 1L, TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)
             )
             task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
-            corePoisoned = true
+            PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
-            Thread({
-                runCatching { invokeLibXray("stopXray") }
-                    .onFailure { Log.e(TAG, "XRAY_TIMEOUT_STOP_FAILED", it) }
-            }, "GMVPN-Probe-Timeout-Cleanup").apply {
-                isDaemon = true
-                start()
-            }
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
                 null, null, 0, null,
                 "Per-config Health+Speed hard timeout reached; Xray shutdown requested"
             )
         } catch (_: InterruptedException) {
-            corePoisoned = true
+            PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
-            Thread({
-                runCatching { invokeLibXray("stopXray") }
-                    .onFailure { Log.e(TAG, "XRAY_INTERRUPT_STOP_FAILED", it) }
-            }, "GMVPN-Probe-Interrupt-Cleanup").apply {
-                isDaemon = true
-                start()
-            }
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
                 null, null, 0, null,
@@ -160,37 +147,18 @@ class ProbeTestRunner(
         val boundedTimeoutMillis = timeoutMillis.coerceIn(
             1L, TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)
         )
-        val task = FutureTask { runHealthAndSpeedInternal(shareLink, boundedTimeoutMillis) }
-        Thread(task, "GMVPN-Probe-HEALTH-SPEED").apply {
-            isDaemon = true
-            start()
-        }
-        return try {
+combined worker        return try {
             task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
-            corePoisoned = true
+            PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
-            Thread({
-                runCatching { invokeLibXray("stopXray") }
-                    .onFailure { Log.e(TAG, "XRAY_TIMEOUT_STOP_FAILED", it) }
-            }, "GMVPN-Probe-Timeout-Cleanup").apply {
-                isDaemon = true
-                start()
-            }
             CombinedResult(
                 inconclusive("HEALTH", "Per-config Health+Speed hard timeout reached; Xray shutdown requested"),
                 null, null, null
             )
         } catch (_: InterruptedException) {
-            corePoisoned = true
+            PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
-            Thread({
-                runCatching { invokeLibXray("stopXray") }
-                    .onFailure { Log.e(TAG, "XRAY_INTERRUPT_STOP_FAILED", it) }
-            }, "GMVPN-Probe-Interrupt-Cleanup").apply {
-                isDaemon = true
-                start()
-            }
             CombinedResult(
                 inconclusive("HEALTH", "Probe stage was interrupted; Xray shutdown requested"),
                 null, null, null
@@ -265,7 +233,7 @@ class ProbeTestRunner(
         }
 
         if (core != null && !stopXray(core)) {
-            corePoisoned = true
+            PROCESS_CORE_POISONED.set(true)
             val shutdownReason = "Xray shutdown could not be verified; further tests are blocked"
             health = health?.copy(
                 status = "INCONCLUSIVE",
@@ -293,7 +261,15 @@ class ProbeTestRunner(
     private fun elapsedSinceMs(startedNs: Long): Long =
         ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
 
-    fun canRunTests(): Boolean = !corePoisoned
+    fun shutdownAndAwait() {
+        coreExecutor.shutdownNow()
+        while (!coreExecutor.isTerminated) {
+            try { coreExecutor.awaitTermination(1, TimeUnit.SECONDS) }
+            catch (_: InterruptedException) { Thread.interrupted() }
+        }
+    }
+
+    fun canRunTests(): Boolean = !corePoisoned && !coreExecutor.isShutdown
 
     private fun runInternal(type: String, shareLink: String): Result {
         val normalizedType = type.uppercase()
@@ -342,7 +318,7 @@ class ProbeTestRunner(
         }
 
         if (core != null && !stopXray(core)) {
-            corePoisoned = true
+            PROCESS_CORE_POISONED.set(true)
             result = result.copy(
                 status = "INCONCLUSIVE",
                 reason = listOfNotNull(
@@ -425,7 +401,7 @@ class ProbeTestRunner(
     }
 
     private fun runSpeed(port: Int): Result {
-        val primary = download(DOWNLOAD_CLOUDFLARE, PROXY_SPEED_BYTES, port, totalTimeoutMs = SPEED_WINDOW_MS)
+        val primary = download(DOWNLOAD_CLOUDFLARE, PROXY_SPEED_BYTES, port)
         if (primary.complete) {
             return Result(
                 "SPEED", "PASS", null, "CLOUDFLARE", primary.speedKbps, null,
@@ -434,7 +410,7 @@ class ProbeTestRunner(
         }
 
         requireCellularReady()
-        val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port, useRange = true, totalTimeoutMs = SPEED_WINDOW_MS)
+        val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port, useRange = true)
         if (secondary.complete) {
             return Result(
                 "SPEED", "PASS", null, "CACHEFLY", secondary.speedKbps, null,
@@ -449,11 +425,11 @@ class ProbeTestRunner(
         // only and must never turn a failed proxy speed test into PASS.
         val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
             health204(HEALTH_URL_SECONDARY, null)
-        val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null, useRange = true, totalTimeoutMs = SPEED_WINDOW_MS)
+        val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null, useRange = true)
         val direct = if (directPrimary.speedKbps?.let { it.isFinite() && it > 0.0 } == true) {
             directPrimary
         } else {
-            download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null, totalTimeoutMs = SPEED_WINDOW_MS)
+            download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
         }
         val partialSpeed = listOfNotNull(primary.speedKbps, secondary.speedKbps).maxOrNull()
         val selected = if (directHealthy) "FAIL" else "INCONCLUSIVE"
@@ -558,7 +534,7 @@ class ProbeTestRunner(
             throw IllegalStateException("Xray did not open a working SOCKS5 listener on port $port")
         } catch (error: Exception) {
             if (!stopXray(session)) {
-                corePoisoned = true
+                PROCESS_CORE_POISONED.set(true)
                 throw IllegalStateException(
                     "Xray startup failed and native shutdown is unconfirmed; refusing further starts",
                     error
@@ -656,8 +632,7 @@ class ProbeTestRunner(
         urlString: String,
         targetBytes: Long,
         socksPort: Int?,
-        useRange: Boolean = false,
-        totalTimeoutMs: Long? = null
+        useRange: Boolean = false
     ): Measurement {
         requireCellularReady()
         var connection: HttpURLConnection? = null
@@ -700,35 +675,16 @@ class ProbeTestRunner(
 
             val transferStarted = System.nanoTime()
             transferStartedNs = transferStarted
-            // Speed probes use a strict five-second body-transfer window.
-            // Health transfers retain the five-second per-read inactivity timeout.
-            val transferDeadlineNs = totalTimeoutMs?.let {
-                transferStarted + TimeUnit.MILLISECONDS.toNanos(it)
-            }
-            var speedWindowExpired = false
+            // Five seconds is a per-read inactivity timeout, matching backend semantics;
+            // it is not a total body-transfer deadline. Slow steady transfers may PASS.
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16 * 1024)
                 while (bytes < targetBytes) {
                     requireCellularBindingReady()
-                    if (transferDeadlineNs != null) {
-                        val remainingNs = transferDeadlineNs - System.nanoTime()
-                        if (remainingNs <= 0L) {
-                            speedWindowExpired = true
-                            break
-                        }
-                        val remainingMs = TimeUnit.NANOSECONDS.toMillis(remainingNs)
-                            .coerceAtLeast(1L).coerceAtMost(Int.MAX_VALUE.toLong())
-                        connection.readTimeout = remainingMs.toInt()
-                    } else {
-                        connection.readTimeout = TRANSFER_TIMEOUT_MS
-                    }
+                    connection.readTimeout = TRANSFER_TIMEOUT_MS
                     val count = try {
                         input.read(buffer, 0, minOf(buffer.size.toLong(), targetBytes - bytes).toInt())
                     } catch (timeout: java.net.SocketTimeoutException) {
-                        if (transferDeadlineNs != null) {
-                            speedWindowExpired = true
-                            break
-                        }
                         throw timeout
                     }
                     if (count < 0) break
@@ -739,26 +695,17 @@ class ProbeTestRunner(
                 ((System.nanoTime() - transferStarted) / 1_000_000L).coerceAtLeast(1L)
             transferMs = measuredTransferMs
             // Backend reports decimal KB/s (bytes / 1000 / seconds).
-            val speed = if (bytes > 0) bytes / 1000.0 / (measuredTransferMs / 1000.0) else null
-            val complete = bytes >= targetBytes
-            val windowElapsed = totalTimeoutMs != null &&
-                (speedWindowExpired || measuredTransferMs >= totalTimeoutMs)
-            val reason = when {
-                complete -> null
-                windowElapsed -> "5-second download window elapsed; partial throughput retained: $bytes/$targetBytes bytes"
-                else -> "Incomplete body: $bytes/$targetBytes bytes"
-            }
+            val speed = ProbeSpeedPolicy.throughputKbps(bytes, measuredTransferMs)
+            val complete = ProbeSpeedPolicy.isPass(bytes, targetBytes)
+            val reason = if (complete) null else "Incomplete body: $bytes/$targetBytes bytes"
             return Measurement(complete, bytes, speed, ttfb, transferMs, reason)
         } catch (error: Exception) {
             val elapsedTransfer = if (transferStartedNs > 0L) {
                 ((System.nanoTime() - transferStartedNs) / 1_000_000L).coerceAtLeast(1L)
             } else null
-            val speedWindowMs = if (
-                bytes > 0 && error is java.net.SocketTimeoutException
-            ) TRANSFER_TIMEOUT_MS.toLong() else elapsedTransfer
-            val speed = if (bytes > 0 && speedWindowMs != null) {
-                bytes / 1000.0 / (speedWindowMs / 1000.0)
-            } else null
+            val speedWindowMs = if (bytes > 0 && error is java.net.SocketTimeoutException)
+                TRANSFER_TIMEOUT_MS.toLong() else elapsedTransfer
+            val speed = speedWindowMs?.let { ProbeSpeedPolicy.throughputKbps(bytes, it) }
             return Measurement(
                 false, bytes, speed, ttfb, elapsedTransfer,
                 "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
