@@ -41,7 +41,7 @@ The client timeout allows the complete three-stage health sequence to finish.
 - FAIL, or INCONCLUSIVE with `directHealthy=true`, is evidence against the tested config.
 - INCONCLUSIVE with an unhealthy or unknown direct connection is a network/infrastructure uncertainty. It must not increment config failure counters, evict the config, or clear a role.
 
-A valid Active or Reserve must meet the 125 KB/s minimum eligibility floor. General configs are evicted after three consecutive General failures or when their newest valid measured speed is below 125 KB/s. Active and Reserve are protected from pool eviction.
+A valid Active or Reserve must meet the 40 KB/s minimum eligibility floor. General configs are evicted after three consecutive General failures or when their newest valid measured speed is below 40 KB/s. Active and Reserve are protected from pool eviction.
 
 ### Initial connection and reconnect
 
@@ -85,4 +85,14 @@ The GitHub Actions workflow builds the debug APK with:
 ./gradlew --no-daemon :app:assembleDebug
 ```
 
-The current Bootstrap work is isolated on `feature/bootstrap-manager`. Merge it into `main` only after the Android build, backend contract, and device-level recovery/optimization flows have been verified.
+The Bootstrap Manager and its foreground test coordinator are present on `main`.
+
+### Throughput engine and IP-family selection
+
+- Full Active Speed, Reserve/General config throughput tests, three-way comparisons, and the Active IP-family selector use the libXray `downloadTest` RPC engine for comparable proxy-path measurements.
+- Lightweight Active/Reserve health probes remain small HTTP checks bound to the Android VPN Network or the isolated Reserve SOCKS proxy. They are liveness checks, not throughput-ranking measurements.
+- New Active configs start with `ForceIPv4`. The isolated IP-family selector may request a switch only after two consecutive comparisons in which both IPv4 and IPv6 completed the full 16 KiB sample and one family measured more than 10% faster. Any failed, partial, skipped, or cancelled sample is inconclusive and cannot trigger a switch.
+- The selector runs in its own Android process (`:xray_ip_selector`), separate from the live VPN Core, the full-test process, and the health process.
+- The main scheduler retains its existing priority and cadence: Active recovery/health, Reserve health/discovery, three-way optimization every five minutes, General scan hourly, and low-priority IPv6 maintenance.
+
+Cleartext HTTP is permitted only for the local Xray metrics listener at loopback. Remote control-plane and subscription traffic must use HTTPS.
