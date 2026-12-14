@@ -604,6 +604,8 @@ class IpFamilySelectorService : Service() {
                 "engine" to "LIBXRAY_RPC",
                 "proxy" to proxyUrl,
                 "targetBytes" to DOWNLOAD_BYTES,
+                "responseTimeoutMs" to CONNECT_TIMEOUT_MS,
+                "transferTimeoutMs" to READ_TIMEOUT_MS,
                 "operationId" to operationId
             )
         )
