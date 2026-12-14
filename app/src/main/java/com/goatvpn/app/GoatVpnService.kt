@@ -47,6 +47,8 @@ class GoatVpnService : VpnService() {
         const val EXTRA_STATUS = "status"
         const val ACTION_STOP_VPN = "com.goatvpn.app.ACTION_STOP_VPN"
         const val ACTION_SET_IP_FAMILY = "com.goatvpn.app.ACTION_SET_IP_FAMILY"
+        const val ACTION_IP_FAMILY_SWITCH_RESULT = "com.goatvpn.app.ACTION_IP_FAMILY_SWITCH_RESULT"
+        const val EXTRA_IP_SWITCH_SUCCESS = "ip_family_switch_success"
         const val EXTRA_IP_FAMILY = "ip_family"
         const val EXTRA_IP_CONFIG_ID = "ip_config_id"
         const val EXTRA_IP_GENERATION = "ip_generation"
@@ -787,6 +789,17 @@ class GoatVpnService : VpnService() {
 
     private fun startXray(xrayJson: String) {
         xrayMetricsReadyLogged = false
+
+        // Each Core instance starts with a clean log so exported diagnostics
+        // cannot mistake messages from an earlier run for current evidence.
+        runCatching {
+            java.io.File(filesDir, "xray-main-error.log").apply {
+                parentFile?.mkdirs()
+                writeText("")
+            }
+        }.onFailure { error ->
+            Log.w("GoatVPN", "MAIN_XRAY_LOG_RESET_FAILED", error)
+        }
 
         /*
          * Must be configured before the first runXray call.
@@ -2337,7 +2350,44 @@ class GoatVpnService : VpnService() {
             val generation = intent.getLongExtra(EXTRA_IP_GENERATION, Long.MIN_VALUE)
             if (family == XrayIpFamilyPolicy.IPV4 || family == XrayIpFamilyPolicy.IPV6) {
                 serviceScope.launch {
-                    switchActiveIpFamily(configId, generation, family)
+                    val switched = runCatching {
+                        switchActiveIpFamily(configId, generation, family)
+                    }.onFailure { error ->
+                        DiagnosticLogger.error(
+                            category = "IP_FAMILY",
+                            event = "IP_FAMILY_SWITCH_EXECUTION_FAILED",
+                            module = "GoatVpnService",
+                            error = error,
+                            fields = mapOf(
+                                "configId" to configId,
+                                "generation" to generation,
+                                "family" to family
+                            )
+                        )
+                    }.getOrDefault(false)
+
+                    // The selector must wait for the real Core result, not
+                    // treat startService() acceptance as a successful switch.
+                    sendBroadcast(
+                        Intent(ACTION_IP_FAMILY_SWITCH_RESULT)
+                            .setPackage(packageName)
+                            .putExtra(EXTRA_IP_CONFIG_ID, configId)
+                            .putExtra(EXTRA_IP_GENERATION, generation)
+                            .putExtra(EXTRA_IP_FAMILY, family)
+                            .putExtra(EXTRA_IP_SWITCH_SUCCESS, switched)
+                    )
+                    DiagnosticLogger.record(
+                        category = "IP_FAMILY",
+                        event = if (switched) "IP_FAMILY_SWITCH_RESULT_SENT" else "IP_FAMILY_SWITCH_FAILURE_SENT",
+                        level = if (switched) "INFO" else "WARN",
+                        module = "GoatVpnService",
+                        fields = mapOf(
+                            "configId" to configId,
+                            "generation" to generation,
+                            "family" to family,
+                            "success" to switched
+                        )
+                    )
                 }
             }
             return START_STICKY
