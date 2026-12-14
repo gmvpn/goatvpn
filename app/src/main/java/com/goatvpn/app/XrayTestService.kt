@@ -532,41 +532,77 @@ class XrayTestService : VpnService() {
             )
         }
 
+        val rejectedDnsServers = mutableListOf<String>()
         for ((network, _, _) in candidates) {
             ensureTestNotCancelled()
 
-            val linkProperties =
-                connectivityManager.getLinkProperties(network)
-
-            val dnsAddress =
-                linkProperties?.dnsServers?.firstOrNull()
-                    ?: continue
-
-            val dnsHost = dnsAddress.hostAddress
-                ?.substringBefore("%")
-                ?: continue
-
-            val dnsServer = if (dnsHost.contains(":")) {
-                "[$dnsHost]:53"
-            } else {
-                "$dnsHost:53"
+            val linkProperties = connectivityManager.getLinkProperties(network)
+            val dnsServers = linkProperties?.dnsServers.orEmpty()
+            val selection = DirectDnsResolver.select(dnsServers)
+            if (selection == null) {
+                rejectedDnsServers += dnsServers.map { it.hostAddress ?: it.toString() }
+                continue
             }
 
+            val allRejected = rejectedDnsServers + selection.rejectedServers
             Log.i(
                 TAG,
-                "DIRECT_NETWORK_SELECTED network=$network dns=$dnsServer"
+                "DIRECT_NETWORK_SELECTED network=$network dns=${selection.endpoint} " +
+                    "dnsSource=${selection.source}"
+            )
+            DiagnosticLogger.record(
+                category = "TEST",
+                event = "DIRECT_NETWORK_DNS_SELECTED",
+                module = TAG,
+                fields = mapOf(
+                    "network" to network.toString(),
+                    "dnsEndpoint" to selection.endpoint,
+                    "dnsSource" to selection.source,
+                    "rejectedDnsServers" to allRejected,
+                    "privateDnsActive" to (linkProperties?.isPrivateDnsActive == true),
+                    "privateDnsServerName" to linkProperties?.privateDnsServerName
+                )
             )
 
             return DirectNetworkInfo(
                 network = network,
-                dnsServer = dnsServer
+                dnsServer = selection.endpoint
+            )
+        }
+
+        // A validated physical network exists, but Android exposed no usable
+        // unicast resolver. Use the same protected public fallback as the
+        // selector rather than passing ::1/127.0.0.1 into libXray.
+        val fallbackNetwork = candidates.firstOrNull()?.first
+        if (fallbackNetwork != null) {
+            val fallback = DirectDnsResolver.fallback(rejectedDnsServers)
+            Log.w(
+                TAG,
+                "DIRECT_NETWORK_DNS_FALLBACK network=$fallbackNetwork " +
+                    "dns=${fallback.endpoint} rejected=$rejectedDnsServers"
+            )
+            DiagnosticLogger.record(
+                category = "TEST",
+                event = "DIRECT_NETWORK_DNS_FALLBACK",
+                level = "WARN",
+                module = TAG,
+                fields = mapOf(
+                    "network" to fallbackNetwork.toString(),
+                    "dnsEndpoint" to fallback.endpoint,
+                    "dnsSource" to fallback.source,
+                    "rejectedDnsServers" to fallback.rejectedServers
+                )
+            )
+            return DirectNetworkInfo(
+                network = fallbackNetwork,
+                dnsServer = fallback.endpoint
             )
         }
 
         return DirectNetworkInfo(
             network = null,
             dnsServer = null,
-            reason = "Direct network DNS is unavailable"
+            reason = "No validated direct network available"
         )
     }
 
