@@ -1656,10 +1656,14 @@ class GoatVpnService : VpnService() {
 
         // Build and validate the replacement config while the current core is
         // still serving traffic. Only the actual Xray stop/start remains offline.
+        // Every newly promoted Active starts on IPv4. The independent
+        // selector may later move it to IPv6 only after two conclusive
+        // measurements show a repeatable advantage greater than 10%.
         val newXrayJson = try {
             buildXrayConfig(
                 fd = fd,
-                shareLink = latestConfig.config
+                shareLink = latestConfig.config,
+                ipFamily = XrayIpFamilyPolicy.IPV4
             )
         } catch (error: Exception) {
             Log.e("GoatVPN", "SWITCH_CONFIG_PREPARATION_FAILED id=${latestConfig.id}", error)
@@ -1736,7 +1740,7 @@ class GoatVpnService : VpnService() {
 
                 activeConfig = latestConfig
                 activeConfigId = latestConfig.id
-                activeIpFamily = XrayIpFamilyPolicy.AUTO
+                activeIpFamily = XrayIpFamilyPolicy.IPV4
 
                 /*
                  * Persist the new Active only after Xray has actually started.
@@ -1835,6 +1839,8 @@ class GoatVpnService : VpnService() {
                             activeConfigId = runningConfig?.id
                             activeIpFamily = if (runningConfig?.id == oldConfig?.id) {
                                 oldIpFamily
+                            } else if (runningConfig?.id == latestConfig.id && replacementStartAttempted) {
+                                XrayIpFamilyPolicy.IPV4
                             } else {
                                 XrayIpFamilyPolicy.AUTO
                             }
