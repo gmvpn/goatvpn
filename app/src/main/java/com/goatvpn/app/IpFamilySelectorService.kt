@@ -383,13 +383,28 @@ class IpFamilySelectorService : Service() {
     }
 
     private fun measureFamily(session: ActiveSession, family: String): SpeedResult {
-        val measured = ConfigTrafficGate.tryWithLock(
-            context = applicationContext,
-            configId = session.configId,
-            owner = "IP_FAMILY_SELECTOR:$family",
-            lockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
-        ) {
-            measureFamilyUnlocked(session, family)
+        val measured = try {
+            ConfigTrafficGate.tryWithLock(
+                context = applicationContext,
+                configId = session.configId,
+                owner = "IP_FAMILY_SELECTOR:$family",
+                lockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+            ) {
+                measureFamilyUnlocked(session, family)
+            }
+        } catch (error: Exception) {
+            DiagnosticLogger.error(
+                category = "IP_FAMILY",
+                event = "IP_FAMILY_TRAFFIC_GATE_FAILED",
+                module = TAG,
+                error = error,
+                fields = mapOf(
+                    "configId" to session.configId,
+                    "generation" to session.generation,
+                    "family" to family
+                )
+            )
+            null
         }
         if (measured != null) return measured
 
