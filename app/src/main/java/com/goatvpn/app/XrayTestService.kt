@@ -72,6 +72,9 @@ class XrayTestService : VpnService() {
     private val activeDownloadConnection =
         AtomicReference<java.net.HttpURLConnection?>(null)
 
+    private val activeDownloadOperationId =
+        AtomicReference<String?>(null)
+
     // سوکت مستقل تست IPv6 برای امکان لغو فوری توسط Active Health
     private val activeIpv6Socket =
         AtomicReference<Socket?>(null)
@@ -784,6 +787,13 @@ class XrayTestService : VpnService() {
         proxy: Proxy? = null
     ): DownloadMeasurement {
 
+        // Shared Go/libXray engine for ordinary Active Speed and
+        // temporary-Xray Reserve/General throughput tests. Keep explicit
+        // Android Network-bound controls on their existing bound path.
+        if (network == null && vpnNetwork == null) {
+            return downloadSpeedViaLibXray(urlString, proxy)
+        }
+
         var connection: java.net.HttpURLConnection? = null
         var targetHost = "unknown"
         val downloadPath = when {
@@ -1295,6 +1305,140 @@ class XrayTestService : VpnService() {
                     null
                 )
             }
+        }
+    }
+
+    private fun downloadSpeedViaLibXray(
+        urlString: String,
+        proxy: Proxy?
+    ): DownloadMeasurement {
+        val operationId =
+            "goatvpn-${System.nanoTime()}-${Thread.currentThread().id}"
+        activeDownloadOperationId.set(operationId)
+
+        try {
+            ensureTestNotCancelled()
+
+            val payload = JSONObject()
+                .put("url", urlString)
+                .put("maxBytes", PROXY_DOWNLOAD_SIZE_BYTES)
+                .put("responseTimeoutMs", PROXY_RESPONSE_TIMEOUT_MS)
+                .put("transferTimeoutMs", PROXY_TRANSFER_TIMEOUT_MS)
+                .put("operationId", operationId)
+
+            if (proxy != null) {
+                val address = proxy.address() as? InetSocketAddress
+                    ?: throw IllegalArgumentException("Download proxy address is invalid")
+                if (proxy.type() != Proxy.Type.SOCKS) {
+                    throw IllegalArgumentException("Only the local SOCKS proxy is supported")
+                }
+                val host = address.hostString
+                val proxyHost = if (host.contains(":") && !host.startsWith("[")) {
+                    "[$host]"
+                } else {
+                    host
+                }
+                payload.put("proxy", "socks5://$proxyHost:${address.port}")
+            }
+
+            val response = invokeLibXray("downloadTest", payload)
+            val data = response.optJSONObject("data")
+                ?: throw IllegalStateException("downloadTest returned no measurement data")
+
+            ensureTestNotCancelled()
+
+            val bytesRead = data.optLong("bytesRead", 0L).coerceAtLeast(0L)
+            val rawSpeed = if (data.has("speedKbps") && !data.isNull("speedKbps")) {
+                data.optDouble("speedKbps", Double.NaN)
+            } else {
+                Double.NaN
+            }
+            val speed = rawSpeed.takeIf { it.isFinite() && it > 0.0 }
+            val reason = data.optString("error").takeIf { it.isNotBlank() }
+            val measurement = DownloadMeasurement(
+                speedKbps = speed,
+                bytesRead = bytesRead,
+                elapsedMs = data.optLong("elapsedMs", 0L).coerceAtLeast(0L),
+                completed = data.optBoolean("completed", false),
+                reason = reason,
+                ttfbMs = data.optLong("ttfbMs", 0L).takeIf { it > 0L },
+                transferElapsedMs = data.optLong(
+                    "transferElapsedMs",
+                    0L
+                ).takeIf { it > 0L },
+                transferTimedOut = data.optBoolean("timedOut", false)
+            )
+
+            Log.i(
+                TAG,
+                "LIBXRAY_DOWNLOAD_RESULT url=$urlString " +
+                    "proxy=${proxy != null} " +
+                    "bytes=${measurement.bytesRead}/$PROXY_DOWNLOAD_SIZE_BYTES " +
+                    "speed=${measurement.speedKbps}KB/s " +
+                    "ttfb=${measurement.ttfbMs}ms " +
+                    "transferElapsed=${measurement.transferElapsedMs}ms " +
+                    "completed=${measurement.completed} " +
+                    "timedOut=${measurement.transferTimedOut} " +
+                    "reason=${measurement.reason}"
+            )
+            DiagnosticLogger.record(
+                category = "TEST",
+                event = "XRAY_DOWNLOAD_MEASUREMENT",
+                level = if (measurement.completed) "INFO" else "WARN",
+                module = "XrayTestService",
+                message = measurement.reason.orEmpty(),
+                fields = mapOf(
+                    "testType" to activeTestType,
+                    "path" to if (proxy != null) "PROXY_RPC" else "DEFAULT_RPC",
+                    "bytesRead" to measurement.bytesRead,
+                    "targetBytes" to PROXY_DOWNLOAD_SIZE_BYTES,
+                    "elapsedMs" to measurement.elapsedMs,
+                    "ttfbMs" to measurement.ttfbMs,
+                    "transferElapsedMs" to measurement.transferElapsedMs,
+                    "speedKbps" to measurement.speedKbps,
+                    "completed" to measurement.completed,
+                    "transferTimedOut" to measurement.transferTimedOut,
+                    "engine" to "libXray.downloadTest"
+                )
+            )
+            return measurement
+        } catch (error: Exception) {
+            if (testCancelled.get() || Thread.currentThread().isInterrupted) {
+                throw TestCancelledException()
+            }
+            Log.e(TAG, "LIBXRAY_DOWNLOAD_FAILED url=$urlString", error)
+            return DownloadMeasurement(
+                speedKbps = null,
+                bytesRead = 0L,
+                elapsedMs = 0L,
+                completed = false,
+                reason = "${error.javaClass.simpleName}: ${error.message ?: "Download RPC failed"}"
+            )
+        } finally {
+            activeDownloadOperationId.compareAndSet(operationId, null)
+        }
+    }
+
+    private fun cancelActiveDownloadRpc(reason: String) {
+        val operationId = activeDownloadOperationId.get() ?: return
+        try {
+            val response = invokeLibXray(
+                "cancelDownloadTest",
+                JSONObject().put("operationId", operationId)
+            )
+            val cancelled = response.optJSONObject("data")
+                ?.optBoolean("cancelled", false) == true
+            Log.i(
+                TAG,
+                "LIBXRAY_DOWNLOAD_CANCEL reason=$reason " +
+                    "operationId=$operationId cancelled=$cancelled"
+            )
+        } catch (error: Exception) {
+            Log.w(
+                TAG,
+                "LIBXRAY_DOWNLOAD_CANCEL_FAILED operationId=$operationId",
+                error
+            )
         }
     }
 
@@ -3847,6 +3991,8 @@ class XrayTestService : VpnService() {
                             activeWorker.get()
                         }
 
+                    cancelActiveDownloadRpc("TEST_CANCELLED")
+
                     activeDownloadConnection.getAndSet(null)?.let { connection ->
 
                         try {
@@ -4601,6 +4747,7 @@ class XrayTestService : VpnService() {
             testCancelled.set(true)
         }
 
+        cancelActiveDownloadRpc("SERVICE_DESTROYED")
         activeDownloadConnection.getAndSet(null)?.disconnect()
 
         activeIpv6Socket.getAndSet(null)?.let {
