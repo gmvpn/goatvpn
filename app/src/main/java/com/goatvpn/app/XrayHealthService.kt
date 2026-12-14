@@ -670,7 +670,10 @@ class XrayHealthService : Service() {
                         .put("ip", "127.0.0.1")
                 )
 
-            val errorLog = File(filesDir, "xray-health-error.log").absolutePath
+            val errorLogFile = File(filesDir, "xray-health-error.log")
+            runCatching { errorLogFile.writeText("") }
+                .onFailure { error -> Log.w(TAG, "HEALTH_CORE_LOG_RESET_FAILED", error) }
+            val errorLog = errorLogFile.absolutePath
             val xrayJson = JSONObject()
                 .put(
                     "log",
