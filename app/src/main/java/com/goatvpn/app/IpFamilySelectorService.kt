@@ -12,6 +12,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
 import libXray.LibXray
@@ -83,6 +84,7 @@ class IpFamilySelectorService : Service() {
     @Volatile private var socksPort: Int? = null
     @Volatile private var dnsConfigured = false
     @Volatile private var configuredDnsEndpoint: String? = null
+    @Volatile private var selectedUnderlyingNetwork: android.net.Network? = null
     @Volatile private var libXrayInitialized = false
     @Volatile private var bridgeAcquired = false
     private var sessionFuture: Future<*>? = null
@@ -134,7 +136,42 @@ class IpFamilySelectorService : Service() {
     }
 
     private val dialerController = object : DialerController {
-        override fun protectFd(fd: Long): Boolean = BridgeConnectionManager.protect(fd)
+        override fun protectFd(fd: Long): Boolean {
+            val network = selectedUnderlyingNetwork
+            if (network != null) {
+                val descriptor = try {
+                    // fromFd duplicates the descriptor; closing this wrapper
+                    // never closes libXray's original socket.
+                    ParcelFileDescriptor.fromFd(fd.toInt())
+                } catch (error: Exception) {
+                    DiagnosticLogger.error(
+                        category = "IP_FAMILY",
+                        event = "SELECTOR_SOCKET_DUPLICATE_FAILED",
+                        module = TAG,
+                        error = error,
+                        fields = mapOf("network" to network.toString())
+                    )
+                    return false
+                }
+                try {
+                    // Bind to the same physical network whose LinkProperties
+                    // supplied the DNS endpoint, then exclude the VPN TUN.
+                    network.bindSocket(descriptor.fileDescriptor)
+                } catch (error: Exception) {
+                    DiagnosticLogger.error(
+                        category = "IP_FAMILY",
+                        event = "SELECTOR_SOCKET_NETWORK_BIND_FAILED",
+                        module = TAG,
+                        error = error,
+                        fields = mapOf("network" to network.toString())
+                    )
+                    return false
+                } finally {
+                    runCatching { descriptor.close() }
+                }
+            }
+            return BridgeConnectionManager.protect(fd)
+        }
     }
 
     private val messenger by lazy {
@@ -960,6 +997,7 @@ class IpFamilySelectorService : Service() {
             val selection = DirectDnsResolver.select(dnsServers)
             if (selection != null) {
                 val allRejected = rejected + selection.rejectedServers
+                selectedUnderlyingNetwork = network
                 Log.i(TAG, "SELECTOR_DNS_CANDIDATE network=$network defaultRoute=$hasDefaultRoute " +
                     "transportPriority=$transportPriority endpoint=" +
                     selection.endpoint + " source=" + selection.source)
@@ -983,6 +1021,7 @@ class IpFamilySelectorService : Service() {
         // Do not fail the selector merely because Android supplied an unusable
         // local resolver. libXray's DialerController protects this direct DNS
         // socket so it can reach the physical network outside the VPN tunnel.
+        selectedUnderlyingNetwork = null
         Log.w(TAG, "SELECTOR_DNS_FALLBACK endpoint=" + DirectDnsResolver.FALLBACK_ENDPOINT +
             " rejected=" + rejected)
         return DirectDnsResolver.fallback(rejected)
@@ -1030,6 +1069,7 @@ class IpFamilySelectorService : Service() {
                 dnsConfigured = false
                 configuredDnsEndpoint = null
             }
+            if (stopped) selectedUnderlyingNetwork = null
             if (stopped && bridgeAcquired) {
                 BridgeConnectionManager.release()
                 bridgeAcquired = false
