@@ -38,6 +38,8 @@ import java.util.concurrent.atomic.AtomicLong
 class GoatVpnService : VpnService() {
 
     companion object {
+        const val MAIN_CORE_LOG_NAME = "xray-main-error.log"
+
         const val CHANNEL_ID = "goatvpn_channel"
         const val NOTIFICATION_ID = 1001
 
@@ -1281,6 +1283,13 @@ class GoatVpnService : VpnService() {
     // ساخت کانفیگ Xray
     // ---------------------------------------------------------
 
+    private fun mainCoreLogFile(): java.io.File {
+        val file = java.io.File(filesDir, MAIN_CORE_LOG_NAME)
+        // Append across core restarts so failed switches stay visible; cap size.
+        runCatching { if (file.length() > 2_000_000L) file.delete() }
+        return file
+    }
+
     private fun createXrayConfig(
         fd: Int,
         outbounds: JSONArray
@@ -1307,10 +1316,12 @@ class GoatVpnService : VpnService() {
             )
             .put(
                 "log",
-                JSONObject().put(
-                    "loglevel",
-                    "debug"
-                )
+                // "info" keeps dispatcher routing lines (e.g. UDP/53 DNS
+                // routing) while avoiding the cost of "debug". The file is
+                // appended across restarts (capped at 2 MB) and exported with diagnostics.
+                JSONObject()
+                    .put("loglevel", "info")
+                    .put("error", mainCoreLogFile().absolutePath)
             )
             .put(
                 "inbounds",

@@ -2156,6 +2156,70 @@ class XrayTestService : VpnService() {
     // Active Health Test
     // ---------------------------------------------------------
 
+    /**
+     * Runs two short VPN-bound probes after a failed Active Health download:
+     *  1. DNS: resolve a hostname through the VPN network.
+     *  2. Data plane: HTTPS request to an IP literal (no DNS involved).
+     * Results are logged as ACTIVE_HEALTH_VPN_PROBE and never affect the verdict.
+     *   dns=FAIL, ip=OK   -> DNS inside the tunnel is broken (UDP/53 not carried)
+     *   dns=FAIL, ip=FAIL -> the tunnel carries no data
+     *   dns=OK            -> failure is in the download itself
+     */
+    private fun probeVpnDataPlane(testId: Long, vpnNetwork: Network) {
+        var dnsOk = false
+        var dnsError: String? = null
+        val dnsStart = System.nanoTime()
+        try {
+            dnsOk = vpnNetwork.getAllByName("speed.cloudflare.com").isNotEmpty()
+        } catch (e: Exception) {
+            dnsError = e.javaClass.simpleName
+        }
+        val dnsMs = (System.nanoTime() - dnsStart) / 1_000_000L
+
+        var ipOk = false
+        var ipStatus: Int? = null
+        var ipError: String? = null
+        val ipStart = System.nanoTime()
+        var connection: java.net.HttpURLConnection? = null
+        try {
+            connection = vpnNetwork.openConnection(
+                java.net.URL("https://1.1.1.1/")
+            ) as java.net.HttpURLConnection
+            connection.connectTimeout = 4_000
+            connection.readTimeout = 4_000
+            connection.instanceFollowRedirects = false
+            ipStatus = connection.responseCode
+            ipOk = true
+        } catch (e: Exception) {
+            ipError = e.javaClass.simpleName
+        } finally {
+            runCatching { connection?.disconnect() }
+        }
+        val ipMs = (System.nanoTime() - ipStart) / 1_000_000L
+
+        Log.i(
+            TAG,
+            "ACTIVE_HEALTH[$testId] VPN_PROBE dns=$dnsOk(${dnsMs}ms,$dnsError) " +
+                "ipLiteral=$ipOk(${ipMs}ms,status=$ipStatus,$ipError)"
+        )
+        DiagnosticLogger.record(
+            category = "ACTIVE",
+            event = "ACTIVE_HEALTH_VPN_PROBE",
+            level = "WARN",
+            module = "XrayTestService",
+            fields = mapOf(
+                "testId" to testId,
+                "dnsOk" to dnsOk,
+                "dnsElapsedMs" to dnsMs,
+                "dnsError" to dnsError,
+                "ipLiteralOk" to ipOk,
+                "ipLiteralHttpStatus" to ipStatus,
+                "ipLiteralElapsedMs" to ipMs,
+                "ipLiteralError" to ipError
+            )
+        )
+    }
+
     private fun testActiveHealth(
         testId: Long,
         slowThresholdKbps: Double
@@ -2272,6 +2336,12 @@ class XrayTestService : VpnService() {
                     target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
                     target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs
                 )
+            }
+
+            // Diagnostic only: never changes the outcome. Separates "DNS inside
+            // the tunnel is broken" from "the tunnel carries no data at all".
+            if (proxyEvaluation.status != "PASS") {
+                probeVpnDataPlane(testId, vpnNetwork)
             }
 
             Log.i(

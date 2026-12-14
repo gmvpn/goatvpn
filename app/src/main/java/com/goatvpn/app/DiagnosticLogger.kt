@@ -242,7 +242,8 @@ object DiagnosticLogger {
         listOf(
             "xray-test-error.log" to "error",
             "xray-test-access.log" to "access",
-            "xray-ip-selector-error.log" to "selector_error"
+            "xray-ip-selector-error.log" to "selector_error",
+            "xray-main-error.log" to "main_error"
         ).forEach { (fileName, stream) ->
             val file = File(context.filesDir, fileName)
             val exists = file.isFile
