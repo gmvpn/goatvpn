@@ -2350,9 +2350,11 @@ class GoatVpnService : VpnService() {
             val generation = intent.getLongExtra(EXTRA_IP_GENERATION, Long.MIN_VALUE)
             if (family == XrayIpFamilyPolicy.IPV4 || family == XrayIpFamilyPolicy.IPV6) {
                 serviceScope.launch {
-                    val switched = runCatching {
+                    val switched = try {
                         switchActiveIpFamily(configId, generation, family)
-                    }.onFailure { error ->
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
                         DiagnosticLogger.error(
                             category = "IP_FAMILY",
                             event = "IP_FAMILY_SWITCH_EXECUTION_FAILED",
@@ -2364,7 +2366,8 @@ class GoatVpnService : VpnService() {
                                 "family" to family
                             )
                         )
-                    }.getOrDefault(false)
+                        false
+                    }
 
                     // The selector must wait for the real Core result, not
                     // treat startService() acceptance as a successful switch.
