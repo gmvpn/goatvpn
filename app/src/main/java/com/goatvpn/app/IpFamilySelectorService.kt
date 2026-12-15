@@ -442,7 +442,7 @@ class IpFamilySelectorService : Service() {
                             "lockKey" to ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
                         )
                     )
-                    measureFamilyUnlocked(session, family)
+                    measureFamilyWithRpcRetry(session, family)
                 }
             }
         } catch (interrupted: InterruptedException) {
@@ -463,6 +463,65 @@ class IpFamilySelectorService : Service() {
             SpeedResult(family, null, 0, null, "FAIL",
                 "Traffic gate failure: ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
         }
+    }
+
+    /**
+     * A native RPC connection reset is transient in some Core lifecycle races.
+     * Retry one time only after the previous selector Core has been confirmed
+     * stopped; never start a second Core over an unconfirmed native instance.
+     */
+    private fun measureFamilyWithRpcRetry(
+        session: ActiveSession,
+        family: String
+    ): SpeedResult {
+        val first = measureFamilyUnlocked(session, family)
+        val reason = first.reason?.lowercase().orEmpty()
+        val retryableReset = first.status == "FAIL" &&
+            (reason.contains("connection reset by peer") ||
+                reason.contains("connection reset"))
+        if (!retryableReset || !isCurrent(session) || coreRunning) return first
+
+        DiagnosticLogger.record(
+            category = "IP_FAMILY",
+            event = "IP_FAMILY_RPC_RESET_RETRY",
+            level = "WARN",
+            module = TAG,
+            message = first.reason.orEmpty(),
+            fields = mapOf(
+                "configId" to session.configId,
+                "generation" to session.generation,
+                "family" to family,
+                "attempt" to 1,
+                "maxAttempts" to 2,
+                "previousCoreStopped" to true
+            )
+        )
+        Thread.sleep(500L)
+        if (!isCurrent(session)) {
+            return first.copy(
+                status = "CANCELLED",
+                speedKbps = null,
+                reason = "Active session changed before the bounded RPC-reset retry"
+            )
+        }
+
+        val retry = measureFamilyUnlocked(session, family)
+        DiagnosticLogger.record(
+            category = "IP_FAMILY",
+            event = "IP_FAMILY_RPC_RESET_RETRY_RESULT",
+            level = if (retry.status == "SUCCESS") "INFO" else "WARN",
+            module = TAG,
+            message = retry.reason.orEmpty(),
+            fields = mapOf(
+                "configId" to session.configId,
+                "generation" to session.generation,
+                "family" to family,
+                "status" to retry.status,
+                "speedKbps" to retry.speedKbps,
+                "previousCoreStopped" to !coreRunning
+            )
+        )
+        return retry
     }
 
     private fun measureFamilyUnlocked(session: ActiveSession, family: String): SpeedResult {
