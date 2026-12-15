@@ -291,6 +291,17 @@ class IpFamilySelectorService : Service() {
         consecutiveWinner = null
         consecutiveWinnerCount = 0
         lastRequestedFamily = null
+        // Without family forcing both measurements would use the same route,
+        // and a noise "winner" would restart the Active Core for nothing.
+        if (!XrayIpFamilyPolicy.FORCING_SUPPORTED) {
+            DiagnosticLogger.record(
+                category = "IP_FAMILY",
+                event = "IP_FAMILY_SELECTOR_DISABLED",
+                module = TAG,
+                fields = mapOf("configId" to session.configId, "generation" to session.generation)
+            )
+            return
+        }
         try {
             while (isCurrent(session)) {
                 val ipv4 = measureFamily(session, XrayIpFamilyPolicy.IPV4)

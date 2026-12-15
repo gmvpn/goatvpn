@@ -1,36 +1,30 @@
 package com.goatvpn.app
 
 import org.json.JSONArray
-import org.json.JSONObject
 
 /**
- * Applies a strict IP-family policy to proxy-server connections.
- * AUTO leaves Xray's normal resolver/dialer behavior untouched.
+ * IP-family policy for proxy-server connections.
+ *
+ * Forcing a family is currently disabled. Setting sockopt.domainStrategy
+ * (ForceIPv4/ForceIPv6) makes Xray resolve the server name through its own
+ * localdns resolver, which ignores LibXray.setDNS() once a DialerController is
+ * registered. On Android it then queries [::1]:53, so every server addressed
+ * by domain name fails to dial, although the same config passes its test.
+ *
+ * Do not set domainStrategy again until the bundled libXray resolves through
+ * the configured DNS server on that path.
  */
 internal object XrayIpFamilyPolicy {
     const val AUTO = "AUTO"
     const val IPV4 = "IPV4"
     const val IPV6 = "IPV6"
 
+    /** False while applying a family cannot change how Xray dials. */
+    const val FORCING_SUPPORTED = false
+
     fun apply(outbounds: JSONArray, family: String): JSONArray {
         require(family == AUTO || family == IPV4 || family == IPV6) {
             "Unsupported IP family: " + family
-        }
-        if (family == AUTO) return outbounds
-
-        val strategy = if (family == IPV4) "ForceIPv4" else "ForceIPv6"
-        for (index in 0 until outbounds.length()) {
-            val outbound = outbounds.optJSONObject(index) ?: continue
-            val protocol = outbound.optString("protocol").lowercase()
-            if (protocol == "freedom" || protocol == "blackhole" || protocol == "dns") {
-                continue
-            }
-
-            val streamSettings = outbound.optJSONObject("streamSettings") ?: JSONObject()
-            val sockopt = streamSettings.optJSONObject("sockopt") ?: JSONObject()
-            sockopt.put("domainStrategy", strategy)
-            streamSettings.put("sockopt", sockopt)
-            outbound.put("streamSettings", streamSettings)
         }
         return outbounds
     }

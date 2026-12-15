@@ -2172,7 +2172,7 @@ class XrayTestService : VpnService() {
         try {
             dnsOk = vpnNetwork.getAllByName("speed.cloudflare.com").isNotEmpty()
         } catch (e: Exception) {
-            dnsError = e.javaClass.simpleName
+            dnsError = "${e.javaClass.simpleName}: ${e.message}"
         }
         val dnsMs = (System.nanoTime() - dnsStart) / 1_000_000L
 
@@ -2191,7 +2191,7 @@ class XrayTestService : VpnService() {
             ipStatus = connection.responseCode
             ipOk = true
         } catch (e: Exception) {
-            ipError = e.javaClass.simpleName
+            ipError = "${e.javaClass.simpleName}: ${e.message}"
         } finally {
             runCatching { connection?.disconnect() }
         }
