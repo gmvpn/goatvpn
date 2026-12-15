@@ -133,7 +133,14 @@ class ProbeForegroundService : Service() {
                     Log.e(TAG, "LIBXRAY_LOAD_FAILED", error)
                     broadcastStatus(false, "libXray load failed: ${error.javaClass.simpleName}")
                     updateNotification("Xray core unavailable")
-                    pendingTest = null
+                    while (true) {
+                        val request = pendingManualTests.poll() ?: break
+                        broadcastResult(ProbeTestRunner.Result(
+                            request.type, "INCONCLUSIVE", null, null, null, null,
+                            null, null, 0, null, "libXray could not be loaded: ${error.javaClass.simpleName}"
+                        ))
+                        ProbeCrashLog.mark(this, "MANUAL_TEST_REJECTED requestId=${request.requestId} reason=LIBXRAY_LOAD_FAILED")
+                    }
                     return@requestCellular
                 }
                 runPendingTest()
