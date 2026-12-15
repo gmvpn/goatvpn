@@ -21,6 +21,12 @@ class ProbeSpeedPolicyTest {
         assertEquals(64.0, ProbeSpeedPolicy.throughputKbps(256_000L, 4_000L)!!, 0.0001)
     }
 
+    @Test fun timeoutPartialThroughputUsesFullElapsedBodyDuration() {
+        // A transfer that ran for 25 seconds before a 5-second inactivity
+        // timeout must be measured over all 25 seconds, not only the timeout.
+        assertEquals(4.0, ProbeSpeedPolicy.throughputKbps(100_000L, 25_000L)!!, 0.0001)
+    }
+
     @Test fun emptyOrInvalidMeasurementHasNoSpeed() {
         assertNull(ProbeSpeedPolicy.throughputKbps(0L, 5_000L))
         assertNull(ProbeSpeedPolicy.throughputKbps(100L, 0L))
