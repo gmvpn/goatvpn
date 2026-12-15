@@ -204,11 +204,14 @@ class ProbeTestRunner(
         val healthStartedNs = System.nanoTime()
         try {
             Log.i(TAG, "PROBE_COMBINED_TEST_START")
+            ProbeCrashLog.mark(appContext, "CORE_TEST_START combined=true")
             core = startXray(shareLink)
             requireCellularReady()
+            ProbeCrashLog.mark(appContext, "HEALTH_STAGE_STARTED port=${core.port}")
             val healthResult = runHealth(core.port)
             health = healthResult
             healthDurationMs = elapsedSinceMs(healthStartedNs)
+            ProbeCrashLog.mark(appContext, "HEALTH_STAGE_FINISHED status=${healthResult.status} ttfbMs=${healthResult.ttfbMs} bytes=${healthResult.bytesRead} speedKbps=${healthResult.speedKbps} reason=${healthResult.reason?.take(400)}")
 
             if (healthResult.status == "PASS") {
                 requireCellularReady()
@@ -216,7 +219,9 @@ class ProbeTestRunner(
                 if (remainingMs > 0L) {
                     val speedStartedNs = System.nanoTime()
                     try {
+                        ProbeCrashLog.mark(appContext, "SPEED_STAGE_STARTED port=${core.port}")
                         speed = runSpeed(core.port)
+                        ProbeCrashLog.mark(appContext, "SPEED_STAGE_FINISHED status=${speed?.status} target=${speed?.selectedTarget} bytes=${speed?.bytesRead} speedKbps=${speed?.speedKbps} ttfbMs=${speed?.ttfbMs} reason=${speed?.reason?.take(400)}")
                     } finally {
                         speedDurationMs = elapsedSinceMs(speedStartedNs)
                     }
@@ -245,6 +250,7 @@ class ProbeTestRunner(
 
         if (core != null && !stopXray(core)) {
             PROCESS_CORE_POISONED.set(true)
+            ProbeCrashLog.mark(appContext, "CORE_SHUTDOWN_UNVERIFIED port=${core.port}; runner poisoned")
             val shutdownReason = "Xray shutdown could not be verified; further tests are blocked"
             health = health?.copy(
                 status = "INCONCLUSIVE",
@@ -261,6 +267,7 @@ class ProbeTestRunner(
             " speed=" + (speed?.status ?: "SKIPPED") +
             " healthMs=" + (healthDurationMs ?: -1L) +
             " speedMs=" + (speedDurationMs ?: -1L))
+        ProbeCrashLog.mark(appContext, "COMBINED_RESULT health=${finalHealth.status} speed=${speed?.status ?: "SKIPPED"} healthMs=${healthDurationMs ?: -1L} speedMs=${speedDurationMs ?: -1L} healthReason=${finalHealth.reason?.take(400)} speedReason=${speed?.reason?.take(400)}")
         return CombinedResult(finalHealth, speed, healthDurationMs, speedDurationMs)
     }
 
