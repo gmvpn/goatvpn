@@ -483,7 +483,8 @@ class ProbeForegroundService : Service() {
                     ?: ProbeTestRunner.Result(request.type, "INCONCLUSIVE", null, null, null, null,
                         null, null, 0, null, "Probe runner is unavailable")
             } catch (error: Exception) {
-                ProbeCrashLog.recordException(this, "MANUAL_TEST_FAILED requestId=${request.requestId}", error)
+                Log.e(TAG, "MANUAL_TEST_FAILED requestId=${request.requestId}", error)
+                ProbeCrashLog.mark(this, "MANUAL_TEST_FAILED requestId=${request.requestId} error=${error.javaClass.simpleName} message=${error.message.orEmpty().replace(request.shareLink, "[redacted]").take(400)}")
                 ProbeTestRunner.Result(request.type, "INCONCLUSIVE", null, null, null, null,
                     null, null, 0, null, "${error.javaClass.simpleName}: ${error.message.orEmpty()}")
             }
