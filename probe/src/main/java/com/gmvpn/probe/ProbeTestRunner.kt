@@ -226,7 +226,8 @@ class ProbeTestRunner(
                 }
             }
         } catch (error: Exception) {
-            ProbeCrashLog.recordException(appContext, "PROBE_COMBINED_TEST_ERROR", error)
+            Log.e(TAG, "PROBE_COMBINED_TEST_ERROR", error)
+            ProbeCrashLog.mark(appContext, "PROBE_COMBINED_TEST_ERROR type=${error.javaClass.simpleName} message=${error.message.orEmpty().replace(shareLink, "[redacted]").take(400)}")
             if (health == null) {
                 health = inconclusive(
                     "HEALTH",
@@ -324,7 +325,8 @@ class ProbeTestRunner(
                 runSpeed(core.port)
             }
         } catch (error: Exception) {
-            ProbeCrashLog.recordException(appContext, "PROBE_TEST_ERROR type=$normalizedType", error)
+            Log.e(TAG, "PROBE_TEST_ERROR type=$normalizedType", error)
+            ProbeCrashLog.mark(appContext, "PROBE_TEST_ERROR type=$normalizedType error=${error.javaClass.simpleName} message=${error.message.orEmpty().replace(shareLink, "[redacted]").take(400)}")
             result = Result(
                 type = normalizedType,
                 // Local parser/converter/startup failures do not prove that the
@@ -356,7 +358,7 @@ class ProbeTestRunner(
         Log.i(TAG, "PROBE_TEST_RESULT type=$normalizedType status=${result.status} " +
             "target=${result.selectedTarget} bytes=${result.bytesRead} " +
             "speedKbps=${result.speedKbps} reason=${result.reason}")
-        ProbeCrashLog.mark(appContext, "TEST_RESULT type=$normalizedType status=${result.status} target=${result.selectedTarget} bytes=${result.bytesRead} speedKbps=${result.speedKbps} ttfbMs=${result.ttfbMs} directHealthy=${result.directHealthy} directSpeedKbps=${result.directSpeedKbps} reason=${result.reason?.take(500)}")
+        ProbeCrashLog.mark(appContext, "TEST_RESULT type=$normalizedType status=${result.status} target=${result.selectedTarget} bytes=${result.bytesRead} speedKbps=${result.speedKbps} ttfbMs=${result.ttfbMs} directHealthy=${result.directHealthy} directSpeedKbps=${result.directSpeedKbps} reason=${result.reason?.replace(shareLink, "[redacted]")?.take(500)}")
         return result
     }
 
