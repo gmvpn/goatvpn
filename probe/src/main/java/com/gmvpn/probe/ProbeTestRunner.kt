@@ -274,12 +274,24 @@ class ProbeTestRunner(
     fun shutdownAndAwait() {
         ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_BEGIN poisoned=$corePoisoned executorShutdown=${coreExecutor.isShutdown}")
         cancelActiveDownloadRpc("runner shutdown")
-        coreExecutor.shutdownNow()
-        while (!coreExecutor.isTerminated) {
-            try { coreExecutor.awaitTermination(1, TimeUnit.SECONDS) }
-            catch (_: InterruptedException) { Thread.interrupted() }
+        // Let the active core task finish its stopXray() verification without
+        // injecting a second interrupt into the native shutdown sequence.
+        coreExecutor.shutdown()
+        try {
+            if (!coreExecutor.awaitTermination(15, TimeUnit.SECONDS)) {
+                ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_GRACE_TIMEOUT; forcing executor interruption")
+                coreExecutor.shutdownNow()
+                if (!coreExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
+                    PROCESS_CORE_POISONED.set(true)
+                    ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_UNVERIFIED executorDidNotTerminate=true")
+                }
+            }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            PROCESS_CORE_POISONED.set(true)
+            ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_WAITER_INTERRUPTED")
         }
-        ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_TERMINATED poisoned=$corePoisoned")
+        ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_TERMINATED=${coreExecutor.isTerminated} poisoned=$corePoisoned")
     }
 
     fun canRunTests(): Boolean = !corePoisoned && !coreExecutor.isShutdown
