@@ -66,7 +66,7 @@ class CellularNetworkController(context: Context) {
         }
         verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
         val request = try {
-            NetworkRequest.Builder()NetworkRequest.Builder()
+            NetworkRequest.Builder()
             // Android requires exactly one transport to be selected before
             // applying a TelephonyNetworkSpecifier (Android 10+).
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
