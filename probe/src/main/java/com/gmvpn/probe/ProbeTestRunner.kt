@@ -718,9 +718,10 @@ class ProbeTestRunner(
             val elapsedTransfer = if (transferStartedNs > 0L) {
                 ((System.nanoTime() - transferStartedNs) / 1_000_000L).coerceAtLeast(1L)
             } else null
-            val speedWindowMs = if (bytes > 0 && error is java.net.SocketTimeoutException)
-                TRANSFER_TIMEOUT_MS.toLong() else elapsedTransfer
-            val speed = speedWindowMs?.let { ProbeSpeedPolicy.throughputKbps(bytes, it) }
+            // TRANSFER_TIMEOUT_MS is an inactivity threshold, not the elapsed
+            // duration of the body transfer. Keep the actual elapsed time so a
+            // late timeout cannot inflate the reported partial throughput.
+            val speed = elapsedTransfer?.let { ProbeSpeedPolicy.throughputKbps(bytes, it) }
             return Measurement(
                 false, bytes, speed, ttfb, elapsedTransfer,
                 "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
