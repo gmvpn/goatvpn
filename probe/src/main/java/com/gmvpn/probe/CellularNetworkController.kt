@@ -65,7 +65,8 @@ class CellularNetworkController(context: Context) {
             return
         }
         verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
-        val request = NetworkRequest.Builder()
+        val request = try {
+            NetworkRequest.Builder()NetworkRequest.Builder()
             // Android requires exactly one transport to be selected before
             // applying a TelephonyNetworkSpecifier (Android 10+).
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
@@ -74,6 +75,14 @@ class CellularNetworkController(context: Context) {
             // Explicitly request the underlying network, never a VpnService tunnel.
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
+        } catch (error: Exception) {
+            ready = false
+            cellularNetwork = null
+            verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
+            onState(false, "Cellular request build failed: ${error.javaClass.simpleName}")
+            Log.e(TAG, "CELLULAR_NETWORK_REQUEST_BUILD_FAILED", error)
+            return
+        }
 
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
