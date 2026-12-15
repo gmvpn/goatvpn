@@ -36,7 +36,7 @@ internal object XrayDnsPolicy {
         )
 
         val servers = JSONArray()
-        upstreams.forEach(servers::put)
+        upstreams.forEach { upstream -> servers.put(upstream) }
 
         config.put(
             "dns",
