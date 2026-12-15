@@ -394,6 +394,26 @@ class BootstrapManager(
         )
 
         when {
+            result.isInconclusive &&
+                result.reason?.contains("VPN_DNS_ONLY_FAILURE") == true -> {
+                Log.w(
+                    TAG,
+                    "ACTIVE_HEALTH_DNS_ONLY_FAILURE keepActive=true recoverActive=false id=$activeId"
+                )
+                DiagnosticLogger.record(
+                    category = "ACTIVE",
+                    event = "ACTIVE_HEALTH_DNS_ONLY_FAILURE",
+                    level = "WARN",
+                    module = "BootstrapManager",
+                    message = result.reason.orEmpty(),
+                    fields = mapOf(
+                        "activeId" to activeId,
+                        "directHealthy" to result.directHealthy,
+                        "vpnSpeedKbps" to result.downloadSpeedKbps
+                    )
+                )
+            }
+
             isHealthy(result) -> {
                 persistLocalOutcome(activeId, result)
 

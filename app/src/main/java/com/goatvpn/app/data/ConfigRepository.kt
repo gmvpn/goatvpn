@@ -339,7 +339,7 @@ class ConfigRepository(context: Context) {
                         fields = mapOf("requestedSlots" to requestedSlots, "existingConfigCount" to currentCount)
                     )
 
-                    when (val response = ApiClient.fetchSubscription()) {
+                    when (val response = ApiClient.fetchSubscription(appContext)) {
                         is ApiClient.SubscriptionFetchResult.Success -> {
                             val entries = parseSubscriptionEntries(response.text)
                             val newConfigs = entries
@@ -423,7 +423,7 @@ class ConfigRepository(context: Context) {
                 val existing = dao.getAllConfigs()
                 if (existing.isEmpty()) return@withContext Result.success(0)
 
-                when (val response = ApiClient.fetchSubscription()) {
+                when (val response = ApiClient.fetchSubscription(appContext)) {
                     is ApiClient.SubscriptionFetchResult.Success -> {
                         val feedRanks = parseSubscriptionEntries(response.text)
                             .associate { it.config.trim() to it.rank }
@@ -655,7 +655,7 @@ class ConfigRepository(context: Context) {
                 )
             )
 
-            when (val response = ApiClient.fetchSubscription()) {
+            when (val response = ApiClient.fetchSubscription(appContext)) {
                 is ApiClient.SubscriptionFetchResult.Success -> {
                     val entries = parseSubscriptionEntries(response.text)
                     val selected = entries.firstOrNull {

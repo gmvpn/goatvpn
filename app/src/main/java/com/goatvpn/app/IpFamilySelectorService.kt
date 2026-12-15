@@ -33,8 +33,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Independent periodic IPv4/IPv6 speed selector for the currently active config.
- * It never reads or writes config queues, never selects configs, and never
- * acquires TestCoordinator/ConfigTrafficGate locks.
+ * It never reads or writes config queues or selects configs. Its short RPC
+ * measurement takes the shared Active-tunnel lock so it cannot overlap full tests.
  */
 class IpFamilySelectorService : Service() {
     companion object {
@@ -420,15 +420,34 @@ class IpFamilySelectorService : Service() {
     }
 
     private fun measureFamily(session: ActiveSession, family: String): SpeedResult {
-        val measured = try {
-            ConfigTrafficGate.tryWithLock(
+        return try {
+            ConfigTrafficGate.withLock(
                 context = applicationContext,
                 configId = session.configId,
                 owner = "IP_FAMILY_SELECTOR:$family",
                 lockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
             ) {
-                measureFamilyUnlocked(session, family)
+                if (!isCurrent(session)) {
+                    SpeedResult(family, null, 0, null, "CANCELLED",
+                        "Active session changed while waiting for the tunnel traffic lock")
+                } else {
+                    DiagnosticLogger.record(
+                        category = "IP_FAMILY",
+                        event = "IP_FAMILY_TRAFFIC_GATE_ACQUIRED",
+                        module = TAG,
+                        fields = mapOf(
+                            "configId" to session.configId,
+                            "generation" to session.generation,
+                            "family" to family,
+                            "lockKey" to ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+                        )
+                    )
+                    measureFamilyUnlocked(session, family)
+                }
             }
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw interrupted
         } catch (error: Exception) {
             DiagnosticLogger.error(
                 category = "IP_FAMILY",
@@ -441,30 +460,9 @@ class IpFamilySelectorService : Service() {
                     "family" to family
                 )
             )
-            null
+            SpeedResult(family, null, 0, null, "FAIL",
+                "Traffic gate failure: ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
         }
-        if (measured != null) return measured
-
-        DiagnosticLogger.record(
-            category = "IP_FAMILY",
-            event = "IP_FAMILY_TEST_SKIPPED_TRAFFIC_GATE_BUSY",
-            level = "INFO",
-            module = TAG,
-            fields = mapOf(
-                "configId" to session.configId,
-                "generation" to session.generation,
-                "family" to family,
-                "lockKey" to ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
-            )
-        )
-        return SpeedResult(
-            family = family,
-            speedKbps = null,
-            bytes = 0,
-            elapsedMs = null,
-            status = "SKIPPED",
-            reason = "Active tunnel traffic is reserved by another test"
-        )
     }
 
     private fun measureFamilyUnlocked(session: ActiveSession, family: String): SpeedResult {

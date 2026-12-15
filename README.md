@@ -63,7 +63,7 @@ WorkManager schedules:
 
 A Room-backed maintenance queue and cursor preserve unfinished work between worker executions. A process-wide mutex serializes Worker runs. The process-wide test gate also coordinates VPN-off maintenance with foreground VPN startup; a foreground VPN request preempts background testing.
 
-API/control-plane HTTP requests are explicitly bound to a physical non-VPN Android network, so config synchronization does not depend on routing through the active tunnel.
+Backend API/control-plane HTTP requests (excluding the subscription feed) use the protected physical network. Subscription downloads first use the active Android VPN Network and retry through the protected physical network only if the VPN-bound request fails.
 
 ### Backend API contract expected by the Android client
 
@@ -75,7 +75,7 @@ The app currently calls:
 
 The config endpoint is expected to return an `items` array and, when pagination is available, a `next_cursor` (or `nextCursor`) value. Each config item should include `id`, `config`, `protocol`, and preferably `rank`, `probe_latency_ms`, `download_speed_kbps`, and `test_duration_ms`.
 
-**Backend compatibility is not yet verified from source.** The Android client sends `exclude_ids` and `cursor`, but the server must implement and return those fields for complete paging beyond the first page. The configured base URL is currently a private-LAN HTTP endpoint sent through the app's protected raw-socket client. Keep that endpoint and its Bearer token on a trusted LAN only; use HTTPS whenever the Backend is reachable over an untrusted network. Subscription downloads use HTTPS.
+**Backend compatibility is not yet verified from source.** The Android client sends `exclude_ids` and `cursor`, but the server must implement and return those fields for complete paging beyond the first page. The configured base URL is currently a private-LAN HTTP endpoint sent through the app's protected raw-socket client. Keep that endpoint and its Bearer token on a trusted LAN only; use HTTPS whenever the Backend is reachable over an untrusted network. Subscription downloads use HTTPS: the client tries the active VPN tunnel first and uses a protected direct-network fallback only after a tunnel failure.
 
 ## Build
 
@@ -95,4 +95,4 @@ The Bootstrap Manager and its foreground test coordinator are present on `main`.
 - The selector runs in its own Android process (`:xray_ip_selector`), separate from the live VPN Core, the full-test process, and the health process.
 - The main scheduler retains its existing priority and cadence: Active recovery/health, Reserve health/discovery, three-way optimization every five minutes, General scan hourly, and low-priority IPv6 maintenance.
 
-Android's platform HTTP stack permits cleartext only for the local Xray metrics listener at loopback. The custom protected-socket Backend client can still reach a private-LAN HTTP endpoint; that endpoint must remain on a trusted LAN, while any remote/untrusted Backend deployment must use HTTPS. Subscription downloads use HTTPS.
+Android's platform HTTP stack permits cleartext only for the local Xray metrics listener at loopback. The custom protected-socket Backend client can still reach a private-LAN HTTP endpoint; that endpoint must remain on a trusted LAN, while any remote/untrusted Backend deployment must use HTTPS. Subscription downloads use HTTPS: the client tries the active VPN tunnel first and uses a protected direct-network fallback only after a tunnel failure.

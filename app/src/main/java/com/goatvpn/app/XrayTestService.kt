@@ -158,7 +158,7 @@ class XrayTestService : VpnService() {
         private const val IPV6_PROBE_CONNECT_TIMEOUT_MS = 8_000
         private const val IPV6_PROBE_READ_TIMEOUT_MS = 8_000
 
-        private const val IPV6_TEST_DEFAULT_THRESHOLD = 125.0
+        private const val IPV6_TEST_DEFAULT_THRESHOLD = 40.0
     }
 
     private val dialerController = object : libXray.DialerController {
@@ -2160,12 +2160,12 @@ class XrayTestService : VpnService() {
      * Runs two short VPN-bound probes after a failed Active Health download:
      *  1. DNS: resolve a hostname through the VPN network.
      *  2. Data plane: HTTPS request to an IP literal (no DNS involved).
-     * Results are logged as ACTIVE_HEALTH_VPN_PROBE and never affect the verdict.
+     * The result distinguishes DNS-only failure from a dead VPN data plane.
      *   dns=FAIL, ip=OK   -> DNS inside the tunnel is broken (UDP/53 not carried)
      *   dns=FAIL, ip=FAIL -> the tunnel carries no data
      *   dns=OK            -> failure is in the download itself
      */
-    private fun probeVpnDataPlane(testId: Long, vpnNetwork: Network) {
+    private fun probeVpnDataPlane(testId: Long, vpnNetwork: Network): Pair<Boolean, Boolean> {
         var dnsOk = false
         var dnsError: String? = null
         val dnsStart = System.nanoTime()
@@ -2218,6 +2218,7 @@ class XrayTestService : VpnService() {
                 "ipLiteralError" to ipError
             )
         )
+        return dnsOk to ipOk
     }
 
     private fun testActiveHealth(
@@ -2338,10 +2339,13 @@ class XrayTestService : VpnService() {
                 )
             }
 
-            // Diagnostic only: never changes the outcome. Separates "DNS inside
-            // the tunnel is broken" from "the tunnel carries no data at all".
-            if (proxyEvaluation.status != "PASS") {
+            // A successful IP-literal request with failed VPN DNS proves that
+            // the tunnel data plane is alive but its DNS path is not. Do not
+            // classify that infrastructure failure as a bad server config.
+            val vpnDataPlane = if (proxyEvaluation.status != "PASS") {
                 probeVpnDataPlane(testId, vpnNetwork)
+            } else {
+                null
             }
 
             Log.i(
@@ -2373,15 +2377,21 @@ class XrayTestService : VpnService() {
                     "transferElapsed=$directTransferElapsedMs reason=${directResult.reason}"
             )
 
+            val vpnDnsOnlyFailure =
+                vpnDataPlane?.let { (dnsOk, ipLiteralOk) -> !dnsOk && ipLiteralOk } == true
             val finalStatus = when {
+                vpnDnsOnlyFailure -> "INCONCLUSIVE"
                 !directHealthy -> "INCONCLUSIVE"
                 proxyEvaluation.status == "SLOW" -> "SLOW"
                 else -> "FAIL"
             }
-            val finalReason = when (finalStatus) {
-                "INCONCLUSIVE" -> directResult.reason
+            val finalReason = when {
+                vpnDnsOnlyFailure ->
+                    "VPN_DNS_ONLY_FAILURE: IP-literal HTTPS succeeded through the VPN, " +
+                        "but hostname resolution failed; preserve the Active config and investigate DNS."
+                finalStatus == "INCONCLUSIVE" -> directResult.reason
                     ?: "Direct internet health could not be confirmed"
-                "SLOW" -> proxyEvaluation.reason
+                finalStatus == "SLOW" -> proxyEvaluation.reason
                     ?: "Proxy traffic was measured below the slow threshold"
                 else -> "Both Active VPN download targets produced no usable measurement. " +
                     "Cloudflare=${proxyEvaluation.reason}"

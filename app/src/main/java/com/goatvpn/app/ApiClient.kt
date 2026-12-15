@@ -1,5 +1,9 @@
 package com.goatvpn.app
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
@@ -11,6 +15,7 @@ import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
@@ -395,66 +400,128 @@ object ApiClient {
     }
 
     /**
-     * Fetches the public newline-delimited feed outside the VPN tunnel.
-     * The socket is protected before connect and TLS hostname verification is enabled.
+     * Fetch the public feed through the active VPN Network first. Only a failed
+     * VPN-bound request is retried through a protected physical-network socket.
      */
-    suspend fun fetchSubscription(): SubscriptionFetchResult =
+    suspend fun fetchSubscription(context: Context): SubscriptionFetchResult =
         withContext(Dispatchers.IO) {
-            var connection: ProtectedHttpConnection? = null
-            try {
-                connection = openDirectConnection(SUBSCRIPTION_URL)
-                connection.requestMethod = "GET"
-                connection.connectTimeout = 15000
-                connection.readTimeout = 30000
-                connection.setRequestProperty("Accept", "text/plain")
-                connection.setRequestProperty("User-Agent", "GoatVPN-Android")
-
-                when (val statusCode = connection.responseCode) {
-                    200 -> {
-                        val body = connection.inputStream
-                            .bufferedReader(Charsets.UTF_8)
-                            .use { it.readText() }
-                        if (body.isBlank()) {
-                            SubscriptionFetchResult.Error("Subscription response is empty")
-                        } else {
-                            DiagnosticLogger.record(
-                                category = "SUBSCRIPTION",
-                                event = "SUBSCRIPTION_HTTP_RESPONSE",
-                                module = "ApiClient",
-                                fields = mapOf(
-                                    "httpStatus" to statusCode,
-                                    "bytes" to body.toByteArray(Charsets.UTF_8).size
-                                )
-                            )
-                            SubscriptionFetchResult.Success(body)
-                        }
-                    }
-                    else -> {
-                        val errorBody = connection.errorStream
-                            ?.bufferedReader(Charsets.UTF_8)
-                            ?.use { it.readText() }
-                            .orEmpty()
-                        DiagnosticLogger.record(
-                            category = "SUBSCRIPTION",
-                            event = "SUBSCRIPTION_HTTP_FAILED",
-                            level = "ERROR",
-                            module = "ApiClient",
-                            fields = mapOf("httpStatus" to statusCode)
-                        )
-                        SubscriptionFetchResult.Error("HTTP $statusCode: $errorBody")
+            val vpnNetwork = findActiveVpnNetwork(context)
+            var vpnFailure: String? = null
+            if (vpnNetwork != null) {
+                DiagnosticLogger.record(category = "SUBSCRIPTION", event = "SUBSCRIPTION_TUNNEL_ATTEMPT",
+                    module = "ApiClient", fields = mapOf("networkHandle" to vpnNetwork.networkHandle))
+                when (val tunnelResult = fetchViaVpnNetwork(vpnNetwork)) {
+                    is SubscriptionFetchResult.Success -> return@withContext tunnelResult
+                    is SubscriptionFetchResult.Error -> {
+                        vpnFailure = tunnelResult.message
+                        DiagnosticLogger.record(category = "SUBSCRIPTION",
+                            event = "SUBSCRIPTION_TUNNEL_FAILED_DIRECT_FALLBACK", level = "WARN",
+                            module = "ApiClient", message = tunnelResult.message,
+                            fields = mapOf("networkHandle" to vpnNetwork.networkHandle))
                     }
                 }
-            } catch (error: Exception) {
-                Log.e(TAG, "Subscription download failed", error)
-                DiagnosticLogger.error(
-                    category = "SUBSCRIPTION",
-                    event = "SUBSCRIPTION_FETCH_EXCEPTION",
-                    module = "ApiClient",
-                    error = error
+            } else {
+                vpnFailure = "No active Android VPN Network was available"
+                DiagnosticLogger.record(category = "SUBSCRIPTION",
+                    event = "SUBSCRIPTION_TUNNEL_UNAVAILABLE_DIRECT_FALLBACK",
+                    level = "WARN", module = "ApiClient")
+            }
+            when (val directResult = fetchDirectSubscription()) {
+                is SubscriptionFetchResult.Success -> directResult
+                is SubscriptionFetchResult.Error -> SubscriptionFetchResult.Error(
+                    "VPN request failed: ${vpnFailure ?: "unknown error"}; " +
+                        "direct fallback failed: ${directResult.message}"
                 )
-                SubscriptionFetchResult.Error(error.message ?: "Unknown subscription error")
-            } finally {
-                connection?.disconnect()
             }
         }
+
+    private fun findActiveVpnNetwork(context: Context): Network? {
+        return try {
+            val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val vpnNetworks = manager.allNetworks.filter { network ->
+                val capabilities = manager.getNetworkCapabilities(network)
+                capabilities != null &&
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                    capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }
+            manager.activeNetwork?.takeIf { active -> vpnNetworks.any { it == active } }
+                ?: vpnNetworks.firstOrNull()
+        } catch (error: Exception) {
+            Log.w(TAG, "SUBSCRIPTION_VPN_NETWORK_LOOKUP_FAILED", error)
+            null
+        }
+    }
+
+    private fun fetchViaVpnNetwork(network: Network): SubscriptionFetchResult {
+        var connection: HttpURLConnection? = null
+        try {
+            connection = network.openConnection(URL(SUBSCRIPTION_URL)) as HttpURLConnection
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            connection.requestMethod = "GET"
+            connection.useCaches = false
+            connection.instanceFollowRedirects = true
+            connection.setRequestProperty("Accept", "text/plain")
+            connection.setRequestProperty("User-Agent", "GoatVPN-Android")
+            val statusCode = connection.responseCode
+            if (statusCode != HttpURLConnection.HTTP_OK) {
+                val errorBody = connection.errorStream?.bufferedReader(Charsets.UTF_8)
+                    ?.use { it.readText() }.orEmpty()
+                return SubscriptionFetchResult.Error("VPN HTTP $statusCode: $errorBody")
+            }
+            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            if (body.isBlank()) return SubscriptionFetchResult.Error("VPN subscription response is empty")
+            DiagnosticLogger.record(category = "SUBSCRIPTION", event = "SUBSCRIPTION_HTTP_RESPONSE",
+                module = "ApiClient", fields = mapOf("route" to "VPN",
+                    "networkHandle" to network.networkHandle, "httpStatus" to statusCode,
+                    "bytes" to body.toByteArray(Charsets.UTF_8).size))
+            return SubscriptionFetchResult.Success(body)
+        } catch (error: Exception) {
+            Log.w(TAG, "VPN-bound subscription request failed", error)
+            DiagnosticLogger.error(category = "SUBSCRIPTION", event = "SUBSCRIPTION_TUNNEL_EXCEPTION",
+                module = "ApiClient", error = error,
+                fields = mapOf("networkHandle" to network.networkHandle))
+            return SubscriptionFetchResult.Error(error.message ?: error.javaClass.simpleName)
+        } finally {
+            runCatching { connection?.disconnect() }
+        }
+    }
+
+    /**
+     * Physical-network fallback. The socket is protected before connect and
+     * TLS hostname verification remains enabled by ProtectedHttpConnection.
+     */
+    private fun fetchDirectSubscription(): SubscriptionFetchResult {
+        var connection: ProtectedHttpConnection? = null
+        try {
+            connection = openDirectConnection(SUBSCRIPTION_URL)
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 15_000
+            connection.readTimeout = 30_000
+            connection.setRequestProperty("Accept", "text/plain")
+            connection.setRequestProperty("User-Agent", "GoatVPN-Android")
+            val statusCode = connection.responseCode
+            if (statusCode != HttpURLConnection.HTTP_OK) {
+                val errorBody = connection.errorStream?.bufferedReader(Charsets.UTF_8)
+                    ?.use { it.readText() }.orEmpty()
+                DiagnosticLogger.record(category = "SUBSCRIPTION",
+                    event = "SUBSCRIPTION_DIRECT_HTTP_FAILED", level = "ERROR",
+                    module = "ApiClient", fields = mapOf("httpStatus" to statusCode))
+                return SubscriptionFetchResult.Error("Direct HTTP $statusCode: $errorBody")
+            }
+            val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            if (body.isBlank()) return SubscriptionFetchResult.Error("Direct subscription response is empty")
+            DiagnosticLogger.record(category = "SUBSCRIPTION", event = "SUBSCRIPTION_HTTP_RESPONSE",
+                module = "ApiClient", fields = mapOf("route" to "DIRECT_FALLBACK",
+                    "httpStatus" to statusCode, "bytes" to body.toByteArray(Charsets.UTF_8).size))
+            return SubscriptionFetchResult.Success(body)
+        } catch (error: Exception) {
+            Log.e(TAG, "Direct subscription fallback failed", error)
+            DiagnosticLogger.error(category = "SUBSCRIPTION",
+                event = "SUBSCRIPTION_DIRECT_FALLBACK_EXCEPTION", module = "ApiClient", error = error)
+            return SubscriptionFetchResult.Error(error.message ?: error.javaClass.simpleName)
+        } finally {
+            connection?.disconnect()
+        }
+    }
 }

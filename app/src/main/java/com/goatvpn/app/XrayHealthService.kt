@@ -569,13 +569,27 @@ class XrayHealthService : Service() {
             network to priority
         }.sortedBy { it.second }
 
-        return candidates.mapNotNull { (network, _) ->
-            val dns = manager.getLinkProperties(network)?.dnsServers?.firstOrNull()
-                ?: return@mapNotNull null
-            val host = dns.hostAddress?.substringBefore("%")
-                ?: return@mapNotNull null
-            val endpoint = if (host.contains(":")) "[$host]:53" else "$host:53"
-            DirectNetwork(network, endpoint, null)
+        return candidates.map { (network, _) ->
+            val dnsServers = manager.getLinkProperties(network)?.dnsServers.orEmpty()
+            val selection = DirectDnsResolver.select(dnsServers)
+                ?: DirectDnsResolver.fallback(
+                    rejectedServers = dnsServers.map { it.hostAddress ?: it.toString() }
+                )
+            if (selection.rejectedServers.isNotEmpty()) {
+                DiagnosticLogger.record(
+                    category = "HEALTH",
+                    event = "RESERVE_DNS_LOOPBACK_OR_UNUSABLE_REJECTED",
+                    level = "WARN",
+                    module = "XrayHealthService",
+                    fields = mapOf(
+                        "network" to network.toString(),
+                        "rejectedServers" to selection.rejectedServers,
+                        "selectedEndpoint" to selection.endpoint,
+                        "source" to selection.source
+                    )
+                )
+            }
+            DirectNetwork(network, selection.endpoint, null)
         }
     }
 

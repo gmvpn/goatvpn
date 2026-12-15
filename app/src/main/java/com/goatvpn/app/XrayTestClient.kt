@@ -2297,7 +2297,7 @@ class XrayTestClient(
         private const val EXTRA_CLIENT_REQUEST_ID = "client_request_id"
         private const val TAG = "XrayTestClient"
 
-        private const val DEFAULT_MINIMUM_SPEED_KBPS = 125.0
+        private const val DEFAULT_MINIMUM_SPEED_KBPS = 40.0
 
         const val EXTRA_MINIMUM_ACCEPTABLE_SPEED_KBPS =
             "minimum_acceptable_speed_kbps"
