@@ -1,0 +1,70 @@
+package com.goatvpn.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Routes classic DNS requests from the Android TUN into Xray's built-in DNS
+ * engine. Upstream resolution uses DoH over the already-selected proxy
+ * outbound, avoiding dependence on UDP/53 support on the remote proxy.
+ *
+ * A/AAAA queries are both retained: this policy does not silently disable
+ * IPv6 or change the address-family behavior of application connections.
+ */
+internal object XrayDnsPolicy {
+    const val OUTBOUND_TAG = "goat-dns-out"
+
+    private val upstreams = listOf(
+        "https://1.1.1.1/dns-query",
+        "https://8.8.8.8/dns-query"
+    )
+
+    fun apply(config: JSONObject) {
+        val outbounds = config.optJSONArray("outbounds")
+            ?: throw IllegalStateException("Xray config has no outbounds")
+
+        require((0 until outbounds.length()).none { index ->
+            outbounds.optJSONObject(index)?.optString("tag") == OUTBOUND_TAG
+        }) {
+            "Xray config already contains reserved outbound tag $OUTBOUND_TAG"
+        }
+
+        outbounds.put(
+            JSONObject()
+                .put("tag", OUTBOUND_TAG)
+                .put("protocol", "dns")
+        )
+
+        val servers = JSONArray()
+        upstreams.forEach(servers::put)
+
+        config.put(
+            "dns",
+            JSONObject()
+                .put("servers", servers)
+                .put("queryStrategy", "UseIP")
+                .put("enableParallelQuery", true)
+        )
+
+        val routing = config.optJSONObject("routing") ?: JSONObject()
+        val existingRules = routing.optJSONArray("rules") ?: JSONArray()
+        val rules = JSONArray()
+
+        // Must precede any user/default routing rules so DNS from TUN is
+        // handled by Xray's DNS outbound instead of being sent as raw UDP/53.
+        rules.put(
+            JSONObject()
+                .put("type", "field")
+                .put("inboundTag", JSONArray().put("tun-in"))
+                .put("port", "53")
+                .put("outboundTag", OUTBOUND_TAG)
+        )
+
+        for (index in 0 until existingRules.length()) {
+            rules.put(existingRules.get(index))
+        }
+
+        routing.put("rules", rules)
+        config.put("routing", routing)
+    }
+}
