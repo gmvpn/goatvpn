@@ -242,6 +242,7 @@ class ProbeForegroundService : Service() {
                 restored
             } else {
                 val claimed = client.pollAndClaim() ?: return
+                ProbeCrashLog.mark(this, "PROBE_BATCH_CLAIMED batch=${claimed.batchId} issue=${claimed.issueNumber} configs=${claimed.configs.size} leaseSeconds=${claimed.leaseSeconds}")
                 checkpoint = newBatchCheckpoint(claimed)
                 store.saveActiveBatch(checkpoint.toString())
                 claimed
@@ -492,6 +493,15 @@ class ProbeForegroundService : Service() {
     override fun onDestroy() {
         ProbeCrashLog.mark(this, "SERVICE_ON_DESTROY")
         isServiceStopping = true
+        while (true) {
+            val request = pendingManualTests.poll() ?: break
+            val cancelled = ProbeTestRunner.Result(
+                request.type, "INCONCLUSIVE", null, null, null, null,
+                null, null, 0, null, "Probe was stopped before the queued manual test could start"
+            )
+            ProbeCrashLog.mark(this, "MANUAL_TEST_CANCELLED_ON_STOP requestId=${request.requestId}")
+            broadcastResult(cancelled)
+        }
         cellularRetryTask?.cancel(true)
         cellularRetryTask = null
         queuePollingEnabled = false
