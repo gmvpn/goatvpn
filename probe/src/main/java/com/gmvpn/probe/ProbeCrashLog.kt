@@ -1,0 +1,93 @@
+package com.gmvpn.probe
+
+import android.content.Context
+import android.os.Build
+import android.os.Process
+import android.util.Log
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.system.exitProcess
+
+/**
+ * Small persistent crash recorder. It deliberately never records config links,
+ * GitHub tokens, request bodies, or other credentials.
+ */
+object ProbeCrashLog {
+    private const val TAG = "GMVPNProbeCrashLog"
+    private const val FILE_NAME = "probe-diagnostics.log"
+    private const val MAX_BYTES = 512 * 1024
+    private const val KEEP_BYTES = 384 * 1024
+    private val installed = AtomicBoolean(false)
+    @Volatile private var appContext: Context? = null
+
+    fun install(context: Context) {
+        appContext = context.applicationContext
+        if (!installed.compareAndSet(false, true)) return
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            recordException(
+                appContext,
+                "FATAL_UNCAUGHT_EXCEPTION thread=${thread.name}",
+                error
+            )
+            try {
+                previous?.uncaughtException(thread, error)
+                    ?: run {
+                        Process.killProcess(Process.myPid())
+                        exitProcess(10)
+                    }
+            } catch (_: Throwable) {
+                Process.killProcess(Process.myPid())
+                exitProcess(10)
+            }
+        }
+        mark(context, "CRASH_LOGGER_INSTALLED")
+    }
+
+    fun mark(context: Context?, event: String) {
+        append(context, "EVENT $event")
+    }
+
+    fun recordException(context: Context?, event: String, error: Throwable) {
+        val writer = StringWriter()
+        error.printStackTrace(PrintWriter(writer))
+        append(context, "EXCEPTION $event\n${writer}")
+        Log.e(TAG, event, error)
+    }
+
+    fun readAll(context: Context): String {
+        val file = File(context.applicationContext.filesDir, FILE_NAME)
+        return if (file.exists()) {
+            runCatching { file.readText(Charsets.UTF_8) }
+                .getOrDefault("Could not read diagnostic log.")
+        } else {
+            "No diagnostic log has been recorded yet."
+        }
+    }
+
+    private fun append(context: Context?, message: String) {
+        val ctx = context?.applicationContext ?: appContext ?: return
+        runCatching {
+            synchronized(this) {
+                val file = File(ctx.filesDir, FILE_NAME)
+                if (file.exists() && file.length() > MAX_BYTES) {
+                    val old = file.readBytes()
+                    val tail = old.copyOfRange((old.size - KEEP_BYTES).coerceAtLeast(0), old.size)
+                    file.writeBytes(tail)
+                }
+                val time = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US)
+                    .format(Date())
+                val version = runCatching {
+                    ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "unknown"
+                }.getOrDefault("unknown")
+                val header = "$time pid=${Process.myPid()} sdk=${Build.VERSION.SDK_INT} device=${Build.MANUFACTURER}/${Build.MODEL} version=$version"
+                file.appendText("$header\n$message\n\n", Charsets.UTF_8)
+            }
+        }.onFailure { Log.e(TAG, "Could not persist diagnostic entry", it) }
+    }
+}
