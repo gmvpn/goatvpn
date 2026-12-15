@@ -21,6 +21,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 class ProbeForegroundService : Service() {
@@ -44,10 +45,8 @@ class ProbeForegroundService : Service() {
     @Volatile private var cellularRetryTask: ScheduledFuture<*>? = null
     @Volatile private var cellularRetryAttempt = 0
 
-    @Volatile
-    private var pendingTest: PendingTest? = null
-
-    private data class PendingTest(val type: String, val shareLink: String)
+    private val pendingManualTests = ConcurrentLinkedQueue<PendingTest>()
+    private data class PendingTest(val type: String, val shareLink: String, val requestId: String = java.util.UUID.randomUUID().toString())
 
     override fun onCreate() {
         super.onCreate()
@@ -97,16 +96,12 @@ class ProbeForegroundService : Service() {
                     )
                     return START_STICKY
                 }
-                if (pendingTest != null || testRunning.get()) {
-                    broadcastResult(
-                        ProbeTestRunner.Result(
-                            type, "INCONCLUSIVE", null, null, null, null,
-                            null, null, 0, null, "Another Probe test is already running"
-                        )
-                    )
-                    return START_STICKY
-                }
-                pendingTest = PendingTest(type, shareLink)
+                val request = PendingTest(type, shareLink)
+                pendingManualTests.offer(request)
+                ProbeCrashLog.mark(this, "MANUAL_TEST_QUEUED requestId=${request.requestId} type=$type queueDepth=${pendingManualTests.size} automaticRunning=${testRunning.get()}")
+                broadcastStatus(networkController?.isReady() == true,
+                    if (testRunning.get()) "Manual $type test queued; it will run between automatic config tests"
+                    else "Manual $type test queued; waiting for IranCell and Xray")
                 ensureCellularNetwork()
             }
             else -> ensureCellularNetwork()
@@ -213,7 +208,7 @@ class ProbeForegroundService : Service() {
 
     private fun pollGitHubQueueOnce() {
         val controller = networkController ?: return
-        if (!queuePollingEnabled || testRunning.get() || pendingTest != null) return
+        if (!queuePollingEnabled || testRunning.get() || pendingManualTests.isNotEmpty()) return
         if (!controller.isReady()) { ensureCellularNetwork(); return }
         val client = ProbeGitHubQueueClient(this) { networkController?.isReady() == true }
         val store = ProbeSecureStore(this)
@@ -246,6 +241,7 @@ class ProbeForegroundService : Service() {
             }
             if (!testRunning.compareAndSet(false, true)) return
             val initialCheckpoint = checkpoint!!
+            ProbeCrashLog.mark(this, "PROBE_BATCH_STARTED batch=${job.batchId} configs=${job.configs.size} resumeIndex=${initialCheckpoint.optInt("next_index") + 1}")
             broadcastStatus(true, "Batch ${initialCheckpoint.optInt("next_index") + 1}/${job.configs.size}: sequential Probe testing")
             updateNotification("Probe batch ${job.batchId}: ${job.configs.size} configs")
             testWorker.execute {
@@ -289,8 +285,11 @@ class ProbeForegroundService : Service() {
                         if (leaseRenewalFailed.get()) {
                             throw IllegalStateException("Probe GitHub claim lease could not be renewed; batch checkpoint retained")
                         }
+                        runQueuedManualTests()
+                        if (runner?.canRunTests() != true) throw IllegalStateException("Xray shutdown is not verified after a queued manual test")
                         val config = job.configs[nextIndex]
                         val started = System.nanoTime()
+                        ProbeCrashLog.mark(this, "PROBE_CONFIG_STARTED batch=${job.batchId} index=${nextIndex + 1}/${job.configs.size} jobId=${config.jobId}")
                         val queueWaitMs = (System.currentTimeMillis() - job.queuedAtEpochMs).coerceAtLeast(0L)
                         val deadlineNs = started + TimeUnit.SECONDS.toNanos(120)
                         var health: ProbeTestRunner.Result? = null
@@ -325,6 +324,7 @@ class ProbeForegroundService : Service() {
                         val speedStatus = ProbeVerdict.speed(health?.status, speed?.status)
                         val duration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
                         val failureReason = listOfNotNull(failure, health?.reason, speed?.reason).distinct().joinToString(" | ")
+                        ProbeCrashLog.mark(this, "PROBE_CONFIG_STAGES batch=${job.batchId} jobId=${config.jobId} health=${health?.status ?: "MISSING"} speed=${speed?.status ?: "SKIPPED"} healthMs=${healthDurationMs ?: -1L} speedMs=${speedDurationMs ?: -1L} healthBytes=${health?.bytesRead ?: 0L} speedBytes=${speed?.bytesRead ?: 0L} healthKbps=${health?.speedKbps} speedKbps=${speed?.speedKbps} reason=${failureReason.take(500)}")
                         val result = JSONObject()
                             .put("schema_version", 1)
                             .put("job_id", config.jobId)
@@ -353,7 +353,10 @@ class ProbeForegroundService : Service() {
                         broadcastStatus(controller.isReady(),
                             "Batch ${job.batchId}: completed $nextIndex/${job.configs.size} configs; last=$overall")
                         Log.i(TAG, "PROBE_BATCH_CONFIG_FINISHED batch=${job.batchId} index=$nextIndex/${job.configs.size} result=$result")
+                        ProbeCrashLog.mark(this, "PROBE_BATCH_CONFIG_FINISHED batch=${job.batchId} index=$nextIndex/${job.configs.size} result=$overall health=${health?.status} speed=$speedStatus speedKbps=${speed?.speedKbps} bytes=${speed?.bytesRead} durationMs=$duration")
+                        runQueuedManualTests()
                     }
+                    runQueuedManualTests()
                     leaseRenewalTask?.cancel(false)
                     leaseRenewalTask = null
                     if (leaseRenewalFailed.get() || !client.renewClaim(job, store.probeId())) {
@@ -369,14 +372,19 @@ class ProbeForegroundService : Service() {
                         updateNotification("Probe batch saved — upload pending")
                     }
                     Log.i(TAG, "PROBE_BATCH_FINISHED batch=${job.batchId} configs=${results.length()} uploaded=$uploaded")
+                    ProbeCrashLog.mark(this, "PROBE_BATCH_FINISHED batch=${job.batchId} configs=${results.length()} uploaded=$uploaded")
                 } catch (error: Exception) {
-                    Log.e(TAG, "PROBE_BATCH_WORKER_FAILED batch=${job.batchId}", error)
+                    ProbeCrashLog.recordException(this, "PROBE_BATCH_WORKER_FAILED batch=${job.batchId}", error)
                     broadcastStatus(controller.isReady(), "Batch paused; completed configs are saved and will resume: ${error.message}")
                     updateNotification("Probe batch paused — saved progress retained")
                 } finally {
                     leaseRenewalTask?.cancel(true)
                     leaseRenewalTask = null
                     testRunning.set(false)
+                    ProbeCrashLog.mark(this, "PROBE_BATCH_WORKER_RELEASED batch=${job.batchId} manualQueueDepth=${pendingManualTests.size}")
+                }
+                if (pendingManualTests.isNotEmpty() && !isServiceStopping) {
+                    try { queueScheduler.execute { runPendingTest() } } catch (_: java.util.concurrent.RejectedExecutionException) { }
                 }
                 if (runner?.canRunTests() == true && queuePollingEnabled && !isServiceStopping) {
                     try { queueScheduler.execute { pollGitHubQueueOnce() } }
@@ -419,49 +427,56 @@ class ProbeForegroundService : Service() {
     }
 
     private fun runPendingTest() {
-        val request = pendingTest ?: return
+        if (pendingManualTests.isEmpty() || isServiceStopping) return
         val controller = networkController ?: return
         if (!controller.isReady()) {
-            pendingTest = null
-            broadcastResult(
-                ProbeTestRunner.Result(
-                    request.type, "INCONCLUSIVE", false, null, null, null,
-                    null, null, 0, null,
-                    "IranCell network is not ready; no test was sent through another network"
-                )
-            )
+            while (true) {
+                val request = pendingManualTests.poll() ?: break
+                broadcastResult(ProbeTestRunner.Result(request.type, "INCONCLUSIVE", false, null, null, null,
+                    null, null, 0, null, "IranCell network is not ready; no test was sent through another network"))
+                ProbeCrashLog.mark(this, "MANUAL_TEST_REJECTED requestId=${request.requestId} reason=CELLULAR_NOT_READY")
+            }
             return
         }
         if (!testRunning.compareAndSet(false, true)) return
-        pendingTest = null
-        updateNotification("Running Xray ${request.type} test over IranCell")
-        testWorker.execute {
-            val result = try {
-                if (!controller.isReady()) {
-                    ProbeTestRunner.Result(
-                        request.type, "INCONCLUSIVE", false, null, null, null,
-                        null, null, 0, null, "IranCell binding was lost before test start"
-                    )
-                } else {
-                    runner?.run(request.type, request.shareLink)
-                        ?: ProbeTestRunner.Result(
-                            request.type, "INCONCLUSIVE", null, null, null, null,
-                            null, null, 0, null, "Probe runner is unavailable"
-                        )
+        try {
+            testWorker.execute {
+                try { runQueuedManualTests() }
+                finally {
+                    testRunning.set(false)
+                    if (pendingManualTests.isNotEmpty() && !isServiceStopping) runPendingTest()
                 }
-            } catch (error: Exception) {
-                Log.e(TAG, "PROBE_WORKER_FAILED", error)
-                ProbeTestRunner.Result(
-                    request.type, "INCONCLUSIVE", null, null, null, null,
-                    null, null, 0, null,
-                    "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
-                )
-            } finally {
-                testRunning.set(false)
             }
+        } catch (error: java.util.concurrent.RejectedExecutionException) {
+            testRunning.set(false)
+            ProbeCrashLog.recordException(this, "MANUAL_TEST_SCHEDULING_FAILED", error)
+        }
+    }
+
+    // Called only on the single testWorker thread: manual requests are run at
+    // safe boundaries between automatic configs, never concurrently with Xray.
+    private fun runQueuedManualTests() {
+        val controller = networkController ?: return
+        while (!isServiceStopping) {
+            val request = pendingManualTests.poll() ?: break
+            ProbeCrashLog.mark(this, "MANUAL_TEST_STARTED requestId=${request.requestId} type=${request.type} remaining=${pendingManualTests.size}")
+            broadcastStatus(controller.isReady(), "Manual ${request.type} test started")
+            updateNotification("Running manual Xray ${request.type} test over IranCell")
+            val result = try {
+                if (!controller.isReady()) ProbeTestRunner.Result(request.type, "INCONCLUSIVE", false, null, null, null,
+                    null, null, 0, null, "IranCell binding was lost before manual test start")
+                else runner?.run(request.type, request.shareLink)
+                    ?: ProbeTestRunner.Result(request.type, "INCONCLUSIVE", null, null, null, null,
+                        null, null, 0, null, "Probe runner is unavailable")
+            } catch (error: Exception) {
+                ProbeCrashLog.recordException(this, "MANUAL_TEST_FAILED requestId=${request.requestId}", error)
+                ProbeTestRunner.Result(request.type, "INCONCLUSIVE", null, null, null, null,
+                    null, null, 0, null, "${error.javaClass.simpleName}: ${error.message.orEmpty()}")
+            }
+            ProbeCrashLog.mark(this, "MANUAL_TEST_FINISHED requestId=${request.requestId} result=${result.toJson()}")
             broadcastResult(result)
-            updateNotification("${result.type}: ${result.status}")
-            Log.i(TAG, "PROBE_TEST_FINISHED ${result.toJson()}")
+            updateNotification("Manual ${result.type}: ${result.status}")
+            Log.i(TAG, "PROBE_MANUAL_TEST_FINISHED requestId=${request.requestId} ${result.toJson()}")
         }
     }
 
@@ -477,6 +492,7 @@ class ProbeForegroundService : Service() {
         queueTask = null
         schedulerWatchdogTask?.cancel(true)
         schedulerWatchdogTask = null
+        ProbeCrashLog.mark(this, "SERVICE_SHUTDOWN_BEGIN testRunning=${testRunning.get()} manualQueueDepth=${pendingManualTests.size} runnerCanRun=${runner?.canRunTests()}")
         queueScheduler.shutdownNow()
         leaseRenewalScheduler.shutdownNow()
         testWorker.shutdownNow()
@@ -500,10 +516,13 @@ class ProbeForegroundService : Service() {
                 // The runner owns a separate executor because native Xray calls
                 // may outlive the service's queue/test worker interruption.
                 capturedRunner?.shutdownAndAwait()
+                ProbeCrashLog.mark(this, "SERVICE_SHUTDOWN_RUNNER_FINISHED canRun=${capturedRunner?.canRunTests()}")
             } catch (error: InterruptedException) {
                 Thread.currentThread().interrupt()
             } finally {
+                ProbeCrashLog.mark(this, "SERVICE_CELLULAR_UNBIND_BEGIN")
                 controller?.stop()
+                ProbeCrashLog.mark(this, "SERVICE_CELLULAR_UNBOUND")
             }
         }, "GMVPN-Probe-Shutdown").apply {
             isDaemon = true
