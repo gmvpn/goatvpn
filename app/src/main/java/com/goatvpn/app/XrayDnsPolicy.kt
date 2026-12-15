@@ -15,8 +15,8 @@ internal object XrayDnsPolicy {
     const val OUTBOUND_TAG = "goat-dns-out"
 
     private val upstreams = listOf(
-        "https://1.1.1.1/dns-query",
-        "https://8.8.8.8/dns-query"
+        "https://cloudflare-dns.com/dns-query",
+        "https://dns.google/dns-query"
     )
 
     fun apply(config: JSONObject) {
@@ -38,9 +38,17 @@ internal object XrayDnsPolicy {
         val servers = JSONArray()
         upstreams.forEach { upstream -> servers.put(upstream) }
 
+        // Pin DoH bootstrap names to their documented anycast addresses.
+        // This keeps TLS hostname verification/SNI intact without requiring
+        // a DNS lookup to resolve the DNS provider itself.
+        val hosts = JSONObject()
+            .put("cloudflare-dns.com", "1.1.1.1")
+            .put("dns.google", "8.8.8.8")
+
         config.put(
             "dns",
             JSONObject()
+                .put("hosts", hosts)
                 .put("servers", servers)
                 .put("queryStrategy", "UseIP")
                 .put("enableParallelQuery", true)
