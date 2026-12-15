@@ -284,6 +284,9 @@ class ProbeForegroundService : Service() {
                     val results = initialCheckpoint.optJSONArray("results") ?: JSONArray()
                     var nextIndex = initialCheckpoint.optInt("next_index", 0).coerceIn(0, job.configs.size)
                     while (nextIndex < job.configs.size) {
+                        if (isServiceStopping || Thread.currentThread().isInterrupted) {
+                            throw InterruptedException("Probe service stopping; batch checkpoint retained")
+                        }
                         if (runner?.canRunTests() != true) {
                             throw IllegalStateException("Xray worker is poisoned or unavailable; batch checkpoint retained")
                         }
@@ -327,6 +330,9 @@ class ProbeForegroundService : Service() {
                             }
                         } catch (error: Exception) {
                             failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+                        }
+                        if (isServiceStopping || Thread.currentThread().isInterrupted) {
+                            throw InterruptedException("Probe stopped during config test; current config retained for retry")
                         }
                         val overall = ProbeVerdict.overall(health?.status)
                         val speedStatus = ProbeVerdict.speed(health?.status, speed?.status)
