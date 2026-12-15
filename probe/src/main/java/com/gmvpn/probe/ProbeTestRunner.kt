@@ -315,6 +315,7 @@ class ProbeTestRunner(
         var result: Result
         try {
             Log.i(TAG, "PROBE_TEST_START type=$normalizedType")
+            ProbeCrashLog.mark(appContext, "CORE_TEST_START type=$normalizedType combined=false")
             core = startXray(shareLink)
             requireCellularReady()
             result = if (normalizedType == "HEALTH") {
@@ -365,6 +366,7 @@ class ProbeTestRunner(
             ?: health204Latency(HEALTH_URL_SECONDARY, port)
         val proxyFailureDetails = healthFailureDetails.ifBlank { "no HTTP 204 failure detail captured" }
         val proxy204 = proxy204TtfbMs != null
+        ProbeCrashLog.mark(appContext, "HEALTH_204_RESULT proxyPassed=$proxy204 ttfbMs=$proxy204TtfbMs failures=${proxyFailureDetails.take(400)}")
         requireCellularReady()
         if (!proxy204) {
             val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
@@ -431,6 +433,7 @@ class ProbeTestRunner(
     private fun runSpeed(port: Int): Result {
         val primary = download(DOWNLOAD_CLOUDFLARE, PROXY_SPEED_BYTES, port)
         Log.i(TAG, "PROBE_SPEED_TARGET_RESULT target=CLOUDFLARE complete=${primary.complete} bytes=${primary.bytes} speedKbps=${primary.speedKbps} ttfbMs=${primary.ttfbMs} reason=${primary.reason}")
+        ProbeCrashLog.mark(appContext, "SPEED_TARGET_RESULT target=CLOUDFLARE complete=${primary.complete} bytes=${primary.bytes}/$PROXY_SPEED_BYTES speedKbps=${primary.speedKbps} ttfbMs=${primary.ttfbMs} transferMs=${primary.transferMs} reason=${primary.reason?.take(350)}")
         if (primary.complete) {
             return Result(
                 "SPEED", "PASS", null, "CLOUDFLARE", primary.speedKbps, null,
@@ -441,6 +444,7 @@ class ProbeTestRunner(
         requireCellularReady()
         val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port, useRange = true)
         Log.i(TAG, "PROBE_SPEED_TARGET_RESULT target=CACHEFLY complete=${secondary.complete} bytes=${secondary.bytes} speedKbps=${secondary.speedKbps} ttfbMs=${secondary.ttfbMs} reason=${secondary.reason}")
+        ProbeCrashLog.mark(appContext, "SPEED_TARGET_RESULT target=CACHEFLY complete=${secondary.complete} bytes=${secondary.bytes}/$PROXY_SPEED_BYTES speedKbps=${secondary.speedKbps} ttfbMs=${secondary.ttfbMs} transferMs=${secondary.transferMs} reason=${secondary.reason?.take(350)}")
         if (secondary.complete) {
             return Result(
                 "SPEED", "PASS", null, "CACHEFLY", secondary.speedKbps, null,
@@ -455,12 +459,14 @@ class ProbeTestRunner(
         // only and must never turn a failed proxy speed test into PASS.
         val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
             health204(HEALTH_URL_SECONDARY, null)
+        ProbeCrashLog.mark(appContext, "DIRECT_CONTROL_START healthy204=$directHealthy bytes=$DIRECT_SPEED_BYTES")
         val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null, useRange = true)
         val direct = if (directPrimary.speedKbps?.let { it.isFinite() && it > 0.0 } == true) {
             directPrimary
         } else {
             download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
         }
+        ProbeCrashLog.mark(appContext, "DIRECT_CONTROL_RESULT speedKbps=${direct.speedKbps} bytes=${direct.bytes} ttfbMs=${direct.ttfbMs} reason=${direct.reason?.take(350)}")
         val partialSpeed = listOfNotNull(primary.speedKbps, secondary.speedKbps).maxOrNull()
         val selected = if (directHealthy) "FAIL" else "INCONCLUSIVE"
         return Result(
@@ -556,11 +562,15 @@ class ProbeTestRunner(
         // every failed startup attempts an explicit native shutdown.
         val session = CoreSession(port)
         try {
+            ProbeCrashLog.mark(appContext, "XRAY_START_REQUEST port=$port outboundCount=${outbounds.length()}")
             invokeLibXray("runXray", JSONObject().put("xrayJson", xrayConfig.toString()))
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
             while (System.nanoTime() < deadline) {
                 requireCellularReady()
-                if (isSocksReady(port)) return session
+                if (isSocksReady(port)) {
+                    ProbeCrashLog.mark(appContext, "XRAY_READY port=$port")
+                    return session
+                }
                 Thread.sleep(100L)
             }
             throw IllegalStateException("Xray did not open a working SOCKS5 listener on port $port")
