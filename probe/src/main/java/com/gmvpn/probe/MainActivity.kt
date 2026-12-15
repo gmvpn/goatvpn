@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -43,6 +44,8 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ProbeCrashLog.install(applicationContext)
+        ProbeCrashLog.mark(this, "ACTIVITY_ON_CREATE")
         requestNotificationPermissionIfNeeded()
 
         val layout = LinearLayout(this).apply {
@@ -123,6 +126,10 @@ class MainActivity : Activity() {
                 status.text = "Stopped"
             }
         }
+        val exportLog = Button(this).apply {
+            text = "Share crash / diagnostic log"
+            setOnClickListener { shareDiagnosticLog() }
+        }
         val note = TextView(this).apply {
             text = "Tests run through the pinned libXray core over the verified IranCell mobile network. Wi-Fi and the personal VPN are not used as fallback. If cellular binding is lost, the result is INCONCLUSIVE."
             textSize = 12f
@@ -139,6 +146,7 @@ class MainActivity : Activity() {
         layout.addView(health)
         layout.addView(speed)
         layout.addView(stop)
+        layout.addView(exportLog)
         layout.addView(note)
         setContentView(layout)
     }
@@ -153,7 +161,8 @@ class MainActivity : Activity() {
     }
 
     private fun startProbeService(action: String, shareLink: String? = null) {
-        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) !=
+        ProbeCrashLog.mark(this, "UI_ACTION action=$action")
+        if (action != ProbeForegroundService.ACTION_STOP && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) !=
             PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(
@@ -168,10 +177,16 @@ class MainActivity : Activity() {
         if (shareLink != null) {
             intent.putExtra(ProbeForegroundService.EXTRA_CONFIG, shareLink)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+            ProbeCrashLog.mark(this, "SERVICE_START_REQUESTED action=$action")
+        } catch (error: Throwable) {
+            ProbeCrashLog.recordException(this, "SERVICE_START_REQUEST_FAILED action=$action", error)
+            throw error
         }
         status.text = when (action) {
             ProbeForegroundService.ACTION_TEST_HEALTH -> "Starting Xray Health test over IranCell…"
@@ -180,6 +195,17 @@ class MainActivity : Activity() {
             ProbeForegroundService.ACTION_STOP -> "Stopping Probe…"
             else -> "Starting cellular-only Probe service…"
         }
+    }
+
+    private fun shareDiagnosticLog() {
+        ProbeCrashLog.mark(this, "UI_ACTION export_diagnostics")
+        val report = ProbeCrashLog.readAll(this)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "GMVPN Probe diagnostic report")
+            putExtra(Intent.EXTRA_TEXT, report)
+        }
+        startActivity(Intent.createChooser(send, "Share Probe diagnostic report"))
     }
 
     private fun renderResult(raw: String): String {
@@ -202,6 +228,7 @@ class MainActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        ProbeCrashLog.mark(this, "ACTIVITY_ON_START")
         val filter = IntentFilter(ProbeForegroundService.ACTION_STATUS)
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -217,6 +244,7 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
+        ProbeCrashLog.mark(this, "ACTIVITY_ON_STOP")
         if (receiverRegistered) {
             unregisterReceiver(statusReceiver)
             receiverRegistered = false
