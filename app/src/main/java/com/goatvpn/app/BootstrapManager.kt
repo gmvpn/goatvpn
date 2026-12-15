@@ -1421,22 +1421,39 @@ class BootstrapManager(
      * invalidates the entire comparison and leaves roles untouched.
      */
     suspend fun optimizeThreeWay(generalCandidateId: String): Boolean {
+        fun abort(reason: String, fields: Map<String, Any?> = emptyMap()): Boolean {
+            DiagnosticLogger.record(
+                category = "OPTIMIZATION",
+                event = "THREE_WAY_ABORTED",
+                level = "WARN",
+                module = "BootstrapManager",
+                fields = mapOf("reason" to reason, "generalCandidateId" to generalCandidateId) + fields
+            )
+            return false
+        }
+
+        DiagnosticLogger.record(
+            category = "OPTIMIZATION",
+            event = "THREE_WAY_EXECUTION_ENTERED",
+            module = "BootstrapManager",
+            fields = mapOf("generalCandidateId" to generalCandidateId)
+        )
         val roleSnapshot = repository.getBootstrapState()
-        val activeId = service.activeConfigId ?: return false
-        val reserveId = roleSnapshot.reserveConfigId ?: return false
-        if (roleSnapshot.activeConfigId != activeId) return false
-        if (generalCandidateId == activeId || generalCandidateId == reserveId) return false
+        val activeId = service.activeConfigId ?: return abort("ACTIVE_MISSING")
+        val reserveId = roleSnapshot.reserveConfigId ?: return abort("RESERVE_MISSING", mapOf("activeId" to activeId))
+        if (roleSnapshot.activeConfigId != activeId) return abort("ACTIVE_ROLE_SNAPSHOT_MISMATCH", mapOf("activeId" to activeId, "storedActiveId" to roleSnapshot.activeConfigId))
+        if (generalCandidateId == activeId || generalCandidateId == reserveId) return abort("GENERAL_CANDIDATE_EQUALS_MANAGED_ROLE", mapOf("activeId" to activeId, "reserveId" to reserveId))
 
         val configs = mutableListOf<ConfigEntity>()
         for (id in listOf(activeId, reserveId, generalCandidateId)) {
-            configs.add(dao.getConfigById(id) ?: return false)
+            configs.add(dao.getConfigById(id) ?: return abort("CONFIG_NOT_FOUND", mapOf("missingConfigId" to id)) )
         }
-        if (configs.size != 3) return false
+        if (configs.size != 3) return abort("THREE_CONFIG_SNAPSHOT_INCOMPLETE", mapOf("loadedCount" to configs.size))
 
         val networkBefore = directNetworkFingerprint()
         if (networkBefore == null) {
             Log.w(TAG, "OPTIMIZATION_SKIPPED directNetworkUnknown=true")
-            return false
+            return abort("DIRECT_NETWORK_UNKNOWN")
         }
 
         val measured = mutableListOf<RankedMeasurement>()
@@ -1452,12 +1469,12 @@ class BootstrapManager(
             if (result.isCancelled) throw CancellationException(result.reason)
             if (result.directHealthy != true) {
                 Log.w(TAG, "OPTIMIZATION_INVALID directNetworkUnhealthyOrUnknown=true config=${config.id} status=${result.status} directHealthy=${result.directHealthy}")
-                return false
+                return abort("DIRECT_NETWORK_UNHEALTHY_OR_UNKNOWN", mapOf("configId" to config.id, "status" to result.status, "directHealthy" to result.directHealthy))
             }
             val networkAfterCurrentTest = directNetworkFingerprint()
             if (networkAfterCurrentTest == null || networkAfterCurrentTest != networkBefore) {
                 Log.w(TAG, "OPTIMIZATION_INVALID networkChangedDuringSequence=true config=${config.id} before=$networkBefore after=$networkAfterCurrentTest")
-                return false
+                return abort("NETWORK_CHANGED_DURING_MEASUREMENT", mapOf("configId" to config.id, "networkBefore" to networkBefore, "networkAfter" to networkAfterCurrentTest))
             }
             DiagnosticLogger.record(
                 category = "OPTIMIZATION", event = "THREE_WAY_MEASUREMENT",
@@ -1476,7 +1493,7 @@ class BootstrapManager(
         val networkAfter = directNetworkFingerprint()
         if (networkAfter == null || networkAfter != networkBefore) {
             Log.w(TAG, "OPTIMIZATION_INVALID directNetworkChangedOrUnknown=true before=$networkBefore after=$networkAfter")
-            return false
+            return abort("FINAL_DIRECT_NETWORK_CHANGED_OR_UNKNOWN", mapOf("networkBefore" to networkBefore, "networkAfter" to networkAfter))
         }
 
         // Persist only after every measurement and the final network identity
@@ -1496,14 +1513,14 @@ class BootstrapManager(
                 else -> right.speed.compareTo(left.speed)
             }
         })
-        if (ranked.size != 3) return false
-        val activeMeasurement = measured.firstOrNull { it.config.id == activeId } ?: return false
+        if (ranked.size != 3) return abort("RANKED_MEASUREMENT_COUNT_INVALID", mapOf("rankedCount" to ranked.size))
+        val activeMeasurement = measured.firstOrNull { it.config.id == activeId } ?: return abort("ACTIVE_MEASUREMENT_MISSING", mapOf("activeId" to activeId))
         // A failed/inconclusive measurement must never be assigned to either
         // managed role. If no candidate passed the status gate, leave roles
         // untouched so the existing recovery path can handle the outage.
         val winner = ranked.firstOrNull { it.healthy } ?: run {
             Log.w(TAG, "OPTIMIZATION_NO_ROLE_ELIGIBLE_CANDIDATE allThreeFailedOrInconclusive=true")
-            return false
+            return abort("NO_HEALTHY_CANDIDATE", mapOf("measuredCount" to measured.size))
         }
         val promoteWinner = winner.config.id != activeId &&
             (!activeMeasurement.healthy || winner.speed > activeMeasurement.speed * 1.10)
@@ -1538,7 +1555,7 @@ class BootstrapManager(
                 latestState.updatedAt != roleSnapshot.updatedAt ||
                 service.activeConfigId != activeId) {
                 Log.w(TAG, "OPTIMIZATION_ROLE_COMMIT_REJECTED staleRoleSnapshot=true")
-                return@withContext false
+                return@withContext abort("ROLE_SNAPSHOT_CHANGED_BEFORE_COMMIT", mapOf("activeId" to activeId, "reserveId" to reserveId))
             }
             if (promoteWinner) {
                 val switched = service.switchActiveConfig(
@@ -1547,7 +1564,7 @@ class BootstrapManager(
                 )
                 if (!switched) {
                     Log.e(TAG, "OPTIMIZATION_ACTIVE_CORE_SWITCH_FAILED candidate=${winner.config.id}")
-                    return@withContext false
+                    return@withContext abort("ACTIVE_CORE_SWITCH_FAILED", mapOf("candidateId" to winner.config.id))
                 }
             }
             val committed = repository.compareAndSetBootstrapRoles(
@@ -1557,6 +1574,18 @@ class BootstrapManager(
                 activeConfigId = finalActive.id, reserveConfigId = finalReserve?.id
             )
             if (!committed) {
+                DiagnosticLogger.record(
+                    category = "OPTIMIZATION",
+                    event = "THREE_WAY_ABORTED",
+                    level = "WARN",
+                    module = "BootstrapManager",
+                    fields = mapOf(
+                        "reason" to "ROLE_COMPARE_AND_SET_FAILED",
+                        "generalCandidateId" to generalCandidateId,
+                        "activeId" to activeId,
+                        "reserveId" to reserveId
+                    )
+                )
                 // Another Health/Recovery/Bootstrap writer changed the role
                 // snapshot after our measurement. The Core switch may already
                 // have happened, so reconcile runtime to the latest persisted
