@@ -173,6 +173,15 @@ class ManualTestActivity : Activity() {
             registerReceiver(statusReceiver, filter)
         }
         receiverRegistered = true
+        val snapshot = ProbeForegroundService.currentUiSnapshot()
+        if (!snapshot.resultJson.isNullOrBlank()) {
+            status.text = "Latest Probe test result"
+            result.text = renderResult(snapshot.resultJson)
+            testButton.isEnabled = true
+            testButton.text = "Test again"
+        } else if (snapshot.message.isNotBlank()) {
+            status.text = snapshot.message
+        }
     }
 
     override fun onStop() {
