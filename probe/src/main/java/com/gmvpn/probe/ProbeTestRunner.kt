@@ -17,6 +17,7 @@ import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Runs real Xray-backed Health and Speed checks.
@@ -34,6 +35,7 @@ class ProbeTestRunner(
     private val coreExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "GMVPN-Probe-Xray-Core").apply { isDaemon = true } }
     private val corePoisoned: Boolean get() = PROCESS_CORE_POISONED.get()
     @Volatile private var healthFailureDetails: String = ""
+    private val activeDownloadOperationId = AtomicReference<String?>(null)
 
     data class Result(
         val type: String,
@@ -113,6 +115,7 @@ class ProbeTestRunner(
             )
             task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
+            cancelActiveDownloadRpc("per-config timeout")
             PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
             Result(
@@ -121,6 +124,7 @@ class ProbeTestRunner(
                 "Per-config Health+Speed hard timeout reached; Xray shutdown requested"
             )
         } catch (_: InterruptedException) {
+            cancelActiveDownloadRpc("caller interrupted")
             PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
             Result(
@@ -154,6 +158,7 @@ class ProbeTestRunner(
         return try {
             task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
+            cancelActiveDownloadRpc("combined test timeout")
             PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
             CombinedResult(
@@ -161,6 +166,7 @@ class ProbeTestRunner(
                 null, null, null
             )
         } catch (_: InterruptedException) {
+            cancelActiveDownloadRpc("combined caller interrupted")
             PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
             CombinedResult(
@@ -266,6 +272,7 @@ class ProbeTestRunner(
         ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
 
     fun shutdownAndAwait() {
+        cancelActiveDownloadRpc("runner shutdown")
         coreExecutor.shutdownNow()
         while (!coreExecutor.isTerminated) {
             try { coreExecutor.awaitTermination(1, TimeUnit.SECONDS) }
@@ -643,6 +650,96 @@ class ProbeTestRunner(
         }
     }
 
+
+    /**
+     * Proxy downloads use the exact libXray RPC measurement engine used by
+     * GoatVPN. Direct cellular control downloads deliberately stay on the
+     * existing HttpURLConnection path below.
+     */
+    private fun downloadViaLibXray(
+        urlString: String,
+        targetBytes: Long,
+        socksPort: Int
+    ): Measurement {
+        requireCellularReady()
+        requireCellularBindingReady()
+        val operationId = "probe-${System.nanoTime()}-${Thread.currentThread().id}"
+        check(activeDownloadOperationId.compareAndSet(null, operationId)) {
+            "Another libXray download operation is already active"
+        }
+        try {
+            val payload = JSONObject()
+                .put("url", urlString)
+                .put("maxBytes", targetBytes)
+                .put("responseTimeoutMs", RESPONSE_TIMEOUT_MS)
+                .put("transferTimeoutMs", TRANSFER_TIMEOUT_MS)
+                .put("operationId", operationId)
+                .put("proxy", "socks5://127.0.0.1:$socksPort")
+
+            Log.i(TAG, "LIBXRAY_DOWNLOAD_START url=$urlString bytes=$targetBytes proxyPort=$socksPort operationId=$operationId")
+            val response = invokeLibXray("downloadTest", payload)
+            requireCellularReady()
+            requireCellularBindingReady()
+            val data = response.optJSONObject("data")
+                ?: throw IllegalStateException("downloadTest returned no measurement data")
+            val bytesRead = data.optLong("bytesRead", 0L).coerceAtLeast(0L)
+            val rawSpeed = if (data.has("speedKbps") && !data.isNull("speedKbps")) {
+                data.optDouble("speedKbps", Double.NaN)
+            } else Double.NaN
+            val speed = rawSpeed.takeIf { it.isFinite() && it > 0.0 }
+            val timedOut = data.optBoolean("timedOut", false)
+            val reason = data.optString("error").takeIf { it.isNotBlank() }
+                ?: if (timedOut) "libXray download transfer timed out" else null
+            val measurement = Measurement(
+                complete = data.optBoolean("completed", false) &&
+                    ProbeSpeedPolicy.isPass(bytesRead, targetBytes),
+                bytes = bytesRead,
+                speedKbps = speed,
+                ttfbMs = data.optLong("ttfbMs", 0L).takeIf { it > 0L },
+                transferMs = data.optLong("transferElapsedMs", 0L).takeIf { it > 0L },
+                reason = reason
+            )
+            Log.i(
+                TAG,
+                "LIBXRAY_DOWNLOAD_RESULT url=$urlString bytes=${measurement.bytes}/$targetBytes " +
+                    "speedKbps=${measurement.speedKbps} ttfbMs=${measurement.ttfbMs} " +
+                    "transferMs=${measurement.transferMs} complete=${measurement.complete} " +
+                    "timedOut=$timedOut operationId=$operationId reason=${measurement.reason}"
+            )
+            return measurement
+        } catch (error: Exception) {
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("libXray download interrupted").apply { initCause(error) }
+            }
+            Log.e(TAG, "LIBXRAY_DOWNLOAD_FAILED url=$urlString operationId=$operationId", error)
+            return Measurement(
+                complete = false,
+                bytes = 0L,
+                speedKbps = null,
+                ttfbMs = null,
+                transferMs = null,
+                reason = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+            )
+        } finally {
+            activeDownloadOperationId.compareAndSet(operationId, null)
+        }
+    }
+
+    private fun cancelActiveDownloadRpc(reason: String) {
+        val operationId = activeDownloadOperationId.get() ?: return
+        try {
+            val response = invokeLibXray(
+                "cancelDownloadTest",
+                JSONObject().put("operationId", operationId)
+            )
+            val cancelled = response.optJSONObject("data")
+                ?.optBoolean("cancelled", false) == true
+            Log.i(TAG, "LIBXRAY_DOWNLOAD_CANCEL reason=$reason operationId=$operationId cancelled=$cancelled")
+        } catch (error: Exception) {
+            Log.w(TAG, "LIBXRAY_DOWNLOAD_CANCEL_FAILED reason=$reason operationId=$operationId", error)
+        }
+    }
+
     private fun download(
         urlString: String,
         targetBytes: Long,
@@ -650,6 +747,9 @@ class ProbeTestRunner(
         useRange: Boolean = false
     ): Measurement {
         requireCellularReady()
+        if (socksPort != null) {
+            return downloadViaLibXray(urlString, targetBytes, socksPort)
+        }
         var connection: HttpURLConnection? = null
         var bytes = 0L
         var ttfb: Long? = null
