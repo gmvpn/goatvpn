@@ -53,7 +53,22 @@ class MainActivity : Activity() {
         }
         val title = TextView(this).apply {
             text = "GMVPN Probe — Xray 26.10.31"
-            textSize = 23f
+            textSize = 21f
+        }
+        val manualTest = Button(this).apply {
+            text = "Manual Test"
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, ManualTestActivity::class.java))
+            }
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            addView(title, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(manualTest, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
         }
         status = TextView(this).apply {
             text = "Stopped. Start Probe to verify IranCell and bind this app process to its mobile network."
@@ -134,7 +149,7 @@ class MainActivity : Activity() {
             setPadding(0, 16, 0, 0)
         }
 
-        layout.addView(title)
+        layout.addView(header)
         layout.addView(status)
         layout.addView(tokenInput)
         layout.addView(saveToken)
