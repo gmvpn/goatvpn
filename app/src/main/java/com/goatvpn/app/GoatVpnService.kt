@@ -1249,8 +1249,10 @@ class GoatVpnService : VpnService() {
         builder.addAddress("fd00:676f:6174::1", 126)
         addIpv6RoutesBypassingLan(builder)
 
-        // DNS فعلی بدون تغییر
+        // DNS requests are intercepted by the tun-in -> goat-dns-out rule
+        // and resolved by Xray over DoH through the selected proxy outbound.
         builder.addDnsServer("1.1.1.1")
+        builder.addDnsServer("8.8.8.8")
 
         val preferences = getSharedPreferences(
             "goatvpn_settings",
@@ -1402,6 +1404,11 @@ class GoatVpnService : VpnService() {
                         .put("statsOutboundDownlink", true)
                 )
             )
+
+        // Keep DNS handling inside the same Xray data plane as application
+        // traffic. This prevents raw DNS/UDP packets from depending on remote
+        // proxy UDP support and preserves both A and AAAA answers.
+        XrayDnsPolicy.apply(config)
 
         ensureXrayMetricsPort()?.let { port ->
             config.put(
