@@ -498,9 +498,7 @@ object ApiClient {
             val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             val vpnNetworks = manager.allNetworks.filter { network ->
                 val capabilities = manager.getNetworkCapabilities(network)
-                capabilities != null &&
-                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                    capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
             }
             manager.activeNetwork?.takeIf { active -> vpnNetworks.any { it == active } }
                 ?: vpnNetworks.firstOrNull()
