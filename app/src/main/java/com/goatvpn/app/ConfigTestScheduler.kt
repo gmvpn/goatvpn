@@ -39,7 +39,6 @@ class ConfigTestScheduler(
         private const val INITIAL_BOOTSTRAP_RETRY_MS = 180_000L
         private const val GENERAL_INTERVAL_MS = 3_600_000L
         private const val GENERAL_RETRY_DELAY_MS = 10_000L
-        private const val THREE_WAY_COMPARISON_INTERVAL_MS = 5 * 60 * 1_000L
         private const val THREE_WAY_COMPARISON_KEY = "THREE_WAY_PERIODIC_COMPARISON"
         private const val IPV6_SCAN_INTERVAL_MS = 3_600_000L
         private const val IPV6_RETEST_INTERVAL_MS = 86_400_000L
@@ -106,7 +105,6 @@ class ConfigTestScheduler(
     private var nextInitialBootstrapAt = 0L
     private var nextReserveDiscoveryAt = 0L
     private var nextGeneralAt = 0L
-    private var nextThreeWayComparisonAt = 0L
     private var nextIpv6ScanAt = 0L
     private var lastActiveHealthAt = 0L
     private var lastTrafficMismatchHealthAt = 0L
@@ -141,7 +139,6 @@ class ConfigTestScheduler(
         nextInitialBootstrapAt = now
         nextReserveDiscoveryAt = now
         nextGeneralAt = now
-        nextThreeWayComparisonAt = now + THREE_WAY_COMPARISON_INTERVAL_MS
         nextIpv6ScanAt = now
         generalScanPending = true
 
@@ -298,15 +295,6 @@ class ConfigTestScheduler(
                     }
                 }
 
-                if (
-                    !activeId.isNullOrBlank() &&
-                    !state.reserveConfigId.isNullOrBlank() &&
-                    now >= nextThreeWayComparisonAt &&
-                    !isScheduled(THREE_WAY_COMPARISON_KEY)
-                ) {
-                    queuePeriodicThreeWayComparison("FIVE_MINUTE_TIMER")
-                }
-
                 if (now >= nextGeneralAt) {
                     nextGeneralAt = now + GENERAL_INTERVAL_MS
                     generalScanPending = true
@@ -347,10 +335,10 @@ class ConfigTestScheduler(
     }
 
     /**
-     * One priority-3 task owns all three Full Tests. The candidate is resolved
-     * when the task starts so it always uses the latest roles and General data.
+     * Queue one atomic Active/Reserve/General comparison only after a freshly
+     * completed General test has beaten at least one recent managed-role test.
      */
-    private fun queuePeriodicThreeWayComparison(trigger: String): Boolean {
+    private fun queueThreeWayComparison(generalCandidateId: String, trigger: String): Boolean {
         val accepted = submitTask(
             key = THREE_WAY_COMPARISON_KEY,
             priority = TestCoordinator.Priority.OPTIMIZATION
@@ -358,64 +346,62 @@ class ConfigTestScheduler(
             val state = repository.getBootstrapState()
             DiagnosticLogger.record(
                 category = "OPTIMIZATION",
-                event = "THREE_WAY_PERIODIC_ATTEMPTED",
+                event = "THREE_WAY_TRIGGER_RECHECK",
                 module = "ConfigTestScheduler",
                 fields = mapOf(
                     "trigger" to trigger,
+                    "generalCandidateId" to generalCandidateId,
                     "activeId" to service.activeConfigId,
-                    "reserveId" to state.reserveConfigId,
-                    "intervalMs" to THREE_WAY_COMPARISON_INTERVAL_MS
+                    "reserveId" to state.reserveConfigId
                 )
             )
-            val candidateId = bootstrapManager.findBestGeneralCandidateForPeriodicComparison()
-            if (candidateId.isNullOrBlank()) {
-                Log.i(TAG, "THREE_WAY_PERIODIC_SKIPPED noEligibleGeneralCandidate=true trigger=$trigger")
+            if (!bootstrapManager.shouldOptimizeThreeWay(generalCandidateId)) {
                 DiagnosticLogger.record(
                     category = "OPTIMIZATION",
-                    event = "THREE_WAY_PERIODIC_SKIPPED",
+                    event = "THREE_WAY_TRIGGER_REJECTED",
                     level = "WARN",
                     module = "ConfigTestScheduler",
                     fields = mapOf(
                         "trigger" to trigger,
-                        "reason" to "NO_ELIGIBLE_GENERAL_CANDIDATE",
-                        "activeId" to service.activeConfigId,
-                        "reserveId" to state.reserveConfigId
+                        "generalCandidateId" to generalCandidateId,
+                        "reason" to "NO_LONGER_OUTRANKS_FRESH_ACTIVE_OR_RESERVE_TEST"
                     )
                 )
-            } else {
-                DiagnosticLogger.record(
-                    category = "OPTIMIZATION",
-                    event = "THREE_WAY_PERIODIC_STARTED",
-                    module = "ConfigTestScheduler",
-                    fields = mapOf(
-                        "trigger" to trigger,
-                        "generalCandidateId" to candidateId,
-                        "intervalMs" to THREE_WAY_COMPARISON_INTERVAL_MS
-                    )
-                )
-                val optimized = bootstrapManager.optimizeThreeWay(candidateId)
-                DiagnosticLogger.record(
-                    category = "OPTIMIZATION",
-                    event = "THREE_WAY_PERIODIC_RESULT",
-                    level = if (optimized) "INFO" else "WARN",
-                    module = "ConfigTestScheduler",
-                    fields = mapOf(
-                        "trigger" to trigger,
-                        "generalCandidateId" to candidateId,
-                        "optimized" to optimized
-                    )
-                )
+                return@submitTask
             }
+
+            DiagnosticLogger.record(
+                category = "OPTIMIZATION",
+                event = "THREE_WAY_PERIODIC_STARTED",
+                module = "ConfigTestScheduler",
+                fields = mapOf(
+                    "trigger" to trigger,
+                    "generalCandidateId" to generalCandidateId
+                )
+            )
+            val optimized = bootstrapManager.optimizeThreeWay(generalCandidateId)
+            DiagnosticLogger.record(
+                category = "OPTIMIZATION",
+                event = "THREE_WAY_PERIODIC_RESULT",
+                level = if (optimized) "INFO" else "WARN",
+                module = "ConfigTestScheduler",
+                fields = mapOf(
+                    "trigger" to trigger,
+                    "generalCandidateId" to generalCandidateId,
+                    "optimized" to optimized
+                )
+            )
         }
         if (!accepted) {
             DiagnosticLogger.record(
                 category = "OPTIMIZATION",
-                event = "THREE_WAY_PERIODIC_NOT_QUEUED",
+                event = "THREE_WAY_TRIGGER_NOT_QUEUED",
                 level = "WARN",
                 module = "ConfigTestScheduler",
                 fields = mapOf(
                     "trigger" to trigger,
-                    "reason" to "ALREADY_SCHEDULED_OR_SCHEDULER_STOPPED"
+                    "generalCandidateId" to generalCandidateId,
+                    "reason" to "COMPARISON_ALREADY_QUEUED_OR_SCHEDULER_STOPPED"
                 )
             )
         }
@@ -1030,11 +1016,7 @@ class ConfigTestScheduler(
                 }
 
                 else -> {
-                    Log.i(
-                        TAG,
-                        "GENERAL_RESULT_STORED config=${result.configId} healthy=${result.healthyCandidate}; " +
-                            "threeWayOptimizationQueued=${result.healthyCandidate}"
-                    )
+                    var threeWayQueued = false
                     if (result.healthyCandidate) {
                         val recoveredConfigId = result.configId
                         synchronized(healthStateLock) {
@@ -1049,11 +1031,34 @@ class ConfigTestScheduler(
                             }
                             if (blockedStateChanged) persistBlockedHealthStateLocked()
                         }
-                        // Do not wait for the next five-minute timer: a fresh,
-                        // healthy General result is the earliest point at which
-                        // a real three-way comparison can be performed.
-                        queuePeriodicThreeWayComparison("GENERAL_CANDIDATE_PASSED")
+
+                        // A General PASS alone is not sufficient. Compare its
+                        // measured speed with the latest fresh Active and Reserve
+                        // full-test snapshots; queue only if it beats either one.
+                        val outranksManagedRole = bootstrapManager.shouldOptimizeThreeWay(recoveredConfigId)
+                        DiagnosticLogger.record(
+                            category = "OPTIMIZATION",
+                            event = "THREE_WAY_GENERAL_CANDIDATE_EVALUATED",
+                            level = if (outranksManagedRole) "INFO" else "DEBUG",
+                            module = "ConfigTestScheduler",
+                            fields = mapOf(
+                                "generalCandidateId" to recoveredConfigId,
+                                "generalHealthy" to true,
+                                "outranksActiveOrReserve" to outranksManagedRole
+                            )
+                        )
+                        if (outranksManagedRole) {
+                            threeWayQueued = queueThreeWayComparison(
+                                generalCandidateId = recoveredConfigId,
+                                trigger = "GENERAL_OUTRANKS_ACTIVE_OR_RESERVE"
+                            )
+                        }
                     }
+                    Log.i(
+                        TAG,
+                        "GENERAL_RESULT_STORED config=${result.configId} healthy=${result.healthyCandidate}; " +
+                            "threeWayOptimizationQueued=$threeWayQueued"
+                    )
                     // Continue the normal General inventory scan. The comparison
                     // is a separate atomic priority-3 task and runs before the next
                     // lower-priority General/IPv6 maintenance item.
@@ -1139,16 +1144,6 @@ class ConfigTestScheduler(
             } finally {
                 synchronized(schedulingLock) {
                     scheduledKeys.remove(key)
-                }
-                if (key == THREE_WAY_COMPARISON_KEY && running) {
-                    // Start the next interval after the actual task completion.
-                    nextThreeWayComparisonAt =
-                        System.currentTimeMillis() + THREE_WAY_COMPARISON_INTERVAL_MS
-                    Log.i(
-                        TAG,
-                        "THREE_WAY_PERIODIC_FINISHED nextAt=$nextThreeWayComparisonAt " +
-                            "intervalMs=$THREE_WAY_COMPARISON_INTERVAL_MS"
-                    )
                 }
             }
         }
