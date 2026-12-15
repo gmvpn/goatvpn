@@ -51,6 +51,7 @@ class ProbeForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        ProbeCrashLog.mark(this, "SERVICE_ON_CREATE")
         createNotificationChannel()
         startForeground(
             NOTIFICATION_ID,
@@ -67,8 +68,10 @@ class ProbeForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
+        ProbeCrashLog.mark(this, "SERVICE_ON_START_COMMAND action=${action ?: "null"} startId=$startId")
         when (action) {
             ACTION_STOP -> {
+                ProbeCrashLog.mark(this, "SERVICE_STOP_ACTION_RECEIVED")
                 isServiceStopping = true
                 cellularRetryTask?.cancel(false)
                 cellularRetryTask = null
@@ -465,6 +468,7 @@ class ProbeForegroundService : Service() {
     @Volatile private var isServiceStopping = false
 
     override fun onDestroy() {
+        ProbeCrashLog.mark(this, "SERVICE_ON_DESTROY")
         isServiceStopping = true
         cellularRetryTask?.cancel(true)
         cellularRetryTask = null
