@@ -8,11 +8,16 @@ import org.json.JSONObject
  * engine. Upstream resolution uses DoH over the already-selected proxy
  * outbound, avoiding dependence on UDP/53 support on the remote proxy.
  *
- * A/AAAA queries are both retained: this policy does not silently disable
- * IPv6 or change the address-family behavior of application connections.
+ * Address family: AAAA answers are withheld (QUERY_STRATEGY = "UseIPv4")
+ * until IPv6 egress through the proxy is verified. Diagnostics showed that
+ * with "UseIP" nearly all Google traffic (28 of 30 TCP flows) went over IPv6
+ * while the app's own IPv6 probes never succeeded for any config, so Google
+ * pages hung although every IPv4-based health test passed. Switch the
+ * constant back to "UseIP" once a config is known to support IPv6.
  */
 internal object XrayDnsPolicy {
     const val OUTBOUND_TAG = "goat-dns-out"
+    const val QUERY_STRATEGY = "UseIPv4"
 
     private val upstreams = listOf(
         "https://cloudflare-dns.com/dns-query",
@@ -50,7 +55,7 @@ internal object XrayDnsPolicy {
             JSONObject()
                 .put("hosts", hosts)
                 .put("servers", servers)
-                .put("queryStrategy", "UseIP")
+                .put("queryStrategy", QUERY_STRATEGY)
                 .put("enableParallelQuery", true)
         )
 

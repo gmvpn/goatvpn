@@ -1429,7 +1429,7 @@ class GoatVpnService : VpnService() {
                 "matchedPort" to 53,
                 "upstreamCount" to 2,
                 "transport" to "DoH",
-                "queryStrategy" to "UseIP"
+                "queryStrategy" to XrayDnsPolicy.QUERY_STRATEGY
             )
         )
 
