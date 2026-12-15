@@ -66,8 +66,10 @@ class CellularNetworkController(context: Context) {
         }
         verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
         val request = NetworkRequest.Builder()
-            .setNetworkSpecifier(TelephonyNetworkSpecifier.Builder().setSubscriptionId(dataSubscriptionId).build())
+            // Android requires exactly one transport to be selected before
+            // applying a TelephonyNetworkSpecifier (Android 10+).
             .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+            .setNetworkSpecifier(TelephonyNetworkSpecifier.Builder().setSubscriptionId(dataSubscriptionId).build())
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             // Explicitly request the underlying network, never a VpnService tunnel.
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
