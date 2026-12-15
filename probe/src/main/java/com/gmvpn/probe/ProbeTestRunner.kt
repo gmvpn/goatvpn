@@ -226,7 +226,7 @@ class ProbeTestRunner(
                 }
             }
         } catch (error: Exception) {
-            Log.e(TAG, "PROBE_COMBINED_TEST_ERROR", error)
+            ProbeCrashLog.recordException(appContext, "PROBE_COMBINED_TEST_ERROR", error)
             if (health == null) {
                 health = inconclusive(
                     "HEALTH",
@@ -324,7 +324,7 @@ class ProbeTestRunner(
                 runSpeed(core.port)
             }
         } catch (error: Exception) {
-            Log.e(TAG, "PROBE_TEST_ERROR type=$normalizedType", error)
+            ProbeCrashLog.recordException(appContext, "PROBE_TEST_ERROR type=$normalizedType", error)
             result = Result(
                 type = normalizedType,
                 // Local parser/converter/startup failures do not prove that the
@@ -669,7 +669,7 @@ class ProbeTestRunner(
         } catch (error: Exception) {
             requireCellularReady()
             recordHealthFailure("$urlString ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
-            Log.w(TAG, "HEALTH_204_FAILED url=$urlString", error)
+            ProbeCrashLog.recordException(appContext, "HEALTH_204_FAILED url=$urlString", error)
             null
         } finally {
             runCatching { connection?.disconnect() }
@@ -739,7 +739,7 @@ class ProbeTestRunner(
             if (Thread.currentThread().isInterrupted) {
                 throw InterruptedException("libXray download interrupted").apply { initCause(error) }
             }
-            Log.e(TAG, "LIBXRAY_DOWNLOAD_FAILED url=$urlString operationId=$operationId", error)
+            ProbeCrashLog.recordException(appContext, "LIBXRAY_DOWNLOAD_FAILED url=$urlString operationId=$operationId", error)
             return Measurement(
                 complete = false,
                 bytes = 0L,
@@ -765,7 +765,7 @@ class ProbeTestRunner(
             Log.i(TAG, "LIBXRAY_DOWNLOAD_CANCEL reason=$reason operationId=$operationId cancelled=$cancelled")
             ProbeCrashLog.mark(appContext, "RPC_DOWNLOAD_CANCEL reason=$reason operationId=$operationId cancelled=$cancelled")
         } catch (error: Exception) {
-            Log.w(TAG, "LIBXRAY_DOWNLOAD_CANCEL_FAILED reason=$reason operationId=$operationId", error)
+            ProbeCrashLog.recordException(appContext, "LIBXRAY_DOWNLOAD_CANCEL_FAILED reason=$reason operationId=$operationId", error)
         }
     }
 
