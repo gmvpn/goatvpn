@@ -1409,6 +1409,19 @@ class GoatVpnService : VpnService() {
         // traffic. This prevents raw DNS/UDP packets from depending on remote
         // proxy UDP support and preserves both A and AAAA answers.
         XrayDnsPolicy.apply(config)
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "TUN_DNS_POLICY_CONFIGURED",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "inboundTag" to "tun-in",
+                "outboundTag" to XrayDnsPolicy.OUTBOUND_TAG,
+                "matchedPort" to 53,
+                "upstreamCount" to 2,
+                "transport" to "DoH",
+                "queryStrategy" to "UseIP"
+            )
+        )
 
         ensureXrayMetricsPort()?.let { port ->
             config.put(
