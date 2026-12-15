@@ -44,7 +44,7 @@ class ManualTestActivity : Activity() {
 
             val ready = intent?.getBooleanExtra(ProbeForegroundService.EXTRA_READY, false) ?: false
             val message = intent?.getStringExtra(ProbeForegroundService.EXTRA_MESSAGE).orEmpty()
-            if (!ready && message.isNotBlank()) {
+            if (message.isNotBlank()) {
                 status.text = message
             } else if (ready && status.text.toString().startsWith("Waiting")) {
                 status.text = "IranCell verified. Starting test…"
@@ -128,7 +128,7 @@ class ManualTestActivity : Activity() {
 
         testButton.isEnabled = false
         testButton.text = "Testing…"
-        status.text = "Waiting for verified IranCell network and starting Xray…"
+        status.text = "Queued. If an automatic config is running, this test will start after that config finishes."
         result.text = "The test result will appear here when the RPC download finishes."
 
         val serviceIntent = Intent(this, ProbeForegroundService::class.java)
