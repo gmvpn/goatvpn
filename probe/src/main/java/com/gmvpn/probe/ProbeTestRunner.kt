@@ -115,8 +115,8 @@ class ProbeTestRunner(
             )
             task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
+            ProbeCrashLog.mark(appContext, "RUNNER_TIMEOUT type=$normalizedType; cancelling active RPC and requesting orderly Xray stop")
             cancelActiveDownloadRpc("per-config timeout")
-            PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
@@ -124,8 +124,8 @@ class ProbeTestRunner(
                 "Per-config Health+Speed hard timeout reached; Xray shutdown requested"
             )
         } catch (_: InterruptedException) {
+            ProbeCrashLog.mark(appContext, "RUNNER_INTERRUPTED type=$normalizedType; shutdown verification delegated to core worker")
             cancelActiveDownloadRpc("caller interrupted")
-            PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
@@ -158,16 +158,16 @@ class ProbeTestRunner(
         return try {
             task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
+            ProbeCrashLog.mark(appContext, "RUNNER_COMBINED_TIMEOUT; cancelling active RPC and requesting orderly Xray stop")
             cancelActiveDownloadRpc("combined test timeout")
-            PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
             CombinedResult(
                 inconclusive("HEALTH", "Per-config Health+Speed hard timeout reached; Xray shutdown requested"),
                 null, null, null
             )
         } catch (_: InterruptedException) {
+            ProbeCrashLog.mark(appContext, "RUNNER_COMBINED_INTERRUPTED; shutdown verification delegated to core worker")
             cancelActiveDownloadRpc("combined caller interrupted")
-            PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
             CombinedResult(
                 inconclusive("HEALTH", "Probe stage was interrupted; Xray shutdown requested"),
@@ -272,12 +272,14 @@ class ProbeTestRunner(
         ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
 
     fun shutdownAndAwait() {
+        ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_BEGIN poisoned=$corePoisoned executorShutdown=${coreExecutor.isShutdown}")
         cancelActiveDownloadRpc("runner shutdown")
         coreExecutor.shutdownNow()
         while (!coreExecutor.isTerminated) {
             try { coreExecutor.awaitTermination(1, TimeUnit.SECONDS) }
             catch (_: InterruptedException) { Thread.interrupted() }
         }
+        ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_TERMINATED poisoned=$corePoisoned")
     }
 
     fun canRunTests(): Boolean = !corePoisoned && !coreExecutor.isShutdown
@@ -341,6 +343,7 @@ class ProbeTestRunner(
         Log.i(TAG, "PROBE_TEST_RESULT type=$normalizedType status=${result.status} " +
             "target=${result.selectedTarget} bytes=${result.bytesRead} " +
             "speedKbps=${result.speedKbps} reason=${result.reason}")
+        ProbeCrashLog.mark(appContext, "TEST_RESULT type=$normalizedType status=${result.status} target=${result.selectedTarget} bytes=${result.bytesRead} speedKbps=${result.speedKbps} ttfbMs=${result.ttfbMs} directHealthy=${result.directHealthy} directSpeedKbps=${result.directSpeedKbps} reason=${result.reason?.take(500)}")
         return result
     }
 
@@ -562,19 +565,20 @@ class ProbeTestRunner(
     }
 
     private fun stopXray(session: CoreSession): Boolean {
+        val interruptedBeforeStop = Thread.interrupted()
+        ProbeCrashLog.mark(appContext, "XRAY_STOP_REQUEST port=${session.port} interruptedBeforeStop=$interruptedBeforeStop")
         return try {
             invokeLibXray("stopXray")
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
             while (System.nanoTime() < deadline && isSocksReady(session.port)) {
                 Thread.sleep(100L)
             }
-            if (isSocksReady(session.port)) {
-                false
-            } else {
-                true
-            }
+            val stopped = !isSocksReady(session.port)
+            ProbeCrashLog.mark(appContext, "XRAY_STOP_VERIFICATION port=${session.port} stopped=$stopped")
+            if (!stopped) Log.e(TAG, "XRAY_STOP_UNVERIFIED port=${session.port}")
+            stopped
         } catch (error: Exception) {
-            Log.e(TAG, "XRAY_STOP_FAILED port=${session.port}", error)
+            ProbeCrashLog.recordException(appContext, "XRAY_STOP_FAILED port=${session.port}", error)
             false
         }
     }
@@ -677,6 +681,7 @@ class ProbeTestRunner(
                 .put("proxy", "socks5://127.0.0.1:$socksPort")
 
             Log.i(TAG, "LIBXRAY_DOWNLOAD_START url=$urlString bytes=$targetBytes proxyPort=$socksPort operationId=$operationId")
+            ProbeCrashLog.mark(appContext, "RPC_DOWNLOAD_START url=$urlString targetBytes=$targetBytes port=$socksPort operationId=$operationId")
             val response = invokeLibXray("downloadTest", payload)
             requireCellularReady()
             requireCellularBindingReady()
@@ -706,6 +711,7 @@ class ProbeTestRunner(
                     "transferMs=${measurement.transferMs} complete=${measurement.complete} " +
                     "timedOut=$timedOut operationId=$operationId reason=${measurement.reason}"
             )
+            ProbeCrashLog.mark(appContext, "RPC_DOWNLOAD_RESULT url=$urlString bytes=${measurement.bytes}/$targetBytes speedKbps=${measurement.speedKbps} ttfbMs=${measurement.ttfbMs} transferMs=${measurement.transferMs} complete=${measurement.complete} timedOut=$timedOut operationId=$operationId reason=${measurement.reason?.take(400)}")
             return measurement
         } catch (error: Exception) {
             if (Thread.currentThread().isInterrupted) {
@@ -735,6 +741,7 @@ class ProbeTestRunner(
             val cancelled = response.optJSONObject("data")
                 ?.optBoolean("cancelled", false) == true
             Log.i(TAG, "LIBXRAY_DOWNLOAD_CANCEL reason=$reason operationId=$operationId cancelled=$cancelled")
+            ProbeCrashLog.mark(appContext, "RPC_DOWNLOAD_CANCEL reason=$reason operationId=$operationId cancelled=$cancelled")
         } catch (error: Exception) {
             Log.w(TAG, "LIBXRAY_DOWNLOAD_CANCEL_FAILED reason=$reason operationId=$operationId", error)
         }
