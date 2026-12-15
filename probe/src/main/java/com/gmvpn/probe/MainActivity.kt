@@ -6,7 +6,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -122,8 +121,7 @@ class MainActivity : Activity() {
             text = "Stop Probe"
             setOnClickListener {
                 startProbeService(ProbeForegroundService.ACTION_STOP)
-                stopService(Intent(this@MainActivity, ProbeForegroundService::class.java))
-                status.text = "Stopped"
+                status.text = "Stopping Probe…"
             }
         }
         val exportLog = Button(this).apply {
