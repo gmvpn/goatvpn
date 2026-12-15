@@ -685,15 +685,21 @@ class XrayHealthService : Service() {
                 )
 
             val errorLogFile = File(filesDir, "xray-health-error.log")
-            runCatching { errorLogFile.writeText("") }
-                .onFailure { error -> Log.w(TAG, "HEALTH_CORE_LOG_RESET_FAILED", error) }
+            val accessLogFile = File(filesDir, "xray-health-access.log")
+            runCatching {
+                errorLogFile.writeText("")
+                accessLogFile.writeText("")
+            }.onFailure { error -> Log.w(TAG, "HEALTH_CORE_LOG_RESET_FAILED", error) }
             val errorLog = errorLogFile.absolutePath
+            val accessLog = accessLogFile.absolutePath
             val xrayJson = JSONObject()
                 .put(
                     "log",
                     JSONObject()
                         .put("loglevel", "warning")
                         .put("error", errorLog)
+                        .put("access", accessLog)
+                        .put("dnsLog", true)
                 )
                 .put("inbounds", JSONArray().put(inbound))
                 .put("outbounds", outbounds)
