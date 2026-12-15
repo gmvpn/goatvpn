@@ -39,6 +39,7 @@ class GoatVpnService : VpnService() {
 
     companion object {
         const val MAIN_CORE_LOG_NAME = "xray-main-error.log"
+        const val MAIN_CORE_ACCESS_LOG_NAME = "xray-main-access.log"
 
         const val CHANNEL_ID = "goatvpn_channel"
         const val NOTIFICATION_ID = 1001
@@ -1354,6 +1355,13 @@ class GoatVpnService : VpnService() {
         return file
     }
 
+    private fun mainCoreAccessLogFile(): java.io.File {
+        val file = java.io.File(filesDir, MAIN_CORE_ACCESS_LOG_NAME)
+        // Keep a bounded access trail across Core restarts for real app traffic.
+        runCatching { if (file.length() > 2_000_000L) file.delete() }
+        return file
+    }
+
     private fun createXrayConfig(
         fd: Int,
         outbounds: JSONArray
@@ -1386,6 +1394,8 @@ class GoatVpnService : VpnService() {
                 JSONObject()
                     .put("loglevel", "info")
                     .put("error", mainCoreLogFile().absolutePath)
+                    .put("access", mainCoreAccessLogFile().absolutePath)
+                    .put("dnsLog", true)
             )
             .put(
                 "inbounds",
