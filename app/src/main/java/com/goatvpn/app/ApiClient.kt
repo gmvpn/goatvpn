@@ -16,7 +16,9 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.UnknownHostException
 import java.net.Socket
 import java.net.URL
 import javax.net.ssl.SSLSocket
@@ -39,7 +41,7 @@ object ApiClient {
      * descriptor before connect() excludes it from GoatVPN's TUN while
      * preserving Android's route selection, including local tether routes.
      */
-    private class ProtectedHttpConnection(private val url: URL) {
+    private class ProtectedHttpConnection(private val url: URL, private val resolvedAddress: InetAddress) {
         var requestMethod: String = "GET"
         var connectTimeout: Int = 15000
         var readTimeout: Int = 15000
@@ -169,7 +171,7 @@ object ApiClient {
                 Log.d(TAG, "API_TCP_CONNECT_START host=${url.host} port=$port")
 
                 rawSocket.connect(
-                    InetSocketAddress(url.host, port),
+                    InetSocketAddress(resolvedAddress, port),
                     connectTimeout.coerceAtLeast(1)
                 )
 
@@ -391,8 +393,64 @@ object ApiClient {
         }
     }
 
-    private fun openDirectConnection(url: String): ProtectedHttpConnection =
-        ProtectedHttpConnection(URL(url))
+    private fun openDirectConnection(url: String, context: Context): ProtectedHttpConnection {
+        val parsedUrl = URL(url)
+        val resolvedAddress = resolveDirectAddress(context, parsedUrl.host)
+        return ProtectedHttpConnection(parsedUrl, resolvedAddress)
+    }
+
+    /**
+     * Resolve the direct-fallback host on a validated non-VPN Android Network.
+     * Socket protection alone does not force InetAddress DNS lookups outside
+     * the VPN; resolving here avoids reusing a broken tunnel DNS path.
+     */
+    private fun resolveDirectAddress(context: Context, host: String): InetAddress {
+        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val candidates = manager.allNetworks.mapNotNull { network ->
+            val capabilities = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) return@mapNotNull null
+            val priority = when {
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 0
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
+                else -> 2
+            }
+            network to priority
+        }.sortedBy { it.second }
+
+        val failures = mutableListOf<String>()
+        for ((network, _) in candidates) {
+            try {
+                val addresses = network.getAllByName(host)
+                val address = addresses.firstOrNull {
+                    !it.isAnyLocalAddress && !it.isLoopbackAddress &&
+                        !it.isMulticastAddress && !it.isLinkLocalAddress
+                } ?: addresses.firstOrNull()
+                if (address != null) {
+                    DiagnosticLogger.record(
+                        category = "SUBSCRIPTION",
+                        event = "SUBSCRIPTION_DIRECT_DNS_RESOLVED",
+                        module = "ApiClient",
+                        fields = mapOf(
+                            "host" to host,
+                            "address" to address.hostAddress,
+                            "network" to network.toString()
+                        )
+                    )
+                    return address
+                }
+            } catch (error: Exception) {
+                failures += "${network}: ${error.javaClass.simpleName}"
+            }
+        }
+
+        throw UnknownHostException(
+            "Unable to resolve $host on a validated non-VPN network: " +
+                failures.joinToString("; ").ifBlank { "no usable direct network" }
+        )
+    }
 
     sealed class SubscriptionFetchResult {
         data class Success(val text: String) : SubscriptionFetchResult()
@@ -426,7 +484,7 @@ object ApiClient {
                     event = "SUBSCRIPTION_TUNNEL_UNAVAILABLE_DIRECT_FALLBACK",
                     level = "WARN", module = "ApiClient")
             }
-            when (val directResult = fetchDirectSubscription()) {
+            when (val directResult = fetchDirectSubscription(context)) {
                 is SubscriptionFetchResult.Success -> directResult
                 is SubscriptionFetchResult.Error -> SubscriptionFetchResult.Error(
                     "VPN request failed: ${vpnFailure ?: "unknown error"}; " +
@@ -491,10 +549,10 @@ object ApiClient {
      * Physical-network fallback. The socket is protected before connect and
      * TLS hostname verification remains enabled by ProtectedHttpConnection.
      */
-    private fun fetchDirectSubscription(): SubscriptionFetchResult {
+    private fun fetchDirectSubscription(context: Context): SubscriptionFetchResult {
         var connection: ProtectedHttpConnection? = null
         try {
-            connection = openDirectConnection(SUBSCRIPTION_URL)
+            connection = openDirectConnection(SUBSCRIPTION_URL, context)
             connection.requestMethod = "GET"
             connection.connectTimeout = 15_000
             connection.readTimeout = 30_000
