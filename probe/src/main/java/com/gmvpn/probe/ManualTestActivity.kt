@@ -1,0 +1,189 @@
+package com.gmvpn.probe
+
+import android.Manifest
+import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import org.json.JSONObject
+
+/**
+ * Standalone manual proxy speed test UI.
+ *
+ * The actual test is delegated to the existing Probe service pipeline, which
+ * runs the proxy download through libXray's downloadTest RPC.
+ */
+class ManualTestActivity : Activity() {
+    private lateinit var configInput: EditText
+    private lateinit var testButton: Button
+    private lateinit var status: TextView
+    private lateinit var result: TextView
+    private var receiverRegistered = false
+
+    private val statusReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val resultJson = intent?.getStringExtra(ProbeForegroundService.EXTRA_RESULT)
+            if (!resultJson.isNullOrBlank()) {
+                status.text = "Test finished"
+                result.text = renderResult(resultJson)
+                testButton.isEnabled = true
+                testButton.text = "Test again"
+                return
+            }
+
+            val ready = intent?.getBooleanExtra(ProbeForegroundService.EXTRA_READY, false) ?: false
+            val message = intent?.getStringExtra(ProbeForegroundService.EXTRA_MESSAGE).orEmpty()
+            if (!ready && message.isNotBlank()) {
+                status.text = message
+            } else if (ready && status.text.toString().startsWith("Waiting")) {
+                status.text = "IranCell verified. Starting test…"
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(36, 36, 36, 36)
+        }
+        val heading = TextView(this).apply {
+            text = "Manual Test"
+            textSize = 24f
+            setPadding(0, 0, 0, 18)
+        }
+        val description = TextView(this).apply {
+            text = "Paste a VLESS, VMess, Trojan or Shadowsocks share URL. The proxy speed test runs through the Probe Xray Core RPC engine."
+            textSize = 14f
+            setPadding(0, 0, 0, 16)
+        }
+        configInput = EditText(this).apply {
+            hint = "Paste config URL here"
+            minLines = 3
+            maxLines = 5
+            gravity = Gravity.TOP
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setPadding(18, 14, 18, 14)
+        }
+        testButton = Button(this).apply {
+            text = "Test"
+            setOnClickListener { startManualTest() }
+        }
+        status = TextView(this).apply {
+            text = "Waiting for a config URL."
+            textSize = 14f
+            setPadding(0, 18, 0, 10)
+        }
+        result = TextView(this).apply {
+            text = "Test result will appear here."
+            textSize = 14f
+            setTextIsSelectable(true)
+            setPadding(0, 8, 0, 20)
+        }
+        val back = Button(this).apply {
+            text = "Back"
+            setOnClickListener { finish() }
+        }
+
+        content.addView(heading)
+        content.addView(description)
+        content.addView(configInput)
+        content.addView(testButton)
+        content.addView(status)
+        content.addView(result)
+        content.addView(back)
+
+        val scroll = ScrollView(this).apply { addView(content) }
+        setContentView(scroll)
+    }
+
+    private fun startManualTest() {
+        val shareLink = configInput.text?.toString()?.trim().orEmpty()
+        if (shareLink.isBlank()) {
+            status.text = "Paste a proxy config URL first."
+            return
+        }
+
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.READ_PHONE_STATE), REQUEST_PHONE_STATE)
+            status.text = "Grant Phone permission, then press Test again."
+            return
+        }
+
+        testButton.isEnabled = false
+        testButton.text = "Testing…"
+        status.text = "Waiting for verified IranCell network and starting Xray…"
+        result.text = "The test result will appear here when the RPC download finishes."
+
+        val serviceIntent = Intent(this, ProbeForegroundService::class.java)
+            .setAction(ProbeForegroundService.ACTION_TEST_SPEED)
+            .putExtra(ProbeForegroundService.EXTRA_CONFIG, shareLink)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
+        } catch (error: Exception) {
+            testButton.isEnabled = true
+            testButton.text = "Test"
+            status.text = "Could not start Probe test: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+        }
+    }
+
+    private fun renderResult(raw: String): String = runCatching {
+        val json = JSONObject(raw)
+        buildString {
+            append("STATUS: ").append(json.optString("status", "UNKNOWN")).append('\n')
+            append("TEST: ").append(json.optString("type", "SPEED")).append('\n')
+            append("Selected target: ").append(json.optString("selectedTarget", "—")).append('\n')
+            append("Proxy speed: ").append(json.opt("speedKbps") ?: "—").append(" KB/s\n")
+            append("Cloudflare: ").append(json.opt("target1SpeedKbps") ?: "—").append(" KB/s\n")
+            append("CacheFly: ").append(json.opt("target2SpeedKbps") ?: "—").append(" KB/s\n")
+            append("Direct control speed: ").append(json.opt("directSpeedKbps") ?: "—").append(" KB/s\n")
+            append("Bytes read: ").append(json.optLong("bytesRead", 0L)).append('\n')
+            append("TTFB: ").append(json.opt("ttfbMs") ?: "—").append(" ms\n")
+            append("Reason: ").append(json.optString("reason").ifBlank { "—" })
+        }
+    }.getOrElse { "Could not parse Probe result: ${it.message}" }
+
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter(ProbeForegroundService.ACTION_STATUS)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(statusReceiver, filter)
+        }
+        receiverRegistered = true
+    }
+
+    override fun onStop() {
+        if (receiverRegistered) {
+            unregisterReceiver(statusReceiver)
+            receiverRegistered = false
+        }
+        super.onStop()
+    }
+
+    companion object {
+        private const val REQUEST_PHONE_STATE = 301
+    }
+}
