@@ -1856,7 +1856,9 @@ class BootstrapManager(
             ?.takeIf { it.isFinite() && it >= MINIMUM_ACTIVE_SPEED_KBPS } ?: return false
         val measuredSpeed = measured.downloadSpeedKbps
             ?.takeIf { it.isFinite() && it >= MINIMUM_ACTIVE_SPEED_KBPS } ?: return false
-        return generalSpeed > measuredSpeed * 1.10
+        // Trigger a full three-way recheck on any strict improvement.
+        // Active promotion itself retains its separate 10% anti-flapping margin.
+        return generalSpeed > measuredSpeed
     }
 
     private suspend fun rankedCandidates(
