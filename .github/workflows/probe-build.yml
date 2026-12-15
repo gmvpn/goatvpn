@@ -3,6 +3,7 @@ name: Probe Android Build
 on:
   push:
     branches:
+      - main
       - feature/probe-github-job-queue
       - feature/probe-vpn-isolation
       - feature/probe-verdict-rules
