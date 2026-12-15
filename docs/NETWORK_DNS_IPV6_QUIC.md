@@ -9,13 +9,15 @@ That outbound hands A/AAAA requests to Xray's built-in DNS engine.
 
 The built-in resolver uses two independent DNS-over-HTTPS upstreams:
 
-- `https://1.1.1.1/dns-query`
-- `https://8.8.8.8/dns-query`
+- `https://cloudflare-dns.com/dns-query`
+- `https://dns.google/dns-query`
 
-Queries run in parallel. The upstream IP literals avoid a bootstrap DNS lookup
-for the resolver hostname. The DoH transport follows the normal Xray outbound
-routing, so DNS upstream traffic uses the selected proxy rather than requiring
-the proxy server to carry raw UDP/53. Both A and AAAA records remain enabled.
+Queries run in parallel. Xray's static `dns.hosts` map pins those provider
+hostnames to their documented anycast addresses (1.1.1.1 and 8.8.8.8), so TLS
+hostname verification/SNI remains intact without a bootstrap DNS lookup. The
+DoH transport follows normal Xray outbound routing, so DNS upstream traffic
+uses the selected proxy rather than requiring the proxy server to carry raw
+UDP/53. Both A and AAAA records remain enabled.
 
 This policy applies only to classic DNS arriving from the TUN. Applications
 that use their own DoH/DoT implementation bypass Android's configured DNS
