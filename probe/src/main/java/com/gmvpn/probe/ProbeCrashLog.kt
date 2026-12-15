@@ -50,6 +50,7 @@ object ProbeCrashLog {
     }
 
     fun mark(context: Context?, event: String) {
+        Log.i(TAG, event)
         append(context, "EVENT $event")
     }
 
