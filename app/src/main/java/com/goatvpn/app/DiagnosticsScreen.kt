@@ -146,8 +146,8 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
     val categories = listOf(
         "ALL", "SYSTEM", "VPN", "BOOTSTRAP", "SCHEDULER", "TEST",
         "ACTIVE", "RESERVE", "OPTIMIZATION", "GENERAL", "IPV6",
-        "API", "WORKER", "DATABASE", "NETWORK", "BRIDGE",
-        "NETWORK_PATH_DIAGNOSTICS"
+        "API", "WORKER", "DATABASE", "NETWORK", "DNS", "BRIDGE",
+        "XRAY_CORE", "NETWORK_PATH_DIAGNOSTICS"
     )
 
     val filteredEvents = remember(events, searchQuery, selectedCategory, selectedLevel, selectedProcess) {
