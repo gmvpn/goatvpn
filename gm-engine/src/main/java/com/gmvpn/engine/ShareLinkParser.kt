@@ -81,6 +81,7 @@ object ShareLinkParser {
         addTls(d, q, "none", host, true)
         addTransport(d, q)
         d["packetEncoding"] = q.one("packetencoding", "packetEncoding") ?: "xudp"
+        addMultiplex(d, q)
         return d
     }
 
@@ -106,6 +107,7 @@ object ShareLinkParser {
         d["packetEncoding"] = q.one("packetencoding") ?: "xudp"
         d["globalPadding"] = q.bool("globalpadding") ?: false
         d["authenticatedLength"] = q.bool("authenticatedlength") ?: true
+        addMultiplex(d, q)
         return d
     }
 
@@ -115,6 +117,7 @@ object ShareLinkParser {
         d["password"] = requiredUserInfo(uri)
         addTls(d, q, "tls", host, false)
         addTransport(d, q)
+        addMultiplex(d, q)
         return d
     }
 
@@ -146,6 +149,9 @@ object ShareLinkParser {
         q.one("ech")?.takeIf { it.isNotBlank() }?.let { d["ech"] = it }
         q.one("serverPorts", "mport")?.takeIf { it.isNotBlank() }?.let { d["serverPorts"] = it.split(',').map(String::trim) }
         q.one("hopInterval")?.takeIf { it.isNotBlank() }?.let { d["hopInterval"] = it }
+        q.bool("disableSni", "noSni")?.let { d["disableSni"] = it }
+        q.one("minVersion")?.takeIf { it.isNotBlank() }?.let { d["minVersion"] = it }
+        q.one("maxVersion")?.takeIf { it.isNotBlank() }?.let { d["maxVersion"] = it }
         return d
     }
 
@@ -221,7 +227,10 @@ object ShareLinkParser {
     }
 
     private fun addTransport(d: MutableMap<String, Any?>, q: Query) {
-        val raw = (q.one("type", "network") ?: "tcp").lowercase()
+        val network = (q.one("net", "network", "type") ?: "tcp").lowercase()
+        val type = q.one("type")?.lowercase()
+        val headerType = q.one("headerType", "header")?.lowercase()
+        val raw = if ((type == "http" || headerType == "http") && network in setOf("", "tcp", "raw")) "http" else network
         val transport = when (raw) {
             "", "tcp", "raw", "none" -> "tcp"
             "ws", "websocket" -> "ws"
@@ -232,29 +241,66 @@ object ShareLinkParser {
         d["transport"] = transport
         when (transport) {
             "ws" -> {
-                q.one("path")?.takeIf { it.isNotBlank() }?.let { d["path"] = it }
+                val path = q.one("path").orEmpty()
+                val parsedPath = parsePathAndEarlyData(path, q)
+                if (parsedPath.first.isNotBlank()) d["path"] = parsedPath.first
                 q.one("host", "wshost")?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
-                q.one("ed", "maxEarlyData")?.toIntOrNull()?.let { d["maxEarlyData"] = it }
+                parsedPath.second?.let { d["maxEarlyData"] = it }
                 q.one("eh", "earlyDataHeaderName")?.takeIf { it.isNotBlank() }?.let { d["earlyDataHeaderName"] = it }
+                    ?: if (parsedPath.second != null) run { d["earlyDataHeaderName"] = "Sec-WebSocket-Protocol" }
             }
             "http" -> {
                 q.one("path")?.takeIf { it.isNotBlank() }?.let { d["path"] = it }
-                q.list("host") .takeIf { it.isNotEmpty() }?.let { d["hostList"] = it }
+                q.list("host").takeIf { it.isNotEmpty() }?.let { d["hostList"] = it }
+                if (d["security"] != "tls") d["httpMethod"] = "GET"
             }
             "httpupgrade" -> {
                 q.one("path")?.takeIf { it.isNotBlank() }?.let { d["path"] = it }
                 q.one("host")?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
             }
             "grpc" -> {
-                q.one("serviceName", "service_name")?.takeIf { it.isNotBlank() }?.let { d["serviceName"] = it }
+                (q.one("serviceName", "service_name") ?: q.one("path"))?.takeIf { it.isNotBlank() }?.let { d["serviceName"] = it }
                 q.one("authority")?.takeIf { it.isNotBlank() }?.let { d["authority"] = it }
                 q.one("mode")?.takeIf { it.isNotBlank() }?.let { d["mode"] = it }
             }
             "tcp" -> {
-                q.one("headerType", "header")?.takeIf { it.isNotBlank() && !it.equals("none", true) }
-                    ?.let { d["headerType"] = it }
+                if (headerType.isNullOrBlank() || headerType == "none") Unit
+                else throw ConversionException("UNSUPPORTED_FEATURE", "headerType")
             }
         }
+    }
+
+    private fun parsePathAndEarlyData(path: String, q: Query): Pair<String, Int?> {
+        if (path.isBlank()) return "" to q.one("ed", "maxEarlyData")?.toIntOrNull()
+        val uri = try { URI(path) } catch (_: Exception) { return path to q.one("ed", "maxEarlyData")?.toIntOrNull() }
+        val pathQuery = Query(uri.rawQuery)
+        val early = q.one("ed", "maxEarlyData")?.toIntOrNull()
+            ?: pathQuery.one("ed")?.toIntOrNull()
+        val remaining = uri.rawQuery?.split('&')?.filterNot { it.substringBefore('=').equals("ed", true) }
+            ?.filter { it.isNotBlank() }?.joinToString("&")
+        val normalized = buildString {
+            append(uri.rawPath.ifBlank { "/" })
+            if (!remaining.isNullOrBlank()) append("?").append(remaining)
+        }
+        return normalized to early
+    }
+
+    private fun addMultiplex(d: MutableMap<String, Any?>, q: Query) {
+        val type = q.one("muxtype")?.takeIf { it.isNotBlank() } ?: return
+        if (type !in setOf("h2mux", "smux", "yamux")) throw ConversionException("UNSUPPORTED_FEATURE", "muxtype")
+        val mux = linkedMapOf<String, Any?>("enabled" to true, "protocol" to type)
+        q.one("muxmaxc")?.toIntOrNull()?.let { mux["max_connections"] = it }
+        q.one("mux")?.toIntOrNull()?.let { mux["min_streams"] = it }
+        q.one("muxsmax")?.toIntOrNull()?.let { mux["max_streams"] = it }
+        q.bool("muxpad")?.let { mux["padding"] = it }
+        val up = q.one("muxup")?.toIntOrNull()
+        val down = q.one("muxdown")?.toIntOrNull()
+        if (up != null || down != null) {
+            if (up == null || down == null || up <= 0 || down <= 0)
+                throw ConversionException("INVALID_CONFIG", "multiplex_brutal")
+            mux["brutal"] = mapOf("enabled" to true, "up_mbps" to up, "down_mbps" to down)
+        }
+        d["multiplex"] = mux
     }
 
     private fun endpoint(uri: URI, defaultPort: Int): Pair<String, Int> {
