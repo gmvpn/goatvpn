@@ -52,7 +52,7 @@ class MainActivity : Activity() {
             setPadding(40, 48, 40, 40)
         }
         val title = TextView(this).apply {
-            text = "GMVPN Probe — Xray 26.10.31"
+            text = "GMVPN Probe — sing-box 1.14.9"
             textSize = 21f
         }
         val manualTest = Button(this).apply {
@@ -202,8 +202,8 @@ class MainActivity : Activity() {
             throw error
         }
         status.text = when (action) {
-            ProbeForegroundService.ACTION_TEST_HEALTH -> "Starting Xray Health test over IranCell…"
-            ProbeForegroundService.ACTION_TEST_SPEED -> "Starting Xray Speed test over IranCell…"
+            ProbeForegroundService.ACTION_TEST_HEALTH -> "Starting sing-box Health test over IranCell…"
+            ProbeForegroundService.ACTION_TEST_SPEED -> "Starting sing-box Speed test over IranCell…"
             ProbeForegroundService.ACTION_QUEUE_START -> "Connecting to GitHub Probe queue over IranCell…"
             ProbeForegroundService.ACTION_STOP -> "Stopping Probe…"
             else -> "Starting cellular-only Probe service…"
