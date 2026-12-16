@@ -130,15 +130,22 @@ object ShareLinkParser {
         val d = base("hysteria2", host, port)
         val userInfo = uri.rawUserInfo?.let { percentDecode(it) }.orEmpty()
         val auth = when {
-            userInfo.isNotBlank() -> userInfo
+            userInfo.isNotBlank() -> {
+                if (userInfo.contains(':')) userInfo else {
+                    val decoded = decodeBase64(userInfo)
+                    val parts = decoded?.split(':')
+                    if (parts != null && parts.size == 2) parts.joinToString(":") else userInfo
+                }
+            }
             !q.one("auth").isNullOrBlank() -> q.one("auth")!!
             else -> throw ConversionException("INVALID_SHARE_LINK", "userinfo")
         }
         // Hysteria2 userpass is represented to sing-box as "username:password".
         d["auth"] = auth
         d["security"] = "tls"
-        q.one("sni", "serverName", "hostname")?.takeIf { it.isNotBlank() }?.let { d["sni"] = it }
-            ?: run { d["sni"] = host }
+        val sni = q.one("sni", "hostname", "serverName")?.takeIf { it.isNotBlank() }
+        if (sni != null) d["sni"] = sni
+        if (q.bool("disableSni", "noSni") == true || (sni != null && isIpLiteral(sni))) d["disableSni"] = true
         q.one("fp", "fingerprint")?.takeIf { it.isNotBlank() }?.let { d["fingerprint"] = it }
         q.list("alpn").takeIf { it.isNotEmpty() }?.let { d["alpn"] = it }
         if (q.bool("insecure", "allowInsecure") == true) d["insecure"] = true
@@ -348,6 +355,13 @@ object ShareLinkParser {
         if (host.isBlank()) throw ConversionException("INVALID_CONFIG", "server")
         if (port !in 1..65535) throw ConversionException("INVALID_CONFIG", "port")
         return linkedMapOf("schemaVersion" to 1, "protocol" to protocol, "server" to host, "port" to port)
+    }
+
+    private fun isIpLiteral(value: String): Boolean {
+        val host = value.substringBefore('%')
+        if (host.contains(':')) return host.matches(Regex("^[0-9a-fA-F:.]+$"))
+        val parts = host.split('.')
+        return parts.size == 4 && parts.all { it.toIntOrNull()?.let { octet -> octet in 0..255 } == true }
     }
 
     private fun canonical(value: String): String =
