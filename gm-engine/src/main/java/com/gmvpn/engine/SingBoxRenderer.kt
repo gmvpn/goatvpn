@@ -405,6 +405,13 @@ object SingBoxRenderer {
         return out
     }
 
+    private fun isValidRealityPublicKey(value: String): Boolean =
+        value.matches(Regex("[A-Za-z0-9+/_-]{43}=?"))
+
+    private fun isValidRealityShortId(value: String): Boolean =
+        value.length <= 16 && value.length % 2 == 0 &&
+            value.all { it in "0123456789abcdefABCDEF" }
+
     private fun renderTls(d: Map<String, Any?>, protocol: String): Map<String, Any?>? {
         val security = when (val value = d["security"]) {
             is String -> value.lowercase()
@@ -424,9 +431,12 @@ object SingBoxRenderer {
             return null
         }
         val result = linkedMapOf<String, Any?>("enabled" to true)
-        str(d, "sni")?.let { result["server_name"] = it }
-        if (bool(d, "insecure", false)) result["insecure"] = true
         val disableSni = bool(d, "disableSni", false)
+        if (security == "reality" && disableSni)
+            throw ConversionException("INVALID_CONFIG", "reality_requires_sni")
+        val serverName = str(d, "sni") ?: if (security == "reality") str(d, "server") else null
+        serverName?.let { result["server_name"] = it }
+        if (bool(d, "insecure", false)) result["insecure"] = true
         if (disableSni) result["disable_sni"] = true
         val fragment = bool(d, "fragment", false)
         if (fragment) result["fragment"] = true
@@ -455,13 +465,22 @@ object SingBoxRenderer {
             throw ConversionException("INVALID_CONFIG", "duplicate_certificate_pin")
         (certificatePins ?: publicKeyPins)?.let { result["certificate_public_key_sha256"] = it }
         val fingerprint = str(d, "fingerprint") ?: if (security == "reality") "chrome" else null
-        if (!disableSni) fingerprint?.let { result["utls"] = mapOf("enabled" to true, "fingerprint" to it) }
+        if (security == "reality" && fingerprint.isNullOrBlank())
+            throw ConversionException("INVALID_CONFIG", "reality_utls_fingerprint")
+        if (!disableSni || security == "reality")
+            fingerprint?.let { result["utls"] = mapOf("enabled" to true, "fingerprint" to it) }
         if (security == "reality") {
             if (protocol != "vless") throw ConversionException("UNSUPPORTED_FEATURE", "reality")
             reject(d, "spiderX")
+            val publicKey = required(d, "publicKey").toString().trim()
+            if (!isValidRealityPublicKey(publicKey))
+                throw ConversionException("INVALID_CONFIG", "reality_public_key")
+            val shortId = str(d, "shortId") ?: ""
+            if (!isValidRealityShortId(shortId))
+                throw ConversionException("INVALID_CONFIG", "reality_short_id")
             result["reality"] = mapOf("enabled" to true,
-                "public_key" to required(d, "publicKey"),
-                "short_id" to (str(d, "shortId") ?: ""))
+                "public_key" to publicKey,
+                "short_id" to shortId)
         } else {
             reject(d, "publicKey", "shortId", "spiderX")
         }

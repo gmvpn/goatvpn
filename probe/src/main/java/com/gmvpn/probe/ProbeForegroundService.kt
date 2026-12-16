@@ -316,8 +316,8 @@ class ProbeForegroundService : Service() {
                         if (isServiceStopping || Thread.currentThread().isInterrupted) {
                             throw InterruptedException("Probe stopped during config test; current config retained for retry")
                         }
-                        val overall = ProbeVerdict.overall(health?.status)
                         val speedStatus = ProbeVerdict.speed(health?.status, speed?.status)
+                        val overall = ProbeVerdict.overall(health?.status, speedStatus)
                         val duration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
                         val failureReason = listOfNotNull(failure, health?.reason, speed?.reason).distinct().joinToString(" | ")
                         ProbeCrashLog.mark(this, "PROBE_CONFIG_STAGES batch=${job.batchId} jobId=${config.jobId} health=${health?.status ?: "MISSING"} speed=${speed?.status ?: "SKIPPED"} healthMs=${healthDurationMs ?: -1L} speedMs=${speedDurationMs ?: -1L} healthBytes=${health?.bytesRead ?: 0L} speedBytes=${speed?.bytesRead ?: 0L} healthKbps=${health?.speedKbps} speedKbps=${speed?.speedKbps} reason=${failureReason.take(500)}")

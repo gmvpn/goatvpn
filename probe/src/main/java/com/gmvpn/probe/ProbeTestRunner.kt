@@ -10,6 +10,7 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.locks.ReentrantLock
@@ -90,10 +91,12 @@ class ProbeTestRunner(
         private const val HEALTH_BYTES = 8L * 1024L
         private const val PROXY_SPEED_BYTES = 256L * 1024L
         private const val DIRECT_SPEED_BYTES = 128L * 1024L
-        private const val CONNECT_TIMEOUT_MS = 5_000
+        private const val CONNECT_TIMEOUT_MS = 8_000
         private const val HEALTH_CONNECT_TIMEOUT_MS = 3_000
-        private const val RESPONSE_TIMEOUT_MS = 5_000
-        private const val TRANSFER_TIMEOUT_MS = 12_000
+        private const val RESPONSE_TIMEOUT_MS = 8_000
+        // Per-read inactivity timeout is distinct from the total target deadline.
+        private const val TRANSFER_TIMEOUT_MS = 15_000
+        private const val MAX_TARGET_TRANSFER_MS = 45_000L
         private const val HARD_CONFIG_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_CLOUDFLARE =
             "https://speed.cloudflare.com/__down?bytes=262144"
@@ -527,12 +530,20 @@ class ProbeTestRunner(
             ShareLinkParser.parseDescriptor(LegacyVmessDecoder.normalizeShareText(shareLink))
         }
         val audit = ProbeEngineShadow.auditDescriptor(descriptor)
+        val realityKey = descriptor["publicKey"]?.toString()
+        val realityKeyFingerprint = if (realityKey.isNullOrBlank()) "none" else
+            MessageDigest.getInstance("SHA-256").digest(realityKey.toByteArray(Charsets.UTF_8))
+                .take(6).joinToString("") { "%02x".format(it) }
+        val realityShortIdLength = descriptor["shortId"]?.toString()?.length ?: 0
         ProbeCrashLog.mark(
             appContext,
             "GM_ENGINE_RENDER status=" + audit.status +
                 " protocol=" + descriptor["protocol"] +
                 " engineVersion=1.14.9 errorStage=" + (audit.errorStage ?: "none") +
-                " errorCode=" + (audit.errorCode ?: "none")
+                " errorCode=" + (audit.errorCode ?: "none") +
+                " errorField=" + (audit.errorField ?: "none") +
+                " realityKeyFingerprint=" + realityKeyFingerprint +
+                " realityShortIdLength=" + realityShortIdLength
         )
         check(audit.status == "RENDERED") {
             "GM Engine descriptor rejected: " + (audit.errorCode ?: "UNKNOWN")
@@ -745,16 +756,32 @@ class ProbeTestRunner(
             // it is not a total body-transfer deadline. Slow steady transfers may PASS.
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16 * 1024)
+                val transferDeadlineNs = transferStarted + TimeUnit.MILLISECONDS.toNanos(MAX_TARGET_TRANSFER_MS)
+                var lastProgressLogBytes = 0L
                 while (bytes < targetBytes) {
                     requireCellularBindingReady()
-                    connection.readTimeout = TRANSFER_TIMEOUT_MS
-                    val count = try {
-                        input.read(buffer, 0, minOf(buffer.size.toLong(), targetBytes - bytes).toInt())
-                    } catch (timeout: java.net.SocketTimeoutException) {
-                        throw timeout
+                    val remainingMs = TimeUnit.NANOSECONDS.toMillis(transferDeadlineNs - System.nanoTime())
+                    if (remainingMs <= 0L) {
+                        throw java.net.SocketTimeoutException("total target transfer deadline elapsed")
                     }
+                    connection.readTimeout = minOf(TRANSFER_TIMEOUT_MS.toLong(), remainingMs)
+                        .coerceAtLeast(1L).toInt()
+                    val count = input.read(
+                        buffer, 0, minOf(buffer.size.toLong(), targetBytes - bytes).toInt()
+                    )
                     if (count < 0) break
-                    if (count > 0) bytes += count
+                    if (count > 0) {
+                        bytes += count
+                        if (bytes == count.toLong() || bytes - lastProgressLogBytes >= 64L * 1024L || bytes >= targetBytes) {
+                            lastProgressLogBytes = bytes
+                            ProbeCrashLog.mark(
+                                appContext,
+                                "DOWNLOAD_BODY_PROGRESS route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
+                                    " host=" + url.host + " bytes=$bytes target=$targetBytes elapsedMs=" +
+                                    elapsedMs(transferStarted)
+                            )
+                        }
+                    }
                 }
             }
             val measuredTransferMs =
@@ -773,6 +800,13 @@ class ProbeTestRunner(
             // duration of the body transfer. Keep the actual elapsed time so a
             // late timeout cannot inflate the reported partial throughput.
             val speed = elapsedTransfer?.let { ProbeSpeedPolicy.throughputKbps(bytes, it) }
+            ProbeCrashLog.mark(
+                appContext,
+                "DOWNLOAD_BODY_FAILED route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
+                    " host=" + runCatching { URL(urlString).host }.getOrDefault("unknown") +
+                    " bytes=$bytes target=$targetBytes elapsedMs=${elapsedTransfer ?: -1L} " +
+                    "errorType=${error.javaClass.simpleName} reason=${error.message.orEmpty().take(180)}"
+            )
             return Measurement(
                 false, bytes, speed, ttfb, elapsedTransfer,
                 "${error.javaClass.simpleName}: ${error.message.orEmpty()}"

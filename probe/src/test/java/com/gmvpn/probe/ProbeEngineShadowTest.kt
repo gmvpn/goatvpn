@@ -25,6 +25,21 @@ class ProbeEngineShadowTest {
         assertEquals("descriptor", audit.errorStage)
     }
 
+    @Test fun xrayWebsocketAliasAndSettingsPathArePreserved() {
+        val outbound = JSONObject("""{"protocol":"vmess","settings":{"vnext":[{"address":"edge.example","port":443,"users":[{"id":"id","alterId":0,"security":"auto"}]}]},"streamSettings":{"network":"websocket","security":"tls","wsSettings":{"path":"/socket","headers":{"Host":"cdn.example"}}}}""")
+        val descriptor = ProbeEngineShadow.descriptorFromParserOutbound(outbound)
+        assertEquals("ws", descriptor["transport"])
+        assertEquals("/socket", descriptor["path"])
+        assertEquals("cdn.example", descriptor["host"])
+    }
+
+    @Test fun missingNetworkIsInferredOnlyFromSpecificSettingsObject() {
+        val outbound = JSONObject("""{"protocol":"vless","settings":{"vnext":[{"address":"edge.example","port":443,"users":[{"id":"id"}]}]},"streamSettings":{"security":"tls","httpupgradeSettings":{"path":"/upgrade","host":"cdn.example"}}}""")
+        val descriptor = ProbeEngineShadow.descriptorFromParserOutbound(outbound)
+        assertEquals("httpupgrade", descriptor["transport"])
+        assertEquals("/upgrade", descriptor["path"])
+    }
+
     @Test fun missingNestedEndpointHasStableStructuralCode() {
         val outbound = JSONObject("""{"protocol":"vless","settings":{}}""")
         val audit = ProbeEngineShadow.auditOutbound(outbound)
@@ -67,6 +82,21 @@ class ProbeEngineShadowTest {
         val outbound = JSONObject("""{"protocol":"vless","settings":{"address":"edge.example","port":443,"id":"00000000-0000-0000-0000-000000000001"},"streamSettings":{"network":"raw","security":"tls","tlsSettings":{"serverName":"www.example","fingerprint":null}}}""")
         val descriptor = ProbeEngineShadow.descriptorFromParserOutbound(outbound)
         assertFalse(descriptor.containsKey("fingerprint"))
+    }
+
+    @Test fun realityParametersAreValidatedBeforeRuntimeStart() {
+        val base = mapOf<String, Any?>(
+            "schemaVersion" to 1, "protocol" to "vless", "server" to "edge.example",
+            "port" to 443, "uuid" to "00000000-0000-0000-0000-000000000001",
+            "security" to "reality", "publicKey" to "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            "shortId" to "0123456789abcdef", "flow" to "xtls-rprx-vision"
+        )
+        assertEquals("RENDERED", ProbeEngineShadow.auditDescriptor(base).status)
+        assertEquals("INVALID_CONFIG", ProbeEngineShadow.auditDescriptor(base + ("shortId" to "abc")).errorCode)
+        assertEquals("reality_public_key",
+            ProbeEngineShadow.auditDescriptor(base + ("publicKey" to "not-a-public-key")).errorField)
+        assertEquals("reality_requires_sni",
+            ProbeEngineShadow.auditDescriptor(base + ("disableSni" to true)).errorField)
     }
 
     @Test fun rendererValidationFailureIsDistinguishedFromDescriptorFailure() {

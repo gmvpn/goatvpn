@@ -154,10 +154,27 @@ internal object ProbeEngineShadow {
 
         val stream = outbound.optJSONObject("streamSettings")
         if (stream != null) {
-            val network = stream.optString("network").lowercase()
+            val declaredNetwork = stream.optString("network").trim().lowercase()
+            // Infer an omitted transport only when the corresponding Xray
+            // settings block identifies it unambiguously.
+            val inferredNetwork = when {
+                stream.has("wsSettings") -> "ws"
+                stream.has("grpcSettings") -> "grpc"
+                stream.has("httpSettings") -> "http"
+                stream.has("httpupgradeSettings") -> "httpupgrade"
+                else -> ""
+            }
+            val network = when (declaredNetwork) {
+                "" -> inferredNetwork.ifBlank { "tcp" }
+                "raw", "tcp", "none" -> "tcp"
+                "websocket" -> "ws"
+                "h2" -> "http"
+                else -> declaredNetwork
+            }
             d["transport"] = when (network) {
-                "", "raw", "tcp" -> "tcp"
+                "tcp", "raw", "none" -> "tcp"
                 "ws", "grpc", "http", "httpupgrade", "quic" -> network
+                // XHTTP/SplitHTTP is not wire-compatible with sing-box HTTP.
                 else -> throw com.gmvpn.engine.ConversionException("UNSUPPORTED_FEATURE", "transport")
             }
             when (network) {
@@ -168,13 +185,19 @@ internal object ProbeEngineShadow {
                     s.optString("earlyDataHeaderName").takeIf { it.isNotBlank() }?.let { d["earlyDataHeaderName"] = it }
                 }
                 "grpc" -> stream.optJSONObject("grpcSettings")?.let { s ->
-                    s.optString("serviceName").takeIf { it.isNotBlank() }?.let { d["serviceName"] = it }
+                    val serviceName = s.optString("serviceName").ifBlank {
+                        s.optString("path").trim().trimStart('/')
+                    }
+                    serviceName.takeIf { it.isNotBlank() }?.let { d["serviceName"] = it }
                     s.optString("authority").takeIf { it.isNotBlank() }?.let { d["authority"] = it }
                     if (s.has("multiMode")) d["mode"] = if (s.optBoolean("multiMode")) "multi" else "gun"
                 }
                 "http" -> stream.optJSONObject("httpSettings")?.let { s ->
                     s.optString("path").takeIf { it.isNotBlank() }?.let { d["path"] = it }
-                    s.optJSONArray("host")?.optString(0)?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
+                    when (val hosts = s.opt("host")) {
+                        is JSONArray -> hosts.optString(0).takeIf { it.isNotBlank() }?.let { d["host"] = it }
+                        is String -> hosts.takeIf { it.isNotBlank() }?.let { d["host"] = it }
+                    }
                     val explicitMethod = outbound.optString("transportHttpMethod").trim()
                     if (explicitMethod.isNotEmpty()) d["httpMethod"] = explicitMethod
                     else if (stream.optString("security").lowercase() != "tls") d["httpMethod"] = "GET"

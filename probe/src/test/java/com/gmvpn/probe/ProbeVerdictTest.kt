@@ -5,15 +5,16 @@ import org.junit.Test
 
 class ProbeVerdictTest {
     @Test
-    fun healthPassRemainsOverallPassWhenSpeedFails() {
-        assertEquals("PASS", ProbeVerdict.overall("PASS"))
-        assertEquals("FAIL", ProbeVerdict.speed("PASS", "FAIL"))
+    fun overallPassRequiresBothHealthAndSpeedPass() {
+        assertEquals("PASS", ProbeVerdict.overall("PASS", "PASS"))
+        assertEquals("FAIL", ProbeVerdict.overall("PASS", "FAIL"))
+        assertEquals("INCONCLUSIVE", ProbeVerdict.overall("PASS", "INCONCLUSIVE"))
     }
 
     @Test
-    fun healthPassRemainsOverallPassWhenSpeedTimesOut() {
-        assertEquals("PASS", ProbeVerdict.overall("PASS"))
-        assertEquals("INCONCLUSIVE", ProbeVerdict.speed("PASS", null))
+    fun healthFailureAndSkippedSpeedRemainFailure() {
+        assertEquals("FAIL", ProbeVerdict.overall("FAIL", "SKIPPED"))
+        assertEquals("INCONCLUSIVE", ProbeVerdict.overall("INCONCLUSIVE", "SKIPPED"))
     }
 
     @Test
