@@ -164,6 +164,44 @@ class LegacyVmessDecoderTest {
         assertEquals("renderer", audit.errorStage)
     }
 
+
+    @Test
+    fun supportsLegacyVmessFieldAliasesWithoutDroppingSettings() {
+        val input = legacy(
+            """{"v":"2","ps":"alias-test","address":"alias.example","serverPort":443,"uuid":"123e4567-e89b-12d3-a456-426614174000","alterId":1,"encryption":"aes-128-gcm","network":"ws","host":"cdn.example","path":"/ws?ed=128","tls":"tls","serverName":"sni.example","alpn":["h2","http/1.1"],"fingerprint":"chrome","allow_insecure":true,"packet_encoding":"xudp","global_padding":true,"authenticated_length":false}"""
+        )
+        val outbound = LegacyVmessDecoder.buildLegacyVmessOutbound(input)!!
+        val server = outbound.getJSONObject("settings").getJSONArray("vnext").getJSONObject(0)
+        assertEquals("alias.example", server.getString("address"))
+        assertEquals(443, server.getInt("port"))
+        val user = server.getJSONArray("users").getJSONObject(0)
+        assertEquals(1, user.getInt("alterId"))
+        assertEquals("aes-128-gcm", user.getString("security"))
+        val stream = outbound.getJSONObject("streamSettings")
+        assertEquals("ws", stream.getString("network"))
+        val tls = stream.getJSONObject("tlsSettings")
+        assertEquals("sni.example", tls.getString("serverName"))
+        assertEquals("chrome", tls.getString("fingerprint"))
+        assertEquals(true, tls.getBoolean("allowInsecure"))
+        val ws = stream.getJSONObject("wsSettings")
+        assertEquals("/ws", ws.getString("path"))
+        assertEquals(128, ws.getInt("maxEarlyData"))
+        assertEquals("Sec-WebSocket-Protocol", ws.getString("earlyDataHeaderName"))
+        assertEquals("xudp", outbound.getString("packetEncoding"))
+        assertEquals(true, outbound.getBoolean("globalPadding"))
+        assertEquals(false, outbound.getBoolean("authenticatedLength"))
+    }
+
+    @Test
+    fun rejectsUnknownLegacyVmessFieldsInsteadOfSilentlyDroppingThem() {
+        val input = legacy(
+            """{"add":"edge.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"tcp","unknownTransportOption":"value"}"""
+        )
+        assertThrows(UnsupportedVmessFeatureException::class.java) {
+            LegacyVmessDecoder.buildLegacyVmessOutbound(input)
+        }
+    }
+
     @Test
     fun rejectsInvalidPort() {
         val badPort = legacy(
