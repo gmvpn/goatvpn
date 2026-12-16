@@ -13,7 +13,8 @@ internal object ProbeEngineShadow {
         val errorCode: String? = null,
         val errorField: String? = null,
         val errorStage: String? = null,
-        val errorType: String? = null
+        val errorType: String? = null,
+        val structure: String? = null
     )
 
     private class DescriptorFailure(val code: String, val field: String) :
@@ -22,22 +23,44 @@ internal object ProbeEngineShadow {
     fun auditXrayOutbound(outbound: JSONObject): Audit {
         val protocol = outbound.optString("protocol").lowercase().takeIf { it.isNotBlank() }
         var stage = "descriptor"
+        val structure = structureSummary(outbound)
         return try {
             val descriptor = descriptorFromXrayOutbound(outbound)
             stage = "renderer"
             SingBoxRenderer.renderOutbound(descriptor)
-            Audit("RENDERED", protocol, SingBoxRenderer.ENGINE_VERSION)
+            Audit("RENDERED", protocol, SingBoxRenderer.ENGINE_VERSION, structure = structure)
         } catch (e: DescriptorFailure) {
             Audit("INCONCLUSIVE", protocol, SingBoxRenderer.ENGINE_VERSION,
-                e.code, e.field, stage, e.javaClass.simpleName)
+                e.code, e.field, stage, e.javaClass.simpleName, structure)
         } catch (e: com.gmvpn.engine.ConversionException) {
             Audit("REJECTED", protocol, SingBoxRenderer.ENGINE_VERSION,
                 e.code, e.field, stage, e.javaClass.simpleName)
         } catch (e: Exception) {
             // Never log exception messages: parser errors may include source data.
             Audit("INCONCLUSIVE", protocol, SingBoxRenderer.ENGINE_VERSION,
-                "SHADOW_ADAPTER_ERROR", null, stage, e.javaClass.simpleName)
+                "SHADOW_ADAPTER_ERROR", null, stage, e.javaClass.simpleName, structure)
         }
+    }
+
+
+    /**
+     * Reports JSON structure only. Never emits endpoint values, IDs, passwords,
+     * public keys, SNI values, or any other configuration secrets.
+     */
+    private fun structureSummary(outbound: JSONObject): String {
+        fun keys(value: JSONObject?): String =
+            value?.keys()?.asSequence()?.toList()?.sorted()?.joinToString(",") ?: "none"
+        val settings = outbound.optJSONObject("settings")
+        val vnext = settings?.opt("vnext")
+        val servers = settings?.opt("servers")
+        fun kind(value: Any?): String = when (value) {
+            null, JSONObject.NULL -> "missing"
+            is JSONArray -> "array(${value.length()})"
+            is JSONObject -> "object"
+            else -> value.javaClass.simpleName
+        }
+        return "rootKeys=[${keys(outbound)}];settingsKeys=[${keys(settings)}];" +
+            "vnext=${kind(vnext)};servers=${kind(servers)}"
     }
 
     internal fun descriptorFromXrayOutbound(outbound: JSONObject): Map<String, Any?> {
