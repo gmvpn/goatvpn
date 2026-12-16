@@ -47,7 +47,7 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Verify shared Xray pin
+      - name: Verify temporary legacy share parser pin
         run: |
           set -eu
           . toolchain/xray-version.env
@@ -56,6 +56,12 @@ jobs:
           grep -F "libXray tag: ${LIBXRAY_TAG}" app/libs/libXray.version
           actual_aar_blob="$(git rev-parse HEAD:app/libs/libXray.aar)"
           test "$actual_aar_blob" = "$LIBXRAY_AAR_GIT_BLOB"
+
+      - name: Verify pinned sing-box Android runtime
+        run: |
+          set -eu
+          grep -F 'com.github.singbox-android:libbox:1.14.9' probe/build.gradle.kts
+          grep -F 'ENGINE_VERSION = "1.14.9"' probe/src/main/java/com/gmvpn/probe/SingBoxProbeCore.kt
 
       - name: Run Probe unit tests
         run: |
