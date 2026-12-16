@@ -206,6 +206,26 @@ class ShareLinkParserTest {
         assertEquals(true, nested(nested(outbound, "tls"), "ech")["enabled"])
     }
 
+
+    @Test fun decodesBase64Hysteria2UserpassAndDoesNotInventSni() {
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "hysteria2://dXNlcjpwYXNz@edge.example:443"
+        )
+        assertEquals("user:pass", descriptor["auth"])
+        assertFalse(descriptor.containsKey("sni"))
+        assertFalse(nested(SingBoxRenderer.renderOutbound(descriptor), "tls").containsKey("server_name"))
+    }
+
+    @Test fun disablesHysteria2SniForIpLiteralServerName() {
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "hysteria2://secret@203.0.113.10:443?sni=203.0.113.10"
+        )
+        assertEquals(true, descriptor["disableSni"])
+        val tls = nested(SingBoxRenderer.renderOutbound(descriptor), "tls")
+        assertEquals(true, tls["disable_sni"])
+        assertFalse(tls.containsKey("utls"))
+    }
+
     @Test fun supportsTlsFragmentBooleanAndRejectsCustomFragmentSyntax() {
         val descriptor = ShareLinkParser.parseDescriptor(
             "trojan://secret@edge.example?security=tls&fragment=1&fragmentFallbackDelay=1s"
