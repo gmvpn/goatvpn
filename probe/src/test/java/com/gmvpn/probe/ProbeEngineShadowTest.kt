@@ -9,7 +9,7 @@ import org.junit.Test
 
 class ProbeEngineShadowTest {
     @Test fun vlessRealityOutboundIsRenderedByPinnedEngine() {
-        val outbound = JSONObject("""{"protocol":"vless","settings":{"vnext":[{"address":"edge.example","port":443,"users":[{"id":"00000000-0000-0000-0000-000000000001","flow":"xtls-rprx-vision"}]}]},"streamSettings":{"network":"raw","security":"reality","realitySettings":{"serverName":"www.example","publicKey":"synthetic-key","shortId":"0123456789abcdef","fingerprint":"chrome"}}}""")
+        val outbound = JSONObject("""{"protocol":"vless","settings":{"vnext":[{"address":"edge.example","port":443,"users":[{"id":"00000000-0000-0000-0000-000000000001","flow":"xtls-rprx-vision"}]}]},"streamSettings":{"network":"raw","security":"reality","realitySettings":{"serverName":"www.example","publicKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","shortId":"0123456789abcdef","fingerprint":"chrome"}}}""")
         val audit = ProbeEngineShadow.auditOutbound(outbound)
         assertEquals("RENDERED", audit.status)
         assertEquals("vless", audit.protocol)
