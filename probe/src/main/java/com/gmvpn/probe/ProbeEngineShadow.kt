@@ -92,7 +92,8 @@ internal object ProbeEngineShadow {
                 } else {
                     // Flattened share-converter output is valid only when it
                     // actually contains an endpoint address.
-                    if (!settings.has("address")) {
+                    if (settings.length() == 0 || !settings.has("address") ||
+                        settings.optString("address").isBlank() || settings.optString("address") == "null") {
                         throw DescriptorFailure("MISSING_VNEXT", "settings.vnext")
                     }
                     endpoint = settings
