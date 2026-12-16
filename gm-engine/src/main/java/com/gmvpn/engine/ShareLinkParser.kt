@@ -45,6 +45,11 @@ object ShareLinkParser {
 
         fun bool(vararg names: String): Boolean? = one(*names)?.let { parseBoolean(it) }
 
+        fun int(vararg names: String): Int? {
+            val value = one(*names) ?: return null
+            return value.toIntOrNull() ?: throw ConversionException("INVALID_CONFIG", canonical(names.first()))
+        }
+
         fun raw(vararg names: String): List<String> =
             names.asSequence().mapNotNull { values[canonical(it)] }.flatten().toList()
     }
@@ -89,8 +94,7 @@ object ShareLinkParser {
         val (host, port) = endpoint(uri, 443)
         val d = base("vmess", host, port)
         d["uuid"] = requiredUserInfo(uri)
-        val alterId = (q.one("aid", "alterId") ?: "0").toIntOrNull()
-            ?: throw ConversionException("INVALID_CONFIG", "alterId")
+        val alterId = q.int("aid", "alterId") ?: 0
         if (alterId < 0) throw ConversionException("INVALID_CONFIG", "alterId")
         d["alterId"] = alterId
         val rawSecurity = q.one("security")?.lowercase()
@@ -140,8 +144,8 @@ object ShareLinkParser {
         if (q.bool("insecure", "allowInsecure") == true) d["insecure"] = true
         q.one("obfs")?.takeIf { it.isNotBlank() }?.let { d["obfs"] = it.lowercase() }
         q.one("obfs-password", "obfsPassword")?.takeIf { it.isNotBlank() }?.let { d["obfsPassword"] = it }
-        q.one("obfsMinPacketSize")?.toIntOrNull()?.let { d["obfsMinPacketSize"] = it }
-        q.one("obfsMaxPacketSize")?.toIntOrNull()?.let { d["obfsMaxPacketSize"] = it }
+        q.int("obfsMinPacketSize")?.let { d["obfsMinPacketSize"] = it }
+        q.int("obfsMaxPacketSize")?.let { d["obfsMaxPacketSize"] = it }
         q.one("up", "upMbps")?.takeIf { it.isNotBlank() }?.let { d["up"] = it }
         q.one("down", "downMbps")?.takeIf { it.isNotBlank() }?.let { d["down"] = it }
         q.one("pinSHA256", "pcs")?.takeIf { it.isNotBlank() }?.let { d["pinSHA256"] = it }
@@ -250,8 +254,9 @@ object ShareLinkParser {
                 if (parsedPath.first.isNotBlank()) d["path"] = parsedPath.first
                 q.one("host", "wshost")?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
                 parsedPath.second?.let { d["maxEarlyData"] = it }
-                q.one("eh", "earlyDataHeaderName")?.takeIf { it.isNotBlank() }?.let { d["earlyDataHeaderName"] = it }
-                    ?: if (parsedPath.second != null) run { d["earlyDataHeaderName"] = "Sec-WebSocket-Protocol" }
+                val earlyHeader = q.one("eh", "earlyDataHeaderName")
+                if (!earlyHeader.isNullOrBlank()) d["earlyDataHeaderName"] = earlyHeader
+                else if (parsedPath.second != null) d["earlyDataHeaderName"] = "Sec-WebSocket-Protocol"
             }
             "http" -> {
                 q.one("path")?.takeIf { it.isNotBlank() }?.let { d["path"] = it }
@@ -278,8 +283,7 @@ object ShareLinkParser {
         if (path.isBlank()) return "" to q.one("ed", "maxEarlyData")?.toIntOrNull()
         val uri = try { URI(path) } catch (_: Exception) { return path to q.one("ed", "maxEarlyData")?.toIntOrNull() }
         val pathQuery = Query(uri.rawQuery)
-        val early = q.one("ed", "maxEarlyData")?.toIntOrNull()
-            ?: pathQuery.one("ed")?.toIntOrNull()
+        val early = q.int("ed", "maxEarlyData") ?: pathQuery.int("ed")
         val remaining = uri.rawQuery?.split('&')?.filterNot { it.substringBefore('=').equals("ed", true) }
             ?.filter { it.isNotBlank() }?.joinToString("&")
         val normalized = buildString {
@@ -293,12 +297,12 @@ object ShareLinkParser {
         val type = q.one("muxtype")?.takeIf { it.isNotBlank() } ?: return
         if (type !in setOf("h2mux", "smux", "yamux")) throw ConversionException("UNSUPPORTED_FEATURE", "muxtype")
         val mux = linkedMapOf<String, Any?>("enabled" to true, "protocol" to type)
-        q.one("muxmaxc")?.toIntOrNull()?.let { mux["max_connections"] = it }
-        q.one("mux")?.toIntOrNull()?.let { mux["min_streams"] = it }
-        q.one("muxsmax")?.toIntOrNull()?.let { mux["max_streams"] = it }
+        q.int("muxmaxc")?.let { mux["max_connections"] = it }
+        q.int("mux")?.let { mux["min_streams"] = it }
+        q.int("muxsmax")?.let { mux["max_streams"] = it }
         q.bool("muxpad")?.let { mux["padding"] = it }
-        val up = q.one("muxup")?.toIntOrNull()
-        val down = q.one("muxdown")?.toIntOrNull()
+        val up = q.int("muxup")
+        val down = q.int("muxdown")
         if (up != null || down != null) {
             if (up == null || down == null || up <= 0 || down <= 0)
                 throw ConversionException("INVALID_CONFIG", "multiplex_brutal")
