@@ -75,26 +75,40 @@ internal object ProbeEngineShadow {
         when (protocol) {
             "vless", "vmess" -> {
                 val vnext = settings.optJSONArray("vnext")
-                    ?: throw DescriptorFailure("MISSING_VNEXT", "settings.vnext")
-                endpoint = vnext.optJSONObject(0)
-                    ?: throw DescriptorFailure("MISSING_VNEXT_ENDPOINT", "settings.vnext[0]")
-                val users = endpoint.optJSONArray("users")
-                    ?: throw DescriptorFailure("MISSING_USERS", "settings.vnext[0].users")
-                val user = users.optJSONObject(0)
-                    ?: throw DescriptorFailure("MISSING_USER", "settings.vnext[0].users[0]")
-                val id = user.optString("id")
-                if (id.isBlank()) throw DescriptorFailure("MISSING_USER_ID", "settings.vnext[0].users[0].id")
-                d["uuid"] = id
-                if (protocol == "vmess") {
-                    d["alterId"] = user.optInt("alterId", 0)
-                    d["cipher"] = user.optString("security").ifBlank { "auto" }
-                } else user.optString("flow").takeIf { it.isNotBlank() }?.let { d["flow"] = it }
+                if (vnext != null) {
+                    endpoint = vnext.optJSONObject(0)
+                        ?: throw DescriptorFailure("MISSING_VNEXT_ENDPOINT", "settings.vnext[0]")
+                    val users = endpoint.optJSONArray("users")
+                        ?: throw DescriptorFailure("MISSING_USERS", "settings.vnext[0].users")
+                    val user = users.optJSONObject(0)
+                        ?: throw DescriptorFailure("MISSING_USER", "settings.vnext[0].users[0]")
+                    val id = user.optString("id")
+                    if (id.isBlank()) throw DescriptorFailure("MISSING_USER_ID", "settings.vnext[0].users[0].id")
+                    d["uuid"] = id
+                    if (protocol == "vmess") {
+                        d["alterId"] = user.optInt("alterId", 0)
+                        d["cipher"] = user.optString("security").ifBlank { "auto" }
+                    } else user.optString("flow").takeIf { it.isNotBlank() }?.let { d["flow"] = it }
+                } else {
+                    // libXray's URI converter emits a flattened endpoint for
+                    // several current VLESS/VMess link forms.
+                    endpoint = settings
+                    val id = settings.optString("id")
+                    if (id.isBlank()) throw DescriptorFailure("MISSING_USER_ID", "settings.id")
+                    d["uuid"] = id
+                    if (protocol == "vmess") {
+                        d["alterId"] = settings.optInt("alterId", settings.optInt("aid", 0))
+                        d["cipher"] = settings.optString("security")
+                            .ifBlank { settings.optString("encryption").ifBlank { "auto" } }
+                    } else settings.optString("flow").takeIf { it.isNotBlank() }?.let { d["flow"] = it }
+                }
             }
             "trojan", "shadowsocks" -> {
                 val servers = settings.optJSONArray("servers")
-                    ?: throw DescriptorFailure("MISSING_SERVERS", "settings.servers")
-                endpoint = servers.optJSONObject(0)
-                    ?: throw DescriptorFailure("MISSING_SERVER", "settings.servers[0]")
+                endpoint = if (servers != null) {
+                    servers.optJSONObject(0)
+                        ?: throw DescriptorFailure("MISSING_SERVER", "settings.servers[0]")
+                } else settings
                 if (protocol == "trojan") d["password"] = endpoint.optString("password")
                 else {
                     d["method"] = endpoint.optString("method")
