@@ -167,6 +167,8 @@ object ShareLinkParser {
         val (host, port) = endpoint(uri, 443)
         val d = base("trojan", host, port)
         d["password"] = requiredUserInfo(uri)
+        if (q.one("security")?.lowercase() in setOf("none", "auto"))
+            throw ConversionException("INVALID_CONFIG", "tls_required")
         addTls(d, q, "tls", host, false)
         addTransport(d, q)
         addMultiplex(d, q)
