@@ -190,7 +190,7 @@ object ShareLinkParser {
         // Hysteria2 userpass is represented to sing-box as "username:password".
         d["auth"] = auth
         d["security"] = "tls"
-        val sni = q.one("sni", "hostname", "serverName")?.takeIf { it.isNotBlank() }
+        val sni = (q.one("sni") ?: q.one("hostname") ?: q.one("serverName"))?.takeIf { it.isNotBlank() }
         if (sni != null) d["sni"] = sni
         if (q.bool("disableSni", "noSni") == true || (sni != null && isIpLiteral(sni))) d["disableSni"] = true
         q.one("fp", "fingerprint")?.takeIf { it.isNotBlank() }?.let { d["fingerprint"] = it }
@@ -392,7 +392,12 @@ object ShareLinkParser {
     }
 
     private fun addMultiplex(d: MutableMap<String, Any?>, q: Query) {
-        val type = q.one("muxtype")?.takeIf { it.isNotBlank() } ?: return
+        val type = q.one("muxtype")?.takeIf { it.isNotBlank() }
+        val hasOtherMuxOptions = q.has("muxmaxc", "mux", "muxsmax", "muxpad", "muxup", "muxdown")
+        if (type == null) {
+            if (hasOtherMuxOptions) throw ConversionException("INVALID_CONFIG", "muxtype")
+            return
+        }
         if (type !in setOf("h2mux", "smux", "yamux")) throw ConversionException("UNSUPPORTED_FEATURE", "muxtype")
         val mux = linkedMapOf<String, Any?>("enabled" to true, "protocol" to type)
         q.int("muxmaxc")?.let { mux["max_connections"] = it }
