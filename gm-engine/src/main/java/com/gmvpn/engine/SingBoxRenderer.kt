@@ -341,11 +341,11 @@ object SingBoxRenderer {
         } else {
             reject(d, "publicKey", "shortId", "spiderX")
         }
-        str(d, "ech")?.let {
-            if (it == "0" || it.equals("false", true) || it.equals("off", true)) Unit
-            else if (it == "1" || it.equals("true", true) || it.equals("on", true))
-                result["ech"] = mapOf("enabled" to true)
-            else result["ech"] = mapOf("enabled" to true, "config" to listOf(it))
+        when (val ech = d["ech"]) {
+            null, false, "0", "false", "off" -> Unit
+            true, "1", "true", "on" -> result["ech"] = mapOf("enabled" to true)
+            is String -> result["ech"] = mapOf("enabled" to true, "config" to listOf(ech))
+            else -> throw ConversionException("INVALID_CONFIG", "ech")
         }
         reject(d, "pinnedPeerCertificateSha256", "verifyPeerCertificateByName", "pinSHA256")
         return result
@@ -373,6 +373,9 @@ object SingBoxRenderer {
             }
             "grpc" -> {
                 str(d, "serviceName")?.let { result["service_name"] = it }
+                // Match Hiddify's explicit 15-second gRPC keepalive defaults.
+                result["idle_timeout"] = "15s"
+                result["ping_timeout"] = "15s"
                 // sing-box 1.14.9 gRPC transport has no authority or multiMode fields.
                 reject(d, "host", "hostList", "path", "headerType", "authority", "mode",
                     "maxEarlyData", "earlyDataHeaderName", "seed")
@@ -406,6 +409,10 @@ object SingBoxRenderer {
         val raw = d["multiplex"] ?: return null
         if (protocol == "hysteria2") throw ConversionException("UNSUPPORTED_FEATURE", "multiplex")
         val mux = raw as? Map<*, *> ?: throw ConversionException("INVALID_CONFIG", "multiplex")
+        val unknownMuxKey = mux.keys.firstOrNull {
+            it !in setOf("enabled", "protocol", "max_connections", "min_streams", "max_streams", "padding", "brutal")
+        }
+        if (unknownMuxKey != null) throw ConversionException("UNSUPPORTED_FEATURE", "multiplex." + unknownMuxKey)
         val enabled = mux["enabled"] as? Boolean
             ?: throw ConversionException("INVALID_CONFIG", "multiplex.enabled")
         if (!enabled) return null
@@ -445,6 +452,10 @@ object SingBoxRenderer {
         val brutal = mux["brutal"]
         if (brutal != null) {
             val b = brutal as? Map<*, *> ?: throw ConversionException("INVALID_CONFIG", "multiplex.brutal")
+            val unknownBrutalKey = b.keys.firstOrNull { it !in setOf("enabled", "up_mbps", "down_mbps") }
+            if (unknownBrutalKey != null) throw ConversionException("UNSUPPORTED_FEATURE", "multiplex.brutal." + unknownBrutalKey)
+            if (b["enabled"] != null && b["enabled"] != true)
+                throw ConversionException("INVALID_CONFIG", "multiplex.brutal.enabled")
             fun brutalInt(key: String): Int {
                 val value = b[key]
                 return when (value) {
