@@ -2,6 +2,7 @@ package com.gmvpn.probe
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
@@ -186,20 +187,24 @@ internal object LegacyVmessDecoder {
 
         when (network) {
             "ws" -> {
-                val ws = JSONObject().put("path", node.optString("path").ifBlank { "/" })
+                val ws = JSONObject()
+                val parsedPath = parseWebSocketPath(node.optString("path").trim(), node)
+                if (parsedPath.first.isNotBlank()) ws.put("path", parsedPath.first)
                 val host = node.optString("host").trim()
                 if (host.isNotEmpty()) ws.put("headers", JSONObject().put("Host", host))
-                val earlyData = node.optInt("ed", 0)
-                if (earlyData > 0) ws.put("maxEarlyData", earlyData)
-                val earlyHeader = node.optString("eh").trim()
-                if (earlyHeader.isNotEmpty()) ws.put("earlyDataHeaderName", earlyHeader)
+                if (parsedPath.second > 0) {
+                    ws.put("maxEarlyData", parsedPath.second)
+                    ws.put("earlyDataHeaderName", node.optString("eh").trim().ifBlank { "Sec-WebSocket-Protocol" })
+                } else if (node.optString("eh").isNotBlank()) {
+                    ws.put("earlyDataHeaderName", node.optString("eh").trim())
+                }
                 settings.put("wsSettings", ws)
             }
             "grpc" -> {
                 val serviceName = node.optString("serviceName").trim()
                     .ifBlank { node.optString("path").trim().trimStart('/') }
-                require(serviceName.isNotEmpty()) { "VMess gRPC config is missing serviceName" }
-                val grpc = JSONObject().put("serviceName", serviceName)
+                val grpc = JSONObject()
+                if (serviceName.isNotEmpty()) grpc.put("serviceName", serviceName)
                 val authority = node.optString("authority").trim()
                 if (authority.isNotEmpty()) grpc.put("authority", authority)
                 val mode = node.optString("mode").trim()
@@ -214,7 +219,9 @@ internal object LegacyVmessDecoder {
             }
             "quic" -> Unit
             "httpupgrade" -> {
-                val upgrade = JSONObject().put("path", node.optString("path").ifBlank { "/" })
+                val upgrade = JSONObject()
+                val path = node.optString("path").trim()
+                if (path.isNotEmpty()) upgrade.put("path", if (path.startsWith("/")) path else "/$path")
                 val host = node.optString("host").trim()
                 if (host.isNotEmpty()) upgrade.put("host", host)
                 settings.put("httpupgradeSettings", upgrade)
@@ -231,6 +238,26 @@ internal object LegacyVmessDecoder {
         }
         return settings
     }
+
+    private fun parseWebSocketPath(rawPath: String, node: JSONObject): Pair<String, Int> {
+        if (rawPath.isBlank()) return "" to node.opt("ed")?.toString()?.toIntOrNull().orZero()
+        val parsed = try { URI(rawPath) } catch (_: Exception) {
+            return rawPath to node.opt("ed")?.toString()?.toIntOrNull().orZero()
+        }
+        val pathQuery = parsed.rawQuery.orEmpty().split('&').filter { it.isNotBlank() }
+        val pathEarlyData = pathQuery.firstOrNull { it.substringBefore('=').equals("ed", true) }
+            ?.substringAfter('=', "")?.toIntOrNull()
+        val explicitEarlyData = node.opt("ed")?.toString()?.toIntOrNull()
+        val earlyData = explicitEarlyData ?: pathEarlyData ?: 0
+        val remaining = pathQuery.filterNot { it.substringBefore('=').equals("ed", true) }
+        val normalized = buildString {
+            append(parsed.rawPath.ifBlank { "/" })
+            if (remaining.isNotEmpty()) append("?").append(remaining.joinToString("&"))
+        }
+        return normalized to earlyData
+    }
+
+    private fun Int?.orZero(): Int = this ?: 0
 
     private fun mapNetwork(raw: String): String = when (raw) {
         "tcp", "none" -> "raw"
