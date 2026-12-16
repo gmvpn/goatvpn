@@ -19,5 +19,5 @@ internal object ProbeFailureClassifier {
         }
     }
 
-    fun explain(message: String?): String = "[${'$'}{classify(message)}] ${'$'}{message.orEmpty().ifBlank { "No error detail supplied" }}"
+    fun explain(message: String?): String = "[${classify(message)}] ${message.orEmpty().ifBlank { "No error detail supplied" }}"
 }
