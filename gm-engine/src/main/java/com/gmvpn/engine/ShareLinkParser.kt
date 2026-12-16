@@ -482,9 +482,14 @@ object ShareLinkParser {
         return host to port
     }
 
-    private fun requiredUserInfo(uri: URI): String =
-        uri.rawUserInfo?.let { percentDecode(it) }?.takeIf { it.isNotBlank() }
+    private fun requiredUserInfo(uri: URI): String {
+        val raw = uri.rawUserInfo?.let { percentDecode(it) }?.takeIf { it.isNotBlank() }
             ?: throw ConversionException("INVALID_SHARE_LINK", "userinfo")
+        if (raw.contains(':')) return raw
+        val decoded = decodeBase64(raw)
+        val parts = decoded?.split(':')
+        return if (parts != null && parts.size == 2) parts[0] else raw
+    }
 
     private fun base(protocol: String, host: String, port: Int): MutableMap<String, Any?> {
         if (host.isBlank()) throw ConversionException("INVALID_CONFIG", "server")
