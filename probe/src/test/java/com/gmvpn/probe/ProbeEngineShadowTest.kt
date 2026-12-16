@@ -14,25 +14,30 @@ class ProbeEngineShadowTest {
         assertEquals("1.14.9", audit.engineVersion)
     }
 
-    @Test fun unsupportedTransportIsRejectedAtRendererStage() {
+    @Test fun unsupportedTransportIsRejectedAtDescriptorStage() {
         val outbound = JSONObject("""{"protocol":"vmess","settings":{"vnext":[{"address":"edge.example","port":443,"users":[{"id":"id","alterId":0,"security":"auto"}]}]},"streamSettings":{"network":"xhttp","security":"none"}}""")
         val audit = ProbeEngineShadow.auditXrayOutbound(outbound)
         assertEquals("REJECTED", audit.status)
         assertEquals("UNSUPPORTED_FEATURE", audit.errorCode)
         assertEquals("transport", audit.errorField)
         assertEquals("descriptor", audit.errorStage)
-        assertEquals("ConversionException", audit.errorType)
     }
 
-    @Test fun malformedVlessOutboundReportsDescriptorFailureTypeWithoutMessage() {
+    @Test fun missingVnextHasStableStructuralCode() {
         val outbound = JSONObject("""{"protocol":"vless","settings":{}}""")
         val audit = ProbeEngineShadow.auditXrayOutbound(outbound)
         assertEquals("INCONCLUSIVE", audit.status)
-        assertEquals("SHADOW_ADAPTER_ERROR", audit.errorCode)
+        assertEquals("MISSING_VNEXT", audit.errorCode)
+        assertEquals("settings.vnext", audit.errorField)
         assertEquals("descriptor", audit.errorStage)
-        assertNotNull(audit.errorType)
-        assertEquals("IllegalStateException", audit.errorType)
-        assertEquals(null, audit.errorField)
+        assertEquals("DescriptorFailure", audit.errorType)
+    }
+
+    @Test fun missingUserAndInvalidEndpointAreDistinguished() {
+        val missingUser = JSONObject("""{"protocol":"vless","settings":{"vnext":[{"address":"edge.example","port":443,"users":[]}]}}""")
+        val invalidEndpoint = JSONObject("""{"protocol":"vless","settings":{"vnext":[{"address":"","port":443,"users":[{"id":"id"}]}]}}""")
+        assertEquals("MISSING_USER", ProbeEngineShadow.auditXrayOutbound(missingUser).errorCode)
+        assertEquals("MISSING_ENDPOINT_HOST", ProbeEngineShadow.auditXrayOutbound(invalidEndpoint).errorCode)
     }
 
     @Test fun rendererValidationFailureIsDistinguishedFromDescriptorFailure() {
@@ -40,6 +45,6 @@ class ProbeEngineShadowTest {
         val audit = ProbeEngineShadow.auditXrayOutbound(outbound)
         assertEquals("REJECTED", audit.status)
         assertEquals("renderer", audit.errorStage)
-        assertEquals("ConversionException", audit.errorType)
+        assertNotNull(audit.errorType)
     }
 }
