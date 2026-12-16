@@ -176,7 +176,7 @@ class ProbeTestRunner(
         } catch (error: Exception) {
             CombinedResult(
                 inconclusive("HEALTH", "Probe stage worker failed: " +
-                    error.javaClass.simpleName + ": " + error.message.orEmpty()),
+                    ProbeFailureClassifier.explain(error.message ?: error.javaClass.simpleName)),
                 null, null, null
             )
         }
@@ -232,7 +232,7 @@ class ProbeTestRunner(
             }
         } catch (error: Exception) {
             Log.e(TAG, "PROBE_COMBINED_TEST_ERROR", error)
-            ProbeCrashLog.mark(appContext, "PROBE_COMBINED_TEST_ERROR type=${error.javaClass.simpleName} message=${error.message.orEmpty().replace(shareLink, "[redacted]").take(400)}")
+            ProbeCrashLog.mark(appContext, "PROBE_COMBINED_TEST_ERROR code=${ProbeFailureClassifier.classify(error.message)} type=${error.javaClass.simpleName} message=${error.message.orEmpty().replace(shareLink, "[redacted]").take(400)}")
             if (health == null) {
                 health = inconclusive(
                     "HEALTH",
@@ -333,7 +333,7 @@ class ProbeTestRunner(
             }
         } catch (error: Exception) {
             Log.e(TAG, "PROBE_TEST_ERROR type=$normalizedType", error)
-            ProbeCrashLog.mark(appContext, "PROBE_TEST_ERROR type=$normalizedType error=${error.javaClass.simpleName} message=${error.message.orEmpty().replace(shareLink, "[redacted]").take(400)}")
+            ProbeCrashLog.mark(appContext, "PROBE_TEST_ERROR type=$normalizedType code=${ProbeFailureClassifier.classify(error.message)} error=${error.javaClass.simpleName} message=${error.message.orEmpty().replace(shareLink, "[redacted]").take(400)}")
             result = Result(
                 type = normalizedType,
                 // Local parser/converter/startup failures do not prove that the
@@ -348,7 +348,7 @@ class ProbeTestRunner(
                 target2SpeedKbps = null,
                 bytesRead = 0,
                 ttfbMs = null,
-                reason = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+                reason = ProbeFailureClassifier.explain(error.message ?: error.javaClass.simpleName)
             )
         }
 
