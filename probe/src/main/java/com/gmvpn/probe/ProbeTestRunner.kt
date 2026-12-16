@@ -517,7 +517,7 @@ class ProbeTestRunner(
         requireCellularReady()
 
         // Legacy VMess JSON is decoded locally; all URI protocols are parsed
-        // by the independent GM Engine parser. No Xray runtime or parser is loaded.
+        // by the independent GM Engine parser. No sing-box runtime or parser is loaded.
         val legacyVmessOutbound = LegacyVmessDecoder.buildLegacyVmessOutbound(shareLink)
         val descriptor = if (legacyVmessOutbound != null) {
             ProbeEngineShadow.descriptorFromParserOutbound(legacyVmessOutbound)
