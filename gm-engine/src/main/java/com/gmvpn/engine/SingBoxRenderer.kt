@@ -1,109 +1,151 @@
 package com.gmvpn.engine
 
 /**
- * Strict Kotlin reference adapter for the GM canonical descriptor -> sing-box 1.14.9.
- * Platform integrations must keep credentials out of logs and preserve their own lifecycle.
+ * Strict canonical descriptor -> sing-box 1.14.9 renderer.
+ * Every accepted descriptor field is either emitted into the sing-box schema
+ * or rejected with a stable UNSUPPORTED_FEATURE error. No silent field loss.
  */
 class ConversionException(val code: String, val field: String? = null) :
-    IllegalArgumentException(code + (field?.let { ": $it" } ?: ""))
+    IllegalArgumentException(code + (field?.let { ": " + it } ?: ""))
 
 object SingBoxRenderer {
     const val ENGINE_VERSION = "1.14.9"
     private val protocols = setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria2")
-    private val transports = setOf("tcp", "ws", "grpc", "http", "httpupgrade")
+    private val transports = setOf("tcp", "ws", "grpc", "http", "httpupgrade", "quic")
+    private val ssMethods = setOf(
+        "none", "aes-128-gcm", "aes-192-gcm", "aes-256-gcm",
+        "chacha20-ietf-poly1305", "xchacha20-ietf-poly1305",
+        "2022-blake3-aes-128-gcm", "2022-blake3-aes-256-gcm",
+        "2022-blake3-chacha20-poly1305", "aes-128-ctr", "aes-192-ctr",
+        "aes-256-ctr", "aes-128-cfb", "aes-192-cfb", "aes-256-cfb",
+        "rc4-md5", "chacha20-ietf", "xchacha20"
+    )
 
-    private fun present(d: Map<String, Any?>, key: String) =
+    private fun present(d: Map<String, Any?>, key: String): Boolean =
         d[key] != null && d[key] != ""
     private fun required(d: Map<String, Any?>, key: String): Any =
         d[key]?.takeIf { it != "" } ?: throw ConversionException("INVALID_CONFIG", key)
+    private fun str(d: Map<String, Any?>, key: String): String? =
+        (d[key] as? String)?.takeIf { it.isNotBlank() }
     private fun reject(d: Map<String, Any?>, vararg keys: String) {
         keys.firstOrNull { present(d, it) }?.let { throw ConversionException("UNSUPPORTED_FEATURE", it) }
     }
-    private fun str(d: Map<String, Any?>, key: String): String? =
-        (d[key] as? String)?.takeIf { it.isNotEmpty() }
-
-    /** Normalize Backend config_parser identity keys. Unknown non-empty keys fail closed. */
-    fun normalizeLegacyIdentity(identity: Map<String, Any?>): Map<String, Any?> {
-        val rawProtocol = identity["protocol"] as? String
-            ?: throw ConversionException("INVALID_CONFIG", "protocol")
-        val protocol = if (rawProtocol == "hy2") "hysteria2" else rawProtocol
-        val maps = legacyFields()
-        val fieldMap = maps[protocol] ?: throw ConversionException("UNSUPPORTED_PROTOCOL", "protocol")
-        val result = linkedMapOf<String, Any?>(
-            "schemaVersion" to 1,
-            "protocol" to when (protocol) {
-                "ss" -> "shadowsocks"
-                "ssr" -> "shadowsocksr"
-                else -> protocol
+    private fun bool(d: Map<String, Any?>, key: String, default: Boolean): Boolean {
+        val value = d[key] ?: return default
+        if (value !is Boolean) throw ConversionException("INVALID_CONFIG", key)
+        return value
+    }
+    private fun int(d: Map<String, Any?>, key: String, default: Int? = null): Int? {
+        val value = d[key] ?: return default
+        val parsed = when (value) {
+            is Int -> value
+            is Long -> value.toInt()
+            is Number -> value.toInt()
+            is String -> value.toIntOrNull()
+            else -> null
+        } ?: throw ConversionException("INVALID_CONFIG", key)
+        return parsed
+    }
+    private fun stringList(d: Map<String, Any?>, key: String): List<String>? {
+        val value = d[key] ?: return null
+        val list = when (value) {
+            is String -> value.split(',').map(String::trim).filter(String::isNotEmpty)
+            is List<*> -> value.map {
+                it as? String ?: throw ConversionException("INVALID_CONFIG", key)
             }
-        )
-        listOf("server", "port").forEach { key ->
-            identity[key]?.takeIf { it != "" }?.let { result[key] = it }
+            else -> throw ConversionException("INVALID_CONFIG", key)
         }
-        val allowed = setOf("protocol", "server", "port") + fieldMap.keys
+        if (list.isEmpty()) throw ConversionException("INVALID_CONFIG", key)
+        return list
+    }
+
+    /** Normalize config_parser identity keys without losing case/underscore variants. */
+    fun normalizeLegacyIdentity(identity: Map<String, Any?>): Map<String, Any?> {
+        fun norm(value: String) = value.lowercase().replace("_", "").replace("-", "")
+        val protocolRaw = identity.entries.firstOrNull { norm(it.key) == "protocol" }?.value as? String
+            ?: throw ConversionException("INVALID_CONFIG", "protocol")
+        val protocol = when (norm(protocolRaw)) {
+            "hy2", "hysteria2" -> "hysteria2"
+            "ss" -> "ss"
+            "ssr" -> "ssr"
+            else -> norm(protocolRaw)
+        }
+        val fields = when (protocol) {
+            "vless" -> mapOf("uuid" to "uuid", "security" to "security", "pbk" to "publicKey",
+                "sid" to "shortId", "spx" to "spiderX", "sni" to "sni", "flow" to "flow",
+                "type" to "transport", "network" to "transport", "host" to "host", "path" to "path",
+                "servicename" to "serviceName", "alpn" to "alpn", "fp" to "fingerprint",
+                "packetencoding" to "packetEncoding", "ed" to "maxEarlyData", "eh" to "earlyDataHeaderName")
+            "vmess" -> mapOf("uuid" to "uuid", "aid" to "alterId", "cipher" to "cipher",
+                "scy" to "cipher", "network" to "transport", "type" to "transport", "tls" to "security",
+                "sni" to "sni", "fp" to "fingerprint", "alpn" to "alpn", "host" to "host",
+                "path" to "path", "headertype" to "headerType", "servicename" to "serviceName",
+                "seed" to "seed", "mode" to "mode", "authority" to "authority",
+                "packetencoding" to "packetEncoding", "globalpadding" to "globalPadding",
+                "authenticatedlength" to "authenticatedLength", "ed" to "maxEarlyData", "eh" to "earlyDataHeaderName")
+            "trojan" -> mapOf("password" to "password", "security" to "security", "sni" to "sni",
+                "fp" to "fingerprint", "alpn" to "alpn", "type" to "transport", "network" to "transport",
+                "host" to "host", "path" to "path", "servicename" to "serviceName",
+                "mode" to "mode", "authority" to "authority", "flow" to "flow")
+            "ss" -> mapOf("method" to "method", "password" to "password", "plugin" to "plugin",
+                "pluginopts" to "pluginOptions")
+            "ssr" -> mapOf("method" to "method", "password" to "password",
+                "protocolparamtype" to "ssrProtocol", "protocolparam" to "ssrProtocolParam",
+                "obfs" to "obfs", "obfsparam" to "obfsParam")
+            "hysteria2" -> mapOf("auth" to "auth", "password" to "auth", "sni" to "sni",
+                "hostname" to "sni", "alpn" to "alpn", "fp" to "fingerprint",
+                "pcs" to "pinnedPeerCertificateSha256", "vcn" to "verifyPeerCertificateByName",
+                "insecure" to "insecure", "pinsha256" to "pinSHA256", "ech" to "ech",
+                "obfs" to "obfs", "obfspassword" to "obfsPassword", "up" to "up", "down" to "down",
+                "serverports" to "serverPorts", "hopinterval" to "hopInterval",
+                "obfsminpacketsize" to "obfsMinPacketSize", "obfsmaxpacketsize" to "obfsMaxPacketSize")
+            else -> throw ConversionException("UNSUPPORTED_PROTOCOL", "protocol")
+        }
+        val result = linkedMapOf<String, Any?>("schemaVersion" to 1,
+            "protocol" to when (protocol) { "ss" -> "shadowsocks"; "ssr" -> "shadowsocksr"; else -> protocol })
+        identity.entries.firstOrNull { norm(it.key) == "server" }?.value?.let { result["server"] = it }
+        identity.entries.firstOrNull { norm(it.key) == "port" }?.value?.let { result["port"] = it }
+        val known = setOf("protocol", "server", "port") + fields.keys
         identity.forEach { (key, value) ->
-            if (key !in allowed && value != null && value != "")
+            val normalized = norm(key)
+            if (normalized !in known && value != null && value != "")
                 throw ConversionException("UNSUPPORTED_FEATURE", key)
-            val target = fieldMap[key]
-            if (target != null && value != null && value != "" && !(key == "insecure" && value == false))
-                result[target] = value
+            val target = fields[normalized]
+            if (target != null && value != null && value != "") result[target] = value
         }
-        if (protocol == "vmess" && identity["tls"] == "none") result["security"] = "none"
         return result
     }
 
-    private fun legacyFields(): Map<String, Map<String, String>> = mapOf(
-        "vless" to mapOf("uuid" to "uuid", "security" to "security", "pbk" to "publicKey",
-            "sid" to "shortId", "spx" to "spiderX", "sni" to "sni", "flow" to "flow",
-            "type" to "transport", "host" to "host", "path" to "path",
-            "serviceName" to "serviceName", "alpn" to "alpn", "fp" to "fingerprint"),
-        "vmess" to mapOf("uuid" to "uuid", "aid" to "alterId", "cipher" to "cipher",
-            "network" to "transport", "tls" to "security", "sni" to "sni", "fp" to "fingerprint",
-            "alpn" to "alpn", "host" to "host", "path" to "path", "headerType" to "headerType",
-            "serviceName" to "serviceName", "seed" to "seed", "mode" to "mode", "authority" to "authority"),
-        "trojan" to mapOf("password" to "password", "security" to "security", "sni" to "sni",
-            "fp" to "fingerprint", "alpn" to "alpn", "type" to "transport", "host" to "host",
-            "path" to "path", "serviceName" to "serviceName", "mode" to "mode",
-            "authority" to "authority", "flow" to "flow"),
-        "ss" to mapOf("method" to "method", "password" to "password", "plugin" to "plugin",
-            "plugin_opts" to "pluginOptions"),
-        "ssr" to mapOf("method" to "method", "password" to "password",
-            "protocol_param_type" to "ssrProtocol", "protocol_param" to "ssrProtocolParam",
-            "obfs" to "obfs", "obfs_param" to "obfsParam"),
-        "hysteria2" to mapOf("auth" to "auth", "sni" to "sni", "alpn" to "alpn",
-            "fp" to "fingerprint", "pcs" to "pinnedPeerCertificateSha256",
-            "vcn" to "verifyPeerCertificateByName", "insecure" to "insecure",
-            "pinSHA256" to "pinSHA256", "ech" to "ech", "obfs" to "obfs",
-            "obfs-password" to "obfsPassword", "congestion" to "congestion",
-            "up" to "up", "down" to "down")
-    )
-
     fun renderOutbound(descriptor: Map<String, Any?>): Map<String, Any?> {
         val d = descriptor.toMutableMap()
-        val protocol = str(d, "protocol") ?: throw ConversionException("INVALID_CONFIG", "protocol")
+        val protocol = str(d, "protocol")?.lowercase() ?: throw ConversionException("INVALID_CONFIG", "protocol")
         if (protocol == "shadowsocksr") throw ConversionException("UNSUPPORTED_PROTOCOL", protocol)
         if (protocol !in protocols) throw ConversionException("UNSUPPORTED_PROTOCOL", "protocol")
 
-        val allowed = when (protocol) {
+        val common = setOf("schemaVersion", "protocol", "server", "port", "security", "tls",
+            "sni", "fingerprint", "alpn", "insecure", "disableSni", "minVersion", "maxVersion",
+            "transport", "host", "hostList", "path", "serviceName", "headerType", "authority", "mode",
+            "publicKey", "shortId", "spiderX", "ech", "maxEarlyData", "earlyDataHeaderName",
+            "packetEncoding", "globalPadding", "authenticatedLength", "seed",
+            "pinnedPeerCertificateSha256", "verifyPeerCertificateByName", "pinSHA256",
+            "serverPorts", "hopInterval", "obfsMinPacketSize", "obfsMaxPacketSize")
+        val protocolFields = when (protocol) {
             "vless" -> setOf("uuid", "flow")
             "vmess" -> setOf("uuid", "cipher", "alterId")
             "trojan" -> setOf("password")
             "shadowsocks" -> setOf("method", "password", "plugin", "pluginOptions")
             else -> setOf("auth", "obfs", "obfsPassword", "up", "down")
         }
-        val shared = setOf("schemaVersion", "protocol", "server", "port", "security", "tls",
-            "sni", "fingerprint", "alpn", "insecure", "transport", "host", "path",
-            "serviceName", "headerType", "authority", "mode", "publicKey", "shortId",
-            "pinnedPeerCertificateSha256", "verifyPeerCertificateByName", "pinSHA256", "ech")
         d.forEach { (key, value) ->
-            if (value != null && value != "" && key !in shared && key !in allowed)
+            if (value != null && value != "" && key !in common && key !in protocolFields)
                 throw ConversionException("UNSUPPORTED_FEATURE", key)
         }
 
         val server = required(d, "server") as? String
             ?: throw ConversionException("INVALID_CONFIG", "server")
-        val port = required(d, "port")
-        if (port !is Int || port !in 1..65535) throw ConversionException("INVALID_CONFIG", "port")
+        if (server.isBlank()) throw ConversionException("INVALID_CONFIG", "server")
+        val port = int(d, "port") ?: throw ConversionException("INVALID_CONFIG", "port")
+        if (port !in 1..65535) throw ConversionException("INVALID_CONFIG", "port")
         val out = linkedMapOf<String, Any?>("type" to protocol, "tag" to "proxy",
             "server" to server, "server_port" to port)
 
@@ -114,6 +156,9 @@ object SingBoxRenderer {
                     if (it != "xtls-rprx-vision") throw ConversionException("UNSUPPORTED_FEATURE", "flow")
                     out["flow"] = it
                 }
+                val packetEncoding = str(d, "packetEncoding") ?: "xudp"
+                if (packetEncoding !in setOf("xudp", "packetaddr")) throw ConversionException("UNSUPPORTED_FEATURE", "packetEncoding")
+                out["packet_encoding"] = packetEncoding
             }
             "vmess" -> {
                 out["uuid"] = required(d, "uuid")
@@ -122,99 +167,124 @@ object SingBoxRenderer {
                         "chacha20-poly1305", "aes-128-ctr", "aes-128-cfb"))
                     throw ConversionException("UNSUPPORTED_FEATURE", "cipher")
                 out["security"] = cipher
-                val aid = d["alterId"] ?: 0
-                if (aid !is Int || aid < 0) throw ConversionException("INVALID_CONFIG", "alterId")
+                val aid = int(d, "alterId", 0)!!
+                if (aid < 0) throw ConversionException("INVALID_CONFIG", "alterId")
                 out["alter_id"] = aid
+                out["global_padding"] = bool(d, "globalPadding", false)
+                out["authenticated_length"] = bool(d, "authenticatedLength", true)
+                val packetEncoding = str(d, "packetEncoding") ?: "xudp"
+                if (packetEncoding !in setOf("xudp", "packetaddr")) throw ConversionException("UNSUPPORTED_FEATURE", "packetEncoding")
+                out["packet_encoding"] = packetEncoding
             }
-            "trojan" -> out["password"] = required(d, "password")
+            "trojan" -> {
+                out["password"] = required(d, "password")
+                reject(d, "flow")
+            }
             "shadowsocks" -> {
-                out["method"] = required(d, "method")
+                val method = (required(d, "method") as? String)?.lowercase()
+                    ?: throw ConversionException("INVALID_CONFIG", "method")
+                if (method !in ssMethods) throw ConversionException("UNSUPPORTED_FEATURE", "method")
+                out["method"] = method
                 out["password"] = required(d, "password")
                 str(d, "plugin")?.let {
                     if (it !in setOf("obfs-local", "v2ray-plugin"))
                         throw ConversionException("UNSUPPORTED_FEATURE", "plugin")
                     out["plugin"] = it
                     out["plugin_opts"] = str(d, "pluginOptions") ?: ""
-                }
+                } ?: reject(d, "pluginOptions")
             }
             "hysteria2" -> {
                 out["password"] = required(d, "auth")
-                str(d, "obfs")?.let {
-                    if (it != "salamander") throw ConversionException("UNSUPPORTED_FEATURE", "obfs")
-                    out["obfs"] = mapOf("type" to it, "password" to required(d, "obfsPassword"))
-                }
+                str(d, "obfs")?.let { type ->
+                    if (type !in setOf("salamander", "gecko")) throw ConversionException("UNSUPPORTED_FEATURE", "obfs")
+                    val obfs = linkedMapOf<String, Any?>("type" to type)
+                    if (type == "salamander") obfs["password"] = required(d, "obfsPassword")
+                    if (type == "gecko") {
+                        int(d, "obfsMinPacketSize")?.let { obfs["min_packet_size"] = it }
+                        int(d, "obfsMaxPacketSize")?.let { obfs["max_packet_size"] = it }
+                    } else reject(d, "obfsMinPacketSize", "obfsMaxPacketSize")
+                    out["obfs"] = obfs
+                } ?: reject(d, "obfsPassword", "obfsMinPacketSize", "obfsMaxPacketSize")
                 listOf("up" to "up_mbps", "down" to "down_mbps").forEach { (src, dst) ->
                     str(d, src)?.let { raw ->
                         val n = raw.trim().lowercase().removeSuffix("mbps").trim().toDoubleOrNull()
-                            ?: throw ConversionException("UNSUPPORTED_FEATURE", src)
-                        if (n <= 0.0 || n % 1.0 != 0.0)
-                            throw ConversionException("UNSUPPORTED_FEATURE", src)
+                            ?: throw ConversionException("INVALID_CONFIG", src)
+                        if (n <= 0.0 || n % 1.0 != 0.0) throw ConversionException("INVALID_CONFIG", src)
                         out[dst] = n.toInt()
                     }
                 }
-                if (!present(d, "security")) d["security"] = "tls"
+                stringList(d, "serverPorts")?.let {
+                    if (it.any { item -> item.isBlank() }) throw ConversionException("INVALID_CONFIG", "serverPorts")
+                    out.remove("server_port")
+                    out["server_ports"] = it
+                }
+                str(d, "hopInterval")?.let { out["hop_interval"] = it }
             }
         }
-        val tls = renderTls(d, protocol == "vless")
+
+        val tls = renderTls(d, protocol)
         if (protocol == "hysteria2" && tls == null) throw ConversionException("INVALID_CONFIG", "tls")
         if (tls != null) out["tls"] = tls
         val transport = renderTransport(d)
-        if (protocol == "hysteria2" && transport != null)
-            throw ConversionException("UNSUPPORTED_FEATURE", "transport")
+        if (protocol == "hysteria2" && transport != null) throw ConversionException("UNSUPPORTED_FEATURE", "transport")
         if (transport != null) out["transport"] = transport
 
-        val consumed = setOf("schemaVersion", "protocol", "server", "port", "uuid", "password",
-            "auth", "method", "alterId", "cipher", "security", "tls", "sni", "fingerprint",
-            "alpn", "flow", "transport", "host", "path", "serviceName", "publicKey", "shortId",
-            "plugin", "pluginOptions", "obfs", "obfsPassword", "up", "down", "insecure",
-            "headerType", "authority", "mode", "pinnedPeerCertificateSha256",
-            "verifyPeerCertificateByName", "pinSHA256", "ech")
+        val consumed = common + protocolFields
         d.forEach { (key, value) ->
-            if (key !in consumed && value != null) throw ConversionException("UNSUPPORTED_FEATURE", key)
+            if (key !in consumed && value != null && value != "")
+                throw ConversionException("UNSUPPORTED_FEATURE", key)
         }
         return out
     }
 
-    private fun renderTls(d: Map<String, Any?>, realityAllowed: Boolean): Map<String, Any?>? {
-        val security = (str(d, "security") ?: "").lowercase()
+    private fun renderTls(d: Map<String, Any?>, protocol: String): Map<String, Any?>? {
+        val security = (str(d, "security") ?: if (protocol == "trojan" || protocol == "hysteria2") "tls" else "").lowercase()
         val tlsValue = d["tls"]
-        if (tlsValue != null && tlsValue != "" && tlsValue != true && tlsValue != false)
-            throw ConversionException("UNSUPPORTED_FEATURE", "tls")
-        val enabled = security in setOf("tls", "reality") || tlsValue == true
+        if (tlsValue != null && tlsValue !is Boolean && tlsValue !is String)
+            throw ConversionException("INVALID_CONFIG", "tls")
+        val enabled = security in setOf("tls", "reality") || tlsValue == true || tlsValue == "tls"
         if (!enabled) {
-            if (security !in setOf("", "none", "auto"))
+            if (security !in setOf("", "none", "auto") || tlsValue == "reality")
                 throw ConversionException("UNSUPPORTED_FEATURE", "security")
-            reject(d, "sni", "fingerprint", "alpn", "publicKey", "shortId", "insecure",
-                "pinnedPeerCertificateSha256", "verifyPeerCertificateByName", "pinSHA256", "ech", "seed", "spiderX")
+            reject(d, "sni", "fingerprint", "alpn", "publicKey", "shortId", "spiderX",
+                "insecure", "disableSni", "minVersion", "maxVersion", "ech",
+                "pinnedPeerCertificateSha256", "verifyPeerCertificateByName", "pinSHA256")
             return null
         }
         val result = linkedMapOf<String, Any?>("enabled" to true)
         str(d, "sni")?.let { result["server_name"] = it }
-        if (d["insecure"] == true) result["insecure"] = true
-        if (present(d, "alpn")) {
-            val alpn = d["alpn"] as? List<*> ?: throw ConversionException("INVALID_CONFIG", "alpn")
-            if (alpn.any { it !is String }) throw ConversionException("INVALID_CONFIG", "alpn")
-            result["alpn"] = alpn
+        if (bool(d, "insecure", false)) result["insecure"] = true
+        if (bool(d, "disableSni", false)) result["disable_sni"] = true
+        str(d, "minVersion")?.let {
+            if (it !in setOf("1.0", "1.1", "1.2", "1.3")) throw ConversionException("INVALID_CONFIG", "minVersion")
+            result["min_version"] = it
         }
-        val fingerprint = str(d, "fingerprint")
-            ?: if (security == "reality") "chrome" else null
+        str(d, "maxVersion")?.let {
+            if (it !in setOf("1.0", "1.1", "1.2", "1.3")) throw ConversionException("INVALID_CONFIG", "maxVersion")
+            result["max_version"] = it
+        }
+        stringList(d, "alpn")?.let { result["alpn"] = it }
+        val fingerprint = str(d, "fingerprint") ?: if (security == "reality") "chrome" else null
         fingerprint?.let { result["utls"] = mapOf("enabled" to true, "fingerprint" to it) }
         if (security == "reality") {
-            if (!realityAllowed) throw ConversionException("UNSUPPORTED_FEATURE", "reality")
-            result["reality"] = mapOf("enabled" to true, "public_key" to required(d, "publicKey"),
+            if (protocol != "vless") throw ConversionException("UNSUPPORTED_FEATURE", "reality")
+            reject(d, "spiderX")
+            result["reality"] = mapOf("enabled" to true,
+                "public_key" to required(d, "publicKey"),
                 "short_id" to (str(d, "shortId") ?: ""))
-        } else if (present(d, "publicKey") || present(d, "shortId") || present(d, "spiderX")) {
-            throw ConversionException("UNSUPPORTED_FEATURE", "reality_fields_without_reality")
+        } else {
+            reject(d, "publicKey", "shortId", "spiderX")
         }
-        reject(d, "pinnedPeerCertificateSha256", "verifyPeerCertificateByName",
-            "pinSHA256", "ech", "seed", "spiderX")
+        str(d, "ech")?.let { result["ech"] = mapOf("enabled" to true, "config" to listOf(it)) }
+        reject(d, "pinnedPeerCertificateSha256", "verifyPeerCertificateByName", "pinSHA256")
         return result
     }
 
     private fun renderTransport(d: Map<String, Any?>): Map<String, Any?>? {
         val kind = (str(d, "transport") ?: "tcp").lowercase()
         if (kind == "tcp") {
-            reject(d, "host", "path", "serviceName", "headerType", "authority", "mode")
+            reject(d, "host", "hostList", "path", "serviceName", "headerType",
+                "authority", "mode", "maxEarlyData", "earlyDataHeaderName", "seed")
             return null
         }
         if (kind !in transports) throw ConversionException("UNSUPPORTED_FEATURE", "transport")
@@ -223,22 +293,33 @@ object SingBoxRenderer {
             "ws" -> {
                 str(d, "path")?.let { result["path"] = it }
                 str(d, "host")?.let { result["headers"] = mapOf("Host" to it) }
-                reject(d, "serviceName", "headerType", "authority", "mode")
+                int(d, "maxEarlyData")?.let {
+                    if (it < 0) throw ConversionException("INVALID_CONFIG", "maxEarlyData")
+                    result["max_early_data"] = it
+                }
+                str(d, "earlyDataHeaderName")?.let { result["early_data_header_name"] = it }
+                reject(d, "hostList", "serviceName", "headerType", "authority", "mode", "seed")
             }
             "grpc" -> {
                 str(d, "serviceName")?.let { result["service_name"] = it }
-                reject(d, "host", "path", "headerType", "authority", "mode")
+                // sing-box 1.14.9 gRPC transport has no authority or multiMode fields.
+                reject(d, "host", "hostList", "path", "headerType", "authority", "mode",
+                    "maxEarlyData", "earlyDataHeaderName", "seed")
             }
             "http" -> {
                 str(d, "path")?.let { result["path"] = it }
-                str(d, "host")?.let { result["host"] = listOf(it) }
-                reject(d, "serviceName", "headerType", "authority", "mode")
+                (stringList(d, "hostList") ?: str(d, "host")?.let { listOf(it) })?.let { result["host"] = it }
+                reject(d, "serviceName", "headerType", "authority", "mode",
+                    "maxEarlyData", "earlyDataHeaderName", "seed")
             }
             "httpupgrade" -> {
                 str(d, "path")?.let { result["path"] = it }
                 str(d, "host")?.let { result["host"] = it }
-                reject(d, "serviceName", "headerType", "authority", "mode")
+                reject(d, "hostList", "serviceName", "headerType", "authority", "mode",
+                    "maxEarlyData", "earlyDataHeaderName", "seed")
             }
+            "quic" -> reject(d, "host", "hostList", "path", "serviceName", "headerType",
+                "authority", "mode", "maxEarlyData", "earlyDataHeaderName", "seed")
         }
         return result
     }
