@@ -39,7 +39,10 @@ class ShareLinkParserTest {
         assertEquals("p@ss:word", descriptor["password"])
         assertEquals("grpc", descriptor["transport"])
         assertEquals("tunnel", descriptor["serviceName"])
-        assertEquals("grpc", nested(SingBoxRenderer.renderOutbound(descriptor), "transport")["type"])
+        val grpc = nested(SingBoxRenderer.renderOutbound(descriptor), "transport")
+        assertEquals("grpc", grpc["type"])
+        assertEquals("15s", grpc["idle_timeout"])
+        assertEquals("15s", grpc["ping_timeout"])
     }
 
     @Test fun parsesSip002ShadowsocksBase64CredentialsAndPlugin() {
@@ -238,6 +241,39 @@ class ShareLinkParserTest {
                 "trojan://secret@edge.example?security=tls&fragment=tlshello%2C10%2C5"
             )
         }
+    }
+
+
+    @Test fun supportsPasswordOnlyShadowsocksLinksLikeHiddify() {
+        val descriptor = ShareLinkParser.parseDescriptor("ss://plain-secret@edge.example:8388")
+        assertEquals("none", descriptor["method"])
+        assertEquals("plain-secret", descriptor["password"])
+        SingBoxRenderer.renderOutbound(descriptor)
+    }
+
+    @Test fun rendersHysteria2CertificatePublicKeyPins() {
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "hysteria2://secret@edge.example?pcs=YWJjZGVmZ2hpamtsbW5vcA"
+        )
+        val tls = nested(SingBoxRenderer.renderOutbound(descriptor), "tls")
+        assertEquals(listOf("YWJjZGVmZ2hpamtsbW5vcA"), tls["certificate_public_key_sha256"])
+    }
+
+    @Test fun rejectsUnknownQueryParametersInsteadOfSilentlyIgnoringThem() {
+        val error = assertThrows(ConversionException::class.java) {
+            ShareLinkParser.parseDescriptor(
+                "vless://00000000-0000-0000-0000-000000000001@edge.example?security=tls&unknown_option=abc"
+            )
+        }
+        assertEquals("UNSUPPORTED_FEATURE", error.code)
+        assertEquals("unknownoption", error.field)
+    }
+
+    @Test fun appliesHiddifyAlpnOverrideForWebsocketTransport() {
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "trojan://secret@edge.example?type=ws&alpn=h3"
+        )
+        assertEquals(listOf("h2", "http/1.1"), descriptor["alpn"])
     }
 
     @Test fun rejectsUnsupportedProtocolsExplicitly() {
