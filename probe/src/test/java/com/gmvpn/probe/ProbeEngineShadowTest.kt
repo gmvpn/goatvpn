@@ -63,6 +63,12 @@ class ProbeEngineShadowTest {
         assertEquals("00000000-0000-0000-0000-000000000001", descriptor["uuid"])
     }
 
+    @Test fun nullTlsFingerprintIsOmittedFromCanonicalDescriptor() {
+        val outbound = JSONObject("""{"protocol":"vless","settings":{"address":"edge.example","port":443,"id":"00000000-0000-0000-0000-000000000001"},"streamSettings":{"network":"raw","security":"tls","tlsSettings":{"serverName":"www.example","fingerprint":null}}}""")
+        val descriptor = ProbeEngineShadow.descriptorFromXrayOutbound(outbound)
+        assertFalse(descriptor.containsKey("fingerprint"))
+    }
+
     @Test fun rendererValidationFailureIsDistinguishedFromDescriptorFailure() {
         val outbound = JSONObject("""{"protocol":"vless","settings":{"vnext":[{"address":"edge.example","port":443,"users":[{"id":"id","flow":"unsupported-flow"}]}]}}""")
         val audit = ProbeEngineShadow.auditXrayOutbound(outbound)
