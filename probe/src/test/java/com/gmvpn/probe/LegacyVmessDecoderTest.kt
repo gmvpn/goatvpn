@@ -131,6 +131,39 @@ class LegacyVmessDecoderTest {
         assertTrue(LegacyVmessDecoder.normalizeShareText("header\r\n$legacyLink").contains("type=raw"))
     }
 
+
+    @Test
+    fun legacyVmessHttpTransportPassesThroughCanonicalRenderer() {
+        val input = legacy(
+            """{"add":"tcp.example.com","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"tcp","type":"http","host":"cdn.example","path":"/rpc"}"""
+        )
+        val outbound = LegacyVmessDecoder.buildLegacyVmessOutbound(input)!!
+        val audit = ProbeEngineShadow.auditOutbound(outbound)
+        assertEquals("RENDERED", audit.status)
+        assertEquals("vmess", audit.protocol)
+    }
+
+    @Test
+    fun legacyVmessQuicTransportPassesThroughCanonicalRenderer() {
+        val input = legacy(
+            """{"add":"quic.example.com","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"quic","tls":"tls"}"""
+        )
+        val outbound = LegacyVmessDecoder.buildLegacyVmessOutbound(input)!!
+        assertEquals("RENDERED", ProbeEngineShadow.auditOutbound(outbound).status)
+    }
+
+    @Test
+    fun grpcAuthorityIsNotSilentlyDiscardedWhenSingBoxCannotRepresentIt() {
+        val input = legacy(
+            """{"add":"grpc.example.com","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"grpc","serviceName":"svc","authority":"grpc.example.com"}"""
+        )
+        val outbound = LegacyVmessDecoder.buildLegacyVmessOutbound(input)!!
+        val audit = ProbeEngineShadow.auditOutbound(outbound)
+        assertEquals("REJECTED", audit.status)
+        assertEquals("authority", audit.errorField)
+        assertEquals("renderer", audit.errorStage)
+    }
+
     @Test
     fun rejectsInvalidPort() {
         val badPort = legacy(
