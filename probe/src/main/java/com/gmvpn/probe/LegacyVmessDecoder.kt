@@ -138,7 +138,8 @@ internal object LegacyVmessDecoder {
                 if (serviceName.isNotEmpty()) query += "serviceName" to serviceName
                 val authority = node.optString("authority").trim()
                 if (authority.isNotEmpty()) query += "authority" to authority
-                if (node.optString("mode").equals("multi", true)) query += "mode" to "multi"
+                if (node.optString("mode").equals("multi", true) ||
+                    firstBoolean(node, false, "multiMode", "multi_mode")) query += "mode" to "multi"
             }
             "raw" -> {
                 val headerType = firstString(node, "headerType", "header_type").ifBlank { firstString(node, "type") }
@@ -277,11 +278,12 @@ internal object LegacyVmessDecoder {
                 val host = node.optString("host").trim()
                 if (host.isNotEmpty()) ws.put("headers", JSONObject().put("Host", host))
                 if (parsedPath.second < 0) throw UnsupportedVmessFeatureException("Negative VMess WebSocket early-data value")
-                if (parsedPath.first.isBlank() && (parsedPath.second > 0 || node.optString("eh").isNotBlank()))
+                val earlyHeader = firstString(node, "eh", "earlyDataHeaderName")
+                if (parsedPath.first.isBlank() && (parsedPath.second > 0 || earlyHeader.isNotBlank()))
                     throw UnsupportedVmessFeatureException("VMess WebSocket early-data requires a non-empty path")
                 if (parsedPath.second > 0) ws.put("maxEarlyData", parsedPath.second)
                 if (parsedPath.first.isNotBlank()) {
-                    ws.put("earlyDataHeaderName", node.optString("eh").trim().ifBlank { "Sec-WebSocket-Protocol" })
+                    ws.put("earlyDataHeaderName", earlyHeader.ifBlank { "Sec-WebSocket-Protocol" })
                 }
                 settings.put("wsSettings", ws)
             }
@@ -292,8 +294,10 @@ internal object LegacyVmessDecoder {
                 if (serviceName.isNotEmpty()) grpc.put("serviceName", serviceName)
                 val authority = node.optString("authority").trim()
                 if (authority.isNotEmpty()) grpc.put("authority", authority)
-                val mode = node.optString("mode").trim()
+                val mode = firstString(node, "mode")
+                val multiMode = firstBoolean(node, false, "multiMode", "multi_mode")
                 if (mode.isNotEmpty()) grpc.put("multiMode", mode.equals("multi", true))
+                else if (multiMode) grpc.put("multiMode", true)
                 settings.put("grpcSettings", grpc)
             }
             "http" -> {
