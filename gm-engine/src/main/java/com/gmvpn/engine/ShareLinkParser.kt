@@ -76,7 +76,7 @@ object ShareLinkParser {
         d["security"] = "tls"
         q["sni"]?.takeIf { it.isNotBlank() }?.let { d["sni"] = it }
         q["fp"]?.takeIf { it.isNotBlank() }?.let { d["fingerprint"] = it }
-        q["alpn"]?.let { splitList(it).takeIf(List<String>::isNotEmpty)?.let { values -> d["alpn"] = values } }
+        q["alpn"]?.let { splitList(it).takeIf { values -> values.isNotEmpty() }?.let { values -> d["alpn"] = values } }
         if (isTrue(q["insecure"] ?: q["allowInsecure"])) d["insecure"] = true
         q["obfs"]?.takeIf { it.isNotBlank() }?.let { d["obfs"] = it }
         q["obfs-password"]?.takeIf { it.isNotBlank() }?.let { d["obfsPassword"] = it }
@@ -88,7 +88,7 @@ object ShareLinkParser {
     private fun parseShadowsocks(uri: URI, q: Map<String, String>): Map<String, Any?> {
         var host: String? = uri.host?.removeSurrounding("[", "]")
         var port = uri.port
-        var auth: String? = uri.rawUserInfo?.let(::percentDecode)
+        var auth: String? = uri.rawUserInfo?.let { percentDecode(it, plusAsSpace = false) }
 
         if (host.isNullOrBlank() || port !in 1..65535 || auth.isNullOrBlank()) {
             val encoded = uri.rawSchemeSpecificPart.substringBefore("#").substringBefore("?")
@@ -199,7 +199,7 @@ object ShareLinkParser {
     }
 
     private fun requiredUserInfo(uri: URI): String {
-        val value = uri.rawUserInfo?.let(::percentDecode)?.takeIf { it.isNotBlank() }
+        val value = uri.rawUserInfo?.let { percentDecode(it, plusAsSpace = false) }?.takeIf { it.isNotBlank() }
             ?: throw ConversionException("INVALID_SHARE_LINK", "userinfo")
         return value
     }
@@ -223,9 +223,11 @@ object ShareLinkParser {
         return result
     }
 
-    private fun percentDecode(value: String): String =
-        try { URLDecoder.decode(value, StandardCharsets.UTF_8.name()) }
-        catch (_: Exception) { value }
+    private fun percentDecode(value: String, plusAsSpace: Boolean = true): String =
+        try {
+            val encoded = if (plusAsSpace) value else value.replace("+", "%2B")
+            URLDecoder.decode(encoded, StandardCharsets.UTF_8.name())
+        } catch (_: Exception) { value }
 
     private fun splitList(value: String): List<String> =
         value.split(',').map { it.trim() }.filter { it.isNotEmpty() }
