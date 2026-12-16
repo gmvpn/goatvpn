@@ -102,7 +102,9 @@ object ProbeCrashLog {
     fun redactSensitiveText(value: String): String {
         var safe = value
         safe = safe.replace(Regex("""(?i)(vless|vmess|trojan|ss|hysteria2?)://[^\s"']+"""), "$1://[REDACTED_LINK]")
-        safe = safe.replace(Regex("""(?i)(uuid|password|passwd|token|secret|authorization|public[_-]?key|private[_-]?key|short[_-]?id|pbk|sid)(\s*[:=]\s*)[^\s,;"}']+"""), "$1$2[REDACTED]")
+        safe = safe.replace(Regex("""(?i)("(?:uuid|password|passwd|token|secret|authorization|public[_-]?key|private[_-]?key|short[_-]?id|pbk|sid)"\s*:\s*")([^"]*)(")"""), "$1[REDACTED]$3")
+        safe = safe.replace(Regex("""(?i)((?:uuid|password|passwd|token|secret|authorization|public[_-]?key|private[_-]?key|short[_-]?id|pbk|sid)\s*[:=]\s*)[^\s,;"}']+"""), "$1[REDACTED]")
+        safe = safe.replace(Regex("""(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b"""), "[REDACTED_UUID]")
         safe = safe.replace(Regex("""(?i)(pbk|sid|auth|obfs-password|password|token)=([^&\s]+)"""), "$1=[REDACTED]")
         safe = safe.replace(Regex("""(?i)Bearer\s+[A-Za-z0-9._~+/-]+=*"""), "Bearer [REDACTED]")
         return safe
