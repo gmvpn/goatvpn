@@ -106,6 +106,10 @@ internal object LegacyVmessDecoder {
         val query = mutableListOf<Pair<String, String>>()
         query += "type" to network
         query += "encryption" to node.optString("scy").trim().ifBlank { "auto" }
+        query += "aid" to alterId.toString()
+        query += "packetEncoding" to node.optString("packetEncoding").trim().ifBlank { "xudp" }
+        query += "globalPadding" to node.optBoolean("globalPadding", false).toString()
+        query += "authenticatedLength" to node.optBoolean("authenticatedLength", true).toString()
 
         val host = node.optString("host").trim()
         val path = node.optString("path").trim()
