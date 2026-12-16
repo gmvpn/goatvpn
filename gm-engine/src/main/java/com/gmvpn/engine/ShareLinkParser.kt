@@ -294,6 +294,7 @@ object ShareLinkParser {
                     q.bool("disableSni", "noSni") == true ||
                     !q.one("minVersion").isNullOrBlank() ||
                     !q.one("maxVersion").isNullOrBlank() ||
+                    !q.one("fragmentFallbackDelay", "fgsleep").isNullOrBlank() ||
                     q.one("ech")?.let { it != "0" && !it.equals("false", true) } == true ||
                     q.bool("fragment") == true ||
                     !q.one("pbk", "publicKey", "sid", "shortId", "spx", "spiderX").isNullOrBlank()
