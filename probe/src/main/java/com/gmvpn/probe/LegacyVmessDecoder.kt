@@ -101,12 +101,6 @@ internal object LegacyVmessDecoder {
 
         val alterId = (node.opt("aid")?.toString() ?: "0").toIntOrNull()
             ?: throw IllegalArgumentException("Invalid legacy VMess alterId")
-        if (alterId != 0) {
-            throw UnsupportedVmessFeatureException(
-                "Legacy VMess alterId=$alterId is not supported by the legacy VMess parser"
-            )
-        }
-
         val rawNetwork = node.optString("net").trim().lowercase().ifBlank { "tcp" }
         val network = mapNetwork(rawNetwork)
         val query = mutableListOf<Pair<String, String>>()
@@ -126,12 +120,6 @@ internal object LegacyVmessDecoder {
                 val authority = node.optString("authority").trim()
                 if (authority.isNotEmpty()) query += "authority" to authority
                 if (node.optString("mode").equals("multi", true)) query += "mode" to "multi"
-            }
-            "xhttp" -> {
-                if (host.isNotEmpty()) query += "host" to host
-                if (path.isNotEmpty()) query += "path" to path
-                val mode = node.optString("mode").trim()
-                if (mode.isNotEmpty()) query += "mode" to mode
             }
             "raw" -> {
                 val headerType = node.optString("headerType").trim()
@@ -243,8 +231,6 @@ internal object LegacyVmessDecoder {
     private fun mapNetwork(raw: String): String = when (raw) {
         "tcp", "none" -> "raw"
         "websocket" -> "ws"
-        "mkcp" -> "kcp"
-        "splithttp" -> "xhttp"
         "h2" -> "http"
         "raw", "ws", "grpc", "http", "httpupgrade", "quic" -> raw
         "xhttp", "splithttp", "kcp", "mkcp" -> throw UnsupportedVmessFeatureException(
