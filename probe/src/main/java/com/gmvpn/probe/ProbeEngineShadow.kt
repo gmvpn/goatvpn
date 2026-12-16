@@ -210,6 +210,10 @@ internal object ProbeEngineShadow {
             }
         }
         outbound.optString("packetEncoding").takeIf { it.isNotBlank() }?.let { d["packetEncoding"] = it }
+        if (protocol == "vmess") {
+            d["globalPadding"] = outbound.optBoolean("globalPadding", false)
+            d["authenticatedLength"] = outbound.optBoolean("authenticatedLength", true)
+        }
         return d
     }
 
