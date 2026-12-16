@@ -101,7 +101,7 @@ object ShareLinkParser {
             q.bool("tls") == true || q.one("tls")?.equals("tls", true) == true -> "tls"
             else -> "none"
         }
-        addTls(d, q, tlsSecurity, host, false)
+        addTls(d, q, tlsSecurity, host, false, tlsSecurity)
         addTransport(d, q)
         d["packetEncoding"] = q.one("packetencoding") ?: "xudp"
         d["globalPadding"] = q.bool("globalpadding") ?: false
@@ -191,9 +191,10 @@ object ShareLinkParser {
         q: Query,
         defaultSecurity: String,
         server: String,
-        realityAllowed: Boolean
+        realityAllowed: Boolean,
+        securityOverride: String? = null
     ) {
-        val security = (q.one("security")?.lowercase() ?: defaultSecurity).ifBlank { defaultSecurity }
+        val security = (securityOverride ?: q.one("security")?.lowercase() ?: defaultSecurity).ifBlank { defaultSecurity }
         when (security) {
             "", "none", "auto" -> return
             "tls" -> d["security"] = "tls"
