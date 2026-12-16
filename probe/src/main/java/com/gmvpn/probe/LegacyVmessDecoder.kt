@@ -207,10 +207,14 @@ internal object LegacyVmessDecoder {
         }
     }
 
-    private fun firstValue(node: JSONObject, vararg keys: String): Any? =
-        keys.asSequence().map { node.opt(it) }.firstOrNull {
+    private fun firstValue(node: JSONObject, vararg keys: String): Any? {
+        val values = keys.asSequence().map { node.opt(it) }.filter {
             it != null && it != JSONObject.NULL && it != ""
-        }
+        }.toList()
+        if (values.distinct().size > 1)
+            throw UnsupportedVmessFeatureException("Conflicting legacy VMess aliases: " + keys.joinToString())
+        return values.firstOrNull()
+    }
 
     private fun firstString(node: JSONObject, vararg keys: String): String =
         keys.asSequence().map { node.optString(it).trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
