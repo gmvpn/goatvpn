@@ -72,13 +72,13 @@ class LegacyVmessDecoderTest {
     }
 
     @Test
-    fun rejectsTcpHttpHeaderBecauseSingBoxRawTransportDoesNotSupportIt() {
+    fun mapsTcpHttpHeaderToSingBoxHttpTransport() {
         val input = legacy(
             """{"add":"tcp.example.com","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"tcp","headerType":"http"}"""
         )
-        assertThrows(UnsupportedVmessFeatureException::class.java) {
-            LegacyVmessDecoder.buildLegacyVmessOutbound(input)
-        }
+        val stream = LegacyVmessDecoder.buildLegacyVmessOutbound(input)!!.getJSONObject("streamSettings")
+        assertEquals("http", stream.getString("network"))
+        assertEquals("/", stream.getJSONObject("httpSettings").getString("path"))
     }
 
     @Test
@@ -117,7 +117,7 @@ class LegacyVmessDecoderTest {
         val server = outbound.getJSONObject("settings").getJSONArray("vnext").getJSONObject(0)
         assertEquals("2001:db8::1", server.getString("address"))
         assertEquals(8443, server.getInt("port"))
-        assertEquals("raw", outbound.getJSONObject("streamSettings").getString("network"))
+        assertEquals("http", outbound.getJSONObject("streamSettings").getString("network"))
     }
 
     @Test
