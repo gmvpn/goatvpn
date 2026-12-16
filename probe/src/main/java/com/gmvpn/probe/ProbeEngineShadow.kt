@@ -79,7 +79,7 @@ internal object ProbeEngineShadow {
 
     internal fun descriptorFromParserOutbound(outbound: JSONObject): Map<String, Any?> {
         val protocol = outbound.optString("protocol").lowercase()
-        if (protocol !in setOf("vless", "vmess", "trojan", "shadowsocks")) {
+        if (protocol !in setOf("vless", "vmess", "trojan", "shadowsocks", "hysteria2")) {
             throw com.gmvpn.engine.ConversionException("UNSUPPORTED_PROTOCOL", protocol.ifBlank { "protocol" })
         }
         val settings = outbound.optJSONObject("settings")
@@ -102,6 +102,8 @@ internal object ProbeEngineShadow {
                     if (protocol == "vmess") {
                         d["alterId"] = user.optInt("alterId", 0)
                         d["cipher"] = user.optString("security").ifBlank { "auto" }
+                        d["globalPadding"] = user.optBoolean("globalPadding", false)
+                        d["authenticatedLength"] = user.optBoolean("authenticatedLength", true)
                     } else user.optString("flow").takeIf { it.isNotBlank() }?.let { d["flow"] = it }
                 } else {
                     // Flattened share-converter output is valid only when it
@@ -118,19 +120,27 @@ internal object ProbeEngineShadow {
                         d["alterId"] = settings.optInt("alterId", settings.optInt("aid", 0))
                         d["cipher"] = settings.optString("security")
                             .ifBlank { settings.optString("encryption").ifBlank { "auto" } }
+                        d["globalPadding"] = settings.optBoolean("globalPadding", false)
+                        d["authenticatedLength"] = settings.optBoolean("authenticatedLength", true)
                     } else settings.optString("flow").takeIf { it.isNotBlank() }?.let { d["flow"] = it }
                 }
             }
-            "trojan", "shadowsocks" -> {
+            "trojan", "shadowsocks", "hysteria2" -> {
                 val servers = settings.optJSONArray("servers")
                 endpoint = if (servers != null) {
                     servers.optJSONObject(0)
                         ?: throw DescriptorFailure("MISSING_SERVER", "settings.servers[0]")
                 } else settings
-                if (protocol == "trojan") d["password"] = endpoint.optString("password")
-                else {
-                    d["method"] = endpoint.optString("method")
-                    d["password"] = endpoint.optString("password")
+                when (protocol) {
+                    "trojan" -> d["password"] = endpoint.optString("password")
+                    "shadowsocks" -> {
+                        d["method"] = endpoint.optString("method")
+                        d["password"] = endpoint.optString("password")
+                    }
+                    "hysteria2" -> {
+                        d["auth"] = endpoint.optString("password")
+                        d["security"] = "tls"
+                    }
                 }
             }
             else -> throw com.gmvpn.engine.ConversionException("UNSUPPORTED_PROTOCOL", "protocol")
@@ -147,19 +157,27 @@ internal object ProbeEngineShadow {
             val network = stream.optString("network").lowercase()
             d["transport"] = when (network) {
                 "", "raw", "tcp" -> "tcp"
-                "ws", "grpc", "http", "httpupgrade" -> network
+                "ws", "grpc", "http", "httpupgrade", "quic" -> network
                 else -> throw com.gmvpn.engine.ConversionException("UNSUPPORTED_FEATURE", "transport")
             }
             when (network) {
                 "ws" -> stream.optJSONObject("wsSettings")?.let { s ->
                     s.optString("path").takeIf { it.isNotBlank() }?.let { d["path"] = it }
                     s.optJSONObject("headers")?.optString("Host")?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
+                    if (s.has("maxEarlyData")) d["maxEarlyData"] = s.optInt("maxEarlyData")
+                    s.optString("earlyDataHeaderName").takeIf { it.isNotBlank() }?.let { d["earlyDataHeaderName"] = it }
                 }
-                "grpc" -> stream.optJSONObject("grpcSettings")?.optString("serviceName")
-                    ?.takeIf { it.isNotBlank() }?.let { d["serviceName"] = it }
+                "grpc" -> stream.optJSONObject("grpcSettings")?.let { s ->
+                    s.optString("serviceName").takeIf { it.isNotBlank() }?.let { d["serviceName"] = it }
+                    s.optString("authority").takeIf { it.isNotBlank() }?.let { d["authority"] = it }
+                    if (s.has("multiMode")) d["mode"] = if (s.optBoolean("multiMode")) "multi" else "gun"
+                }
                 "http" -> stream.optJSONObject("httpSettings")?.let { s ->
                     s.optString("path").takeIf { it.isNotBlank() }?.let { d["path"] = it }
                     s.optJSONArray("host")?.optString(0)?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
+                }
+                "raw" -> stream.optJSONObject("rawSettings")?.optJSONObject("header")?.let { h ->
+                    h.optString("type").takeIf { it.isNotBlank() && !it.equals("none", true) }?.let { d["headerType"] = it }
                 }
                 "httpupgrade" -> stream.optJSONObject("httpupgradeSettings")?.let { s ->
                     s.optString("path").takeIf { it.isNotBlank() }?.let { d["path"] = it }
@@ -173,6 +191,8 @@ internal object ProbeEngineShadow {
                         s.optString("serverName").takeIf { it.isNotBlank() }?.let { d["sni"] = it }
                         s.optString("fingerprint").takeIf { it.isNotBlank() && it != "null" }?.let { d["fingerprint"] = it }
                         s.optJSONArray("alpn")?.let { d["alpn"] = it.asStrings() }
+                        if (s.has("allowInsecure")) d["insecure"] = s.optBoolean("allowInsecure")
+                        if (s.has("disableSni")) d["disableSni"] = s.optBoolean("disableSni")
                     }
                 }
                 "reality" -> {
@@ -182,12 +202,14 @@ internal object ProbeEngineShadow {
                         s.optString("publicKey").takeIf { it.isNotBlank() }?.let { d["publicKey"] = it }
                         s.optString("shortId").takeIf { it.isNotBlank() }?.let { d["shortId"] = it }
                         s.optString("fingerprint").takeIf { it.isNotBlank() }?.let { d["fingerprint"] = it }
+                        s.optString("spiderX").takeIf { it.isNotBlank() }?.let { d["spiderX"] = it }
                     }
                 }
                 "", "none" -> Unit
                 else -> throw com.gmvpn.engine.ConversionException("UNSUPPORTED_FEATURE", "security")
             }
         }
+        outbound.optString("packetEncoding").takeIf { it.isNotBlank() }?.let { d["packetEncoding"] = it }
         return d
     }
 
