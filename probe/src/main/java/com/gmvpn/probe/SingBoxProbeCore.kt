@@ -89,20 +89,32 @@ internal class SingBoxProbeCore(context: Context) {
     private fun platformInterface(): PlatformInterface {
         val handler = InvocationHandler { proxy, method, args ->
             when (method.name) {
-                "usePlatformAutoDetectInterfaceControl" -> true
+                "usePlatformAutoDetectInterfaceControl" -> {
+                    ProbeCrashLog.mark(app, "SINGBOX_PLATFORM_CALLBACK name=usePlatformAutoDetectInterfaceControl result=true")
+                    true
+                }
                 // The whole Probe process is already bound to the validated
                 // cellular Network; do not rebind native sockets to another net.
                 "autoDetectInterfaceControl", "clearDNSCache", "registerMyInterface",
                 "startDefaultInterfaceMonitor", "closeDefaultInterfaceMonitor",
                 "startNeighborMonitor", "closeNeighborMonitor",
                 "sendNotification", "cancelNotification" -> null
-                "openTun" -> throw UnsupportedOperationException("Probe sing-box runtime does not use TUN")
+                "openTun" -> {
+                    ProbeCrashLog.mark(app, "SINGBOX_PLATFORM_UNEXPECTED_CALLBACK name=openTun")
+                    throw UnsupportedOperationException("Probe sing-box runtime does not use TUN")
+                }
                 "findConnectionOwner" -> throw UnsupportedOperationException("Connection owner lookup is not used by Probe")
-                "getInterfaces" -> emptyNetworkInterfaceIterator()
+                "getInterfaces" -> {
+                    ProbeCrashLog.mark(app, "SINGBOX_PLATFORM_CALLBACK name=getInterfaces result=empty cellularBindingOwnedByProbe=true")
+                    emptyNetworkInterfaceIterator()
+                }
                 "underNetworkExtension", "underAppStore", "includeAllNetworks",
                 "usePlatformShell", "usePlatformBridge" -> false
                 "readWIFIState" -> Libbox.newWIFIState("", "")
-                "localDNSTransport" -> null
+                "localDNSTransport" -> {
+                    ProbeCrashLog.mark(app, "SINGBOX_PLATFORM_CALLBACK name=localDNSTransport result=null")
+                    null
+                }
                 "tailscaleHostname" -> "GMVPN-Probe"
                 "checkPlatformShell", "openShellSession", "lookupUser",
                 "lookupSFTPServer", "readSystemSSHHostKey", "createBridge" ->
@@ -243,11 +255,15 @@ internal class SingBoxProbeCore(context: Context) {
 
     fun stop(session: Session): Boolean {
         return try {
+            ProbeCrashLog.mark(app, "SINGBOX_STOP_BEGIN port=${session.port}")
             session.commandServer.closeService()
+            ProbeCrashLog.mark(app, "SINGBOX_CLOSE_SERVICE_OK port=${session.port}")
             session.commandServer.close()
+            ProbeCrashLog.mark(app, "SINGBOX_COMMAND_SERVER_CLOSE_OK port=${session.port}")
             Log.i(TAG, "SINGBOX_STOP_REQUEST port=" + session.port)
             true
-        } catch (error: Exception) {
+        } catch (error: Throwable) {
+            ProbeCrashLog.recordException(app, "SINGBOX_STOP_FAILED port=${session.port}", error)
             Log.e(TAG, "SINGBOX_STOP_FAILED type=" + error.javaClass.simpleName)
             false
         }
