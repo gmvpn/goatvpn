@@ -196,7 +196,9 @@ object SingBoxRenderer {
             if (alpn.any { it !is String }) throw ConversionException("INVALID_CONFIG", "alpn")
             result["alpn"] = alpn
         }
-        str(d, "fingerprint")?.let { result["utls"] = mapOf("enabled" to true, "fingerprint" to it) }
+        val fingerprint = str(d, "fingerprint")
+            ?: if (security == "reality") "chrome" else null
+        fingerprint?.let { result["utls"] = mapOf("enabled" to true, "fingerprint" to it) }
         if (security == "reality") {
             if (!realityAllowed) throw ConversionException("UNSUPPORTED_FEATURE", "reality")
             result["reality"] = mapOf("enabled" to true, "public_key" to required(d, "publicKey"),
