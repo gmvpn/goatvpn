@@ -116,7 +116,7 @@ class ShareLinkParserTest {
         assertEquals("quic", nested(SingBoxRenderer.renderOutbound(quic), "transport")["type"])
 
         val ws = ShareLinkParser.parseDescriptor(
-            "trojan://secret@edge.example?type=ws&ed=2048&eh=Sec-WebSocket-Protocol"
+            "trojan://secret@edge.example?type=ws&path=%2Fgate&ed=2048&eh=Sec-WebSocket-Protocol"
         )
         val transport = nested(SingBoxRenderer.renderOutbound(ws), "transport")
         assertEquals(2048, transport["max_early_data"])
