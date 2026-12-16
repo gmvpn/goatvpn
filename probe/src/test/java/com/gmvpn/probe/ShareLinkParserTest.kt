@@ -68,6 +68,21 @@ class ShareLinkParserTest {
         SingBoxRenderer.renderOutbound(descriptor)
     }
 
+
+    @Test fun realityWithoutFingerprintDefaultsToChromeUtls() {
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "vless://00000000-0000-0000-0000-000000000001@edge.example:443" +
+                "?encryption=none&security=reality&sni=www.example&pbk=public-key&sid=0123456789abcdef"
+        )
+        val outbound = SingBoxRenderer.renderOutbound(descriptor)
+        @Suppress("UNCHECKED_CAST")
+        val tls = outbound["tls"] as Map<String, Any?>
+        @Suppress("UNCHECKED_CAST")
+        val utls = tls["utls"] as Map<String, Any?>
+        assertEquals(true, utls["enabled"])
+        assertEquals("chrome", utls["fingerprint"])
+    }
+
     @Test fun rejectsUnsupportedProtocolsExplicitly() {
         try {
             ShareLinkParser.parseDescriptor("ssr://YWJj")
