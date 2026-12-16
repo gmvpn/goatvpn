@@ -158,8 +158,8 @@ internal object LegacyVmessDecoder {
         if (firstBoolean(node, false, "allowInsecure", "allow_insecure", "insecure")) query += "insecure" to "1"
         val sni = firstString(node, "sni", "serverName").ifBlank { if (tlsMode == "tls") address else "" }
         if (sni.isNotEmpty()) query += "sni" to sni
-        val alpn = node.optString("alpn").trim()
-        if (alpn.isNotEmpty()) query += "alpn" to alpn
+        val alpn = splitAlpn(node.opt("alpn"))
+        if (alpn.length() > 0) query += "alpn" to (0 until alpn.length()).joinToString(",") { alpn.getString(it) }
         val fingerprint = firstString(node, "fp", "fingerprint")
         if (fingerprint.isNotEmpty()) query += "fp" to fingerprint
 
@@ -226,8 +226,12 @@ internal object LegacyVmessDecoder {
     }
 
     private fun legacyTlsMode(node: JSONObject): String {
-        val tlsField = node.optString("tls").trim().lowercase()
-        val securityField = node.optString("security").trim().lowercase()
+        fun mode(value: Any?): String = when (value) {
+            is Boolean -> if (value) "tls" else "none"
+            else -> value?.toString()?.trim()?.lowercase().orEmpty()
+        }
+        val tlsField = mode(firstValue(node, "tls"))
+        val securityField = mode(firstValue(node, "security"))
         if (tlsField in setOf("tls", "none") && securityField in setOf("tls", "none") &&
             tlsField != securityField) {
             throw UnsupportedVmessFeatureException("Conflicting legacy VMess TLS fields")
