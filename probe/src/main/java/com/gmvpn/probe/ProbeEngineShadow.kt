@@ -25,7 +25,7 @@ internal object ProbeEngineShadow {
         var stage = "descriptor"
         val structure = structureSummary(outbound)
         return try {
-            val descriptor = descriptorFromXrayOutbound(outbound)
+            val descriptor = descriptorFromParserOutbound(outbound)
             stage = "renderer"
             SingBoxRenderer.renderOutbound(descriptor)
             Audit("RENDERED", protocol, SingBoxRenderer.ENGINE_VERSION, structure = structure)
