@@ -49,7 +49,7 @@ internal object LegacyVmessDecoder {
             ?: throw IllegalArgumentException("Invalid legacy VMess alterId")
         val cipher = node.optString("scy").trim().ifBlank { "auto" }
         val rawNetwork = node.optString("net").trim().lowercase().ifBlank { "tcp" }
-        val network = mapNetwork(rawNetwork)
+        val network = mapNetwork(rawNetwork, node)
         val streamSettings = buildStreamSettings(node, address, network)
 
         return JSONObject()
@@ -104,7 +104,7 @@ internal object LegacyVmessDecoder {
         val alterId = (node.opt("aid")?.toString() ?: "0").toIntOrNull()
             ?: throw IllegalArgumentException("Invalid legacy VMess alterId")
         val rawNetwork = node.optString("net").trim().lowercase().ifBlank { "tcp" }
-        val network = mapNetwork(rawNetwork)
+        val network = mapNetwork(rawNetwork, node)
         val query = mutableListOf<Pair<String, String>>()
         query += "type" to network
         query += "encryption" to node.optString("scy").trim().ifBlank { "auto" }
@@ -119,6 +119,12 @@ internal object LegacyVmessDecoder {
             "ws", "httpupgrade", "http" -> {
                 if (host.isNotEmpty()) query += "host" to host
                 if (path.isNotEmpty()) query += "path" to path
+                if (network == "ws") {
+                    val ed = node.opt("ed")?.toString()?.toIntOrNull()
+                    if (ed != null && ed > 0) query += "ed" to ed.toString()
+                    val eh = node.optString("eh").trim()
+                    if (eh.isNotEmpty()) query += "eh" to eh
+                }
             }
             "grpc" -> {
                 val serviceName = node.optString("serviceName").trim().ifBlank { path.trimStart('/') }
@@ -128,7 +134,7 @@ internal object LegacyVmessDecoder {
                 if (node.optString("mode").equals("multi", true)) query += "mode" to "multi"
             }
             "raw" -> {
-                val headerType = node.optString("headerType").trim()
+                val headerType = node.optString("headerType").trim().ifBlank { node.optString("type").trim() }
                 if (headerType.isNotEmpty() && !headerType.equals("none", true)) {
                     throw UnsupportedVmessFeatureException("VMess TCP header type '$headerType' is not supported by sing-box 1.14.9")
                 }
@@ -142,7 +148,11 @@ internal object LegacyVmessDecoder {
         }
 
         val tlsMode = node.optString("tls").trim().lowercase()
+        if (tlsMode !in setOf("", "none", "tls")) {
+            throw UnsupportedVmessFeatureException("Legacy VMess TLS security '$tlsMode' is not supported")
+        }
         if (tlsMode == "tls") query += "security" to "tls"
+        if (node.optBoolean("allowInsecure", node.optBoolean("allow_insecure", false))) query += "insecure" to "1"
         val sni = node.optString("sni").trim().ifBlank { if (tlsMode == "tls") address else "" }
         if (sni.isNotEmpty()) query += "sni" to sni
         val alpn = node.optString("alpn").trim()
@@ -169,9 +179,9 @@ internal object LegacyVmessDecoder {
     private fun buildStreamSettings(node: JSONObject, serverAddress: String, network: String): JSONObject {
         val settings = JSONObject().put("network", network).put("security", "none")
         val tlsMode = node.optString("tls").trim().lowercase()
-        if (tlsMode == "reality") {
+        if (tlsMode !in setOf("", "none", "tls")) {
             throw UnsupportedVmessFeatureException(
-                "Legacy VMess Reality settings are not supported by the backend-compatible VMess parser"
+                "Legacy VMess TLS security '$tlsMode' is not supported by sing-box VMess outbound"
             )
         }
         if (tlsMode == "tls") {
@@ -183,6 +193,8 @@ internal object LegacyVmessDecoder {
             if (alpn.length() > 0) tls.put("alpn", alpn)
             val fingerprint = node.optString("fp").trim().lowercase()
             if (fingerprint.isNotEmpty()) tls.put("fingerprint", fingerprint)
+            if (node.optBoolean("allowInsecure", node.optBoolean("allow_insecure", false)))
+                tls.put("allowInsecure", true)
             settings.put("security", "tls").put("tlsSettings", tls)
         }
 
@@ -227,7 +239,7 @@ internal object LegacyVmessDecoder {
                 settings.put("httpupgradeSettings", upgrade)
             }
             "raw" -> {
-                val headerType = node.optString("headerType").trim().lowercase()
+                val headerType = node.optString("headerType").trim().ifBlank { node.optString("type").trim() }.lowercase()
                 if (headerType.isNotEmpty() && headerType != "none") {
                     throw UnsupportedVmessFeatureException("VMess TCP header type '$headerType' is not supported by sing-box 1.14.9")
                 }
@@ -259,15 +271,23 @@ internal object LegacyVmessDecoder {
 
     private fun Int?.orZero(): Int = this ?: 0
 
-    private fun mapNetwork(raw: String): String = when (raw) {
-        "tcp", "none" -> "raw"
-        "websocket" -> "ws"
-        "h2" -> "http"
-        "raw", "ws", "grpc", "http", "httpupgrade", "quic" -> raw
-        "xhttp", "splithttp", "kcp", "mkcp" -> throw UnsupportedVmessFeatureException(
-            "VMess transport '$raw' is not supported by sing-box 1.14.9"
-        )
-        else -> throw UnsupportedVmessFeatureException("Unsupported legacy VMess transport: $raw")
+    private fun mapNetwork(raw: String, node: JSONObject): String {
+        var network = raw
+        if (network in setOf("tcp", "raw", "none")) {
+            val type = node.optString("type").trim().lowercase()
+            val headerType = node.optString("headerType").trim().lowercase()
+            if (type == "http" || headerType == "http") network = "http"
+        }
+        return when (network) {
+            "tcp", "none" -> "raw"
+            "websocket" -> "ws"
+            "h2" -> "http"
+            "raw", "ws", "grpc", "http", "httpupgrade", "quic" -> network
+            "xhttp", "splithttp", "kcp", "mkcp" -> throw UnsupportedVmessFeatureException(
+                "VMess transport '$network' is not supported by sing-box 1.14.9"
+            )
+            else -> throw UnsupportedVmessFeatureException("Unsupported legacy VMess transport: $network")
+        }
     }
 
     private fun normalizeServer(value: String): String = value.trim().trimEnd('.').lowercase()
