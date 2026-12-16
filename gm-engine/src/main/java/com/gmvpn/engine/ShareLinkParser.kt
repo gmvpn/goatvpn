@@ -21,16 +21,16 @@ object ShareLinkParser {
                 raw.split('&').forEach { item ->
                     if (item.isEmpty()) return@forEach
                     val split = item.indexOf('=')
-                    val key = canonical(percentDecode(if (split < 0) item else item.substring(0, split)))
+                    val key = ShareLinkParser.canonical(ShareLinkParser.percentDecode(if (split < 0) item else item.substring(0, split)))
                     if (key.isBlank()) return@forEach
-                    val value = percentDecode(if (split < 0) "" else item.substring(split + 1))
+                    val value = ShareLinkParser.percentDecode(if (split < 0) "" else item.substring(split + 1))
                     values.getOrPut(key) { mutableListOf() }.add(value)
                 }
             }
         }
 
         fun one(vararg names: String): String? {
-            val found = names.asSequence().mapNotNull { values[canonical(it)] }.flatten().toList()
+            val found = names.asSequence().mapNotNull { values[ShareLinkParser.canonical(it)] }.flatten().toList()
             if (found.isEmpty()) return null
             val distinct = found.distinct()
             if (distinct.size > 1) throw ConversionException("INVALID_CONFIG", "conflicting_query_parameter")
@@ -41,13 +41,13 @@ object ShareLinkParser {
             names.asSequence().mapNotNull { values[canonical(it)] }.flatten()
                 .flatMap { it.split(',') }.map { it.trim() }.filter { it.isNotEmpty() }
 
-        fun has(vararg names: String): Boolean = names.any { values.containsKey(canonical(it)) }
+        fun has(vararg names: String): Boolean = names.any { values.containsKey(ShareLinkParser.canonical(it)) }
 
-        fun bool(vararg names: String): Boolean? = one(*names)?.let { parseBoolean(it) }
+        fun bool(vararg names: String): Boolean? = one(*names)?.let { ShareLinkParser.parseBoolean(it) }
 
         fun int(vararg names: String): Int? {
             val value = one(*names) ?: return null
-            return value.toIntOrNull() ?: throw ConversionException("INVALID_CONFIG", canonical(names.first()))
+            return value.toIntOrNull() ?: throw ConversionException("INVALID_CONFIG", ShareLinkParser.canonical(names.first()))
         }
 
         fun raw(vararg names: String): List<String> =
