@@ -4,7 +4,7 @@ The Kotlin canonical renderer and native share-link parser are maintained in:
 
 - Repository: https://github.com/gmvpn/gmvpn-engine
 - Renderer source commit: `cd5300f9954eafaa48b02c55cf7c95bcf7d2df51`
-- Share-link parser source commit: `7aca8f74cf8cfbf11c8433c4d234a16d31560b2c`
+- Share-link parser source commit: `5ea1e2af14c790e51344023c14c2e77622bd0190`
 - Target schema: sing-box 1.14.9
 
 Probe executes the pinned Android binding:
