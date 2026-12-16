@@ -94,6 +94,20 @@ object ProbeCrashLog {
     fun logFilePath(context: Context): String =
         File(context.applicationContext.filesDir, FILE_NAME).absolutePath
 
+    fun recordNativeLog(context: Context?, rawMessage: String) {
+        if (rawMessage.isBlank()) return
+        append(context, "SINGBOX_NATIVE " + redactSensitiveText(rawMessage).take(6000))
+    }
+
+    fun redactSensitiveText(value: String): String {
+        var safe = value
+        safe = safe.replace(Regex("""(?i)(vless|vmess|trojan|ss|hysteria2?)://[^\s"']+"""), "$1://[REDACTED_LINK]")
+        safe = safe.replace(Regex("""(?i)(uuid|password|passwd|token|secret|authorization|public[_-]?key|private[_-]?key|short[_-]?id|pbk|sid)(\s*[:=]\s*)[^\s,;"}']+"""), "$1$2[REDACTED]")
+        safe = safe.replace(Regex("""(?i)(pbk|sid|auth|obfs-password|password|token)=([^&\s]+)"""), "$1=[REDACTED]")
+        safe = safe.replace(Regex("""(?i)Bearer\s+[A-Za-z0-9._~+/-]+=*"""), "Bearer [REDACTED]")
+        return safe
+    }
+
     private fun append(context: Context?, message: String) {
         val ctx = context?.applicationContext ?: appContext ?: return
         runCatching {
