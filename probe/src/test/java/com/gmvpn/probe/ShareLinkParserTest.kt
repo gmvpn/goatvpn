@@ -17,12 +17,12 @@ class ShareLinkParserTest {
         val descriptor = ShareLinkParser.parseDescriptor(
             "vless://00000000-0000-0000-0000-000000000001@edge.example:443" +
                 "?encryption=none&security=reality&sni=www.example&fp=chrome" +
-                "&pbk=public-key&sid=0123456789abcdef&type=ws&host=cdn.example&path=%2Fgate"
+                "&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=0123456789abcdef&type=ws&host=cdn.example&path=%2Fgate"
         )
         assertEquals("vless", descriptor["protocol"])
         assertEquals("edge.example", descriptor["server"])
         assertEquals("reality", descriptor["security"])
-        assertEquals("public-key", descriptor["publicKey"])
+        assertEquals("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", descriptor["publicKey"])
         assertEquals("ws", descriptor["transport"])
         assertEquals("/gate", descriptor["path"])
         assertEquals("cdn.example", descriptor["host"])
@@ -90,7 +90,7 @@ class ShareLinkParserTest {
     @Test fun realityWithoutFingerprintDefaultsToChromeUtls() {
         val descriptor = ShareLinkParser.parseDescriptor(
             "vless://00000000-0000-0000-0000-000000000001@edge.example:443" +
-                "?encryption=none&security=reality&sni=www.example&pbk=public-key&sid=0123456789abcdef"
+                "?encryption=none&security=reality&sni=www.example&pbk=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=0123456789abcdef"
         )
         val tls = nested(SingBoxRenderer.renderOutbound(descriptor), "tls")
         val utls = nested(tls, "utls")
