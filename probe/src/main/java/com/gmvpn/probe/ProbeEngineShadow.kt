@@ -153,7 +153,7 @@ internal object ProbeEngineShadow {
                     d["security"] = "tls"
                     stream.optJSONObject("tlsSettings")?.let { s ->
                         s.optString("serverName").takeIf { it.isNotBlank() }?.let { d["sni"] = it }
-                        s.optString("fingerprint").takeIf { it.isNotBlank() }?.let { d["fingerprint"] = it }
+                        s.optString("fingerprint").takeIf { it.isNotBlank() && it != "null" }?.let { d["fingerprint"] = it }
                         s.optJSONArray("alpn")?.let { d["alpn"] = it.asStrings() }
                     }
                 }
