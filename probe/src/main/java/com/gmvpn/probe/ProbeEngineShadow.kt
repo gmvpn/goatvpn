@@ -63,6 +63,20 @@ internal object ProbeEngineShadow {
             "vnext=${kind(vnext)};servers=${kind(servers)}"
     }
 
+    fun auditDescriptor(descriptor: Map<String, Any?>): Audit {
+        val protocol = descriptor["protocol"]?.toString()
+        return try {
+            SingBoxRenderer.renderOutbound(descriptor)
+            Audit("RENDERED", protocol, SingBoxRenderer.ENGINE_VERSION, structure = "canonical-descriptor")
+        } catch (e: com.gmvpn.engine.ConversionException) {
+            Audit("REJECTED", protocol, SingBoxRenderer.ENGINE_VERSION,
+                e.code, e.field, "renderer", e.javaClass.simpleName, "canonical-descriptor")
+        } catch (e: Exception) {
+            Audit("INCONCLUSIVE", protocol, SingBoxRenderer.ENGINE_VERSION,
+                "RENDERER_ERROR", null, "renderer", e.javaClass.simpleName, "canonical-descriptor")
+        }
+    }
+
     internal fun descriptorFromParserOutbound(outbound: JSONObject): Map<String, Any?> {
         val protocol = outbound.optString("protocol").lowercase()
         if (protocol !in setOf("vless", "vmess", "trojan", "shadowsocks")) {
