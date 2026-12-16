@@ -157,6 +157,8 @@ object SingBoxRenderer {
             }
         }
         if (multiplex.isNotEmpty()) {
+            if (multiplex["protocol"] == null)
+                throw ConversionException("INVALID_CONFIG", "multiplex.protocol")
             multiplex["enabled"] = true
             val brutalUp = multiplex.remove("brutal.up_mbps")
             val brutalDown = multiplex.remove("brutal.down_mbps")
