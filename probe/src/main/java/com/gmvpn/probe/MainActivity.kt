@@ -144,7 +144,7 @@ class MainActivity : Activity() {
             setOnClickListener { shareDiagnosticLog() }
         }
         val note = TextView(this).apply {
-            text = "Tests run through the pinned libXray core over the verified IranCell mobile network. Wi-Fi and the personal VPN are not used as fallback. If cellular binding is lost, the result is INCONCLUSIVE."
+            text = "Tests run through the pinned sing-box 1.14.9 core over the verified IranCell mobile network. Wi-Fi and the personal VPN are not used as fallback. If cellular binding is lost, the result is INCONCLUSIVE."
             textSize = 12f
             setPadding(0, 16, 0, 0)
         }
