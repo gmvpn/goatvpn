@@ -75,7 +75,12 @@ object SingBoxRenderer {
                 "sid" to "shortId", "spx" to "spiderX", "sni" to "sni", "flow" to "flow",
                 "type" to "transport", "network" to "transport", "host" to "host", "path" to "path",
                 "servicename" to "serviceName", "alpn" to "alpn", "fp" to "fingerprint",
-                "packetencoding" to "packetEncoding", "ed" to "maxEarlyData", "eh" to "earlyDataHeaderName")
+                "packetencoding" to "packetEncoding", "ed" to "maxEarlyData", "eh" to "earlyDataHeaderName",
+                "allowinsecure" to "insecure", "nosni" to "disableSni", "fragment" to "fragment",
+                "fgsleep" to "fragmentFallbackDelay", "muxtype" to "multiplex.protocol",
+                "muxmaxc" to "multiplex.max_connections", "mux" to "multiplex.min_streams",
+                "muxsmax" to "multiplex.max_streams", "muxpad" to "multiplex.padding",
+                "muxup" to "multiplex.brutal.up_mbps", "muxdown" to "multiplex.brutal.down_mbps")
             "vmess" -> mapOf("uuid" to "uuid", "aid" to "alterId", "cipher" to "cipher",
                 "scy" to "cipher", "network" to "transport", "type" to "transport", "tls" to "security",
                 "sni" to "sni", "fp" to "fingerprint", "alpn" to "alpn", "host" to "host",
@@ -108,7 +113,9 @@ object SingBoxRenderer {
                 "insecure" to "insecure", "pinsha256" to "pinSHA256", "ech" to "ech",
                 "obfs" to "obfs", "obfspassword" to "obfsPassword", "up" to "up", "down" to "down",
                 "serverports" to "serverPorts", "hopinterval" to "hopInterval",
-                "obfsminpacketsize" to "obfsMinPacketSize", "obfsmaxpacketsize" to "obfsMaxPacketSize")
+                "obfsminpacketsize" to "obfsMinPacketSize", "obfsmaxpacketsize" to "obfsMaxPacketSize",
+                "allowinsecure" to "insecure", "nosni" to "disableSni", "fragment" to "fragment",
+                "fgsleep" to "fragmentFallbackDelay", "minversion" to "minVersion", "maxversion" to "maxVersion")
             else -> throw ConversionException("UNSUPPORTED_PROTOCOL", "protocol")
         }
         val result = linkedMapOf<String, Any?>("schemaVersion" to 1,
