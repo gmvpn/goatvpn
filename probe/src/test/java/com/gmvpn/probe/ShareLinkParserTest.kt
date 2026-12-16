@@ -175,6 +175,8 @@ class ShareLinkParserTest {
         assertEquals("/", transport["path"])
         assertEquals(listOf("cdn.example"), transport["host"])
         assertEquals("GET", transport["method"])
+        assertEquals("15s", transport["idle_timeout"])
+        assertEquals("15s", transport["ping_timeout"])
     }
 
     @Test fun supportsSingBoxMultiplexAndRejectsConflictingLimits() {
@@ -274,6 +276,26 @@ class ShareLinkParserTest {
             "trojan://secret@edge.example?type=ws&alpn=h3"
         )
         assertEquals(listOf("h2", "http/1.1"), descriptor["alpn"])
+    }
+
+
+    @Test fun supportsShadowsocksMultiplexWhenRequested() {
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "ss://YWVzLTI1Ni1nY206cGFzcw==@edge.example:8388?muxtype=yamux&muxmaxc=4"
+        )
+        val multiplex = nested(SingBoxRenderer.renderOutbound(descriptor), "multiplex")
+        assertEquals("yamux", multiplex["protocol"])
+        assertEquals(4, multiplex["max_connections"])
+    }
+
+    @Test fun rejectsVlessVisionFlowWithoutTls() {
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "vless://00000000-0000-0000-0000-000000000001@edge.example?flow=xtls-rprx-vision"
+        )
+        val error = assertThrows(ConversionException::class.java) {
+            SingBoxRenderer.renderOutbound(descriptor)
+        }
+        assertEquals("flow_requires_tls", error.field)
     }
 
     @Test fun rejectsUnsupportedProtocolsExplicitly() {
