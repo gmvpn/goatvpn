@@ -1,5 +1,7 @@
 package com.gmvpn.probe
 
+import com.gmvpn.engine.ShareLinkParser
+
 import android.content.Context
 import android.util.Log
 import org.json.JSONObject
