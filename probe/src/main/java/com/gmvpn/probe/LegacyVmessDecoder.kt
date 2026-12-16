@@ -22,7 +22,7 @@ internal object LegacyVmessDecoder {
     }
 
     /**
-     * Build the same native Xray outbound as backend/app/tester.py.
+     * Build the legacy parser's intermediate VMess outbound shape.
      * Returns null for non-legacy links so they use libXray's share converter.
      */
     fun buildLegacyVmessOutbound(linkText: String): JSONObject? {
@@ -48,7 +48,7 @@ internal object LegacyVmessDecoder {
             ?: throw IllegalArgumentException("Invalid legacy VMess alterId")
         if (alterId != 0) {
             throw UnsupportedVmessFeatureException(
-                "Legacy VMess alterId=$alterId is not supported by Xray 26.10.31"
+                "Legacy VMess alterId=$alterId is not supported by the legacy VMess parser"
             )
         }
 
@@ -264,7 +264,7 @@ internal object LegacyVmessDecoder {
             "Legacy HTTP/2 transport is not supported by Xray 26.10.31; use XHTTP only when the server supports it"
         )
         "raw", "ws", "grpc", "httpupgrade", "xhttp", "kcp" -> raw
-        else -> throw UnsupportedVmessFeatureException("Unsupported Xray transport: $raw")
+        else -> throw UnsupportedVmessFeatureException("Unsupported legacy VMess transport: $raw")
     }
 
     private fun normalizeServer(value: String): String = value.trim().trimEnd('.').lowercase()
