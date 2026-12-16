@@ -71,57 +71,94 @@ object SingBoxRenderer {
             else -> norm(protocolRaw)
         }
         val fields = when (protocol) {
-            "vless" -> mapOf("uuid" to "uuid", "security" to "security", "pbk" to "publicKey",
-                "sid" to "shortId", "shortid" to "shortId", "publickey" to "publicKey",
-                "spx" to "spiderX", "spiderx" to "spiderX", "sni" to "sni", "flow" to "flow",
-                "type" to "transport", "network" to "transport", "net" to "transport",
+            "vless" -> mapOf(
+                "uuid" to "uuid", "id" to "uuid", "security" to "security", "tls" to "security",
+                "pbk" to "publicKey", "publickey" to "publicKey", "sid" to "shortId", "shortid" to "shortId",
+                "spx" to "spiderX", "spiderx" to "spiderX", "sni" to "sni", "servername" to "sni",
+                "hostname" to "sni", "flow" to "flow", "host" to "host", "path" to "path",
+                "servicename" to "serviceName", "alpn" to "alpn", "fp" to "fingerprint",
+                "fingerprint" to "fingerprint", "ech" to "ech", "minversion" to "minVersion",
+                "maxversion" to "maxVersion", "packetencoding" to "packetEncoding",
+                "ed" to "maxEarlyData", "maxearlydata" to "maxEarlyData", "eh" to "earlyDataHeaderName",
+                "earlydataheadername" to "earlyDataHeaderName", "allowinsecure" to "insecure",
+                "insecure" to "insecure", "nosni" to "disableSni", "disablesni" to "disableSni",
+                "fragment" to "fragment", "fgsleep" to "fragmentFallbackDelay",
+                "fragmentfallbackdelay" to "fragmentFallbackDelay", "headertype" to "headerType",
+                "authority" to "authority", "mode" to "mode", "httpmethod" to "httpMethod",
+                "muxtype" to "multiplex.protocol", "muxmaxc" to "multiplex.max_connections",
+                "mux" to "multiplex.min_streams", "muxsmax" to "multiplex.max_streams",
+                "muxpad" to "multiplex.padding", "muxup" to "multiplex.brutal.up_mbps",
+                "muxdown" to "multiplex.brutal.down_mbps"
+            )
+            "vmess" -> mapOf(
+                "uuid" to "uuid", "id" to "uuid", "aid" to "alterId", "alterid" to "alterId",
+                "cipher" to "cipher", "scy" to "cipher", "encryption" to "cipher", "tls" to "security",
+                "sni" to "sni", "servername" to "sni", "hostname" to "sni", "fp" to "fingerprint",
+                "fingerprint" to "fingerprint", "alpn" to "alpn", "host" to "host", "path" to "path",
+                "headertype" to "headerType", "servicename" to "serviceName", "seed" to "seed",
+                "mode" to "mode", "authority" to "authority", "packetencoding" to "packetEncoding",
+                "globalpadding" to "globalPadding", "authenticatedlength" to "authenticatedLength",
+                "ed" to "maxEarlyData", "maxearlydata" to "maxEarlyData", "eh" to "earlyDataHeaderName",
+                "earlydataheadername" to "earlyDataHeaderName", "allowinsecure" to "insecure",
+                "insecure" to "insecure", "nosni" to "disableSni", "disablesni" to "disableSni",
+                "fragment" to "fragment", "fgsleep" to "fragmentFallbackDelay",
+                "fragmentfallbackdelay" to "fragmentFallbackDelay", "ech" to "ech",
+                "minversion" to "minVersion", "maxversion" to "maxVersion", "httpmethod" to "httpMethod",
+                "muxtype" to "multiplex.protocol", "muxmaxc" to "multiplex.max_connections",
+                "mux" to "multiplex.min_streams", "muxsmax" to "multiplex.max_streams",
+                "muxpad" to "multiplex.padding", "muxup" to "multiplex.brutal.up_mbps",
+                "muxdown" to "multiplex.brutal.down_mbps"
+            )
+            "trojan" -> mapOf(
+                "password" to "password", "security" to "security", "tls" to "security",
+                "sni" to "sni", "servername" to "sni", "hostname" to "sni",
+                "fp" to "fingerprint", "fingerprint" to "fingerprint", "alpn" to "alpn",
                 "host" to "host", "path" to "path", "servicename" to "serviceName",
-                "alpn" to "alpn", "fp" to "fingerprint", "fingerprint" to "fingerprint",
-                "ech" to "ech", "minversion" to "minVersion", "maxversion" to "maxVersion",
-                "packetencoding" to "packetEncoding", "ed" to "maxEarlyData", "eh" to "earlyDataHeaderName",
-                "allowinsecure" to "insecure", "nosni" to "disableSni", "fragment" to "fragment",
-                "fgsleep" to "fragmentFallbackDelay", "muxtype" to "multiplex.protocol",
+                "mode" to "mode", "authority" to "authority", "flow" to "flow", "ech" to "ech",
+                "minversion" to "minVersion", "maxversion" to "maxVersion",
+                "allowinsecure" to "insecure", "insecure" to "insecure",
+                "nosni" to "disableSni", "disablesni" to "disableSni", "fragment" to "fragment",
+                "fgsleep" to "fragmentFallbackDelay", "fragmentfallbackdelay" to "fragmentFallbackDelay",
+                "httpmethod" to "httpMethod", "muxtype" to "multiplex.protocol",
                 "muxmaxc" to "multiplex.max_connections", "mux" to "multiplex.min_streams",
                 "muxsmax" to "multiplex.max_streams", "muxpad" to "multiplex.padding",
-                "muxup" to "multiplex.brutal.up_mbps", "muxdown" to "multiplex.brutal.down_mbps")
-            "vmess" -> mapOf("uuid" to "uuid", "aid" to "alterId", "cipher" to "cipher",
-                "scy" to "cipher", "network" to "transport", "type" to "transport", "tls" to "security",
-                "sni" to "sni", "fp" to "fingerprint", "alpn" to "alpn", "host" to "host",
-                "path" to "path", "headertype" to "headerType", "servicename" to "serviceName",
-                "seed" to "seed", "mode" to "mode", "authority" to "authority",
-                "packetencoding" to "packetEncoding", "globalpadding" to "globalPadding",
-                "authenticatedlength" to "authenticatedLength", "ed" to "maxEarlyData", "eh" to "earlyDataHeaderName",
-                "allowinsecure" to "insecure", "nosni" to "disableSni", "fragment" to "fragment",
-                "ech" to "ech", "minversion" to "minVersion", "maxversion" to "maxVersion",
-                "fgsleep" to "fragmentFallbackDelay", "muxtype" to "multiplex.protocol",
-                "muxmaxc" to "multiplex.max_connections", "mux" to "multiplex.min_streams",
-                "muxsmax" to "multiplex.max_streams", "muxpad" to "multiplex.padding",
-                "muxup" to "multiplex.brutal.up_mbps", "muxdown" to "multiplex.brutal.down_mbps")
-            "trojan" -> mapOf("password" to "password", "security" to "security", "sni" to "sni",
-                "fp" to "fingerprint", "alpn" to "alpn", "type" to "transport", "network" to "transport",
-                "host" to "host", "path" to "path", "servicename" to "serviceName",
-                "mode" to "mode", "authority" to "authority", "flow" to "flow",
-                "ech" to "ech", "minversion" to "minVersion", "maxversion" to "maxVersion",
-                "allowinsecure" to "insecure", "nosni" to "disableSni", "fragment" to "fragment",
-                "fgsleep" to "fragmentFallbackDelay", "muxtype" to "multiplex.protocol",
-                "muxmaxc" to "multiplex.max_connections", "mux" to "multiplex.min_streams",
-                "muxsmax" to "multiplex.max_streams", "muxpad" to "multiplex.padding",
-                "muxup" to "multiplex.brutal.up_mbps", "muxdown" to "multiplex.brutal.down_mbps")
-            "ss" -> mapOf("method" to "method", "password" to "password", "plugin" to "plugin",
-                "pluginopts" to "pluginOptions")
-            "ssr" -> mapOf("method" to "method", "password" to "password",
+                "muxup" to "multiplex.brutal.up_mbps", "muxdown" to "multiplex.brutal.down_mbps"
+            )
+            "ss" -> mapOf(
+                "method" to "method", "password" to "password", "plugin" to "plugin",
+                "pluginopts" to "pluginOptions", "pluginoptions" to "pluginOptions",
+                "muxtype" to "multiplex.protocol", "muxmaxc" to "multiplex.max_connections",
+                "mux" to "multiplex.min_streams", "muxsmax" to "multiplex.max_streams",
+                "muxpad" to "multiplex.padding", "muxup" to "multiplex.brutal.up_mbps",
+                "muxdown" to "multiplex.brutal.down_mbps"
+            )
+            "ssr" -> mapOf(
+                "method" to "method", "password" to "password",
                 "protocolparamtype" to "ssrProtocol", "protocolparam" to "ssrProtocolParam",
-                "obfs" to "obfs", "obfsparam" to "obfsParam")
-            "hysteria2" -> mapOf("auth" to "auth", "password" to "auth", "sni" to "sni",
-                "hostname" to "sni", "alpn" to "alpn", "fp" to "fingerprint",
-                "pcs" to "pinnedPeerCertificateSha256", "vcn" to "verifyPeerCertificateByName",
-                "insecure" to "insecure", "pinsha256" to "pinSHA256", "ech" to "ech",
-                "obfs" to "obfs", "obfspassword" to "obfsPassword", "up" to "up", "down" to "down",
-                "serverports" to "serverPorts", "hopinterval" to "hopInterval",
+                "obfs" to "obfs", "obfsparam" to "obfsParam"
+            )
+            "hysteria2" -> mapOf(
+                "auth" to "auth", "password" to "auth", "security" to "security", "tls" to "security",
+                "sni" to "sni", "servername" to "sni", "hostname" to "sni", "alpn" to "alpn",
+                "fp" to "fingerprint", "fingerprint" to "fingerprint",
+                "pcs" to "pinnedPeerCertificateSha256", "pinnedpeercertificatesha256" to "pinnedPeerCertificateSha256",
+                "vcn" to "verifyPeerCertificateByName", "verifypeercertificatebyname" to "verifyPeerCertificateByName",
+                "insecure" to "insecure", "allowinsecure" to "insecure", "pinsha256" to "pinSHA256",
+                "ech" to "ech", "obfs" to "obfs", "obfspassword" to "obfsPassword",
+                "up" to "up", "upmbps" to "up", "down" to "down", "downmbps" to "down",
+                "serverports" to "serverPorts", "mport" to "serverPorts", "hopinterval" to "hopInterval",
                 "obfsminpacketsize" to "obfsMinPacketSize", "obfsmaxpacketsize" to "obfsMaxPacketSize",
-                "allowinsecure" to "insecure", "nosni" to "disableSni", "fragment" to "fragment",
-                "fgsleep" to "fragmentFallbackDelay", "minversion" to "minVersion", "maxversion" to "maxVersion")
+                "nosni" to "disableSni", "disablesni" to "disableSni", "fragment" to "fragment",
+                "fgsleep" to "fragmentFallbackDelay", "fragmentfallbackdelay" to "fragmentFallbackDelay",
+                "minversion" to "minVersion", "maxversion" to "maxVersion"
+            )
             else -> throw ConversionException("UNSUPPORTED_PROTOCOL", "protocol")
+        }
+        fun uniqueValue(keys: Set<String>, field: String): Any? {
+            val values = identity.entries.filter { norm(it.key) in keys }.map { it.value }
+                .filter { it != null && it != "" }.distinct()
+            if (values.size > 1) throw ConversionException("INVALID_CONFIG", "conflicting_" + field)
+            return values.firstOrNull()
         }
         fun legacyBoolean(value: Any?, field: String): Boolean = when (value) {
             is Boolean -> value
@@ -133,27 +170,69 @@ object SingBoxRenderer {
             }
             else -> throw ConversionException("INVALID_CONFIG", field)
         }
-        val result = linkedMapOf<String, Any?>("schemaVersion" to 1,
-            "protocol" to when (protocol) { "ss" -> "shadowsocks"; "ssr" -> "shadowsocksr"; else -> protocol })
+
+        val result = linkedMapOf<String, Any?>(
+            "schemaVersion" to 1,
+            "protocol" to when (protocol) { "ss" -> "shadowsocks"; "ssr" -> "shadowsocksr"; else -> protocol }
+        )
+        uniqueValue(setOf("server", "add", "address"), "server")?.let { result["server"] = it }
+        uniqueValue(setOf("port", "serverport"), "port")?.let { result["port"] = it }
+
+        val networkValue = uniqueValue(setOf("network", "net"), "network")?.toString()?.trim()?.lowercase()
+        val typeValue = uniqueValue(setOf("type"), "type")?.toString()?.trim()?.lowercase()
+        val explicitTransport = uniqueValue(setOf("transport"), "transport")?.toString()?.trim()?.lowercase()
+        val headerType = uniqueValue(setOf("headertype", "header"), "headerType")?.toString()?.trim()?.lowercase()
+        val selectedTransport = when {
+            !explicitTransport.isNullOrBlank() -> explicitTransport
+            !networkValue.isNullOrBlank() && networkValue in setOf("tcp", "raw", "none") &&
+                (typeValue == "http" || headerType == "http") -> "http"
+            !networkValue.isNullOrBlank() -> networkValue
+            !typeValue.isNullOrBlank() -> typeValue
+            else -> null
+        }
+        selectedTransport?.let {
+            result["transport"] = when (it) {
+                "raw", "none", "tcp" -> "tcp"
+                "websocket" -> "ws"
+                "h2" -> "http"
+                else -> it
+            }
+        }
+
+        val metadataKeys = setOf("protocol", "server", "add", "address", "port", "serverport",
+            "network", "net", "type", "transport", "headertype", "header",
+            "name", "remark", "remarks", "ps", "tag", "version")
+        val known = metadataKeys + fields.keys
         val multiplex = linkedMapOf<String, Any?>()
-        identity.entries.firstOrNull { norm(it.key) == "server" }?.value?.let { result["server"] = it }
-        identity.entries.firstOrNull { norm(it.key) == "port" }?.value?.let { result["port"] = it }
-        val known = setOf("protocol", "server", "port") + fields.keys
+        val assigned = linkedMapOf<String, Any?>()
         identity.forEach { (key, value) ->
             val normalized = norm(key)
-            if (normalized !in known && value != null && value != "")
-                throw ConversionException("UNSUPPORTED_FEATURE", key)
-            val target = fields[normalized]
-            if (target != null && value != null && value != "") {
+            if (normalized in metadataKeys || value == null || value == "") return@forEach
+            if (normalized !in known) throw ConversionException("UNSUPPORTED_FEATURE", key)
+            var target = fields[normalized]
+            if (protocol == "vmess" && normalized == "security") {
+                val securityValue = value.toString().trim().lowercase()
+                target = if (securityValue in setOf("tls", "none", "reality")) "security" else "cipher"
+            }
+            if (target != null) {
                 val booleanFields = setOf("insecure", "disableSni", "fragment", "globalPadding", "authenticatedLength")
                 val normalizedValue = when {
-                    target in booleanFields -> legacyBoolean(value, key)
-                    target == "multiplex.padding" -> legacyBoolean(value, key)
+                    target in booleanFields || target == "multiplex.padding" -> legacyBoolean(value, key)
                     else -> value
                 }
                 if (target.startsWith("multiplex.")) {
-                    multiplex[target.substringAfter("multiplex.")] = normalizedValue
-                } else result[target] = normalizedValue
+                    val muxKey = target.substringAfter("multiplex.")
+                    val previous = multiplex[muxKey]
+                    if (previous != null && previous != normalizedValue)
+                        throw ConversionException("INVALID_CONFIG", "conflicting_" + target)
+                    multiplex[muxKey] = normalizedValue
+                } else {
+                    val previous = assigned[target]
+                    if (previous != null && previous != normalizedValue)
+                        throw ConversionException("INVALID_CONFIG", "conflicting_" + target)
+                    assigned[target] = normalizedValue
+                    result[target] = normalizedValue
+                }
             }
         }
         if (multiplex.isNotEmpty()) {
