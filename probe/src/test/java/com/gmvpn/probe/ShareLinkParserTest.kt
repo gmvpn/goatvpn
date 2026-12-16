@@ -422,6 +422,20 @@ class ShareLinkParserTest {
         assertEquals(4, multiplex["max_connections"])
     }
 
+
+    @Test fun normalizesBooleanLegacyTlsFlag() {
+        val descriptor = SingBoxRenderer.normalizeLegacyIdentity(
+            mapOf(
+                "protocol" to "trojan",
+                "server" to "edge.example",
+                "port" to 443,
+                "password" to "secret",
+                "tls" to true
+            )
+        )
+        assertEquals(true, nested(SingBoxRenderer.renderOutbound(descriptor), "tls")["enabled"])
+    }
+
     @Test fun rejectsUnsupportedProtocolsExplicitly() {
         val error = assertThrows(ConversionException::class.java) {
             ShareLinkParser.parseDescriptor("ssr://YWJj")
