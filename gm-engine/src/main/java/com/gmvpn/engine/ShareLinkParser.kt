@@ -371,12 +371,18 @@ object ShareLinkParser {
             "ws" -> {
                 val path = q.one("path").orEmpty()
                 val parsedPath = parsePathAndEarlyData(path, q)
-                if (parsedPath.first.isNotBlank()) d["path"] = parsedPath.first
-                q.one("host", "wshost")?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
-                parsedPath.second?.let { d["maxEarlyData"] = it }
+                if (parsedPath.second != null && parsedPath.second < 0)
+                    throw ConversionException("INVALID_CONFIG", "maxEarlyData")
                 val earlyHeader = q.one("eh", "earlyDataHeaderName")
-                if (!earlyHeader.isNullOrBlank()) d["earlyDataHeaderName"] = earlyHeader
-                else if (path.isNotBlank()) d["earlyDataHeaderName"] = "Sec-WebSocket-Protocol"
+                if (path.isBlank() && ((parsedPath.second ?: 0) > 0 || !earlyHeader.isNullOrBlank()))
+                    throw ConversionException("INVALID_CONFIG", "websocket_early_data_requires_path")
+                if (parsedPath.first.isNotBlank()) {
+                    d["path"] = parsedPath.first
+                    parsedPath.second?.takeIf { it > 0 }?.let { d["maxEarlyData"] = it }
+                    d["earlyDataHeaderName"] = earlyHeader?.takeIf { it.isNotBlank() }
+                        ?: "Sec-WebSocket-Protocol"
+                }
+                q.one("host", "wshost")?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
             }
             "http" -> {
                 q.one("path")?.takeIf { it.isNotBlank() }?.let { d["path"] = it }
