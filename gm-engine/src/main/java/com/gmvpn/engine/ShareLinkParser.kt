@@ -168,6 +168,9 @@ object ShareLinkParser {
     private fun parseHysteria2(uri: URI, q: Query): Map<String, Any?> {
         val (host, port) = endpoint(uri, 443)
         val d = base("hysteria2", host, port)
+        val requestedSecurity = q.one("security")?.lowercase()
+        if (requestedSecurity != null && requestedSecurity != "tls")
+            throw ConversionException("UNSUPPORTED_FEATURE", "security")
         val userInfo = uri.rawUserInfo?.let { percentDecode(it) }.orEmpty()
         val auth = when {
             userInfo.isNotBlank() -> {
