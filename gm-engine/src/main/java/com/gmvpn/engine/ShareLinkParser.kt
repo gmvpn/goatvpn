@@ -38,7 +38,7 @@ object ShareLinkParser {
         }
 
         fun list(vararg names: String): List<String> =
-            names.asSequence().mapNotNull { values[canonical(it)] }.flatten()
+            names.asSequence().mapNotNull { values[ShareLinkParser.canonical(it)] }.flatten()
                 .flatMap { it.split(',') }.map { it.trim() }.filter { it.isNotEmpty() }
 
         fun has(vararg names: String): Boolean = names.any { values.containsKey(ShareLinkParser.canonical(it)) }
@@ -51,7 +51,7 @@ object ShareLinkParser {
         }
 
         fun raw(vararg names: String): List<String> =
-            names.asSequence().mapNotNull { values[canonical(it)] }.flatten().toList()
+            names.asSequence().mapNotNull { values[ShareLinkParser.canonical(it)] }.flatten().toList()
     }
 
     fun parseDescriptor(rawText: String): Map<String, Any?> {
@@ -242,7 +242,7 @@ object ShareLinkParser {
     }
 
     private fun addTransport(d: MutableMap<String, Any?>, q: Query) {
-        val network = (q.one("net", "network", "type") ?: "tcp").lowercase()
+        val network = (q.one("net", "network") ?: q.one("type") ?: "tcp").lowercase()
         val type = q.one("type")?.lowercase()
         val headerType = q.one("headerType", "header")?.lowercase()
         val raw = if ((type == "http" || headerType == "http") && network in setOf("", "tcp", "raw")) "http" else network
@@ -288,7 +288,7 @@ object ShareLinkParser {
 
     private fun parsePathAndEarlyData(path: String, q: Query): Pair<String, Int?> {
         if (path.isBlank()) return "" to q.one("ed", "maxEarlyData")?.toIntOrNull()
-        val uri = try { URI(path) } catch (_: Exception) { return path to q.one("ed", "maxEarlyData")?.toIntOrNull() }
+        val uri = try { URI(path) } catch (_: Exception) { return path to q.int("ed", "maxEarlyData") }
         val pathQuery = Query(uri.rawQuery)
         val early = q.int("ed", "maxEarlyData") ?: pathQuery.int("ed")
         val remaining = uri.rawQuery?.split('&')?.filterNot { it.substringBefore('=').equals("ed", true) }
