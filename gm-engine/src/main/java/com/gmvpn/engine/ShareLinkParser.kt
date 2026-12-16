@@ -87,7 +87,7 @@ object ShareLinkParser {
             val base = setOf("net", "network", "type")
             base + when (transport) {
                 "ws" -> setOf("path", "host", "wshost", "ed", "maxearlydata", "eh", "earlydataheadername")
-                "http" -> setOf("path", "host", "headertype", "header")
+                "http" -> setOf("path", "host", "headertype", "header", "httpmethod")
                 "httpupgrade" -> setOf("path", "host")
                 "grpc" -> setOf("path", "servicename", "authority", "mode")
                 "tcp" -> setOf("headertype", "header")
@@ -359,7 +359,14 @@ object ShareLinkParser {
             "http" -> {
                 q.one("path")?.takeIf { it.isNotBlank() }?.let { d["path"] = it }
                 q.list("host").takeIf { it.isNotEmpty() }?.let { d["hostList"] = it }
-                if (d["security"] != "tls") d["httpMethod"] = "GET"
+                val method = q.one("httpMethod")
+                if (!method.isNullOrBlank()) d["httpMethod"] = method
+                else {
+                    val shouldUseGet = if (d["protocol"] == "vmess")
+                        q.one("security")?.lowercase() != "tls"
+                    else d["security"] != "tls"
+                    if (shouldUseGet) d["httpMethod"] = "GET"
+                }
             }
             "httpupgrade" -> {
                 q.one("path")?.takeIf { it.isNotBlank() }?.let { d["path"] = it }
