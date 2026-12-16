@@ -3,25 +3,62 @@ package com.gmvpn.engine
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.Base64
 
 /**
- * Parses common proxy share URIs directly into the canonical GM Engine descriptor.
- * No Xray/libXray runtime or parser is involved.
+ * Strict share-link parser for the sing-box 1.14.9 descriptor.
+ *
+ * Query names are normalized before lookup. Repeated list values are preserved;
+ * conflicting repeated scalar values are rejected instead of silently overwritten.
+ * Unsupported transports/features are rejected explicitly by the renderer.
  */
 object ShareLinkParser {
+    private class Query(raw: String?) {
+        private val values = linkedMapOf<String, MutableList<String>>()
+
+        init {
+            if (!raw.isNullOrBlank()) {
+                raw.split('&').forEach { item ->
+                    if (item.isEmpty()) return@forEach
+                    val split = item.indexOf('=')
+                    val key = canonical(percentDecode(if (split < 0) item else item.substring(0, split)))
+                    if (key.isBlank()) return@forEach
+                    val value = percentDecode(if (split < 0) "" else item.substring(split + 1))
+                    values.getOrPut(key) { mutableListOf() }.add(value)
+                }
+            }
+        }
+
+        fun one(vararg names: String): String? {
+            val found = names.asSequence().mapNotNull { values[canonical(it)] }.flatten().toList()
+            if (found.isEmpty()) return null
+            val distinct = found.distinct()
+            if (distinct.size > 1) throw ConversionException("INVALID_CONFIG", "conflicting_query_parameter")
+            return distinct.first()
+        }
+
+        fun list(vararg names: String): List<String> =
+            names.asSequence().mapNotNull { values[canonical(it)] }.flatten()
+                .flatMap { it.split(',') }.map { it.trim() }.filter { it.isNotEmpty() }
+
+        fun has(vararg names: String): Boolean = names.any { values.containsKey(canonical(it)) }
+
+        fun bool(vararg names: String): Boolean? = one(*names)?.let { parseBoolean(it) }
+
+        fun raw(vararg names: String): List<String> =
+            names.asSequence().mapNotNull { values[canonical(it)] }.flatten().toList()
+    }
+
     fun parseDescriptor(rawText: String): Map<String, Any?> {
         val lines = rawText.replace("\r\n", "\n").lineSequence()
-            .map { it.trim() }.filter { it.isNotEmpty() }.toList()
+            .map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toList()
         if (lines.size != 1) throw ConversionException("INVALID_SHARE_LINK", "linkCount")
         val link = lines.single()
-        val uri = try {
-            URI(link)
-        } catch (_: Exception) {
+        val uri = try { URI(link) } catch (_: Exception) {
             throw ConversionException("INVALID_SHARE_LINK", "uri")
         }
         val scheme = uri.scheme?.lowercase() ?: throw ConversionException("INVALID_SHARE_LINK", "scheme")
-        val query = parseQuery(uri.rawQuery)
-
+        val query = Query(uri.rawQuery)
         return when (scheme) {
             "vless" -> parseVless(uri, query)
             "vmess" -> parseVmess(uri, query)
@@ -32,185 +69,225 @@ object ShareLinkParser {
         }
     }
 
-    private fun parseVless(uri: URI, q: Map<String, String>): Map<String, Any?> {
-        val endpoint = endpoint(uri)
-        val uuid = requiredUserInfo(uri)
-        val encryption = q["encryption"]?.lowercase().orEmpty()
-        if (encryption.isNotEmpty() && encryption != "none") {
+    private fun parseVless(uri: URI, q: Query): Map<String, Any?> {
+        val (host, port) = endpoint(uri, 443)
+        val d = base("vless", host, port)
+        d["uuid"] = requiredUserInfo(uri)
+        val encryption = q.one("encryption")?.lowercase()
+        if (!encryption.isNullOrBlank() && encryption != "none") {
             throw ConversionException("UNSUPPORTED_FEATURE", "encryption")
         }
-        val d = base("vless", endpoint.first, endpoint.second)
-        d["uuid"] = uuid
-        q["flow"]?.takeIf { it.isNotBlank() }?.let { d["flow"] = it }
-        addTls(d, q, "none")
+        q.one("flow")?.takeIf { it.isNotBlank() }?.let { d["flow"] = it }
+        addTls(d, q, "none", host, true)
         addTransport(d, q)
+        d["packetEncoding"] = q.one("packetencoding", "packetEncoding") ?: "xudp"
         return d
     }
 
-    private fun parseVmess(uri: URI, q: Map<String, String>): Map<String, Any?> {
-        val endpoint = endpoint(uri)
-        val d = base("vmess", endpoint.first, endpoint.second)
+    private fun parseVmess(uri: URI, q: Query): Map<String, Any?> {
+        val (host, port) = endpoint(uri, 443)
+        val d = base("vmess", host, port)
         d["uuid"] = requiredUserInfo(uri)
-        val alterId = (q["aid"] ?: q["alterId"] ?: "0").toIntOrNull()
+        val alterId = (q.one("aid", "alterId") ?: "0").toIntOrNull()
             ?: throw ConversionException("INVALID_CONFIG", "alterId")
+        if (alterId < 0) throw ConversionException("INVALID_CONFIG", "alterId")
         d["alterId"] = alterId
-        val rawSecurity = q["security"]?.lowercase()
-        val cipher = q["encryption"] ?: q["scy"] ?:
-            if (rawSecurity !in setOf("tls", "reality", "none", null)) rawSecurity else "auto"
-        d["cipher"] = cipher
+        val rawSecurity = q.one("security")?.lowercase()
+        val cipher = q.one("encryption", "scy", "cipher")
+            ?: if (rawSecurity !in setOf("tls", "reality", "none", null)) rawSecurity else "auto"
+        d["cipher"] = cipher?.lowercase() ?: "auto"
         val tlsSecurity = when {
             rawSecurity in setOf("tls", "reality", "none") -> rawSecurity ?: "none"
-            isTrue(q["tls"]) || q["tls"]?.lowercase() == "tls" -> "tls"
+            q.bool("tls") == true || q.one("tls")?.equals("tls", true) == true -> "tls"
             else -> "none"
         }
-        addTls(d, q + ("security" to tlsSecurity), "none")
+        addTls(d, q, tlsSecurity, host, false)
         addTransport(d, q)
+        d["packetEncoding"] = q.one("packetencoding") ?: "xudp"
+        d["globalPadding"] = q.bool("globalpadding") ?: false
+        d["authenticatedLength"] = q.bool("authenticatedlength") ?: true
         return d
     }
 
-    private fun parseTrojan(uri: URI, q: Map<String, String>): Map<String, Any?> {
-        val endpoint = endpoint(uri)
-        val d = base("trojan", endpoint.first, endpoint.second)
+    private fun parseTrojan(uri: URI, q: Query): Map<String, Any?> {
+        val (host, port) = endpoint(uri, 443)
+        val d = base("trojan", host, port)
         d["password"] = requiredUserInfo(uri)
-        addTls(d, q, "tls")
+        addTls(d, q, "tls", host, false)
         addTransport(d, q)
         return d
     }
 
-    private fun parseHysteria2(uri: URI, q: Map<String, String>): Map<String, Any?> {
-        val endpoint = endpoint(uri)
-        val d = base("hysteria2", endpoint.first, endpoint.second)
-        d["auth"] = requiredUserInfo(uri)
+    private fun parseHysteria2(uri: URI, q: Query): Map<String, Any?> {
+        val (host, port) = endpoint(uri, 443)
+        val d = base("hysteria2", host, port)
+        val userInfo = uri.rawUserInfo?.let { percentDecode(it) }.orEmpty()
+        val auth = when {
+            userInfo.isNotBlank() -> userInfo
+            !q.one("auth").isNullOrBlank() -> q.one("auth")!!
+            else -> throw ConversionException("INVALID_SHARE_LINK", "userinfo")
+        }
+        // Hysteria2 userpass is represented to sing-box as "username:password".
+        d["auth"] = auth
         d["security"] = "tls"
-        q["sni"]?.takeIf { it.isNotBlank() }?.let { d["sni"] = it }
-        q["fp"]?.takeIf { it.isNotBlank() }?.let { d["fingerprint"] = it }
-        q["alpn"]?.let { splitList(it).takeIf { values -> values.isNotEmpty() }?.let { values -> d["alpn"] = values } }
-        if (isTrue(q["insecure"] ?: q["allowInsecure"])) d["insecure"] = true
-        q["obfs"]?.takeIf { it.isNotBlank() }?.let { d["obfs"] = it }
-        q["obfs-password"]?.takeIf { it.isNotBlank() }?.let { d["obfsPassword"] = it }
-        q["up"]?.takeIf { it.isNotBlank() }?.let { d["up"] = it }
-        q["down"]?.takeIf { it.isNotBlank() }?.let { d["down"] = it }
+        q.one("sni", "serverName", "hostname")?.takeIf { it.isNotBlank() }?.let { d["sni"] = it }
+            ?: run { d["sni"] = host }
+        q.one("fp", "fingerprint")?.takeIf { it.isNotBlank() }?.let { d["fingerprint"] = it }
+        q.list("alpn").takeIf { it.isNotEmpty() }?.let { d["alpn"] = it }
+        if (q.bool("insecure", "allowInsecure") == true) d["insecure"] = true
+        q.one("obfs")?.takeIf { it.isNotBlank() }?.let { d["obfs"] = it.lowercase() }
+        q.one("obfs-password", "obfsPassword")?.takeIf { it.isNotBlank() }?.let { d["obfsPassword"] = it }
+        q.one("obfsMinPacketSize")?.toIntOrNull()?.let { d["obfsMinPacketSize"] = it }
+        q.one("obfsMaxPacketSize")?.toIntOrNull()?.let { d["obfsMaxPacketSize"] = it }
+        q.one("up", "upMbps")?.takeIf { it.isNotBlank() }?.let { d["up"] = it }
+        q.one("down", "downMbps")?.takeIf { it.isNotBlank() }?.let { d["down"] = it }
+        q.one("pinSHA256", "pcs")?.takeIf { it.isNotBlank() }?.let { d["pinSHA256"] = it }
+        q.one("vcn")?.takeIf { it.isNotBlank() }?.let { d["verifyPeerCertificateByName"] = it }
+        q.one("ech")?.takeIf { it.isNotBlank() }?.let { d["ech"] = it }
+        q.one("serverPorts", "mport")?.takeIf { it.isNotBlank() }?.let { d["serverPorts"] = it.split(',').map(String::trim) }
+        q.one("hopInterval")?.takeIf { it.isNotBlank() }?.let { d["hopInterval"] = it }
         return d
     }
 
-    private fun parseShadowsocks(uri: URI, q: Map<String, String>): Map<String, Any?> {
+    private fun parseShadowsocks(uri: URI, q: Query): Map<String, Any?> {
         var host: String? = uri.host?.removeSurrounding("[", "]")
         var port = uri.port
-        var auth: String? = uri.rawUserInfo?.let { percentDecode(it, plusAsSpace = false) }
+        var auth: String? = uri.rawUserInfo?.let { percentDecode(it) }
 
-        if (host.isNullOrBlank() || port !in 1..65535 || auth.isNullOrBlank()) {
-            val encoded = uri.rawSchemeSpecificPart.substringBefore("#").substringBefore("?")
-            val decoded = decodeBase64(encoded)
+        if (host.isNullOrBlank()) {
+            val payload = uri.rawSchemeSpecificPart.substringBefore('#').substringBefore('?')
+            val decoded = decodeBase64(payload)
                 ?: throw ConversionException("INVALID_SHARE_LINK", "shadowsocks")
             val at = decoded.lastIndexOf('@')
             if (at <= 0) throw ConversionException("INVALID_SHARE_LINK", "shadowsocks.userinfo")
             auth = decoded.substring(0, at)
-            val endpointUri = try { URI("ss://" + decoded.substring(at + 1)) }
-                catch (_: Exception) { throw ConversionException("INVALID_SHARE_LINK", "shadowsocks.endpoint") }
-            host = endpointUri.host?.removeSurrounding("[", "]")
-            port = endpointUri.port
+            val endpoint = parseAuthority(decoded.substring(at + 1), 443)
+            host = endpoint.first
+            port = endpoint.second
+        } else if (auth.isNullOrBlank()) {
+            throw ConversionException("INVALID_SHARE_LINK", "shadowsocks.userinfo")
         }
 
-        val credentials = decodeBase64(auth!!) ?: auth!!
-        val separator = credentials.indexOf(':')
-        if (separator <= 0 || separator == credentials.lastIndex) {
+        val rawAuth = auth ?: throw ConversionException("INVALID_SHARE_LINK", "shadowsocks.credentials")
+        val decodedAuth = decodeBase64(rawAuth)?.takeIf { it.contains(':') } ?: rawAuth
+        val separator = decodedAuth.indexOf(':')
+        if (separator <= 0 || separator == decodedAuth.lastIndex) {
             throw ConversionException("INVALID_SHARE_LINK", "shadowsocks.credentials")
         }
-        val d = base("shadowsocks", host ?: throw ConversionException("INVALID_CONFIG", "server"), port)
-        d["method"] = credentials.substring(0, separator)
-        d["password"] = credentials.substring(separator + 1)
-
-        q["plugin"]?.takeIf { it.isNotBlank() }?.let { plugin ->
-            val parts = plugin.split(';', limit = 2)
+        val d = base("shadowsocks", host!!, if (port == -1) 443 else port)
+        d["method"] = decodedAuth.substring(0, separator)
+        d["password"] = decodedAuth.substring(separator + 1)
+        q.one("plugin")?.takeIf { it.isNotBlank() }?.let { pluginValue ->
+            val parts = pluginValue.split(';', limit = 2)
             d["plugin"] = parts[0]
-            val options = parts.getOrNull(1) ?: q["plugin_opts"].orEmpty()
+            val options = parts.getOrNull(1) ?: q.one("pluginopts", "pluginOptions").orEmpty()
             if (options.isNotBlank()) d["pluginOptions"] = options
         }
         return d
     }
 
-    private fun addTls(d: MutableMap<String, Any?>, q: Map<String, String>, defaultSecurity: String) {
-        val security = (q["security"] ?: defaultSecurity).lowercase()
+    private fun addTls(
+        d: MutableMap<String, Any?>,
+        q: Query,
+        defaultSecurity: String,
+        server: String,
+        realityAllowed: Boolean
+    ) {
+        val security = (q.one("security")?.lowercase() ?: defaultSecurity).ifBlank { defaultSecurity }
         when (security) {
-            "", "none" -> return
+            "", "none", "auto" -> return
             "tls" -> d["security"] = "tls"
-            "reality" -> d["security"] = "reality"
+            "reality" -> {
+                if (!realityAllowed) throw ConversionException("UNSUPPORTED_FEATURE", "reality")
+                d["security"] = "reality"
+            }
             else -> throw ConversionException("UNSUPPORTED_FEATURE", "security")
         }
-        (q["sni"] ?: q["serverName"])?.takeIf { it.isNotBlank() }?.let { d["sni"] = it }
-        q["fp"]?.takeIf { it.isNotBlank() }?.let { d["fingerprint"] = it }
-        q["alpn"]?.let { splitList(it).takeIf { values -> values.isNotEmpty() }?.let { values -> d["alpn"] = values } }
-        if (isTrue(q["insecure"] ?: q["allowInsecure"])) d["insecure"] = true
+        q.one("sni", "serverName", "hostname")?.takeIf { it.isNotBlank() }?.let { d["sni"] = it }
+            ?: run { d["sni"] = server }
+        q.one("fp", "fingerprint")?.takeIf { it.isNotBlank() }?.let { d["fingerprint"] = it }
+        q.list("alpn").takeIf { it.isNotEmpty() }?.let { d["alpn"] = it }
+        q.bool("insecure", "allowInsecure")?.let { d["insecure"] = it }
+        q.bool("disableSni")?.let { d["disableSni"] = it }
+        q.one("minVersion")?.takeIf { it.isNotBlank() }?.let { d["minVersion"] = it }
+        q.one("maxVersion")?.takeIf { it.isNotBlank() }?.let { d["maxVersion"] = it }
+        q.one("ech")?.takeIf { it.isNotBlank() }?.let { d["ech"] = it }
         if (security == "reality") {
-            q["pbk"]?.takeIf { it.isNotBlank() }?.let { d["publicKey"] = it }
-            q["sid"]?.takeIf { it.isNotBlank() }?.let { d["shortId"] = it }
+            q.one("pbk", "publicKey")?.takeIf { it.isNotBlank() }?.let { d["publicKey"] = it }
+            q.one("sid", "shortId")?.let { d["shortId"] = it }
+            q.one("spx", "spiderX")?.takeIf { it.isNotBlank() }?.let { d["spiderX"] = it }
         }
     }
 
-    private fun addTransport(d: MutableMap<String, Any?>, q: Map<String, String>) {
-        val raw = (q["type"] ?: q["network"] ?: "tcp").lowercase()
+    private fun addTransport(d: MutableMap<String, Any?>, q: Query) {
+        val raw = (q.one("type", "network") ?: "tcp").lowercase()
         val transport = when (raw) {
             "", "tcp", "raw", "none" -> "tcp"
-            "ws", "grpc", "http", "httpupgrade" -> raw
+            "ws", "websocket" -> "ws"
+            "grpc", "http", "httpupgrade", "quic" -> raw
+            "h2" -> "http"
             else -> throw ConversionException("UNSUPPORTED_FEATURE", "transport")
         }
         d["transport"] = transport
         when (transport) {
             "ws" -> {
-                q["path"]?.takeIf { it.isNotBlank() }?.let { d["path"] = it }
-                q["host"]?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
+                q.one("path")?.takeIf { it.isNotBlank() }?.let { d["path"] = it }
+                q.one("host", "wshost")?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
+                q.one("ed", "maxEarlyData")?.toIntOrNull()?.let { d["maxEarlyData"] = it }
+                q.one("eh", "earlyDataHeaderName")?.takeIf { it.isNotBlank() }?.let { d["earlyDataHeaderName"] = it }
             }
             "http" -> {
-                q["path"]?.takeIf { it.isNotBlank() }?.let { d["path"] = it }
-                q["host"]?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
+                q.one("path")?.takeIf { it.isNotBlank() }?.let { d["path"] = it }
+                q.list("host") .takeIf { it.isNotEmpty() }?.let { d["hostList"] = it }
             }
             "httpupgrade" -> {
-                q["path"]?.takeIf { it.isNotBlank() }?.let { d["path"] = it }
-                q["host"]?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
+                q.one("path")?.takeIf { it.isNotBlank() }?.let { d["path"] = it }
+                q.one("host")?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
             }
             "grpc" -> {
-                (q["serviceName"] ?: q["service_name"])?.takeIf { it.isNotBlank() }
-                    ?.let { d["serviceName"] = it }
-                if (!q["authority"].isNullOrBlank()) {
-                    throw ConversionException("UNSUPPORTED_FEATURE", "authority")
-                }
+                q.one("serviceName", "service_name")?.takeIf { it.isNotBlank() }?.let { d["serviceName"] = it }
+                q.one("authority")?.takeIf { it.isNotBlank() }?.let { d["authority"] = it }
+                q.one("mode")?.takeIf { it.isNotBlank() }?.let { d["mode"] = it }
             }
             "tcp" -> {
-                if (!q["headerType"].isNullOrBlank() && q["headerType"] != "none") {
-                    throw ConversionException("UNSUPPORTED_FEATURE", "headerType")
-                }
+                q.one("headerType", "header")?.takeIf { it.isNotBlank() && !it.equals("none", true) }
+                    ?.let { d["headerType"] = it }
             }
         }
     }
 
-    private fun endpoint(uri: URI): Pair<String, Int> {
-        val host = uri.host?.removeSurrounding("[", "]")
-        val port = uri.port
-        if (!host.isNullOrBlank() && port in 1..65535) return host to port
-
+    private fun endpoint(uri: URI, defaultPort: Int): Pair<String, Int> {
         val authority = uri.rawAuthority?.substringAfterLast('@')
             ?: throw ConversionException("INVALID_SHARE_LINK", "authority")
-        if (authority.startsWith("[")) {
-            val end = authority.indexOf(']')
-            if (end <= 1 || end + 2 >= authority.length || authority[end + 1] != ':') {
-                throw ConversionException("INVALID_SHARE_LINK", "authority")
-            }
-            val parsedPort = authority.substring(end + 2).toIntOrNull()
-                ?: throw ConversionException("INVALID_CONFIG", "port")
-            return authority.substring(1, end) to parsedPort
-        }
-        val separator = authority.lastIndexOf(':')
-        if (separator <= 0) throw ConversionException("INVALID_SHARE_LINK", "authority")
-        val parsedPort = authority.substring(separator + 1).toIntOrNull()
-            ?: throw ConversionException("INVALID_CONFIG", "port")
-        return authority.substring(0, separator) to parsedPort
+        return parseAuthority(authority, defaultPort)
     }
 
-    private fun requiredUserInfo(uri: URI): String {
-        val value = uri.rawUserInfo?.let { percentDecode(it, plusAsSpace = false) }?.takeIf { it.isNotBlank() }
-            ?: throw ConversionException("INVALID_SHARE_LINK", "userinfo")
-        return value
+    private fun parseAuthority(authority: String, defaultPort: Int): Pair<String, Int> {
+        if (authority.startsWith("[")) {
+            val end = authority.indexOf(']')
+            if (end <= 1) throw ConversionException("INVALID_SHARE_LINK", "authority")
+            val host = authority.substring(1, end)
+            val suffix = authority.substring(end + 1)
+            val port = if (suffix.isBlank()) defaultPort else {
+                if (!suffix.startsWith(":")) throw ConversionException("INVALID_SHARE_LINK", "authority")
+                suffix.substring(1).toIntOrNull() ?: throw ConversionException("INVALID_CONFIG", "port")
+            }
+            if (port !in 1..65535) throw ConversionException("INVALID_CONFIG", "port")
+            return host to port
+        }
+        val separator = authority.lastIndexOf(':')
+        if (separator < 0) return authority to defaultPort
+        if (authority.indexOf(':') != separator) throw ConversionException("INVALID_SHARE_LINK", "ipv6_brackets")
+        val host = authority.substring(0, separator)
+        val port = authority.substring(separator + 1).toIntOrNull()
+            ?: throw ConversionException("INVALID_CONFIG", "port")
+        if (host.isBlank() || port !in 1..65535) throw ConversionException("INVALID_CONFIG", "endpoint")
+        return host to port
     }
+
+    private fun requiredUserInfo(uri: URI): String =
+        uri.rawUserInfo?.let { percentDecode(it) }?.takeIf { it.isNotBlank() }
+            ?: throw ConversionException("INVALID_SHARE_LINK", "userinfo")
 
     private fun base(protocol: String, host: String, port: Int): MutableMap<String, Any?> {
         if (host.isBlank()) throw ConversionException("INVALID_CONFIG", "server")
@@ -218,51 +295,28 @@ object ShareLinkParser {
         return linkedMapOf("schemaVersion" to 1, "protocol" to protocol, "server" to host, "port" to port)
     }
 
-    private fun parseQuery(raw: String?): Map<String, String> {
-        if (raw.isNullOrBlank()) return emptyMap()
-        val result = linkedMapOf<String, String>()
-        raw.split('&').forEach { item ->
-            if (item.isEmpty()) return@forEach
-            val split = item.indexOf('=')
-            val key = percentDecode(if (split < 0) item else item.substring(0, split))
-            val value = percentDecode(if (split < 0) "" else item.substring(split + 1))
-            result[key] = value
-        }
-        return result
+    private fun canonical(value: String): String =
+        value.trim().lowercase().replace("_", "").replace("-", "")
+
+    private fun percentDecode(value: String): String = try {
+        URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+    } catch (_: Exception) { value }
+
+    private fun parseBoolean(value: String): Boolean = when (value.trim().lowercase()) {
+        "1", "true", "yes", "on", "tls" -> true
+        "0", "false", "no", "off", "none", "" -> false
+        else -> throw ConversionException("INVALID_CONFIG", "boolean_parameter")
     }
-
-    private fun percentDecode(value: String, plusAsSpace: Boolean = true): String =
-        try {
-            val encoded = if (plusAsSpace) value else value.replace("+", "%2B")
-            URLDecoder.decode(encoded, StandardCharsets.UTF_8.name())
-        } catch (_: Exception) { value }
-
-    private fun splitList(value: String): List<String> =
-        value.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-
-    private fun isTrue(value: String?): Boolean =
-        value?.lowercase() in setOf("1", "true", "yes", "on")
 
     private fun decodeBase64(value: String): String? {
-        val normalized = value.trim().replace('-', '+').replace('_', '/').trimEnd('=')
-        if (normalized.isEmpty() || normalized.length % 4 == 1 ||
-            normalized.any { it !in BASE64_ALPHABET }) return null
-        val output = ByteArray((normalized.length * 3) / 4 + 3)
-        var accumulator = 0
-        var bits = 0
-        var size = 0
-        for (char in normalized) {
-            accumulator = (accumulator shl 6) or BASE64_ALPHABET.indexOf(char)
-            bits += 6
-            if (bits >= 8) {
-                bits -= 8
-                output[size++] = (accumulator shr bits).toByte()
-                accumulator = accumulator and ((1 shl bits) - 1)
-            }
+        val normalized = value.trim().replace('-', '+').replace('_', '/')
+        if (normalized.isEmpty()) return null
+        val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
+        return try {
+            String(Base64.getDecoder().decode(padded), StandardCharsets.UTF_8)
+        } catch (_: Exception) {
+            try { String(Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8) }
+            catch (_: Exception) { null }
         }
-        return String(output.copyOf(size), StandardCharsets.UTF_8)
     }
-
-    private const val BASE64_ALPHABET =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 }
