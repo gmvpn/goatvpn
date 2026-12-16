@@ -193,33 +193,19 @@ class ManualTestActivity : Activity() {
     }
 
     private fun shareDiagnostics() {
-        ProbeCrashLog.mark(this, "UI_ACTION manual_test_export_diagnostics")
+        // Copy directly instead of launching a system share chooser. This avoids
+        // resolver crashes and Binder failures caused by large EXTRA_TEXT payloads.
+        ProbeCrashLog.mark(this, "UI_ACTION manual_test_copy_diagnostics")
         val report = ProbeCrashLog.readAll(this)
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "GMVPN Probe diagnostic report")
-            putExtra(Intent.EXTRA_TEXT, report)
-        }
         try {
-            // A missing ACTION_SEND handler must not terminate the manual-test screen.
-            startActivity(Intent.createChooser(send, "Share Probe diagnostic report"))
-            ProbeCrashLog.mark(this, "MANUAL_DIAGNOSTIC_SHARE_CHOOSER_STARTED")
-        } catch (error: Throwable) {
-            ProbeCrashLog.recordException(this, "MANUAL_DIAGNOSTIC_SHARE_CHOOSER_FAILED", error)
-            copyDiagnosticReport(report)
-        }
-    }
-
-    private fun copyDiagnosticReport(report: String) {
-        runCatching {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("GMVPN Probe diagnostic report", report))
-        }.onSuccess {
-            Toast.makeText(this, "Share sheet unavailable. Diagnostic log copied to clipboard.", Toast.LENGTH_LONG).show()
-            ProbeCrashLog.mark(this, "MANUAL_DIAGNOSTIC_REPORT_COPIED_TO_CLIPBOARD")
-        }.onFailure { error ->
-            ProbeCrashLog.recordException(this, "MANUAL_DIAGNOSTIC_CLIPBOARD_FALLBACK_FAILED", error)
-            Toast.makeText(this, "Could not share or copy diagnostic log.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Diagnostic log copied. Paste it into the chat.", Toast.LENGTH_LONG).show()
+            ProbeCrashLog.mark(this, "MANUAL_DIAGNOSTIC_REPORT_COPIED chars=${report.length}")
+        } catch (error: Throwable) {
+            ProbeCrashLog.recordException(this, "MANUAL_DIAGNOSTIC_CLIPBOARD_COPY_FAILED", error)
+            status.text = "Could not copy diagnostic log: ${error.javaClass.simpleName}"
+            refreshDiagnostics()
         }
     }
 
