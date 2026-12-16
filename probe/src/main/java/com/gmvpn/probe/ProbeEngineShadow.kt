@@ -166,7 +166,8 @@ internal object ProbeEngineShadow {
             }
             val network = when (declaredNetwork) {
                 "" -> inferredNetwork.ifBlank { "tcp" }
-                "raw", "tcp", "none" -> "tcp"
+                "raw" -> "raw"
+                "tcp", "none" -> "tcp"
                 "websocket" -> "ws"
                 "h2" -> "http"
                 else -> declaredNetwork
