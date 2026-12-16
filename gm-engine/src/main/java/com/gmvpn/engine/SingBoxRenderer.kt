@@ -282,7 +282,8 @@ object SingBoxRenderer {
         if (protocol != "vmess") reject(d, "globalPadding", "authenticatedLength")
         if (protocol !in setOf("vless", "vmess")) reject(d, "packetEncoding")
         val tls = renderTls(d, protocol)
-        if (protocol == "hysteria2" && tls == null) throw ConversionException("INVALID_CONFIG", "tls")
+        if (protocol in setOf("trojan", "hysteria2") && tls == null)
+            throw ConversionException("INVALID_CONFIG", "tls_required")
         if (protocol == "vless" && present(d, "flow") && tls == null)
             throw ConversionException("INVALID_CONFIG", "flow_requires_tls")
         if (tls != null) out["tls"] = tls
