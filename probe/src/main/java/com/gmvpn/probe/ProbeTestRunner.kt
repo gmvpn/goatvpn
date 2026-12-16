@@ -90,13 +90,13 @@ class ProbeTestRunner(
         private val PROCESS_CORE_LOCK = ReentrantLock()
         private const val HEALTH_BYTES = 8L * 1024L
         private const val PROXY_SPEED_BYTES = 256L * 1024L
-        private const val DIRECT_SPEED_BYTES = 128L * 1024L
+        private const val DIRECT_SPEED_BYTES = 64L * 1024L
         private const val CONNECT_TIMEOUT_MS = 8_000
         private const val HEALTH_CONNECT_TIMEOUT_MS = 3_000
         private const val RESPONSE_TIMEOUT_MS = 8_000
         // Per-read inactivity timeout is distinct from the total target deadline.
         private const val TRANSFER_TIMEOUT_MS = 15_000
-        private const val MAX_TARGET_TRANSFER_MS = 45_000L
+        private const val MAX_TARGET_TRANSFER_MS = 35_000L
         private const val HARD_CONFIG_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_CLOUDFLARE =
             "https://speed.cloudflare.com/__down?bytes=262144"
@@ -752,8 +752,8 @@ class ProbeTestRunner(
 
             val transferStarted = System.nanoTime()
             transferStartedNs = transferStarted
-            // Five seconds is a per-read inactivity timeout, matching backend semantics;
-            // it is not a total body-transfer deadline. Slow steady transfers may PASS.
+            // The read timeout below is a per-read inactivity threshold, not a
+            // total transfer deadline. Slow but steadily progressing bodies may PASS.
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16 * 1024)
                 val transferDeadlineNs = transferStarted + TimeUnit.MILLISECONDS.toNanos(MAX_TARGET_TRANSFER_MS)
