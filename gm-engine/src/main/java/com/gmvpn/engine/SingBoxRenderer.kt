@@ -118,6 +118,16 @@ object SingBoxRenderer {
                 "fgsleep" to "fragmentFallbackDelay", "minversion" to "minVersion", "maxversion" to "maxVersion")
             else -> throw ConversionException("UNSUPPORTED_PROTOCOL", "protocol")
         }
+        fun legacyBoolean(value: Any?, field: String): Boolean = when (value) {
+            is Boolean -> value
+            is Number -> value.toInt() != 0
+            is String -> when (value.trim().lowercase()) {
+                "1", "true", "yes", "on" -> true
+                "0", "false", "no", "off", "" -> false
+                else -> throw ConversionException("INVALID_CONFIG", field)
+            }
+            else -> throw ConversionException("INVALID_CONFIG", field)
+        }
         val result = linkedMapOf<String, Any?>("schemaVersion" to 1,
             "protocol" to when (protocol) { "ss" -> "shadowsocks"; "ssr" -> "shadowsocksr"; else -> protocol })
         val multiplex = linkedMapOf<String, Any?>()
@@ -130,9 +140,15 @@ object SingBoxRenderer {
                 throw ConversionException("UNSUPPORTED_FEATURE", key)
             val target = fields[normalized]
             if (target != null && value != null && value != "") {
+                val booleanFields = setOf("insecure", "disableSni", "fragment", "globalPadding", "authenticatedLength")
+                val normalizedValue = when {
+                    target in booleanFields -> legacyBoolean(value, key)
+                    target == "multiplex.padding" -> legacyBoolean(value, key)
+                    else -> value
+                }
                 if (target.startsWith("multiplex.")) {
-                    multiplex[target.substringAfter("multiplex.")] = value
-                } else result[target] = value
+                    multiplex[target.substringAfter("multiplex.")] = normalizedValue
+                } else result[target] = normalizedValue
             }
         }
         if (multiplex.isNotEmpty()) {
@@ -424,10 +440,16 @@ object SingBoxRenderer {
         val brutal = mux["brutal"]
         if (brutal != null) {
             val b = brutal as? Map<*, *> ?: throw ConversionException("INVALID_CONFIG", "multiplex.brutal")
-            val up = (b["up_mbps"] as? Number)?.toInt()
-                ?: throw ConversionException("INVALID_CONFIG", "multiplex.brutal.up_mbps")
-            val down = (b["down_mbps"] as? Number)?.toInt()
-                ?: throw ConversionException("INVALID_CONFIG", "multiplex.brutal.down_mbps")
+            fun brutalInt(key: String): Int {
+                val value = b[key]
+                return when (value) {
+                    is Number -> value.toInt()
+                    is String -> value.toIntOrNull()
+                    else -> null
+                } ?: throw ConversionException("INVALID_CONFIG", "multiplex.brutal." + key)
+            }
+            val up = brutalInt("up_mbps")
+            val down = brutalInt("down_mbps")
             if (up <= 0 || down <= 0) throw ConversionException("INVALID_CONFIG", "multiplex.brutal")
             result["brutal"] = mapOf("enabled" to true, "up_mbps" to up, "down_mbps" to down)
         }
