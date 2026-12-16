@@ -150,7 +150,7 @@ internal object LegacyVmessDecoder {
             }
         }
 
-        val tlsMode = node.optString("tls").trim().lowercase()
+        val tlsMode = legacyTlsMode(node)
         if (tlsMode !in setOf("", "none", "tls")) {
             throw UnsupportedVmessFeatureException("Legacy VMess TLS security '$tlsMode' is not supported")
         }
@@ -172,16 +172,49 @@ internal object LegacyVmessDecoder {
 
     private fun decodeLegacyNode(payload: String): JSONObject {
         val jsonText = decodeLegacyPayload(payload)
-        return try {
+        val node = try {
             JSONObject(jsonText)
         } catch (error: Exception) {
             throw IllegalArgumentException("Invalid legacy VMess JSON payload", error)
         }
+        validateLegacyNode(node)
+        return node
+    }
+
+    private fun validateLegacyNode(node: JSONObject) {
+        val supported = setOf(
+            "v", "ps", "name", "remark", "remarks", "tag",
+            "add", "port", "id", "aid", "scy", "net", "type", "host", "path",
+            "tls", "security", "sni", "alpn", "fp", "allowinsecure", "allow_insecure",
+            "packetencoding", "globalpadding", "authenticatedlength", "ed", "eh",
+            "maxearlydata", "earlydataheadername", "servicename", "authority",
+            "multimode", "mode", "headertype"
+        )
+        val keys = node.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val normalized = key.trim().lowercase().replace("_", "").replace("-", "")
+            val value = node.opt(key)
+            if (normalized !in supported && value != null && value != JSONObject.NULL &&
+                value != "" && value != false && value != 0) {
+                throw UnsupportedVmessFeatureException("Unsupported legacy VMess field: $key")
+            }
+        }
+    }
+
+    private fun legacyTlsMode(node: JSONObject): String {
+        val tlsField = node.optString("tls").trim().lowercase()
+        val securityField = node.optString("security").trim().lowercase()
+        if (tlsField in setOf("tls", "none") && securityField in setOf("tls", "none") &&
+            tlsField != securityField) {
+            throw UnsupportedVmessFeatureException("Conflicting legacy VMess TLS fields")
+        }
+        return tlsField.ifBlank { if (securityField == "tls") "tls" else "" }
     }
 
     private fun buildStreamSettings(node: JSONObject, serverAddress: String, network: String): JSONObject {
         val settings = JSONObject().put("network", network).put("security", "none")
-        val tlsMode = node.optString("tls").trim().lowercase()
+        val tlsMode = legacyTlsMode(node)
         if (tlsMode !in setOf("", "none", "tls")) {
             throw UnsupportedVmessFeatureException(
                 "Legacy VMess TLS security '$tlsMode' is not supported by sing-box VMess outbound"
