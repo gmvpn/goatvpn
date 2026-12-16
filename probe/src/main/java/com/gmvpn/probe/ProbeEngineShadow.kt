@@ -16,6 +16,9 @@ internal object ProbeEngineShadow {
         val errorType: String? = null
     )
 
+    private class DescriptorFailure(val code: String, val field: String) :
+        IllegalArgumentException(code)
+
     fun auditXrayOutbound(outbound: JSONObject): Audit {
         val protocol = outbound.optString("protocol").lowercase().takeIf { it.isNotBlank() }
         var stage = "descriptor"
@@ -24,48 +27,63 @@ internal object ProbeEngineShadow {
             stage = "renderer"
             SingBoxRenderer.renderOutbound(descriptor)
             Audit("RENDERED", protocol, SingBoxRenderer.ENGINE_VERSION)
+        } catch (e: DescriptorFailure) {
+            Audit("INCONCLUSIVE", protocol, SingBoxRenderer.ENGINE_VERSION,
+                e.code, e.field, stage, e.javaClass.simpleName)
         } catch (e: com.gmvpn.engine.ConversionException) {
-            Audit(
-                "REJECTED", protocol, SingBoxRenderer.ENGINE_VERSION,
-                e.code, e.field, stage, e.javaClass.simpleName
-            )
+            Audit("REJECTED", protocol, SingBoxRenderer.ENGINE_VERSION,
+                e.code, e.field, stage, e.javaClass.simpleName)
         } catch (e: Exception) {
             // Never log exception messages: parser errors may include source data.
-            Audit(
-                "INCONCLUSIVE", protocol, SingBoxRenderer.ENGINE_VERSION,
-                "SHADOW_ADAPTER_ERROR", null, stage, e.javaClass.simpleName
-            )
+            Audit("INCONCLUSIVE", protocol, SingBoxRenderer.ENGINE_VERSION,
+                "SHADOW_ADAPTER_ERROR", null, stage, e.javaClass.simpleName)
         }
     }
 
     internal fun descriptorFromXrayOutbound(outbound: JSONObject): Map<String, Any?> {
         val protocol = outbound.optString("protocol").lowercase()
-        val settings = outbound.optJSONObject("settings") ?: error("missing_settings")
+        if (protocol !in setOf("vless", "vmess", "trojan", "shadowsocks")) {
+            throw com.gmvpn.engine.ConversionException("UNSUPPORTED_PROTOCOL", protocol.ifBlank { "protocol" })
+        }
+        val settings = outbound.optJSONObject("settings")
+            ?: throw DescriptorFailure("MISSING_SETTINGS", "settings")
         val d = linkedMapOf<String, Any?>("schemaVersion" to 1, "protocol" to protocol)
         val endpoint: JSONObject
         when (protocol) {
             "vless", "vmess" -> {
-                endpoint = settings.optJSONArray("vnext")?.optJSONObject(0) ?: error("missing_vnext")
-                val user = endpoint.optJSONArray("users")?.optJSONObject(0) ?: error("missing_user")
-                d["uuid"] = user.optString("id")
+                val vnext = settings.optJSONArray("vnext")
+                    ?: throw DescriptorFailure("MISSING_VNEXT", "settings.vnext")
+                endpoint = vnext.optJSONObject(0)
+                    ?: throw DescriptorFailure("MISSING_VNEXT_ENDPOINT", "settings.vnext[0]")
+                val users = endpoint.optJSONArray("users")
+                    ?: throw DescriptorFailure("MISSING_USERS", "settings.vnext[0].users")
+                val user = users.optJSONObject(0)
+                    ?: throw DescriptorFailure("MISSING_USER", "settings.vnext[0].users[0]")
+                val id = user.optString("id")
+                if (id.isBlank()) throw DescriptorFailure("MISSING_USER_ID", "settings.vnext[0].users[0].id")
+                d["uuid"] = id
                 if (protocol == "vmess") {
                     d["alterId"] = user.optInt("alterId", 0)
                     d["cipher"] = user.optString("security").ifBlank { "auto" }
                 } else user.optString("flow").takeIf { it.isNotBlank() }?.let { d["flow"] = it }
             }
             "trojan", "shadowsocks" -> {
-                endpoint = settings.optJSONArray("servers")?.optJSONObject(0) ?: error("missing_servers")
+                val servers = settings.optJSONArray("servers")
+                    ?: throw DescriptorFailure("MISSING_SERVERS", "settings.servers")
+                endpoint = servers.optJSONObject(0)
+                    ?: throw DescriptorFailure("MISSING_SERVER", "settings.servers[0]")
                 if (protocol == "trojan") d["password"] = endpoint.optString("password")
                 else {
                     d["method"] = endpoint.optString("method")
                     d["password"] = endpoint.optString("password")
                 }
             }
-            else -> throw com.gmvpn.engine.ConversionException("UNSUPPORTED_PROTOCOL", protocol)
+            else -> throw com.gmvpn.engine.ConversionException("UNSUPPORTED_PROTOCOL", "protocol")
         }
         val server = endpoint.optString("address")
         val port = endpoint.optInt("port", -1)
-        if (server.isBlank() || port !in 1..65535) error("invalid_endpoint")
+        if (server.isBlank()) throw DescriptorFailure("MISSING_ENDPOINT_HOST", "settings.endpoint.address")
+        if (port !in 1..65535) throw DescriptorFailure("INVALID_ENDPOINT_PORT", "settings.endpoint.port")
         d["server"] = server
         d["port"] = port
 
