@@ -241,11 +241,14 @@ object SingBoxRenderer {
         return result
     }
 
-    fun renderConfig(descriptor: Map<String, Any?>): Map<String, Any?> = mapOf(
-        "log" to mapOf("disabled" to true),
-        "inbounds" to listOf(mapOf("type" to "socks", "tag" to "gm-local-socks",
-            "listen" to "127.0.0.1", "listen_port" to 2080)),
-        "outbounds" to listOf(renderOutbound(descriptor), mapOf("type" to "direct", "tag" to "direct")),
-        "route" to mapOf("final" to "proxy")
-    )
+    fun renderConfig(descriptor: Map<String, Any?>, listenPort: Int = 2080): Map<String, Any?> {
+        if (listenPort !in 1..65535) throw ConversionException("INVALID_CONFIG", "listenPort")
+        return mapOf(
+            "log" to mapOf("disabled" to false, "level" to "warn", "timestamp" to true),
+            "inbounds" to listOf(mapOf("type" to "socks", "tag" to "gm-local-socks",
+                "listen" to "127.0.0.1", "listen_port" to listenPort)),
+            "outbounds" to listOf(renderOutbound(descriptor), mapOf("type" to "direct", "tag" to "direct")),
+            "route" to mapOf("final" to "proxy")
+        )
+    }
 }
