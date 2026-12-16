@@ -90,8 +90,11 @@ internal object ProbeEngineShadow {
                         d["cipher"] = user.optString("security").ifBlank { "auto" }
                     } else user.optString("flow").takeIf { it.isNotBlank() }?.let { d["flow"] = it }
                 } else {
-                    // libXray's URI converter emits a flattened endpoint for
-                    // several current VLESS/VMess link forms.
+                    // Flattened share-converter output is valid only when it
+                    // actually contains an endpoint address.
+                    if (!settings.has("address")) {
+                        throw DescriptorFailure("MISSING_VNEXT", "settings.vnext")
+                    }
                     endpoint = settings
                     val id = settings.optString("id")
                     if (id.isBlank()) throw DescriptorFailure("MISSING_USER_ID", "settings.id")
