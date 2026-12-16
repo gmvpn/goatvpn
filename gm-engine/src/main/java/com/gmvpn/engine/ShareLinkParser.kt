@@ -54,8 +54,16 @@ object ShareLinkParser {
         val alterId = (q["aid"] ?: q["alterId"] ?: "0").toIntOrNull()
             ?: throw ConversionException("INVALID_CONFIG", "alterId")
         d["alterId"] = alterId
-        d["cipher"] = q["encryption"] ?: q["security"] ?: "auto"
-        addTls(d, q, "none")
+        val rawSecurity = q["security"]?.lowercase()
+        val cipher = q["encryption"] ?: q["scy"] ?:
+            if (rawSecurity !in setOf("tls", "reality", "none", null)) rawSecurity else "auto"
+        d["cipher"] = cipher
+        val tlsSecurity = when {
+            rawSecurity in setOf("tls", "reality", "none") -> rawSecurity
+            isTrue(q["tls"]) || q["tls"]?.lowercase() == "tls" -> "tls"
+            else -> "none"
+        }
+        addTls(d, q + ("security" to tlsSecurity), "none")
         addTransport(d, q)
         return d
     }
