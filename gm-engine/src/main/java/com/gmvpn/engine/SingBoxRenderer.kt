@@ -324,7 +324,8 @@ object SingBoxRenderer {
                     "maxEarlyData", "earlyDataHeaderName", "seed")
             }
             "http" -> {
-                str(d, "path")?.let { result["path"] = if (it.startsWith("/")) it else "/" + it }
+                val httpPath = str(d, "path") ?: "/"
+                result["path"] = if (httpPath.startsWith("/")) httpPath else "/" + httpPath
                 val hosts = stringList(d, "hostList")
                 if (hosts != null && present(d, "host")) throw ConversionException("INVALID_CONFIG", "host")
                 (hosts ?: str(d, "host")?.let { listOf(it) })?.let { result["host"] = it }
