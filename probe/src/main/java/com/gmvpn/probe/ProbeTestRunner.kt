@@ -663,6 +663,8 @@ class ProbeTestRunner(
         requireCellularReady()
         var connection: HttpURLConnection? = null
         val started = System.nanoTime()
+        val route = if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS"
+        ProbeCrashLog.mark(appContext, "HEALTH_HTTP_START route=$route host=${runCatching { URL(urlString).host }.getOrDefault("unknown")} proxyPort=${socksPort ?: 0}")
         return try {
             val url = URL(urlString)
             val raw = if (socksPort != null) {
@@ -680,19 +682,37 @@ class ProbeTestRunner(
             connection.instanceFollowRedirects = false
             connection.setRequestProperty("Cache-Control", "no-cache")
             val responseCode = connection.responseCode
+            val elapsed = elapsedMs(started)
             val passed = responseCode == HttpURLConnection.HTTP_NO_CONTENT
             requireCellularReady()
-            if (passed) elapsedMs(started) else {
-                recordHealthFailure("$urlString HTTP $responseCode (expected 204)")
+            ProbeCrashLog.mark(appContext, "HEALTH_HTTP_RESULT route=$route code=$responseCode passed=$passed elapsedMs=$elapsed")
+            if (passed) elapsed else {
+                recordHealthFailure("$route HTTP_$responseCode elapsedMs=$elapsed")
                 null
             }
         } catch (error: Exception) {
             requireCellularReady()
-            recordHealthFailure("$urlString ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
-            ProbeCrashLog.recordException(appContext, "HEALTH_204_FAILED url=$urlString", error)
+            val failureStage = classifyHealthFailure(error)
+            val elapsed = elapsedMs(started)
+            recordHealthFailure("$route $failureStage ${error.javaClass.simpleName} elapsedMs=$elapsed")
+            ProbeCrashLog.mark(appContext, "HEALTH_HTTP_FAILURE route=$route stage=$failureStage errorType=${error.javaClass.simpleName} elapsedMs=$elapsed")
+            ProbeCrashLog.recordException(appContext, "HEALTH_204_FAILED route=$route stage=$failureStage", error)
             null
         } finally {
             runCatching { connection?.disconnect() }
+        }
+    }
+
+    /** Classifies only what the exception type proves; it does not guess the failing hop. */
+    private fun classifyHealthFailure(error: Throwable): String {
+        val chain = generateSequence(error) { it.cause }.take(8).toList()
+        return when {
+            chain.any { it is java.net.UnknownHostException } -> "DNS_RESOLUTION"
+            chain.any { it is javax.net.ssl.SSLException } -> "TLS_HANDSHAKE_OR_SESSION"
+            chain.any { it is java.net.SocketTimeoutException } -> "SOCKET_OR_RESPONSE_TIMEOUT"
+            chain.any { it is java.net.ConnectException } -> "TCP_CONNECT"
+            chain.any { it is java.net.NoRouteToHostException } -> "NO_ROUTE"
+            else -> "HTTP_CLIENT_OR_PROXY"
         }
     }
 
