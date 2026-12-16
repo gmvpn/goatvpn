@@ -370,6 +370,58 @@ class ShareLinkParserTest {
         assertEquals("tls_required", error.field)
     }
 
+
+    @Test fun normalizesLegacyNetworkAndHttpHeaderPrecedence() {
+        val descriptor = SingBoxRenderer.normalizeLegacyIdentity(
+            mapOf(
+                "protocol" to "vless",
+                "server" to "edge.example",
+                "port" to "443",
+                "network" to "tcp",
+                "type" to "http",
+                "headerType" to "http",
+                "uuid" to "00000000-0000-0000-0000-000000000001"
+            )
+        )
+        assertEquals("http", descriptor["transport"])
+        assertEquals("443", descriptor["port"])
+    }
+
+    @Test fun normalizesLegacyVmessCipherSeparatelyFromTls() {
+        val descriptor = SingBoxRenderer.normalizeLegacyIdentity(
+            mapOf(
+                "protocol" to "vmess",
+                "server" to "edge.example",
+                "port" to 443,
+                "id" to "00000000-0000-0000-0000-000000000001",
+                "security" to "aes-128-gcm",
+                "tls" to "tls"
+            )
+        )
+        assertEquals("aes-128-gcm", descriptor["cipher"])
+        assertEquals("tls", descriptor["security"])
+        assertEquals("RENDERED", run {
+            val audit = SingBoxRenderer.renderOutbound(descriptor)
+            if (audit["type"] == "vmess") "RENDERED" else "FAILED"
+        })
+    }
+
+    @Test fun normalizesLegacyShadowsocksMultiplexOptions() {
+        val descriptor = SingBoxRenderer.normalizeLegacyIdentity(
+            mapOf(
+                "protocol" to "ss",
+                "server" to "edge.example",
+                "port" to 8388,
+                "method" to "aes-256-gcm",
+                "password" to "pass",
+                "muxtype" to "smux",
+                "muxmaxc" to "4"
+            )
+        )
+        val multiplex = nested(SingBoxRenderer.renderOutbound(descriptor), "multiplex")
+        assertEquals(4, multiplex["max_connections"])
+    }
+
     @Test fun rejectsUnsupportedProtocolsExplicitly() {
         val error = assertThrows(ConversionException::class.java) {
             ShareLinkParser.parseDescriptor("ssr://YWJj")
