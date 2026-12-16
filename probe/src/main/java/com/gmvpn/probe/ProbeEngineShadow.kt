@@ -209,6 +209,10 @@ internal object ProbeEngineShadow {
                 "", "none" -> Unit
                 else -> throw com.gmvpn.engine.ConversionException("UNSUPPORTED_FEATURE", "security")
             }
+            if (outbound.optBoolean("transportAlpnOverride", false) ||
+                network in setOf("ws", "grpc", "httpupgrade")) {
+                if (d.containsKey("alpn")) d["alpn"] = listOf("h2", "http/1.1")
+            }
         }
         outbound.optString("packetEncoding").takeIf { it.isNotBlank() }?.let { d["packetEncoding"] = it }
         if (protocol == "vmess") {
