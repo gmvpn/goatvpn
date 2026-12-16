@@ -323,6 +323,15 @@ class ShareLinkParserTest {
         }
     }
 
+
+    @Test fun rejectsConflictingGrpcServiceNameAndPath() {
+        assertThrows(ConversionException::class.java) {
+            ShareLinkParser.parseDescriptor(
+                "trojan://secret@edge.example?type=grpc&serviceName=one&path=two"
+            )
+        }
+    }
+
     @Test fun rejectsUnsupportedProtocolsExplicitly() {
         val error = assertThrows(ConversionException::class.java) {
             ShareLinkParser.parseDescriptor("ssr://YWJj")
