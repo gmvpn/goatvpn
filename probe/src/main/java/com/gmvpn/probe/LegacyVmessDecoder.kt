@@ -217,7 +217,7 @@ internal object LegacyVmessDecoder {
     }
 
     private fun firstString(node: JSONObject, vararg keys: String): String =
-        keys.asSequence().map { node.optString(it).trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+        firstValue(node, *keys)?.toString()?.trim().orEmpty()
 
     private fun firstBoolean(node: JSONObject, default: Boolean, vararg keys: String): Boolean {
         val value = firstValue(node, *keys) ?: return default
