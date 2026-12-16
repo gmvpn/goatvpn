@@ -333,6 +333,12 @@ object SingBoxRenderer {
             if (it !in setOf("1.0", "1.1", "1.2", "1.3")) throw ConversionException("INVALID_CONFIG", "maxVersion")
             result["max_version"] = it
         }
+        val versionOrder = listOf("1.0", "1.1", "1.2", "1.3")
+        val minVersion = str(d, "minVersion")
+        val maxVersion = str(d, "maxVersion")
+        if (minVersion != null && maxVersion != null &&
+            versionOrder.indexOf(minVersion) > versionOrder.indexOf(maxVersion))
+            throw ConversionException("INVALID_CONFIG", "tls_version_range")
         stringList(d, "alpn")?.let { result["alpn"] = it }
         val certificatePins = stringList(d, "pinnedPeerCertificateSha256")
         val publicKeyPins = stringList(d, "pinSHA256")
