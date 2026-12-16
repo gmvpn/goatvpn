@@ -175,7 +175,9 @@ internal object ProbeEngineShadow {
                 "http" -> stream.optJSONObject("httpSettings")?.let { s ->
                     s.optString("path").takeIf { it.isNotBlank() }?.let { d["path"] = it }
                     s.optJSONArray("host")?.optString(0)?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
-                    if (stream.optString("security").lowercase() != "tls") d["httpMethod"] = "GET"
+                    val explicitMethod = outbound.optString("transportHttpMethod").trim()
+                    if (explicitMethod.isNotEmpty()) d["httpMethod"] = explicitMethod
+                    else if (stream.optString("security").lowercase() != "tls") d["httpMethod"] = "GET"
                 }
                 "raw" -> stream.optJSONObject("rawSettings")?.optJSONObject("header")?.let { h ->
                     h.optString("type").takeIf { it.isNotBlank() && !it.equals("none", true) }?.let { d["headerType"] = it }
