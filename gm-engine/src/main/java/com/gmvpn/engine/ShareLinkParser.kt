@@ -39,7 +39,7 @@ object ShareLinkParser {
 
         fun list(vararg names: String): List<String> =
             names.asSequence().mapNotNull { values[ShareLinkParser.canonical(it)] }.flatten()
-                .flatMap { it.split(',') }.map { it.trim() }.filter { it.isNotEmpty() }
+                .flatMap { it.split(',') }.map { it.trim() }.filter { it.isNotEmpty() }.toList()
 
         fun has(vararg names: String): Boolean = names.any { values.containsKey(ShareLinkParser.canonical(it)) }
 
