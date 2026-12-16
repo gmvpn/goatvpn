@@ -233,12 +233,27 @@ object ShareLinkParser {
         val rawAuth = auth ?: throw ConversionException("INVALID_SHARE_LINK", "shadowsocks.credentials")
         val decodedAuth = decodeBase64(rawAuth)?.takeIf { it.contains(':') } ?: rawAuth
         val separator = decodedAuth.indexOf(':')
-        if (separator <= 0 || separator == decodedAuth.lastIndex) {
-            throw ConversionException("INVALID_SHARE_LINK", "shadowsocks.credentials")
+        val method: String
+        val password: String
+        when {
+            separator > 0 && separator < decodedAuth.lastIndex -> {
+                method = decodedAuth.substring(0, separator)
+                password = decodedAuth.substring(separator + 1)
+            }
+            separator < 0 -> {
+                // SIP002 also permits password-only links; Hiddify maps these to method=none.
+                method = "none"
+                password = rawAuth
+            }
+            separator > 0 && decodedAuth.substring(0, separator).equals("none", true) -> {
+                method = "none"
+                password = decodedAuth.substring(0, separator)
+            }
+            else -> throw ConversionException("INVALID_SHARE_LINK", "shadowsocks.credentials")
         }
         val d = base("shadowsocks", host!!, if (port == -1) 443 else port)
-        d["method"] = decodedAuth.substring(0, separator)
-        d["password"] = decodedAuth.substring(separator + 1)
+        d["method"] = method
+        d["password"] = password
         val pluginValue = q.one("plugin")
         if (!pluginValue.isNullOrBlank()) {
             val parts = pluginValue.split(';', limit = 2)
