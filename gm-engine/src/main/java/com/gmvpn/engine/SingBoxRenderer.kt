@@ -22,7 +22,7 @@ object SingBoxRenderer {
     )
 
     private fun present(d: Map<String, Any?>, key: String): Boolean =
-        d[key] != null && d[key] != ""
+        d[key] != null && d[key] != "" && d[key] != false
     private fun required(d: Map<String, Any?>, key: String): Any =
         d[key]?.takeIf { it != "" } ?: throw ConversionException("INVALID_CONFIG", key)
     private fun str(d: Map<String, Any?>, key: String): String? =
@@ -73,6 +73,7 @@ object SingBoxRenderer {
         val fields = when (protocol) {
             "vless" -> mapOf(
                 "uuid" to "uuid", "id" to "uuid", "security" to "security", "tls" to "security",
+                "encryption" to "encryption",
                 "pbk" to "publicKey", "publickey" to "publicKey", "sid" to "shortId", "shortid" to "shortId",
                 "spx" to "spiderX", "spiderx" to "spiderX", "sni" to "sni", "servername" to "sni",
                 "hostname" to "sni", "flow" to "flow", "host" to "host", "path" to "path",
@@ -273,7 +274,7 @@ object SingBoxRenderer {
 
         val common = setOf("schemaVersion", "protocol", "server", "port", "security", "tls",
             "sni", "fingerprint", "alpn", "insecure", "disableSni", "minVersion", "maxVersion",
-            "transport", "host", "hostList", "path", "serviceName", "headerType", "authority", "mode",
+            "transport", "host", "hostList", "path", "serviceName", "headerType", "authority", "mode", "encryption",
             "publicKey", "shortId", "spiderX", "ech", "maxEarlyData", "earlyDataHeaderName",
             "packetEncoding", "globalPadding", "authenticatedLength", "seed", "httpMethod", "multiplex",
             "fragment", "fragmentFallbackDelay",
@@ -302,6 +303,9 @@ object SingBoxRenderer {
         when (protocol) {
             "vless" -> {
                 out["uuid"] = required(d, "uuid")
+                str(d, "encryption")?.let {
+                    if (it != "none") throw ConversionException("UNSUPPORTED_FEATURE", "encryption")
+                }
                 str(d, "flow")?.let {
                     if (it != "xtls-rprx-vision") throw ConversionException("UNSUPPORTED_FEATURE", "flow")
                     out["flow"] = it
@@ -535,13 +539,16 @@ object SingBoxRenderer {
         if (unknownMuxKey != null) throw ConversionException("UNSUPPORTED_FEATURE", "multiplex." + unknownMuxKey)
         val enabled = mux["enabled"] as? Boolean
             ?: throw ConversionException("INVALID_CONFIG", "multiplex.enabled")
-        if (!enabled) return null
+        if (!enabled) {
+            if (mux.keys.any { it != "enabled" })
+                throw ConversionException("INVALID_CONFIG", "disabled_multiplex_has_options")
+            return null
+        }
         val result = linkedMapOf<String, Any?>("enabled" to true)
         val type = mux["protocol"] as? String
-        if (type != null) {
-            if (type !in setOf("h2mux", "smux", "yamux")) throw ConversionException("UNSUPPORTED_FEATURE", "multiplex.protocol")
-            result["protocol"] = type
-        }
+            ?: throw ConversionException("INVALID_CONFIG", "multiplex.protocol")
+        if (type !in setOf("h2mux", "smux", "yamux")) throw ConversionException("UNSUPPORTED_FEATURE", "multiplex.protocol")
+        result["protocol"] = type
         fun muxInt(key: String): Int? {
             val value = mux[key] ?: return null
             val parsed = when (value) {
