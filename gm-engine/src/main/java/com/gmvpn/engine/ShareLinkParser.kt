@@ -142,7 +142,11 @@ object ShareLinkParser {
         if ((rawSecurity == "none" && explicitTls == true) ||
             (rawSecurity == "tls" && explicitTls == false))
             throw ConversionException("INVALID_CONFIG", "conflicting_tls_settings")
-        val cipher = q.one("encryption", "scy", "cipher")
+        val explicitCipher = q.one("encryption", "scy", "cipher")
+        if (rawSecurity !in setOf("tls", "reality", "none", null) &&
+            explicitCipher != null && explicitCipher != rawSecurity)
+            throw ConversionException("INVALID_CONFIG", "conflicting_vmess_cipher")
+        val cipher = explicitCipher
             ?: if (rawSecurity !in setOf("tls", "reality", "none", null)) rawSecurity else "auto"
         d["cipher"] = cipher?.lowercase() ?: "auto"
         val tlsSecurity = when {
@@ -176,17 +180,18 @@ object ShareLinkParser {
         if (requestedSecurity != null && requestedSecurity != "tls")
             throw ConversionException("UNSUPPORTED_FEATURE", "security")
         val userInfo = uri.rawUserInfo?.let { percentDecode(it) }.orEmpty()
-        val auth = when {
-            userInfo.isNotBlank() -> {
-                if (userInfo.contains(':')) userInfo else {
-                    val decoded = decodeBase64(userInfo)
-                    val parts = decoded?.split(':')
-                    if (parts != null && parts.size == 2) parts.joinToString(":") else userInfo
-                }
+        val normalizedUserAuth = if (userInfo.isBlank()) null else {
+            if (userInfo.contains(':')) userInfo else {
+                val decoded = decodeBase64(userInfo)
+                val parts = decoded?.split(':')
+                if (parts != null && parts.size == 2) parts.joinToString(":") else userInfo
             }
-            !q.one("auth").isNullOrBlank() -> q.one("auth")!!
-            else -> throw ConversionException("INVALID_SHARE_LINK", "userinfo")
         }
+        val queryAuth = q.one("auth")?.takeIf { it.isNotBlank() }
+        if (normalizedUserAuth != null && queryAuth != null && normalizedUserAuth != queryAuth)
+            throw ConversionException("INVALID_CONFIG", "conflicting_hysteria2_auth")
+        val auth = normalizedUserAuth ?: queryAuth
+            ?: throw ConversionException("INVALID_SHARE_LINK", "userinfo")
         // Hysteria2 userpass is represented to sing-box as "username:password".
         d["auth"] = auth
         d["security"] = "tls"
@@ -263,12 +268,17 @@ object ShareLinkParser {
         d["method"] = method
         d["password"] = password
         val pluginValue = q.one("plugin")
+        val separatePluginOptions = q.one("pluginopts", "pluginOptions")
         if (!pluginValue.isNullOrBlank()) {
             val parts = pluginValue.split(';', limit = 2)
             d["plugin"] = parts[0]
-            val options = parts.getOrNull(1) ?: q.one("pluginopts", "pluginOptions").orEmpty()
+            val embeddedOptions = parts.getOrNull(1)?.takeIf { it.isNotBlank() }
+            if (embeddedOptions != null && !separatePluginOptions.isNullOrBlank() &&
+                embeddedOptions != separatePluginOptions)
+                throw ConversionException("INVALID_CONFIG", "conflicting_plugin_options")
+            val options = embeddedOptions ?: separatePluginOptions.orEmpty()
             if (options.isNotBlank()) d["pluginOptions"] = options
-        } else if (q.one("pluginopts", "pluginOptions")?.isNotBlank() == true) {
+        } else if (!separatePluginOptions.isNullOrBlank()) {
             throw ConversionException("INVALID_CONFIG", "pluginOptions")
         }
         addMultiplex(d, q)
@@ -373,7 +383,11 @@ object ShareLinkParser {
                 q.one("host")?.takeIf { it.isNotBlank() }?.let { d["host"] = it }
             }
             "grpc" -> {
-                (q.one("serviceName", "service_name") ?: q.one("path"))?.takeIf { it.isNotBlank() }?.let { d["serviceName"] = it }
+                val serviceName = q.one("serviceName", "service_name")?.takeIf { it.isNotBlank() }
+                val pathServiceName = q.one("path")?.takeIf { it.isNotBlank() }
+                if (serviceName != null && pathServiceName != null && serviceName != pathServiceName)
+                    throw ConversionException("INVALID_CONFIG", "conflicting_grpc_service_name")
+                (serviceName ?: pathServiceName)?.let { d["serviceName"] = it }
                 q.one("authority")?.takeIf { it.isNotBlank() }?.let { d["authority"] = it }
                 q.one("mode")?.takeIf { it.isNotBlank() }?.let { d["mode"] = it }
             }
