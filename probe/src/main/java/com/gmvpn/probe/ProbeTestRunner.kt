@@ -645,8 +645,8 @@ class ProbeTestRunner(
             }
         } catch (error: Exception) {
             requireCellularReady()
-            val failureStage = classifyHealthFailure(error)
             val elapsed = elapsedMs(started)
+            val failureStage = classifyHealthFailure(error, elapsed, route)
             recordHealthFailure("$route $failureStage ${error.javaClass.simpleName} elapsedMs=$elapsed")
             ProbeCrashLog.mark(appContext, "HEALTH_HTTP_FAILURE route=$route stage=$failureStage errorType=${error.javaClass.simpleName} elapsedMs=$elapsed")
             ProbeCrashLog.recordException(appContext, "HEALTH_204_FAILED route=$route stage=$failureStage", error)
@@ -656,15 +656,25 @@ class ProbeTestRunner(
         }
     }
 
-    /** Classifies only what the exception type proves; it does not guess the failing hop. */
-    private fun classifyHealthFailure(error: Throwable): String {
+    /**
+     * Classifies the observable failure stage without claiming which remote hop
+     * failed. A timeout near the configured connect deadline is separated from
+     * a later response/body timeout; native sing-box dial errors remain in the
+     * redacted SINGBOX_NATIVE diagnostic stream.
+     */
+    private fun classifyHealthFailure(error: Throwable, elapsedMs: Long, route: String): String {
         val chain = generateSequence(error) { it.cause }.take(8).toList()
         return when {
             chain.any { it is java.net.UnknownHostException } -> "DNS_RESOLUTION"
             chain.any { it is javax.net.ssl.SSLException } -> "TLS_HANDSHAKE_OR_SESSION"
-            chain.any { it is java.net.SocketTimeoutException } -> "SOCKET_OR_RESPONSE_TIMEOUT"
-            chain.any { it is java.net.ConnectException } -> "TCP_CONNECT"
             chain.any { it is java.net.NoRouteToHostException } -> "NO_ROUTE"
+            chain.any { it is java.net.ConnectException } -> "TCP_CONNECT"
+            chain.any { it is java.net.SocketTimeoutException } &&
+                route == "LOCAL_SOCKS" && elapsedMs <= HEALTH_CONNECT_TIMEOUT_MS + 750L ->
+                "PROXY_CONNECT_OR_SOCKS_HANDSHAKE_TIMEOUT"
+            chain.any { it is java.net.SocketTimeoutException } &&
+                elapsedMs <= HEALTH_CONNECT_TIMEOUT_MS + 750L -> "TCP_CONNECT_TIMEOUT"
+            chain.any { it is java.net.SocketTimeoutException } -> "HTTP_RESPONSE_OR_READ_TIMEOUT"
             else -> "HTTP_CLIENT_OR_PROXY"
         }
     }
