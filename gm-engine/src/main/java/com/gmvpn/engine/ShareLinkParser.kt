@@ -272,7 +272,11 @@ object ShareLinkParser {
         q.one("sni", "serverName", "hostname")?.takeIf { it.isNotBlank() }?.let { d["sni"] = it }
             ?: run { d["sni"] = server }
         q.one("fp", "fingerprint")?.takeIf { it.isNotBlank() }?.let { d["fingerprint"] = it }
-        q.list("alpn").takeIf { it.isNotEmpty() }?.let { d["alpn"] = it }
+        q.list("alpn").takeIf { it.isNotEmpty() }?.let { alpn ->
+            val transportHint = (q.one("net", "network") ?: q.one("type") ?: "").lowercase()
+            d["alpn"] = if (transportHint in setOf("ws", "httpupgrade", "grpc", "h2"))
+                listOf("h2", "http/1.1") else alpn
+        }
         if (q.bool("insecure", "allowInsecure") == true) d["insecure"] = true
         if (q.bool("disableSni", "noSni") == true) d["disableSni"] = true
         q.one("minVersion")?.takeIf { it.isNotBlank() }?.let { d["minVersion"] = it }
