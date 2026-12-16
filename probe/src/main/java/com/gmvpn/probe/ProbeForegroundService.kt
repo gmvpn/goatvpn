@@ -9,7 +9,6 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import libXray.LibXray
 import org.json.JSONObject
 import org.json.JSONArray
 import java.text.SimpleDateFormat
@@ -126,23 +125,6 @@ class ProbeForegroundService : Service() {
                 cellularRetryAttempt = 0
                 cellularRetryTask?.cancel(false)
                 cellularRetryTask = null
-                runCatching {
-                    LibXray.touch()
-                    Log.i(TAG, "LIBXRAY_26_10_31_LOADED")
-                }.onFailure { error ->
-                    Log.e(TAG, "LIBXRAY_LOAD_FAILED", error)
-                    broadcastStatus(false, "libXray load failed: ${error.javaClass.simpleName}")
-                    updateNotification("Xray core unavailable")
-                    while (true) {
-                        val request = pendingManualTests.poll() ?: break
-                        broadcastResult(ProbeTestRunner.Result(
-                            request.type, "INCONCLUSIVE", null, null, null, null,
-                            null, null, 0, null, "libXray could not be loaded: ${error.javaClass.simpleName}"
-                        ))
-                        ProbeCrashLog.mark(this, "MANUAL_TEST_REJECTED requestId=${request.requestId} reason=LIBXRAY_LOAD_FAILED")
-                    }
-                    return@requestCellular
-                }
                 runPendingTest()
                 if (queuePollingEnabled) startQueuePolling()
             } else {
