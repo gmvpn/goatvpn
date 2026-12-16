@@ -68,6 +68,10 @@ class ProbeForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
+        if (action != ACTION_STOP && isServiceStopping) {
+            isServiceStopping = false
+            ProbeCrashLog.mark(this, "SERVICE_STOP_SUPERSEDED_BY_NEW_START startId=$startId action=${action ?: "null"}")
+        }
         ProbeCrashLog.mark(this, "SERVICE_ON_START_COMMAND action=${action ?: "null"} startId=$startId")
         when (action) {
             ACTION_STOP -> {
@@ -77,7 +81,8 @@ class ProbeForegroundService : Service() {
                 cellularRetryTask = null
                 queuePollingEnabled = false
                 ProbeSecureStore(this).setQueueEnabled(false)
-                stopSelf()
+                val stopped = stopSelfResult(startId)
+                ProbeCrashLog.mark(this, "SERVICE_STOP_SELF_RESULT startId=$startId accepted=$stopped")
                 return START_NOT_STICKY
             }
             ACTION_QUEUE_START -> {
