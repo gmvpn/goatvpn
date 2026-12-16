@@ -360,12 +360,9 @@ class ShareLinkParserTest {
     }
 
 
-    @Test fun rejectsTrojanOutboundWithoutTls() {
-        val descriptor = ShareLinkParser.parseDescriptor(
-            "trojan://secret@edge.example?security=none"
-        )
+    @Test fun rejectsTrojanShareLinkWithoutTls() {
         val error = assertThrows(ConversionException::class.java) {
-            SingBoxRenderer.renderOutbound(descriptor)
+            ShareLinkParser.parseDescriptor("trojan://secret@edge.example?security=none")
         }
         assertEquals("tls_required", error.field)
     }
