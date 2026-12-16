@@ -26,8 +26,6 @@ android {
 }
 
 dependencies {
-    // Temporary share-link parsing bridge only; Probe execution is delegated to sing-box.
-    implementation(files("../app/libs/libXray.aar"))
     implementation("com.github.singbox-android:libbox:1.14.9")
     implementation(project(":gm-engine"))
     testImplementation("junit:junit:4.13.2")
