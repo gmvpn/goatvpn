@@ -46,12 +46,6 @@ internal object LegacyVmessDecoder {
         require(uuid.isNotEmpty()) { "Legacy VMess link is missing UUID (id)" }
         val alterId = (node.opt("aid")?.toString() ?: "0").toIntOrNull()
             ?: throw IllegalArgumentException("Invalid legacy VMess alterId")
-        if (alterId != 0) {
-            throw UnsupportedVmessFeatureException(
-                "Legacy VMess alterId=$alterId is not supported by the legacy VMess parser"
-            )
-        }
-
         val cipher = node.optString("scy").trim().ifBlank { "auto" }
         val rawNetwork = node.optString("net").trim().lowercase().ifBlank { "tcp" }
         val network = mapNetwork(rawNetwork)
@@ -81,6 +75,9 @@ internal object LegacyVmessDecoder {
                 )
             )
             .put("streamSettings", streamSettings)
+            .put("packetEncoding", node.optString("packetEncoding").trim().ifBlank { "xudp" })
+            .put("globalPadding", node.optBoolean("globalPadding", false))
+            .put("authenticatedLength", node.optBoolean("authenticatedLength", true))
     }
 
     /**
@@ -119,7 +116,7 @@ internal object LegacyVmessDecoder {
         val host = node.optString("host").trim()
         val path = node.optString("path").trim()
         when (network) {
-            "ws", "httpupgrade" -> {
+            "ws", "httpupgrade", "http" -> {
                 if (host.isNotEmpty()) query += "host" to host
                 if (path.isNotEmpty()) query += "path" to path
             }
@@ -139,7 +136,7 @@ internal object LegacyVmessDecoder {
             "raw" -> {
                 val headerType = node.optString("headerType").trim()
                 if (headerType.isNotEmpty() && !headerType.equals("none", true)) {
-                    query += "headerType" to headerType
+                    throw UnsupportedVmessFeatureException("VMess TCP header type '$headerType' is not supported by sing-box 1.14.9")
                 }
             }
             "kcp" -> {
@@ -200,6 +197,10 @@ internal object LegacyVmessDecoder {
                 val ws = JSONObject().put("path", node.optString("path").ifBlank { "/" })
                 val host = node.optString("host").trim()
                 if (host.isNotEmpty()) ws.put("headers", JSONObject().put("Host", host))
+                val earlyData = node.optInt("ed", 0)
+                if (earlyData > 0) ws.put("maxEarlyData", earlyData)
+                val earlyHeader = node.optString("eh").trim()
+                if (earlyHeader.isNotEmpty()) ws.put("earlyDataHeaderName", earlyHeader)
                 settings.put("wsSettings", ws)
             }
             "grpc" -> {
@@ -213,44 +214,28 @@ internal object LegacyVmessDecoder {
                 if (mode.isNotEmpty()) grpc.put("multiMode", mode.equals("multi", true))
                 settings.put("grpcSettings", grpc)
             }
+            "http" -> {
+                val http = JSONObject().put("path", node.optString("path").ifBlank { "/" })
+                val host = node.optString("host").trim()
+                if (host.isNotEmpty()) http.put("host", JSONArray().put(host))
+                settings.put("httpSettings", http)
+            }
+            "quic" -> Unit
             "httpupgrade" -> {
                 val upgrade = JSONObject().put("path", node.optString("path").ifBlank { "/" })
                 val host = node.optString("host").trim()
                 if (host.isNotEmpty()) upgrade.put("host", host)
                 settings.put("httpupgradeSettings", upgrade)
             }
-            "xhttp" -> {
-                val xhttp = JSONObject().put("path", node.optString("path").ifBlank { "/" })
-                val host = node.optString("host").trim()
-                if (host.isNotEmpty()) xhttp.put("host", host)
-                val mode = node.optString("mode").trim()
-                if (mode.isNotEmpty()) xhttp.put("mode", mode)
-                settings.put("xhttpSettings", xhttp)
-            }
             "raw" -> {
                 val headerType = node.optString("headerType").trim().lowercase()
                 if (headerType.isNotEmpty() && headerType != "none") {
-                    if (headerType != "http") {
-                        throw UnsupportedVmessFeatureException("Unsupported VMess RAW header type: $headerType")
-                    }
-                    settings.put("rawSettings", JSONObject().put("header", JSONObject().put("type", "http")))
+                    throw UnsupportedVmessFeatureException("VMess TCP header type '$headerType' is not supported by sing-box 1.14.9")
                 }
             }
-            "kcp" -> {
-                val kcp = JSONObject()
-                    .put("mtu", 1350)
-                    .put("tti", 20)
-                    .put("uplinkCapacity", 5)
-                    .put("downlinkCapacity", 20)
-                    .put("congestion", false)
-                    .put("readBufferSize", 2)
-                    .put("writeBufferSize", 2)
-                val seed = node.optString("seed").trim()
-                if (seed.isNotEmpty()) kcp.put("seed", seed)
-                val headerType = node.optString("headerType").trim()
-                if (headerType.isNotEmpty()) kcp.put("header", JSONObject().put("type", headerType))
-                settings.put("kcpSettings", kcp)
-            }
+            "xhttp", "kcp" -> throw UnsupportedVmessFeatureException(
+                "VMess transport '$network' is not supported by sing-box 1.14.9"
+            )
         }
         return settings
     }
@@ -260,10 +245,11 @@ internal object LegacyVmessDecoder {
         "websocket" -> "ws"
         "mkcp" -> "kcp"
         "splithttp" -> "xhttp"
-        "http", "h2" -> throw UnsupportedVmessFeatureException(
-            "Legacy HTTP/2 transport is not supported by the legacy VMess parser; use XHTTP only when the server supports it"
+        "h2" -> "http"
+        "raw", "ws", "grpc", "http", "httpupgrade", "quic" -> raw
+        "xhttp", "splithttp", "kcp", "mkcp" -> throw UnsupportedVmessFeatureException(
+            "VMess transport '$raw' is not supported by sing-box 1.14.9"
         )
-        "raw", "ws", "grpc", "httpupgrade", "xhttp", "kcp" -> raw
         else -> throw UnsupportedVmessFeatureException("Unsupported legacy VMess transport: $raw")
     }
 
