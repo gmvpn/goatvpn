@@ -4,7 +4,7 @@ import com.gmvpn.engine.SingBoxRenderer
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Non-executing shadow adapter. It never starts a second core or opens sockets. */
+/** Converts share-parser outbound JSON into the canonical GM Engine descriptor. */
 internal object ProbeEngineShadow {
     data class Audit(
         val status: String,
@@ -20,7 +20,7 @@ internal object ProbeEngineShadow {
     private class DescriptorFailure(val code: String, val field: String) :
         IllegalArgumentException(code)
 
-    fun auditXrayOutbound(outbound: JSONObject): Audit {
+    fun auditOutbound(outbound: JSONObject): Audit {
         val protocol = outbound.optString("protocol").lowercase().takeIf { it.isNotBlank() }
         var stage = "descriptor"
         val structure = structureSummary(outbound)
@@ -63,7 +63,7 @@ internal object ProbeEngineShadow {
             "vnext=${kind(vnext)};servers=${kind(servers)}"
     }
 
-    internal fun descriptorFromXrayOutbound(outbound: JSONObject): Map<String, Any?> {
+    internal fun descriptorFromParserOutbound(outbound: JSONObject): Map<String, Any?> {
         val protocol = outbound.optString("protocol").lowercase()
         if (protocol !in setOf("vless", "vmess", "trojan", "shadowsocks")) {
             throw com.gmvpn.engine.ConversionException("UNSUPPORTED_PROTOCOL", protocol.ifBlank { "protocol" })
