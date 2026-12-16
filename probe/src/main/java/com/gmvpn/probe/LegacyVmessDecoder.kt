@@ -79,6 +79,7 @@ internal object LegacyVmessDecoder {
             .put("packetEncoding", node.optString("packetEncoding").trim().ifBlank { "xudp" })
             .put("globalPadding", node.optBoolean("globalPadding", false))
             .put("authenticatedLength", node.optBoolean("authenticatedLength", true))
+            .put("transportAlpnOverride", rawNetwork in setOf("ws", "websocket", "grpc", "httpupgrade", "h2"))
     }
 
     /**
@@ -192,11 +193,10 @@ internal object LegacyVmessDecoder {
                 if (parsedPath.first.isNotBlank()) ws.put("path", parsedPath.first)
                 val host = node.optString("host").trim()
                 if (host.isNotEmpty()) ws.put("headers", JSONObject().put("Host", host))
-                if (parsedPath.second > 0) {
-                    ws.put("maxEarlyData", parsedPath.second)
+                if (parsedPath.second < 0) throw UnsupportedVmessFeatureException("Negative VMess WebSocket early-data value")
+                if (parsedPath.second > 0) ws.put("maxEarlyData", parsedPath.second)
+                if (parsedPath.first.isNotBlank()) {
                     ws.put("earlyDataHeaderName", node.optString("eh").trim().ifBlank { "Sec-WebSocket-Protocol" })
-                } else if (node.optString("eh").isNotBlank()) {
-                    ws.put("earlyDataHeaderName", node.optString("eh").trim())
                 }
                 settings.put("wsSettings", ws)
             }
