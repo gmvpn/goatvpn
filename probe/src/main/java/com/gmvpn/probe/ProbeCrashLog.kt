@@ -55,10 +55,24 @@ object ProbeCrashLog {
     }
 
     fun recordException(context: Context?, event: String, error: Throwable) {
+        // Throwable messages can embed share links, credentials, or request URLs.
+        // Persist exception classes and stack locations, never exception messages.
         val writer = StringWriter()
-        error.printStackTrace(PrintWriter(writer))
+        val out = PrintWriter(writer)
+        val seen = java.util.Collections.newSetFromMap(
+            java.util.IdentityHashMap<Throwable, Boolean>()
+        )
+        fun writeSafe(current: Throwable, label: String) {
+            if (!seen.add(current)) return
+            out.println("$label ${current.javaClass.name}")
+            current.stackTrace.forEach { frame -> out.println("    at $frame") }
+            current.suppressed.forEach { writeSafe(it, "Suppressed:") }
+            current.cause?.let { writeSafe(it, "Caused by:") }
+        }
+        writeSafe(error, "EXCEPTION")
+        out.flush()
         append(context, "EXCEPTION $event\n${writer}")
-        Log.e(TAG, event, error)
+        Log.e(TAG, "$event type=${error.javaClass.simpleName}")
     }
 
     fun readAll(context: Context): String {
