@@ -141,7 +141,7 @@ internal object LegacyVmessDecoder {
                 if (node.optString("mode").equals("multi", true)) query += "mode" to "multi"
             }
             "raw" -> {
-                val headerType = node.optString("headerType").trim().ifBlank { node.optString("type").trim() }
+                val headerType = firstString(node, "headerType", "header_type").ifBlank { firstString(node, "type") }
                 if (headerType.isNotEmpty() && !headerType.equals("none", true)) {
                     throw UnsupportedVmessFeatureException("VMess TCP header type '$headerType' is not supported by sing-box 1.14.9")
                 }
@@ -312,7 +312,7 @@ internal object LegacyVmessDecoder {
                 settings.put("httpupgradeSettings", upgrade)
             }
             "raw" -> {
-                val headerType = node.optString("headerType").trim().ifBlank { node.optString("type").trim() }.lowercase()
+                val headerType = firstString(node, "headerType", "header_type").ifBlank { firstString(node, "type") }.lowercase()
                 if (headerType.isNotEmpty() && headerType != "none") {
                     throw UnsupportedVmessFeatureException("VMess TCP header type '$headerType' is not supported by sing-box 1.14.9")
                 }
@@ -361,8 +361,8 @@ internal object LegacyVmessDecoder {
     private fun mapNetwork(raw: String, node: JSONObject): String {
         var network = raw
         if (network in setOf("tcp", "raw", "none")) {
-            val type = node.optString("type").trim().lowercase()
-            val headerType = node.optString("headerType").trim().lowercase()
+            val type = firstString(node, "type").lowercase()
+            val headerType = firstString(node, "headerType", "header_type").lowercase()
             if (type == "http" || headerType == "http") network = "http"
         }
         return when (network) {
