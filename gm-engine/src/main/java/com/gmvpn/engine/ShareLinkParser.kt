@@ -146,7 +146,9 @@ object ShareLinkParser {
         q.one("down", "downMbps")?.takeIf { it.isNotBlank() }?.let { d["down"] = it }
         q.one("pinSHA256", "pcs")?.takeIf { it.isNotBlank() }?.let { d["pinSHA256"] = it }
         q.one("vcn")?.takeIf { it.isNotBlank() }?.let { d["verifyPeerCertificateByName"] = it }
-        q.one("ech")?.takeIf { it.isNotBlank() }?.let { d["ech"] = it }
+        q.one("ech")?.takeIf { it.isNotBlank() && !it.equals("0", true) && !it.equals("false", true) }?.let { d["ech"] = it }
+        q.bool("fragment")?.let { d["fragment"] = it }
+        q.one("fragmentFallbackDelay", "fgsleep")?.takeIf { it.isNotBlank() }?.let { d["fragmentFallbackDelay"] = it }
         q.one("serverPorts", "mport")?.takeIf { it.isNotBlank() }?.let { d["serverPorts"] = it.split(',').map(String::trim) }
         q.one("hopInterval")?.takeIf { it.isNotBlank() }?.let { d["hopInterval"] = it }
         q.bool("disableSni", "noSni")?.let { d["disableSni"] = it }
@@ -218,7 +220,9 @@ object ShareLinkParser {
         q.bool("disableSni")?.let { d["disableSni"] = it }
         q.one("minVersion")?.takeIf { it.isNotBlank() }?.let { d["minVersion"] = it }
         q.one("maxVersion")?.takeIf { it.isNotBlank() }?.let { d["maxVersion"] = it }
-        q.one("ech")?.takeIf { it.isNotBlank() }?.let { d["ech"] = it }
+        q.one("ech")?.takeIf { it.isNotBlank() && !it.equals("0", true) && !it.equals("false", true) }?.let { d["ech"] = it }
+        q.bool("fragment")?.let { d["fragment"] = it }
+        q.one("fragmentFallbackDelay", "fgsleep")?.takeIf { it.isNotBlank() }?.let { d["fragmentFallbackDelay"] = it }
         if (security == "reality") {
             q.one("pbk", "publicKey")?.takeIf { it.isNotBlank() }?.let { d["publicKey"] = it }
             q.one("sid", "shortId")?.let { d["shortId"] = it }
