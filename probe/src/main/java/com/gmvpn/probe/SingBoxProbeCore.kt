@@ -11,9 +11,9 @@ import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.WIFIState
-import io.nekohasekai.libbox.goClose
-import io.nekohasekai.libbox.newCommandServer
-import io.nekohasekai.libbox.setup
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.NetworkInterfaceIterator
+import io.nekohasekai.libbox.StringIterator
 import org.json.JSONObject
 import java.io.File
 import java.lang.reflect.InvocationHandler
@@ -58,30 +58,29 @@ internal class SingBoxProbeCore(context: Context) {
             val base = File(app.filesDir, "singbox").apply { mkdirs() }
             val work = File(app.filesDir, "singbox-work").apply { mkdirs() }
             val temp = File(app.cacheDir, "singbox").apply { mkdirs() }
-            setup(
-                SetupOptions(
-                    basePath = base.absolutePath,
-                    workingPath = work.absolutePath,
-                    tempPath = temp.absolutePath,
-                    fixAndroidStack = false,
-                    commandServerListenPort = 0,
-                    commandServerSecret = "",
-                    logMaxLines = 500,
-                    debug = false,
-                    crashReportSource = "GMVPN-Probe",
-                    appVersion = "0.1.0",
-                    appMarketingVersion = "0.1.0",
-                    oomKillerEnabled = false,
-                    oomKillerDisabled = true,
-                    oomMemoryLimit = 0L,
-                    powerReportEnabled = false,
-                    platformMetadata = JSONObject().apply {
-                        put("os", "Android " + Build.VERSION.RELEASE)
-                        put("sdk", Build.VERSION.SDK_INT)
-                        put("device", Build.MANUFACTURER + "/" + Build.MODEL)
-                    }.toString()
-                )
-            )
+            val setupOptions = SetupOptions().apply {
+                basePath = base.absolutePath
+                workingPath = work.absolutePath
+                tempPath = temp.absolutePath
+                fixAndroidStack = false
+                commandServerListenPort = 0
+                commandServerSecret = ""
+                logMaxLines = 500L
+                debug = false
+                crashReportSource = "GMVPN-Probe"
+                appVersion = "0.1.0"
+                appMarketingVersion = "0.1.0"
+                oomKillerEnabled = false
+                oomKillerDisabled = true
+                oomMemoryLimit = 0L
+                powerReportEnabled = false
+                platformMetadata = JSONObject().apply {
+                    put("os", "Android " + Build.VERSION.RELEASE)
+                    put("sdk", Build.VERSION.SDK_INT)
+                    put("device", Build.MANUFACTURER + "/" + Build.MODEL)
+                }.toString()
+            }
+            Libbox.setup(setupOptions)
             setupComplete = true
             Log.i(TAG, "LIBBOX_SETUP_OK engine=" + ENGINE_VERSION)
         }
@@ -99,10 +98,10 @@ internal class SingBoxProbeCore(context: Context) {
                 "sendNotification", "cancelNotification" -> null
                 "openTun" -> throw UnsupportedOperationException("Probe sing-box runtime does not use TUN")
                 "findConnectionOwner" -> throw UnsupportedOperationException("Connection owner lookup is not used by Probe")
-                "getInterfaces" -> emptyList<Any>()
+                "getInterfaces" -> emptyNetworkInterfaceIterator()
                 "underNetworkExtension", "underAppStore", "includeAllNetworks",
                 "usePlatformShell", "usePlatformBridge" -> false
-                "readWIFIState" -> WIFIState("", "")
+                "readWIFIState" -> Libbox.newWIFIState("", "")
                 "localDNSTransport" -> null
                 "tailscaleHostname" -> "GMVPN-Probe"
                 "checkPlatformShell", "openShellSession", "lookupUser",
@@ -121,10 +120,50 @@ internal class SingBoxProbeCore(context: Context) {
         ) as PlatformInterface
     }
 
+    private fun emptyNetworkInterfaceIterator(): NetworkInterfaceIterator {
+        val handler = InvocationHandler { proxy, method, args ->
+            when (method.name) {
+                "hasNext" -> false
+                "next" -> null
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.firstOrNull()
+                "toString" -> "GMVPNProbeEmptyNetworkInterfaceIterator"
+                else -> defaultValue(method.returnType)
+            }
+        }
+        return Proxy.newProxyInstance(
+            NetworkInterfaceIterator::class.java.classLoader,
+            arrayOf(NetworkInterfaceIterator::class.java),
+            handler
+        ) as NetworkInterfaceIterator
+    }
+
+    private fun emptyStringIterator(): StringIterator {
+        val handler = InvocationHandler { proxy, method, args ->
+            when (method.name) {
+                "len" -> 0
+                "hasNext" -> false
+                "next" -> ""
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.firstOrNull()
+                "toString" -> "GMVPNProbeEmptyStringIterator"
+                else -> defaultValue(method.returnType)
+            }
+        }
+        return Proxy.newProxyInstance(
+            StringIterator::class.java.classLoader,
+            arrayOf(StringIterator::class.java),
+            handler
+        ) as StringIterator
+    }
+
     private fun commandHandler(): CommandServerHandler {
         val handler = InvocationHandler { proxy, method, args ->
             when (method.name) {
-                "getSystemProxyStatus" -> SystemProxyStatus(false, false)
+                "getSystemProxyStatus" -> SystemProxyStatus().apply {
+                    available = false
+                    enabled = false
+                }
                 "connectSSHAgent" -> -1
                 "writeDebugMessage" -> {
                     Log.d(TAG, args?.firstOrNull()?.toString().orEmpty())
@@ -148,21 +187,23 @@ internal class SingBoxProbeCore(context: Context) {
     fun start(descriptor: Map<String, Any?>): Session {
         ensureSetup()
         val port = ServerSocket(0).use { it.localPort }
-        val server = checkNotNull(newCommandServer(commandHandler(), platformInterface()))
+        val server = Libbox.newCommandServer(commandHandler(), platformInterface())
         try {
             server.start()
             val config = SingBoxRenderer.renderConfig(descriptor, port)
             val configJson = JSONObject(config).toString()
-            server.startOrReloadService(
-                configJson,
-                OverrideOptions(false, emptyList(), emptyList())
-            )
+            val overrideOptions = OverrideOptions().apply {
+                autoRedirect = false
+                includePackage = emptyStringIterator()
+                excludePackage = emptyStringIterator()
+            }
+            server.startOrReloadService(configJson, overrideOptions)
             Log.i(TAG, "SINGBOX_START_REQUEST engine=" + ENGINE_VERSION + " port=" + port +
                 " protocol=" + descriptor["protocol"])
             return Session(port, server)
         } catch (error: Exception) {
             runCatching { server.closeService() }
-            runCatching { server.use { it.goClose() } }
+            runCatching { server.close() }
             throw error
         }
     }
@@ -170,7 +211,7 @@ internal class SingBoxProbeCore(context: Context) {
     fun stop(session: Session): Boolean {
         return try {
             session.commandServer.closeService()
-            session.commandServer.use { it.goClose() }
+            session.commandServer.close()
             Log.i(TAG, "SINGBOX_STOP_REQUEST port=" + session.port)
             true
         } catch (error: Exception) {
