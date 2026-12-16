@@ -117,15 +117,19 @@ internal object LegacyVmessDecoder {
         val host = node.optString("host").trim()
         val path = node.optString("path").trim()
         when (network) {
-            "ws", "httpupgrade", "http" -> {
+            "ws" -> {
+                if (host.isNotEmpty()) query += "host" to host
+                val parsedWs = parseWebSocketPath(path, node)
+                val eh = firstString(node, "eh", "earlyDataHeaderName")
+                if (parsedWs.first.isBlank() && (parsedWs.second > 0 || eh.isNotBlank()))
+                    throw UnsupportedVmessFeatureException("VMess WebSocket early-data requires a non-empty path")
+                if (parsedWs.first.isNotBlank()) query += "path" to parsedWs.first
+                if (parsedWs.second > 0) query += "ed" to parsedWs.second.toString()
+                if (eh.isNotBlank()) query += "eh" to eh
+            }
+            "httpupgrade", "http" -> {
                 if (host.isNotEmpty()) query += "host" to host
                 if (path.isNotEmpty()) query += "path" to path
-                        if (network == "ws") {
-                    val ed = firstValue(node, "ed", "maxEarlyData")?.toString()?.toIntOrNull()
-                    if (ed != null && ed > 0) query += "ed" to ed.toString()
-                    val eh = firstString(node, "eh", "earlyDataHeaderName")
-                    if (eh.isNotEmpty()) query += "eh" to eh
-                }
                 if (network == "http" && node.optString("security").trim().lowercase() != "tls")
                     query += "httpMethod" to "GET"
             }
