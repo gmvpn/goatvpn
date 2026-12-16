@@ -37,18 +37,18 @@ internal object LegacyVmessDecoder {
         if (payload.contains('@')) return null
 
         val node = decodeLegacyNode(payload)
-        val address = normalizeServer(node.optString("add"))
+        val address = normalizeServer(firstString(node, "add", "address", "server"))
         require(address.isNotEmpty()) { "Legacy VMess link is missing server address (add)" }
-        val port = node.opt("port")?.toString()?.toIntOrNull()
+        val port = firstValue(node, "port", "serverPort")?.toString()?.toIntOrNull()
             ?: throw IllegalArgumentException("Invalid legacy VMess port")
         require(port in 1..65535) { "Legacy VMess port is out of range" }
 
-        val uuid = node.optString("id").trim().lowercase()
+        val uuid = firstString(node, "id", "uuid").lowercase()
         require(uuid.isNotEmpty()) { "Legacy VMess link is missing UUID (id)" }
-        val alterId = (node.opt("aid")?.toString() ?: "0").toIntOrNull()
+        val alterId = (firstValue(node, "aid", "alterId")?.toString() ?: "0").toIntOrNull()
             ?: throw IllegalArgumentException("Invalid legacy VMess alterId")
-        val cipher = node.optString("scy").trim().ifBlank { "auto" }
-        val rawNetwork = node.optString("net").trim().lowercase().ifBlank { "tcp" }
+        val cipher = firstString(node, "scy", "encryption", "cipher").ifBlank { "auto" }
+        val rawNetwork = firstString(node, "net", "network", "transport").lowercase().ifBlank { "tcp" }
         val network = mapNetwork(rawNetwork, node)
         val streamSettings = buildStreamSettings(node, address, network)
 
@@ -76,9 +76,9 @@ internal object LegacyVmessDecoder {
                 )
             )
             .put("streamSettings", streamSettings)
-            .put("packetEncoding", node.optString("packetEncoding").trim().ifBlank { "xudp" })
-            .put("globalPadding", node.optBoolean("globalPadding", false))
-            .put("authenticatedLength", node.optBoolean("authenticatedLength", true))
+            .put("packetEncoding", firstString(node, "packetEncoding", "packet_encoding").ifBlank { "xudp" })
+            .put("globalPadding", firstBoolean(node, false, "globalPadding", "global_padding"))
+            .put("authenticatedLength", firstBoolean(node, true, "authenticatedLength", "authenticated_length"))
             .put("transportAlpnOverride", rawNetwork in setOf("ws", "websocket", "grpc", "httpupgrade", "h2"))
             .put("transportHttpMethod", if (network == "http" && node.optString("security").trim().lowercase() != "tls") "GET" else "")
     }
@@ -94,25 +94,25 @@ internal object LegacyVmessDecoder {
         if (payload.contains('@')) return link
 
         val node = decodeLegacyNode(payload)
-        val address = normalizeServer(node.optString("add"))
+        val address = normalizeServer(firstString(node, "add", "address", "server"))
         require(address.isNotEmpty()) { "Legacy VMess link is missing server address (add)" }
-        val port = node.opt("port")?.toString()?.toIntOrNull()
+        val port = firstValue(node, "port", "serverPort")?.toString()?.toIntOrNull()
             ?: throw IllegalArgumentException("Invalid legacy VMess port")
         require(port in 1..65535) { "Legacy VMess port is out of range" }
-        val uuid = node.optString("id").trim().lowercase()
+        val uuid = firstString(node, "id", "uuid").lowercase()
         require(uuid.isNotEmpty()) { "Legacy VMess link is missing UUID (id)" }
 
-        val alterId = (node.opt("aid")?.toString() ?: "0").toIntOrNull()
+        val alterId = (firstValue(node, "aid", "alterId")?.toString() ?: "0").toIntOrNull()
             ?: throw IllegalArgumentException("Invalid legacy VMess alterId")
-        val rawNetwork = node.optString("net").trim().lowercase().ifBlank { "tcp" }
+        val rawNetwork = firstString(node, "net", "network", "transport").lowercase().ifBlank { "tcp" }
         val network = mapNetwork(rawNetwork, node)
         val query = mutableListOf<Pair<String, String>>()
         query += "type" to network
-        query += "encryption" to node.optString("scy").trim().ifBlank { "auto" }
+        query += "encryption" to firstString(node, "scy", "encryption", "cipher").ifBlank { "auto" }
         query += "aid" to alterId.toString()
-        query += "packetEncoding" to node.optString("packetEncoding").trim().ifBlank { "xudp" }
-        query += "globalPadding" to node.optBoolean("globalPadding", false).toString()
-        query += "authenticatedLength" to node.optBoolean("authenticatedLength", true).toString()
+        query += "packetEncoding" to firstString(node, "packetEncoding", "packet_encoding").ifBlank { "xudp" }
+        query += "globalPadding" to firstBoolean(node, false, "globalPadding", "global_padding").toString()
+        query += "authenticatedLength" to firstBoolean(node, true, "authenticatedLength", "authenticated_length").toString()
 
         val host = node.optString("host").trim()
         val path = node.optString("path").trim()
@@ -121,16 +121,16 @@ internal object LegacyVmessDecoder {
                 if (host.isNotEmpty()) query += "host" to host
                 if (path.isNotEmpty()) query += "path" to path
                         if (network == "ws") {
-                    val ed = node.opt("ed")?.toString()?.toIntOrNull()
+                    val ed = firstValue(node, "ed", "maxEarlyData")?.toString()?.toIntOrNull()
                     if (ed != null && ed > 0) query += "ed" to ed.toString()
-                    val eh = node.optString("eh").trim()
+                    val eh = firstString(node, "eh", "earlyDataHeaderName")
                     if (eh.isNotEmpty()) query += "eh" to eh
                 }
                 if (network == "http" && node.optString("security").trim().lowercase() != "tls")
                     query += "httpMethod" to "GET"
             }
             "grpc" -> {
-                val serviceName = node.optString("serviceName").trim().ifBlank { path.trimStart('/') }
+                val serviceName = firstString(node, "serviceName", "service_name").ifBlank { path.trimStart('/') }
                 if (serviceName.isNotEmpty()) query += "serviceName" to serviceName
                 val authority = node.optString("authority").trim()
                 if (authority.isNotEmpty()) query += "authority" to authority
@@ -155,12 +155,12 @@ internal object LegacyVmessDecoder {
             throw UnsupportedVmessFeatureException("Legacy VMess TLS security '$tlsMode' is not supported")
         }
         if (tlsMode == "tls") query += "security" to "tls"
-        if (node.optBoolean("allowInsecure", node.optBoolean("allow_insecure", false))) query += "insecure" to "1"
-        val sni = node.optString("sni").trim().ifBlank { if (tlsMode == "tls") address else "" }
+        if (firstBoolean(node, false, "allowInsecure", "allow_insecure", "insecure")) query += "insecure" to "1"
+        val sni = firstString(node, "sni", "serverName").ifBlank { if (tlsMode == "tls") address else "" }
         if (sni.isNotEmpty()) query += "sni" to sni
         val alpn = node.optString("alpn").trim()
         if (alpn.isNotEmpty()) query += "alpn" to alpn
-        val fingerprint = node.optString("fp").trim()
+        val fingerprint = firstString(node, "fp", "fingerprint")
         if (fingerprint.isNotEmpty()) query += "fp" to fingerprint
 
         val authority = if (address.contains(':') && !address.startsWith("[")) "[$address]" else address
@@ -184,10 +184,11 @@ internal object LegacyVmessDecoder {
     private fun validateLegacyNode(node: JSONObject) {
         val supported = setOf(
             "v", "ps", "name", "remark", "remarks", "tag",
-            "add", "port", "id", "aid", "scy", "net", "type", "host", "path",
-            "tls", "security", "sni", "alpn", "fp", "allowinsecure", "allow_insecure",
-            "packetencoding", "globalpadding", "authenticatedlength", "ed", "eh",
-            "maxearlydata", "earlydataheadername", "servicename", "authority",
+            "add", "address", "server", "port", "serverport", "id", "uuid", "aid", "alterid",
+            "scy", "cipher", "encryption", "net", "network", "transport", "type", "host", "path",
+            "tls", "security", "sni", "servername", "alpn", "fp", "fingerprint",
+            "allowinsecure", "insecure", "packetencoding", "globalpadding", "authenticatedlength",
+            "ed", "eh", "maxearlydata", "earlydataheadername", "servicename", "authority",
             "multimode", "mode", "headertype"
         )
         val keys = node.keys()
@@ -199,6 +200,28 @@ internal object LegacyVmessDecoder {
                 value != "" && value != false && value != 0) {
                 throw UnsupportedVmessFeatureException("Unsupported legacy VMess field: $key")
             }
+        }
+    }
+
+    private fun firstValue(node: JSONObject, vararg keys: String): Any? =
+        keys.asSequence().map { node.opt(it) }.firstOrNull {
+            it != null && it != JSONObject.NULL && it != ""
+        }
+
+    private fun firstString(node: JSONObject, vararg keys: String): String =
+        keys.asSequence().map { node.optString(it).trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
+
+    private fun firstBoolean(node: JSONObject, default: Boolean, vararg keys: String): Boolean {
+        val value = firstValue(node, *keys) ?: return default
+        return when (value) {
+            is Boolean -> value
+            is Number -> value.toInt() != 0
+            is String -> when (value.trim().lowercase()) {
+                "1", "true", "yes", "on" -> true
+                "0", "false", "no", "off", "" -> false
+                else -> throw UnsupportedVmessFeatureException("Invalid legacy VMess boolean option")
+            }
+            else -> throw UnsupportedVmessFeatureException("Invalid legacy VMess boolean option")
         }
     }
 
@@ -223,13 +246,13 @@ internal object LegacyVmessDecoder {
         if (tlsMode == "tls") {
             val tls = JSONObject().put(
                 "serverName",
-                normalizeServer(node.optString("sni")).ifBlank { serverAddress }
+                normalizeServer(firstString(node, "sni", "serverName")).ifBlank { serverAddress }
             )
             val alpn = splitAlpn(node.opt("alpn"))
             if (alpn.length() > 0) tls.put("alpn", alpn)
-            val fingerprint = node.optString("fp").trim().lowercase()
+            val fingerprint = firstString(node, "fp", "fingerprint").lowercase()
             if (fingerprint.isNotEmpty()) tls.put("fingerprint", fingerprint)
-            if (node.optBoolean("allowInsecure", node.optBoolean("allow_insecure", false)))
+            if (firstBoolean(node, false, "allowInsecure", "allow_insecure", "insecure"))
                 tls.put("allowInsecure", true)
             settings.put("security", "tls").put("tlsSettings", tls)
         }
@@ -251,7 +274,7 @@ internal object LegacyVmessDecoder {
                 settings.put("wsSettings", ws)
             }
             "grpc" -> {
-                val serviceName = node.optString("serviceName").trim()
+                val serviceName = firstString(node, "serviceName", "service_name")
                     .ifBlank { node.optString("path").trim().trimStart('/') }
                 val grpc = JSONObject()
                 if (serviceName.isNotEmpty()) grpc.put("serviceName", serviceName)
@@ -290,14 +313,14 @@ internal object LegacyVmessDecoder {
     }
 
     private fun parseWebSocketPath(rawPath: String, node: JSONObject): Pair<String, Int> {
-        if (rawPath.isBlank()) return "" to node.opt("ed")?.toString()?.toIntOrNull().orZero()
+        if (rawPath.isBlank()) return "" to firstValue(node, "ed", "maxEarlyData")?.toString()?.toIntOrNull().orZero()
         val parsed = try { URI(rawPath) } catch (_: Exception) {
             return rawPath to node.opt("ed")?.toString()?.toIntOrNull().orZero()
         }
         val pathQuery = parsed.rawQuery.orEmpty().split('&').filter { it.isNotBlank() }
         val pathEarlyData = pathQuery.firstOrNull { it.substringBefore('=').equals("ed", true) }
             ?.substringAfter('=', "")?.toIntOrNull()
-        val explicitEarlyData = node.opt("ed")?.toString()?.toIntOrNull()
+        val explicitEarlyData = firstValue(node, "ed", "maxEarlyData")?.toString()?.toIntOrNull()
         val earlyData = explicitEarlyData ?: pathEarlyData ?: 0
         val remaining = pathQuery.filterNot { it.substringBefore('=').equals("ed", true) }
         val normalized = buildString {
