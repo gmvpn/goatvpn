@@ -543,8 +543,8 @@ class ProbeTestRunner(
 
         val outbound = outbounds.optJSONObject(0)
             ?: throw IllegalArgumentException("Share-link parser returned an invalid outbound")
-        val descriptor = ProbeEngineShadow.descriptorFromXrayOutbound(outbound)
-        val audit = ProbeEngineShadow.auditXrayOutbound(outbound)
+        val descriptor = ProbeEngineShadow.descriptorFromParserOutbound(outbound)
+        val audit = ProbeEngineShadow.auditOutbound(outbound)
         ProbeCrashLog.mark(
             appContext,
             "GM_ENGINE_RENDER status=" + audit.status +
