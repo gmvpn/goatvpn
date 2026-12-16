@@ -63,6 +63,45 @@ jobs:
           grep -F 'com.github.singbox-android:libbox:1.14.9' probe/build.gradle.kts
           grep -F 'ENGINE_VERSION = "1.14.9"' probe/src/main/java/com/gmvpn/probe/SingBoxProbeCore.kt
 
+      - name: Inspect pinned libbox Java API
+        run: |
+          set -eu
+          aar="$(find "$HOME/.gradle/caches/modules-2/files-2.1/com.github.singbox-android/libbox/1.14.9" -name '*.aar' -print -quit)"
+          test -n "$aar"
+          unzip -p "$aar" classes.jar > /tmp/libbox-classes.jar
+          echo "=== libbox generated class names ==="
+          jar tf /tmp/libbox-classes.jar | grep '^io/nekohasekai/libbox/.*class
+
+      - name: Assemble isolated Probe APK
+        run: ./gradlew --no-daemon --stacktrace :probe:assembleDebug
+
+      - name: Upload Probe test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gmvpn-probe-test-reports
+          path: |
+            probe/build/reports/tests/testDebugUnitTest/
+            probe/build/test-results/testDebugUnitTest/
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload Probe APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gmvpn-probe-debug
+          path: probe/build/outputs/apk/debug/probe-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+ | sort | head -100
+          for name in Box Libbox SetupOptions OverrideOptions SystemProxyStatus CommandServer CommandServerHandler PlatformInterface; do
+            if jar tf /tmp/libbox-classes.jar | grep -q "io/nekohasekai/libbox/$name.class"; then
+              echo "=== $name ==="
+              javap -classpath /tmp/libbox-classes.jar "io.nekohasekai.libbox.$name"
+            fi
+          done
+
       - name: Run Probe unit tests
         run: |
           chmod +x ./gradlew
