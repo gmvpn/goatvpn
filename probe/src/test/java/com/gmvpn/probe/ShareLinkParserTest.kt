@@ -18,7 +18,7 @@ class ShareLinkParserTest {
         assertEquals("reality", descriptor["security"])
         assertEquals("public-key", descriptor["publicKey"])
         assertEquals("ws", descriptor["transport"])
-        assertEquals("/", descriptor["path"])
+        assertEquals("/gate", descriptor["path"])
         assertEquals("cdn.example", descriptor["host"])
         SingBoxRenderer.renderOutbound(descriptor)
     }
