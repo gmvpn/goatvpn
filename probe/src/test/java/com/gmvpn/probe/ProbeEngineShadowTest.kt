@@ -41,7 +41,7 @@ class ProbeEngineShadowTest {
     }
 
     @Test fun rendererValidationFailureIsDistinguishedFromDescriptorFailure() {
-        val outbound = JSONObject("""{"protocol":"vless","settings":{"vnext":[{"address":"edge.example","port":443,"users":[{"id":"","flow":""}]}]}}""")
+        val outbound = JSONObject("""{"protocol":"vless","settings":{"vnext":[{"address":"edge.example","port":443,"users":[{"id":"id","flow":"unsupported-flow"}]}]}}""")
         val audit = ProbeEngineShadow.auditXrayOutbound(outbound)
         assertEquals("REJECTED", audit.status)
         assertEquals("renderer", audit.errorStage)
