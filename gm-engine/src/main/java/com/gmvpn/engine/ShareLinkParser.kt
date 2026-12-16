@@ -344,10 +344,18 @@ object ShareLinkParser {
         val network = (q.one("net", "network") ?: q.one("type") ?: "tcp").lowercase()
         val type = q.one("type")?.lowercase()
         val headerType = q.one("headerType", "header")?.lowercase()
-        if (type != null && network !in setOf("", type, "tcp", "raw", "none") &&
-            type !in setOf("none", "raw", "websocket") &&
-            !(network in setOf("tcp", "raw", "none") && type == "http"))
-            throw ConversionException("INVALID_CONFIG", "conflicting_transport")
+        if (type != null) {
+            val compatible = when (network) {
+                "tcp", "raw", "none" -> type in setOf("tcp", "raw", "none", "http")
+                "ws", "websocket" -> type in setOf("none", "ws", "websocket")
+                "grpc" -> type in setOf("none", "grpc")
+                "http", "h2" -> type in setOf("none", "http", "h2")
+                "httpupgrade" -> type in setOf("none", "httpupgrade")
+                "quic" -> type in setOf("none", "quic")
+                else -> type == network
+            }
+            if (!compatible) throw ConversionException("INVALID_CONFIG", "conflicting_transport")
+        }
         val raw = if ((type == "http" || headerType == "http") && network in setOf("", "tcp", "raw")) "http" else network
         val transport = when (raw) {
             "", "tcp", "raw", "none" -> "tcp"
