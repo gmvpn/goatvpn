@@ -200,8 +200,15 @@ object SingBoxRenderer {
         if (headerType == "http" && rawTransport != null &&
             rawTransport !in setOf("tcp", "raw", "none", "http"))
             throw ConversionException("INVALID_CONFIG", "headerType_transport_conflict")
+        fun normalizeTransportName(value: String): String = when (value.lowercase()) {
+            "raw", "none", "tcp" -> "tcp"
+            "websocket" -> "ws"
+            "h2" -> "http"
+            else -> value.lowercase()
+        }
         if (!explicitTransport.isNullOrBlank() && !networkValue.isNullOrBlank() &&
-            explicitTransport != networkValue && !(networkValue in setOf("tcp", "raw", "none") && explicitTransport == "http"))
+            normalizeTransportName(explicitTransport) != normalizeTransportName(networkValue) &&
+            !(networkValue in setOf("tcp", "raw", "none") && explicitTransport == "http"))
             throw ConversionException("INVALID_CONFIG", "conflicting_transport")
         val selectedTransport = if (headerType == "http" &&
             (rawTransport == null || rawTransport in setOf("tcp", "raw", "none"))) "http" else rawTransport
