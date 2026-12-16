@@ -182,6 +182,11 @@ object SingBoxRenderer {
         val typeValue = uniqueValue(setOf("type"), "type")?.toString()?.trim()?.lowercase()
         val explicitTransport = uniqueValue(setOf("transport"), "transport")?.toString()?.trim()?.lowercase()
         val headerType = uniqueValue(setOf("headertype", "header"), "headerType")?.toString()?.trim()?.lowercase()
+        if (!headerType.isNullOrBlank() && headerType !in setOf("none", "http"))
+            throw ConversionException("UNSUPPORTED_FEATURE", "headerType")
+        if (!headerType.isNullOrBlank() && headerType == "http" &&
+            !networkValue.isNullOrBlank() && networkValue !in setOf("tcp", "raw", "none"))
+            throw ConversionException("INVALID_CONFIG", "headerType_transport_conflict")
         val selectedTransport = when {
             !explicitTransport.isNullOrBlank() -> explicitTransport
             !networkValue.isNullOrBlank() && networkValue in setOf("tcp", "raw", "none") &&
@@ -190,6 +195,9 @@ object SingBoxRenderer {
             !typeValue.isNullOrBlank() -> typeValue
             else -> null
         }
+        if (!explicitTransport.isNullOrBlank() && !networkValue.isNullOrBlank() &&
+            explicitTransport != networkValue && !(networkValue in setOf("tcp", "raw", "none") && explicitTransport == "http"))
+            throw ConversionException("INVALID_CONFIG", "conflicting_transport")
         selectedTransport?.let {
             result["transport"] = when (it) {
                 "raw", "none", "tcp" -> "tcp"
@@ -202,7 +210,7 @@ object SingBoxRenderer {
         val metadataKeys = setOf("protocol", "server", "add", "address", "port", "serverport",
             "network", "net", "type", "transport", "headertype", "header",
             "name", "remark", "remarks", "ps", "tag", "version")
-        val known = metadataKeys + fields.keys
+        val known = metadataKeys + fields.keys + if (protocol == "vmess") setOf("security") else emptySet()
         val multiplex = linkedMapOf<String, Any?>()
         val assigned = linkedMapOf<String, Any?>()
         identity.forEach { (key, value) ->
