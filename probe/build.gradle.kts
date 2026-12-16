@@ -26,8 +26,9 @@ android {
 }
 
 dependencies {
-    // Reuse the exact same libXray AAR as GoatVPN; do not package a second core.
+    // Temporary share-link parsing bridge only; Probe execution is delegated to sing-box.
     implementation(files("../app/libs/libXray.aar"))
+    implementation("com.github.singbox-android:libbox:1.14.9")
     implementation(project(":gm-engine"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
