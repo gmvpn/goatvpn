@@ -103,7 +103,7 @@ object ShareLinkParser {
             port = endpointUri.port
         }
 
-        val credentials = decodeBase64(auth!!) ?: auth
+        val credentials = decodeBase64(auth!!) ?: auth!!
         val separator = credentials.indexOf(':')
         if (separator <= 0 || separator == credentials.lastIndex) {
             throw ConversionException("INVALID_SHARE_LINK", "shadowsocks.credentials")
