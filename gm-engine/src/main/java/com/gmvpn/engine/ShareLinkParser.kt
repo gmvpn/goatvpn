@@ -138,12 +138,16 @@ object ShareLinkParser {
         if (alterId < 0) throw ConversionException("INVALID_CONFIG", "alterId")
         d["alterId"] = alterId
         val rawSecurity = q.one("security")?.lowercase()
+        val explicitTls = q.bool("tls")
+        if ((rawSecurity == "none" && explicitTls == true) ||
+            (rawSecurity == "tls" && explicitTls == false))
+            throw ConversionException("INVALID_CONFIG", "conflicting_tls_settings")
         val cipher = q.one("encryption", "scy", "cipher")
             ?: if (rawSecurity !in setOf("tls", "reality", "none", null)) rawSecurity else "auto"
         d["cipher"] = cipher?.lowercase() ?: "auto"
         val tlsSecurity = when {
             rawSecurity in setOf("tls", "reality", "none") -> rawSecurity ?: "none"
-            q.bool("tls") == true || q.one("tls")?.equals("tls", true) == true -> "tls"
+            explicitTls == true || q.one("tls")?.equals("tls", true) == true -> "tls"
             else -> "none"
         }
         addTls(d, q, tlsSecurity, host, false, tlsSecurity)
