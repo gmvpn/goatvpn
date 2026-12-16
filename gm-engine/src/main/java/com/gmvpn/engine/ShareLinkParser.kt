@@ -101,7 +101,8 @@ object ShareLinkParser {
                 "authenticatedlength", "packetencoding", "muxtype", "muxmaxc", "mux", "muxsmax",
                 "muxpad", "muxup", "muxdown")
             "trojan" -> setOf("muxtype", "muxmaxc", "mux", "muxsmax", "muxpad", "muxup", "muxdown")
-            "ss" -> setOf("plugin", "pluginopts", "pluginoptions")
+            "ss" -> setOf("plugin", "pluginopts", "pluginoptions", "muxtype", "muxmaxc",
+                "mux", "muxsmax", "muxpad", "muxup", "muxdown")
             "hysteria2", "hy2" -> setOf("auth", "obfs", "obfspassword", "up", "upmbps", "down",
                 "downmbps", "pinsha256", "pcs", "vcn", "serverports", "mport", "hopinterval",
                 "obfsminpacketsize", "obfsmaxpacketsize")
@@ -263,6 +264,7 @@ object ShareLinkParser {
         } else if (q.one("pluginopts", "pluginOptions")?.isNotBlank() == true) {
             throw ConversionException("INVALID_CONFIG", "pluginOptions")
         }
+        addMultiplex(d, q)
         return d
     }
 
