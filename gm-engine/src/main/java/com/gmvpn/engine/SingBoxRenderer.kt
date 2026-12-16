@@ -231,6 +231,7 @@ object SingBoxRenderer {
         val transport = renderTransport(d)
         if (protocol == "hysteria2" && transport != null) throw ConversionException("UNSUPPORTED_FEATURE", "transport")
         if (transport != null) out["transport"] = transport
+        if ((str(d, "transport") ?: "tcp").lowercase() != "http") reject(d, "httpMethod")
         renderMultiplex(d, protocol)?.let { out["multiplex"] = it }
 
         val consumed = common + protocolFields
@@ -251,8 +252,8 @@ object SingBoxRenderer {
             if (security !in setOf("", "none", "auto") || tlsValue == "reality")
                 throw ConversionException("UNSUPPORTED_FEATURE", "security")
             reject(d, "sni", "fingerprint", "alpn", "publicKey", "shortId", "spiderX",
-                "insecure", "disableSni", "minVersion", "maxVersion", "ech",
-                "pinnedPeerCertificateSha256", "verifyPeerCertificateByName", "pinSHA256")
+                "insecure", "disableSni", "minVersion", "maxVersion", "ech", "fragment",
+                "fragmentFallbackDelay", "pinnedPeerCertificateSha256", "verifyPeerCertificateByName", "pinSHA256")
             return null
         }
         val result = linkedMapOf<String, Any?>("enabled" to true)
@@ -260,8 +261,12 @@ object SingBoxRenderer {
         if (bool(d, "insecure", false)) result["insecure"] = true
         val disableSni = bool(d, "disableSni", false)
         if (disableSni) result["disable_sni"] = true
-        if (bool(d, "fragment", false)) result["fragment"] = true
-        str(d, "fragmentFallbackDelay")?.let { result["fragment_fallback_delay"] = it }
+        val fragment = bool(d, "fragment", false)
+        if (fragment) result["fragment"] = true
+        str(d, "fragmentFallbackDelay")?.let {
+            if (!fragment) throw ConversionException("INVALID_CONFIG", "fragmentFallbackDelay")
+            result["fragment_fallback_delay"] = it
+        }
         str(d, "minVersion")?.let {
             if (it !in setOf("1.0", "1.1", "1.2", "1.3")) throw ConversionException("INVALID_CONFIG", "minVersion")
             result["min_version"] = it
