@@ -50,6 +50,8 @@ object ShareLinkParser {
             return value.toIntOrNull() ?: throw ConversionException("INVALID_CONFIG", ShareLinkParser.canonical(names.first()))
         }
 
+        fun keys(): Set<String> = values.keys
+
         fun raw(vararg names: String): List<String> =
             names.asSequence().mapNotNull { values[ShareLinkParser.canonical(it)] }.flatten().toList()
     }
@@ -64,13 +66,49 @@ object ShareLinkParser {
         }
         val scheme = uri.scheme?.lowercase() ?: throw ConversionException("INVALID_SHARE_LINK", "scheme")
         val query = Query(uri.rawQuery)
-        return when (scheme) {
+        val descriptor = when (scheme) {
             "vless" -> parseVless(uri, query)
             "vmess" -> parseVmess(uri, query)
             "trojan" -> parseTrojan(uri, query)
             "ss" -> parseShadowsocks(uri, query)
             "hy2", "hysteria2" -> parseHysteria2(uri, query)
             else -> throw ConversionException("UNSUPPORTED_PROTOCOL", scheme)
+        }
+        validateQuery(query, scheme, descriptor["transport"]?.toString() ?: "tcp")
+        return descriptor
+    }
+
+    private fun validateQuery(q: Query, protocol: String, transport: String) {
+        val common = setOf("security", "sni", "servername", "hostname", "fp", "fingerprint",
+            "alpn", "insecure", "allowinsecure", "disablesni", "nosni", "minversion",
+            "maxversion", "ech", "fragment", "fragmentfallbackdelay", "fgsleep")
+        val transportKeys = if (protocol == "hysteria2" || protocol == "ss") emptySet() else {
+            val base = setOf("net", "network", "type")
+            base + when (transport) {
+                "ws" -> setOf("path", "host", "wshost", "ed", "maxearlydata", "eh", "earlydataheadername")
+                "http" -> setOf("path", "host")
+                "httpupgrade" -> setOf("path", "host")
+                "grpc" -> setOf("path", "servicename", "authority", "mode")
+                "tcp" -> setOf("headertype", "header")
+                else -> emptySet()
+            }
+        }
+        val protocolKeys = when (protocol) {
+            "vless" -> setOf("encryption", "flow", "pbk", "publickey", "sid", "shortid", "spx", "spiderx",
+                "packetencoding", "muxtype", "muxmaxc", "mux", "muxsmax", "muxpad", "muxup", "muxdown")
+            "vmess" -> setOf("encryption", "scy", "cipher", "aid", "alterid", "tls", "globalpadding",
+                "authenticatedlength", "packetencoding", "muxtype", "muxmaxc", "mux", "muxsmax",
+                "muxpad", "muxup", "muxdown")
+            "trojan" -> setOf("muxtype", "muxmaxc", "mux", "muxsmax", "muxpad", "muxup", "muxdown")
+            "ss" -> setOf("plugin", "pluginopts", "pluginoptions")
+            "hysteria2", "hy2" -> setOf("auth", "obfs", "obfspassword", "up", "upmbps", "down",
+                "downmbps", "pinsha256", "pcs", "vcn", "serverports", "mport", "hopinterval",
+                "obfsminpacketsize", "obfsmaxpacketsize")
+            else -> emptySet()
+        }
+        val allowed = common + transportKeys + protocolKeys
+        q.keys().firstOrNull { it !in allowed }?.let {
+            throw ConversionException("UNSUPPORTED_FEATURE", it)
         }
     }
 
@@ -158,11 +196,11 @@ object ShareLinkParser {
         q.one("pinSHA256", "pcs")?.takeIf { it.isNotBlank() }?.let { d["pinSHA256"] = it }
         q.one("vcn")?.takeIf { it.isNotBlank() }?.let { d["verifyPeerCertificateByName"] = it }
         q.one("ech")?.takeIf { it.isNotBlank() && !it.equals("0", true) && !it.equals("false", true) }?.let { d["ech"] = it }
-        q.bool("fragment")?.let { d["fragment"] = it }
+        if (q.bool("fragment") == true) d["fragment"] = true
         q.one("fragmentFallbackDelay", "fgsleep")?.takeIf { it.isNotBlank() }?.let { d["fragmentFallbackDelay"] = it }
         q.one("serverPorts", "mport")?.takeIf { it.isNotBlank() }?.let { d["serverPorts"] = it.split(',').map(String::trim) }
         q.one("hopInterval")?.takeIf { it.isNotBlank() }?.let { d["hopInterval"] = it }
-        q.bool("disableSni", "noSni")?.let { d["disableSni"] = it }
+        if (q.bool("disableSni", "noSni") == true) d["disableSni"] = true
         q.one("minVersion")?.takeIf { it.isNotBlank() }?.let { d["minVersion"] = it }
         q.one("maxVersion")?.takeIf { it.isNotBlank() }?.let { d["maxVersion"] = it }
         return d
@@ -227,12 +265,12 @@ object ShareLinkParser {
             ?: run { d["sni"] = server }
         q.one("fp", "fingerprint")?.takeIf { it.isNotBlank() }?.let { d["fingerprint"] = it }
         q.list("alpn").takeIf { it.isNotEmpty() }?.let { d["alpn"] = it }
-        q.bool("insecure", "allowInsecure")?.let { d["insecure"] = it }
-        q.bool("disableSni")?.let { d["disableSni"] = it }
+        if (q.bool("insecure", "allowInsecure") == true) d["insecure"] = true
+        if (q.bool("disableSni", "noSni") == true) d["disableSni"] = true
         q.one("minVersion")?.takeIf { it.isNotBlank() }?.let { d["minVersion"] = it }
         q.one("maxVersion")?.takeIf { it.isNotBlank() }?.let { d["maxVersion"] = it }
         q.one("ech")?.takeIf { it.isNotBlank() && !it.equals("0", true) && !it.equals("false", true) }?.let { d["ech"] = it }
-        q.bool("fragment")?.let { d["fragment"] = it }
+        if (q.bool("fragment") == true) d["fragment"] = true
         q.one("fragmentFallbackDelay", "fgsleep")?.takeIf { it.isNotBlank() }?.let { d["fragmentFallbackDelay"] = it }
         if (security == "reality") {
             q.one("pbk", "publicKey")?.takeIf { it.isNotBlank() }?.let { d["publicKey"] = it }
