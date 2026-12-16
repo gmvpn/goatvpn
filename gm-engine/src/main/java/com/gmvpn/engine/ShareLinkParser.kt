@@ -328,7 +328,7 @@ object ShareLinkParser {
                 parsedPath.second?.let { d["maxEarlyData"] = it }
                 val earlyHeader = q.one("eh", "earlyDataHeaderName")
                 if (!earlyHeader.isNullOrBlank()) d["earlyDataHeaderName"] = earlyHeader
-                else if (parsedPath.second != null) d["earlyDataHeaderName"] = "Sec-WebSocket-Protocol"
+                else if (path.isNotBlank()) d["earlyDataHeaderName"] = "Sec-WebSocket-Protocol"
             }
             "http" -> {
                 q.one("path")?.takeIf { it.isNotBlank() }?.let { d["path"] = it }
