@@ -162,6 +162,64 @@ class ShareLinkParserTest {
         assertEquals("www.example", descriptor["sni"])
     }
 
+
+    @Test fun supportsHiddifyHttpTypeAliasAndDefaultHttpPath() {
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "vless://00000000-0000-0000-0000-000000000001@edge.example?net=tcp&type=http&host=cdn.example"
+        )
+        val transport = nested(SingBoxRenderer.renderOutbound(descriptor), "transport")
+        assertEquals("http", transport["type"])
+        assertEquals("/", transport["path"])
+        assertEquals(listOf("cdn.example"), transport["host"])
+        assertEquals("GET", transport["method"])
+    }
+
+    @Test fun supportsSingBoxMultiplexAndRejectsConflictingLimits() {
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "vless://00000000-0000-0000-0000-000000000001@edge.example" +
+                "?muxtype=smux&muxsmax=8&muxpad=1&muxup=50&muxdown=100"
+        )
+        val mux = nested(SingBoxRenderer.renderOutbound(descriptor), "multiplex")
+        assertEquals("smux", mux["protocol"])
+        assertEquals(8, mux["max_streams"])
+        assertEquals(true, mux["padding"])
+        assertEquals(50, nested(mux, "brutal")["up_mbps"])
+
+        val conflicting = ShareLinkParser.parseDescriptor(
+            "vless://00000000-0000-0000-0000-000000000001@edge.example?muxtype=smux&muxmaxc=4&mux=2"
+        )
+        val error = assertThrows(ConversionException::class.java) {
+            SingBoxRenderer.renderOutbound(conflicting)
+        }
+        assertEquals("multiplex_limits_conflict", error.field)
+    }
+
+    @Test fun supportsHysteria2GeckoPortHoppingAndEch() {
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "hysteria2://secret@edge.example?obfs=gecko&obfsMinPacketSize=512" +
+                "&obfsMaxPacketSize=1200&serverPorts=2000%3A3000%2C4000&hopInterval=30s&ech=1"
+        )
+        val outbound = SingBoxRenderer.renderOutbound(descriptor)
+        assertEquals(listOf("2000:3000", "4000"), outbound["server_ports"])
+        assertEquals("30s", outbound["hop_interval"])
+        assertEquals(512, nested(outbound, "obfs")["min_packet_size"])
+        assertEquals(true, nested(nested(outbound, "tls"), "ech")["enabled"])
+    }
+
+    @Test fun supportsTlsFragmentBooleanAndRejectsCustomFragmentSyntax() {
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "trojan://secret@edge.example?security=tls&fragment=1&fragmentFallbackDelay=1s"
+        )
+        val tls = nested(SingBoxRenderer.renderOutbound(descriptor), "tls")
+        assertEquals(true, tls["fragment"])
+        assertEquals("1s", tls["fragment_fallback_delay"])
+        assertThrows(ConversionException::class.java) {
+            ShareLinkParser.parseDescriptor(
+                "trojan://secret@edge.example?security=tls&fragment=tlshello%2C10%2C5"
+            )
+        }
+    }
+
     @Test fun rejectsUnsupportedProtocolsExplicitly() {
         val error = assertThrows(ConversionException::class.java) {
             ShareLinkParser.parseDescriptor("ssr://YWJj")
