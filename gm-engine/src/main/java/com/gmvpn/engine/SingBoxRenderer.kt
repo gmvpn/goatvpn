@@ -82,11 +82,21 @@ object SingBoxRenderer {
                 "path" to "path", "headertype" to "headerType", "servicename" to "serviceName",
                 "seed" to "seed", "mode" to "mode", "authority" to "authority",
                 "packetencoding" to "packetEncoding", "globalpadding" to "globalPadding",
-                "authenticatedlength" to "authenticatedLength", "ed" to "maxEarlyData", "eh" to "earlyDataHeaderName")
+                "authenticatedlength" to "authenticatedLength", "ed" to "maxEarlyData", "eh" to "earlyDataHeaderName",
+                "allowinsecure" to "insecure", "nosni" to "disableSni", "fragment" to "fragment",
+                "fgsleep" to "fragmentFallbackDelay", "muxtype" to "multiplex.protocol",
+                "muxmaxc" to "multiplex.max_connections", "mux" to "multiplex.min_streams",
+                "muxsmax" to "multiplex.max_streams", "muxpad" to "multiplex.padding",
+                "muxup" to "multiplex.brutal.up_mbps", "muxdown" to "multiplex.brutal.down_mbps")
             "trojan" -> mapOf("password" to "password", "security" to "security", "sni" to "sni",
                 "fp" to "fingerprint", "alpn" to "alpn", "type" to "transport", "network" to "transport",
                 "host" to "host", "path" to "path", "servicename" to "serviceName",
-                "mode" to "mode", "authority" to "authority", "flow" to "flow")
+                "mode" to "mode", "authority" to "authority", "flow" to "flow",
+                "allowinsecure" to "insecure", "nosni" to "disableSni", "fragment" to "fragment",
+                "fgsleep" to "fragmentFallbackDelay", "muxtype" to "multiplex.protocol",
+                "muxmaxc" to "multiplex.max_connections", "mux" to "multiplex.min_streams",
+                "muxsmax" to "multiplex.max_streams", "muxpad" to "multiplex.padding",
+                "muxup" to "multiplex.brutal.up_mbps", "muxdown" to "multiplex.brutal.down_mbps")
             "ss" -> mapOf("method" to "method", "password" to "password", "plugin" to "plugin",
                 "pluginopts" to "pluginOptions")
             "ssr" -> mapOf("method" to "method", "password" to "password",
@@ -103,6 +113,7 @@ object SingBoxRenderer {
         }
         val result = linkedMapOf<String, Any?>("schemaVersion" to 1,
             "protocol" to when (protocol) { "ss" -> "shadowsocks"; "ssr" -> "shadowsocksr"; else -> protocol })
+        val multiplex = linkedMapOf<String, Any?>()
         identity.entries.firstOrNull { norm(it.key) == "server" }?.value?.let { result["server"] = it }
         identity.entries.firstOrNull { norm(it.key) == "port" }?.value?.let { result["port"] = it }
         val known = setOf("protocol", "server", "port") + fields.keys
@@ -111,7 +122,22 @@ object SingBoxRenderer {
             if (normalized !in known && value != null && value != "")
                 throw ConversionException("UNSUPPORTED_FEATURE", key)
             val target = fields[normalized]
-            if (target != null && value != null && value != "") result[target] = value
+            if (target != null && value != null && value != "") {
+                if (target.startsWith("multiplex.")) {
+                    multiplex[target.substringAfter("multiplex.")] = value
+                } else result[target] = value
+            }
+        }
+        if (multiplex.isNotEmpty()) {
+            multiplex["enabled"] = true
+            val brutalUp = multiplex.remove("brutal.up_mbps")
+            val brutalDown = multiplex.remove("brutal.down_mbps")
+            if (brutalUp != null || brutalDown != null) {
+                if (brutalUp == null || brutalDown == null)
+                    throw ConversionException("INVALID_CONFIG", "multiplex.brutal")
+                multiplex["brutal"] = mapOf("enabled" to true, "up_mbps" to brutalUp, "down_mbps" to brutalDown)
+            }
+            result["multiplex"] = multiplex
         }
         return result
     }
