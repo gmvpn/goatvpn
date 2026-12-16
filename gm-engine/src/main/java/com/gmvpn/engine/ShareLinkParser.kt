@@ -59,7 +59,7 @@ object ShareLinkParser {
             if (rawSecurity !in setOf("tls", "reality", "none", null)) rawSecurity else "auto"
         d["cipher"] = cipher
         val tlsSecurity = when {
-            rawSecurity in setOf("tls", "reality", "none") -> rawSecurity
+            rawSecurity in setOf("tls", "reality", "none") -> rawSecurity ?: "none"
             isTrue(q["tls"]) || q["tls"]?.lowercase() == "tls" -> "tls"
             else -> "none"
         }
