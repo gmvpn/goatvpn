@@ -330,6 +330,11 @@ object SingBoxRenderer {
             result["max_version"] = it
         }
         stringList(d, "alpn")?.let { result["alpn"] = it }
+        val certificatePins = stringList(d, "pinnedPeerCertificateSha256")
+        val publicKeyPins = stringList(d, "pinSHA256")
+        if (certificatePins != null && publicKeyPins != null)
+            throw ConversionException("INVALID_CONFIG", "duplicate_certificate_pin")
+        (certificatePins ?: publicKeyPins)?.let { result["certificate_public_key_sha256"] = it }
         val fingerprint = str(d, "fingerprint") ?: if (security == "reality") "chrome" else null
         if (!disableSni) fingerprint?.let { result["utls"] = mapOf("enabled" to true, "fingerprint" to it) }
         if (security == "reality") {
@@ -347,7 +352,7 @@ object SingBoxRenderer {
             is String -> result["ech"] = mapOf("enabled" to true, "config" to listOf(ech))
             else -> throw ConversionException("INVALID_CONFIG", "ech")
         }
-        reject(d, "pinnedPeerCertificateSha256", "verifyPeerCertificateByName", "pinSHA256")
+        reject(d, "verifyPeerCertificateByName")
         return result
     }
 
