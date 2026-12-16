@@ -2,8 +2,6 @@ package com.gmvpn.probe
 
 import android.content.Context
 import android.util.Log
-import libXray.LibXray
-import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
@@ -87,7 +85,6 @@ class ProbeTestRunner(
         private const val TAG = "GMVPNProbeRunner"
         private val PROCESS_CORE_POISONED = java.util.concurrent.atomic.AtomicBoolean(false)
         private val PROCESS_CORE_LOCK = ReentrantLock()
-        private const val API_VERSION = 3
         private const val HEALTH_BYTES = 8L * 1024L
         private const val PROXY_SPEED_BYTES = 256L * 1024L
         private const val DIRECT_SPEED_BYTES = 128L * 1024L
@@ -519,32 +516,15 @@ class ProbeTestRunner(
     private fun startSingBox(shareLink: String): CoreSession {
         requireCellularReady()
 
-        // Share-link parsing is temporarily delegated to the pinned libXray
-        // converter. It does not start Xray: all proxy sockets are owned by
-        // sing-box libbox 1.14.9.
+        // Legacy VMess JSON is decoded locally; all URI protocols are parsed
+        // by the independent GM Engine parser. No libXray code is loaded.
         val legacyVmessOutbound = LegacyVmessDecoder.buildLegacyVmessOutbound(shareLink)
-        val outbounds = if (legacyVmessOutbound != null) {
-            Log.i(TAG, "LEGACY_VMESS_SHARE_PARSE_OK")
-            JSONArray().put(legacyVmessOutbound)
+        val descriptor = if (legacyVmessOutbound != null) {
+            ProbeEngineShadow.descriptorFromParserOutbound(legacyVmessOutbound)
         } else {
-            val normalizedShareLink = LegacyVmessDecoder.normalizeShareText(shareLink)
-            val convertRequest = JSONObject()
-                .put("apiVersion", API_VERSION)
-                .put("method", "convertShareLinksToXrayJson")
-                .put("payload", JSONObject().put("text", normalizedShareLink))
-            val converted = JSONObject(LibXray.invoke(convertRequest.toString()))
-            if (!converted.optBoolean("success")) {
-                throw IllegalArgumentException(converted.optString("error", "Share-link parsing failed"))
-            }
-            converted.optJSONObject("data")?.optJSONArray("outbounds")
-                ?.takeIf { it.length() > 0 }
-                ?: throw IllegalArgumentException("Share-link parser produced no proxy outbound")
+            ShareLinkParser.parseDescriptor(LegacyVmessDecoder.normalizeShareText(shareLink))
         }
-
-        val outbound = outbounds.optJSONObject(0)
-            ?: throw IllegalArgumentException("Share-link parser returned an invalid outbound")
-        val descriptor = ProbeEngineShadow.descriptorFromParserOutbound(outbound)
-        val audit = ProbeEngineShadow.auditOutbound(outbound)
+        val audit = ProbeEngineShadow.auditDescriptor(descriptor)
         ProbeCrashLog.mark(
             appContext,
             "GM_ENGINE_RENDER status=" + audit.status +
@@ -621,18 +601,6 @@ class ProbeTestRunner(
         } catch (_: Exception) {
             false
         }
-    }
-
-    private fun invokeLibXray(method: String, payload: JSONObject = JSONObject()): JSONObject {
-        val request = JSONObject()
-            .put("apiVersion", API_VERSION)
-            .put("method", method)
-            .put("payload", payload)
-        val response = JSONObject(LibXray.invoke(request.toString()))
-        if (!response.optBoolean("success")) {
-            throw IllegalStateException(response.optString("error", "$method failed"))
-        }
-        return response
     }
 
     private fun health204(urlString: String, socksPort: Int?): Boolean =
