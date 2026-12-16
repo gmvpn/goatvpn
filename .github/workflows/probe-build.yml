@@ -67,7 +67,7 @@ jobs:
         run: |
           set -eu
           chmod +x ./gradlew
-          ./gradlew --no-daemon :probe:dependencies --configuration debugCompileClasspath
+          ./gradlew --no-daemon :probe:compileDebugKotlin || true
           aar="$(find "$HOME/.gradle/caches/modules-2/files-2.1/com.github.singbox-android/libbox/1.14.9" -name '*.aar' -print -quit)"
           test -n "$aar"
           unzip -p "$aar" classes.jar > /tmp/libbox-classes.jar
