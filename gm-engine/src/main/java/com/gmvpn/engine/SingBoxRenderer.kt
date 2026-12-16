@@ -475,13 +475,18 @@ object SingBoxRenderer {
         val result = linkedMapOf<String, Any?>("type" to kind)
         when (kind) {
             "ws" -> {
-                str(d, "path")?.let { result["path"] = if (it.startsWith("/")) it else "/" + it }
+                val path = str(d, "path")
+                val earlyData = int(d, "maxEarlyData")
+                val earlyHeader = str(d, "earlyDataHeaderName")
+                if (path.isNullOrBlank() && (earlyData != null || earlyHeader != null))
+                    throw ConversionException("INVALID_CONFIG", "websocket_early_data_requires_path")
+                path?.let { result["path"] = if (it.startsWith("/")) it else "/" + it }
                 str(d, "host")?.let { result["headers"] = mapOf("Host" to it) }
-                int(d, "maxEarlyData")?.let {
+                earlyData?.let {
                     if (it < 0) throw ConversionException("INVALID_CONFIG", "maxEarlyData")
                     result["max_early_data"] = it
                 }
-                str(d, "earlyDataHeaderName")?.let { result["early_data_header_name"] = it }
+                earlyHeader?.let { result["early_data_header_name"] = it }
                 reject(d, "hostList", "serviceName", "headerType", "authority", "mode", "seed")
             }
             "grpc" -> {
