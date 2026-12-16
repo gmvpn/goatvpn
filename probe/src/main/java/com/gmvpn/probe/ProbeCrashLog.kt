@@ -81,9 +81,18 @@ object ProbeCrashLog {
             runCatching { file.readText(Charsets.UTF_8) }
                 .getOrDefault("Could not read diagnostic log.")
         } else {
-            "No diagnostic log has been recorded yet."
+            "No diagnostic log has been recorded yet.\nExpected file: ${file.absolutePath}"
         }
     }
+
+    fun readTail(context: Context, maxChars: Int = 40_000): String {
+        val all = readAll(context)
+        return if (all.length <= maxChars) all else
+            "[Showing last $maxChars characters of probe-diagnostics.log]\n" + all.takeLast(maxChars)
+    }
+
+    fun logFilePath(context: Context): String =
+        File(context.applicationContext.filesDir, FILE_NAME).absolutePath
 
     private fun append(context: Context?, message: String) {
         val ctx = context?.applicationContext ?: appContext ?: return
