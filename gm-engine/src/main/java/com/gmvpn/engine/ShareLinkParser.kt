@@ -74,14 +74,15 @@ object ShareLinkParser {
             "hy2", "hysteria2" -> parseHysteria2(uri, query)
             else -> throw ConversionException("UNSUPPORTED_PROTOCOL", scheme)
         }
-        validateQuery(query, scheme, descriptor["transport"]?.toString() ?: "tcp")
+        validateQuery(query, if (scheme == "hy2") "hysteria2" else scheme,
+            descriptor["transport"]?.toString() ?: "tcp")
         return descriptor
     }
 
     private fun validateQuery(q: Query, protocol: String, transport: String) {
-        val common = setOf("security", "sni", "servername", "hostname", "fp", "fingerprint",
-            "alpn", "insecure", "allowinsecure", "disablesni", "nosni", "minversion",
-            "maxversion", "ech", "fragment", "fragmentfallbackdelay", "fgsleep")
+        val common = if (protocol == "ss") emptySet() else setOf("security", "sni", "servername", "hostname",
+            "fp", "fingerprint", "alpn", "insecure", "allowinsecure", "disablesni", "nosni",
+            "minversion", "maxversion", "ech", "fragment", "fragmentfallbackdelay", "fgsleep")
         val transportKeys = if (protocol == "hysteria2" || protocol == "ss") emptySet() else {
             val base = setOf("net", "network", "type")
             base + when (transport) {
@@ -185,7 +186,11 @@ object ShareLinkParser {
         if (sni != null) d["sni"] = sni
         if (q.bool("disableSni", "noSni") == true || (sni != null && isIpLiteral(sni))) d["disableSni"] = true
         q.one("fp", "fingerprint")?.takeIf { it.isNotBlank() }?.let { d["fingerprint"] = it }
-        q.list("alpn").takeIf { it.isNotEmpty() }?.let { d["alpn"] = it }
+        q.list("alpn").takeIf { it.isNotEmpty() }?.let { alpn ->
+            val transportHint = (q.one("net", "network") ?: q.one("type") ?: "").lowercase()
+            d["alpn"] = if (transportHint in setOf("ws", "httpupgrade", "grpc", "h2"))
+                listOf("h2", "http/1.1") else alpn
+        }
         if (q.bool("insecure", "allowInsecure") == true) d["insecure"] = true
         q.one("obfs")?.takeIf { it.isNotBlank() }?.let { d["obfs"] = it.lowercase() }
         q.one("obfs-password", "obfsPassword")?.takeIf { it.isNotBlank() }?.let { d["obfsPassword"] = it }
@@ -239,6 +244,8 @@ object ShareLinkParser {
             d["plugin"] = parts[0]
             val options = parts.getOrNull(1) ?: q.one("pluginopts", "pluginOptions").orEmpty()
             if (options.isNotBlank()) d["pluginOptions"] = options
+        } ?: if (q.one("pluginopts", "pluginOptions")?.isNotBlank() == true) {
+            throw ConversionException("INVALID_CONFIG", "pluginOptions")
         }
         return d
     }
