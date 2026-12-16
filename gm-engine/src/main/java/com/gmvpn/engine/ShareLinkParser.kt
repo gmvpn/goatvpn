@@ -87,7 +87,7 @@ object ShareLinkParser {
             val base = setOf("net", "network", "type")
             base + when (transport) {
                 "ws" -> setOf("path", "host", "wshost", "ed", "maxearlydata", "eh", "earlydataheadername")
-                "http" -> setOf("path", "host")
+                "http" -> setOf("path", "host", "headertype", "header")
                 "httpupgrade" -> setOf("path", "host")
                 "grpc" -> setOf("path", "servicename", "authority", "mode")
                 "tcp" -> setOf("headertype", "header")
@@ -332,6 +332,8 @@ object ShareLinkParser {
             "h2" -> "http"
             else -> throw ConversionException("UNSUPPORTED_FEATURE", "transport")
         }
+        if (transport == "http" && !headerType.isNullOrBlank() && headerType !in setOf("http", "none"))
+            throw ConversionException("UNSUPPORTED_FEATURE", "headerType")
         d["transport"] = transport
         when (transport) {
             "ws" -> {
