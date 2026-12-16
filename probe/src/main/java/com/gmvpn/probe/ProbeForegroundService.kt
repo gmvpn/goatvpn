@@ -57,6 +57,7 @@ class ProbeForegroundService : Service() {
             buildNotification("Waiting for verified IranCell mobile network")
         )
         networkController = CellularNetworkController(this)
+        ProbeCrashLog.mark(this, "SERVICE_CELLULAR_OWNER_CLAIMED token=${ProbeProcessOwnership.currentToken()}")
         runner = ProbeTestRunner(
             this,
             { networkController?.isReady() == true },
@@ -516,7 +517,7 @@ class ProbeForegroundService : Service() {
         queueTask = null
         schedulerWatchdogTask?.cancel(true)
         schedulerWatchdogTask = null
-        ProbeCrashLog.mark(this, "SERVICE_SHUTDOWN_BEGIN testRunning=${testRunning.get()} manualQueueDepth=${pendingManualTests.size} runnerCanRun=${runner?.canRunTests()}")
+        ProbeCrashLog.mark(this, "SERVICE_SHUTDOWN_BEGIN ownerToken=${ProbeProcessOwnership.currentToken()} testRunning=${testRunning.get()} manualQueueDepth=${pendingManualTests.size} runnerCanRun=${runner?.canRunTests()}")
         queueScheduler.shutdownNow()
         leaseRenewalScheduler.shutdownNow()
         testWorker.shutdownNow()
@@ -544,9 +545,9 @@ class ProbeForegroundService : Service() {
             } catch (error: InterruptedException) {
                 Thread.currentThread().interrupt()
             } finally {
-                ProbeCrashLog.mark(this, "SERVICE_CELLULAR_UNBIND_BEGIN")
+                ProbeCrashLog.mark(this, "SERVICE_CELLULAR_UNBIND_BEGIN ownerToken=${ProbeProcessOwnership.currentToken()}")
                 controller?.stop()
-                ProbeCrashLog.mark(this, "SERVICE_CELLULAR_UNBOUND")
+                ProbeCrashLog.mark(this, "SERVICE_CELLULAR_UNBIND_FINISHED ownerToken=${ProbeProcessOwnership.currentToken()}")
             }
         }, "GMVPN-Probe-Shutdown").apply {
             isDaemon = true
