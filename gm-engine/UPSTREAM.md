@@ -1,16 +1,17 @@
 # GM Engine and sing-box source pins
 
-The Kotlin canonical renderer is vendored from:
+The Kotlin canonical renderer and native share-link parser are maintained in:
 
 - Repository: https://github.com/gmvpn/gmvpn-engine
-- Commit: `cd5300f9954eafaa48b02c55cf7c95bcf7d2df51`
-- Source path: `engine-kotlin/src/main/kotlin/com/gmvpn/engine/SingBoxRenderer.kt`
+- Renderer source commit: `cd5300f9954eafaa48b02c55cf7c95bcf7d2df51`
 - Target schema: sing-box 1.14.9
 
 Probe executes the pinned Android binding:
 
 - Artifact: `com.github.singbox-android:libbox:1.14.9`
 - Upstream: https://github.com/singbox-android/libbox
-- Runtime API: `CommandServer` / `StartOrReloadService`
+- Runtime API: `Libbox.setup`, `Libbox.newCommandServer`, and `CommandServer`
 
-The Probe runner now executes proxy traffic through sing-box. libXray remains only as a temporary share-link parsing/conversion bridge; it is not started as a proxy core and its download RPC is not used. The Android runtime is SOCKS-only and intentionally does not create a TUN device. Cellular network binding remains owned by Probe's existing network controller.
+Probe no longer depends on or packages libXray. Legacy VMess Base64(JSON) is decoded locally; VLESS, modern VMess, Trojan, Shadowsocks, and Hysteria2 URI links are parsed by the independent GM Engine parser. The resulting canonical descriptor is validated by the embedded sing-box build before runtime startup.
+
+The Probe runtime is SOCKS-only and intentionally does not create a TUN device. Cellular network binding remains owned by Probe's existing network controller.
