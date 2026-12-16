@@ -36,4 +36,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "GoatVPN"
-include(":app", ":probe")
+include(":app", ":probe", ":gm-engine")
