@@ -126,7 +126,8 @@ object SingBoxRenderer {
             "sni", "fingerprint", "alpn", "insecure", "disableSni", "minVersion", "maxVersion",
             "transport", "host", "hostList", "path", "serviceName", "headerType", "authority", "mode",
             "publicKey", "shortId", "spiderX", "ech", "maxEarlyData", "earlyDataHeaderName",
-            "packetEncoding", "globalPadding", "authenticatedLength", "seed",
+            "packetEncoding", "globalPadding", "authenticatedLength", "seed", "httpMethod", "multiplex",
+            "fragment", "fragmentFallbackDelay",
             "pinnedPeerCertificateSha256", "verifyPeerCertificateByName", "pinSHA256",
             "serverPorts", "hopInterval", "obfsMinPacketSize", "obfsMaxPacketSize")
         val protocolFields = when (protocol) {
@@ -222,12 +223,15 @@ object SingBoxRenderer {
             }
         }
 
+        if (protocol != "vmess") reject(d, "globalPadding", "authenticatedLength")
+        if (protocol !in setOf("vless", "vmess")) reject(d, "packetEncoding")
         val tls = renderTls(d, protocol)
         if (protocol == "hysteria2" && tls == null) throw ConversionException("INVALID_CONFIG", "tls")
         if (tls != null) out["tls"] = tls
         val transport = renderTransport(d)
         if (protocol == "hysteria2" && transport != null) throw ConversionException("UNSUPPORTED_FEATURE", "transport")
         if (transport != null) out["transport"] = transport
+        renderMultiplex(d, protocol)?.let { out["multiplex"] = it }
 
         val consumed = common + protocolFields
         d.forEach { (key, value) ->
@@ -254,7 +258,10 @@ object SingBoxRenderer {
         val result = linkedMapOf<String, Any?>("enabled" to true)
         str(d, "sni")?.let { result["server_name"] = it }
         if (bool(d, "insecure", false)) result["insecure"] = true
-        if (bool(d, "disableSni", false)) result["disable_sni"] = true
+        val disableSni = bool(d, "disableSni", false)
+        if (disableSni) result["disable_sni"] = true
+        if (bool(d, "fragment", false)) result["fragment"] = true
+        str(d, "fragmentFallbackDelay")?.let { result["fragment_fallback_delay"] = it }
         str(d, "minVersion")?.let {
             if (it !in setOf("1.0", "1.1", "1.2", "1.3")) throw ConversionException("INVALID_CONFIG", "minVersion")
             result["min_version"] = it
@@ -265,7 +272,7 @@ object SingBoxRenderer {
         }
         stringList(d, "alpn")?.let { result["alpn"] = it }
         val fingerprint = str(d, "fingerprint") ?: if (security == "reality") "chrome" else null
-        fingerprint?.let { result["utls"] = mapOf("enabled" to true, "fingerprint" to it) }
+        if (!disableSni) fingerprint?.let { result["utls"] = mapOf("enabled" to true, "fingerprint" to it) }
         if (security == "reality") {
             if (protocol != "vless") throw ConversionException("UNSUPPORTED_FEATURE", "reality")
             reject(d, "spiderX")
@@ -275,7 +282,12 @@ object SingBoxRenderer {
         } else {
             reject(d, "publicKey", "shortId", "spiderX")
         }
-        str(d, "ech")?.let { result["ech"] = mapOf("enabled" to true, "config" to listOf(it)) }
+        str(d, "ech")?.let {
+            if (it == "0" || it.equals("false", true) || it.equals("off", true)) Unit
+            else if (it == "1" || it.equals("true", true) || it.equals("on", true))
+                result["ech"] = mapOf("enabled" to true)
+            else result["ech"] = mapOf("enabled" to true, "config" to listOf(it))
+        }
         reject(d, "pinnedPeerCertificateSha256", "verifyPeerCertificateByName", "pinSHA256")
         return result
     }
@@ -291,7 +303,7 @@ object SingBoxRenderer {
         val result = linkedMapOf<String, Any?>("type" to kind)
         when (kind) {
             "ws" -> {
-                str(d, "path")?.let { result["path"] = it }
+                str(d, "path")?.let { result["path"] = if (it.startsWith("/")) it else "/" + it }
                 str(d, "host")?.let { result["headers"] = mapOf("Host" to it) }
                 int(d, "maxEarlyData")?.let {
                     if (it < 0) throw ConversionException("INVALID_CONFIG", "maxEarlyData")
@@ -307,19 +319,78 @@ object SingBoxRenderer {
                     "maxEarlyData", "earlyDataHeaderName", "seed")
             }
             "http" -> {
-                str(d, "path")?.let { result["path"] = it }
-                (stringList(d, "hostList") ?: str(d, "host")?.let { listOf(it) })?.let { result["host"] = it }
+                str(d, "path")?.let { result["path"] = if (it.startsWith("/")) it else "/" + it }
+                val hosts = stringList(d, "hostList")
+                if (hosts != null && present(d, "host")) throw ConversionException("INVALID_CONFIG", "host")
+                (hosts ?: str(d, "host")?.let { listOf(it) })?.let { result["host"] = it }
+                str(d, "httpMethod")?.let {
+                    if (it !in setOf("GET", "POST", "PUT", "HEAD", "OPTIONS")) throw ConversionException("INVALID_CONFIG", "httpMethod")
+                    result["method"] = it
+                }
                 reject(d, "serviceName", "headerType", "authority", "mode",
                     "maxEarlyData", "earlyDataHeaderName", "seed")
             }
             "httpupgrade" -> {
-                str(d, "path")?.let { result["path"] = it }
+                str(d, "path")?.let { result["path"] = if (it.startsWith("/")) it else "/" + it }
                 str(d, "host")?.let { result["host"] = it }
                 reject(d, "hostList", "serviceName", "headerType", "authority", "mode",
                     "maxEarlyData", "earlyDataHeaderName", "seed")
             }
             "quic" -> reject(d, "host", "hostList", "path", "serviceName", "headerType",
                 "authority", "mode", "maxEarlyData", "earlyDataHeaderName", "seed")
+        }
+        return result
+    }
+
+    private fun renderMultiplex(d: Map<String, Any?>, protocol: String): Map<String, Any?>? {
+        val raw = d["multiplex"] ?: return null
+        if (protocol == "hysteria2") throw ConversionException("UNSUPPORTED_FEATURE", "multiplex")
+        val mux = raw as? Map<*, *> ?: throw ConversionException("INVALID_CONFIG", "multiplex")
+        val enabled = mux["enabled"] as? Boolean
+            ?: throw ConversionException("INVALID_CONFIG", "multiplex.enabled")
+        if (!enabled) return null
+        val result = linkedMapOf<String, Any?>("enabled" to true)
+        val type = mux["protocol"] as? String
+        if (type != null) {
+            if (type !in setOf("h2mux", "smux", "yamux")) throw ConversionException("UNSUPPORTED_FEATURE", "multiplex.protocol")
+            result["protocol"] = type
+        }
+        fun muxInt(key: String): Int? {
+            val value = mux[key] ?: return null
+            val parsed = when (value) {
+                is Int -> value
+                is Long -> value.toInt()
+                is Number -> value.toInt()
+                is String -> value.toIntOrNull()
+                else -> null
+            } ?: throw ConversionException("INVALID_CONFIG", "multiplex." + key)
+            if (parsed <= 0) throw ConversionException("INVALID_CONFIG", "multiplex." + key)
+            return parsed
+        }
+        val maxConnections = muxInt("max_connections")
+        val minStreams = muxInt("min_streams")
+        val maxStreams = muxInt("max_streams")
+        if (maxConnections != null && (minStreams != null || maxStreams != null))
+            throw ConversionException("INVALID_CONFIG", "multiplex_limits_conflict")
+        if (minStreams != null && maxStreams != null)
+            throw ConversionException("INVALID_CONFIG", "multiplex_limits_conflict")
+        maxConnections?.let { result["max_connections"] = it }
+        minStreams?.let { result["min_streams"] = it }
+        maxStreams?.let { result["max_streams"] = it }
+        val padding = mux["padding"]
+        if (padding != null) {
+            if (padding !is Boolean) throw ConversionException("INVALID_CONFIG", "multiplex.padding")
+            result["padding"] = padding
+        }
+        val brutal = mux["brutal"]
+        if (brutal != null) {
+            val b = brutal as? Map<*, *> ?: throw ConversionException("INVALID_CONFIG", "multiplex.brutal")
+            val up = (b["up_mbps"] as? Number)?.toInt()
+                ?: throw ConversionException("INVALID_CONFIG", "multiplex.brutal.up_mbps")
+            val down = (b["down_mbps"] as? Number)?.toInt()
+                ?: throw ConversionException("INVALID_CONFIG", "multiplex.brutal.down_mbps")
+            if (up <= 0 || down <= 0) throw ConversionException("INVALID_CONFIG", "multiplex.brutal")
+            result["brutal"] = mapOf("enabled" to true, "up_mbps" to up, "down_mbps" to down)
         }
         return result
     }
