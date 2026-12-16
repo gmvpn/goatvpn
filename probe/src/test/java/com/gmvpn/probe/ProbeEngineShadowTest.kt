@@ -2,6 +2,8 @@ package com.gmvpn.probe
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotNull
 import org.junit.Test
 
@@ -38,6 +40,18 @@ class ProbeEngineShadowTest {
         val invalidEndpoint = JSONObject("""{"protocol":"vless","settings":{"vnext":[{"address":"","port":443,"users":[{"id":"id"}]}]}}""")
         assertEquals("MISSING_USER", ProbeEngineShadow.auditXrayOutbound(missingUser).errorCode)
         assertEquals("MISSING_ENDPOINT_HOST", ProbeEngineShadow.auditXrayOutbound(invalidEndpoint).errorCode)
+    }
+
+
+    @Test fun structureDiagnosticsExposeShapeButNeverConfigurationValues() {
+        val secret = "synthetic-secret-credential"
+        val outbound = JSONObject("""{"protocol":"vless","settings":{"vnext":[{"address":"edge.example","port":443,"users":[{"id":"$secret"}]}]},"streamSettings":{"network":"raw"}}""")
+        val audit = ProbeEngineShadow.auditXrayOutbound(outbound)
+        assertEquals("RENDERED", audit.status)
+        assertTrue(audit.structure.orEmpty().contains("settingsKeys=[vnext]"))
+        assertTrue(audit.structure.orEmpty().contains("vnext=array(1)"))
+        assertFalse(audit.structure.orEmpty().contains(secret))
+        assertFalse(audit.structure.orEmpty().contains("edge.example"))
     }
 
     @Test fun rendererValidationFailureIsDistinguishedFromDescriptorFailure() {
