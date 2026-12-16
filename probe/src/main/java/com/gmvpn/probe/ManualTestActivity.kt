@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -16,6 +18,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONObject
 
 /**
@@ -197,7 +200,27 @@ class ManualTestActivity : Activity() {
             putExtra(Intent.EXTRA_SUBJECT, "GMVPN Probe diagnostic report")
             putExtra(Intent.EXTRA_TEXT, report)
         }
-        startActivity(Intent.createChooser(send, "Share Probe diagnostic report"))
+        try {
+            // A missing ACTION_SEND handler must not terminate the manual-test screen.
+            startActivity(Intent.createChooser(send, "Share Probe diagnostic report"))
+            ProbeCrashLog.mark(this, "MANUAL_DIAGNOSTIC_SHARE_CHOOSER_STARTED")
+        } catch (error: Throwable) {
+            ProbeCrashLog.recordException(this, "MANUAL_DIAGNOSTIC_SHARE_CHOOSER_FAILED", error)
+            copyDiagnosticReport(report)
+        }
+    }
+
+    private fun copyDiagnosticReport(report: String) {
+        runCatching {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("GMVPN Probe diagnostic report", report))
+        }.onSuccess {
+            Toast.makeText(this, "Share sheet unavailable. Diagnostic log copied to clipboard.", Toast.LENGTH_LONG).show()
+            ProbeCrashLog.mark(this, "MANUAL_DIAGNOSTIC_REPORT_COPIED_TO_CLIPBOARD")
+        }.onFailure { error ->
+            ProbeCrashLog.recordException(this, "MANUAL_DIAGNOSTIC_CLIPBOARD_FALLBACK_FAILED", error)
+            Toast.makeText(this, "Could not share or copy diagnostic log.", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun renderResult(raw: String): String = runCatching {
