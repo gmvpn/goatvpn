@@ -192,6 +192,9 @@ internal class SingBoxProbeCore(context: Context) {
             server.start()
             val config = SingBoxRenderer.renderConfig(descriptor, port)
             val configJson = JSONObject(config).toString()
+            // Validate against the exact embedded sing-box build before opening sockets.
+            Libbox.checkConfig(configJson)
+            Log.i(TAG, "SINGBOX_CONFIG_VALIDATED engine=" + Libbox.version())
             val overrideOptions = OverrideOptions().apply {
                 autoRedirect = false
                 includePackage = emptyStringIterator()
