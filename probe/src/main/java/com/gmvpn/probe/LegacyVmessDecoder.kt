@@ -317,14 +317,28 @@ internal object LegacyVmessDecoder {
     }
 
     private fun parseWebSocketPath(rawPath: String, node: JSONObject): Pair<String, Int> {
-        if (rawPath.isBlank()) return "" to firstValue(node, "ed", "maxEarlyData")?.toString()?.toIntOrNull().orZero()
-        val parsed = try { URI(rawPath) } catch (_: Exception) {
-            return rawPath to node.opt("ed")?.toString()?.toIntOrNull().orZero()
+        fun parseValue(value: Any?, field: String): Int? {
+            if (value == null || value == JSONObject.NULL || value == "") return null
+            return value.toString().toIntOrNull()
+                ?: throw UnsupportedVmessFeatureException("Invalid VMess WebSocket $field")
+        }
+        val explicitValues = listOf(node.opt("ed"), node.opt("maxEarlyData"))
+            .mapNotNull { parseValue(it, "early-data") }.distinct()
+        if (explicitValues.size > 1)
+            throw UnsupportedVmessFeatureException("Conflicting VMess WebSocket early-data values")
+        val explicitEarlyData = explicitValues.firstOrNull()
+        if (rawPath.isBlank()) return "" to (explicitEarlyData ?: 0)
+        val parsed = try { URI(rawPath) } catch (error: Exception) {
+            throw UnsupportedVmessFeatureException("Invalid VMess WebSocket path")
         }
         val pathQuery = parsed.rawQuery.orEmpty().split('&').filter { it.isNotBlank() }
-        val pathEarlyData = pathQuery.firstOrNull { it.substringBefore('=').equals("ed", true) }
-            ?.substringAfter('=', "")?.toIntOrNull()
-        val explicitEarlyData = firstValue(node, "ed", "maxEarlyData")?.toString()?.toIntOrNull()
+        val pathEdEntries = pathQuery.filter { it.substringBefore('=').equals("ed", true) }
+        if (pathEdEntries.size > 1)
+            throw UnsupportedVmessFeatureException("Duplicate VMess WebSocket early-data parameter")
+        val pathEarlyData = pathEdEntries.firstOrNull()?.substringAfter('=', "")?.toIntOrNull()
+            ?: if (pathEdEntries.isNotEmpty()) throw UnsupportedVmessFeatureException("Invalid VMess WebSocket early-data parameter") else null
+        if (explicitEarlyData != null && pathEarlyData != null && explicitEarlyData != pathEarlyData)
+            throw UnsupportedVmessFeatureException("Conflicting VMess WebSocket early-data values")
         val earlyData = explicitEarlyData ?: pathEarlyData ?: 0
         val remaining = pathQuery.filterNot { it.substringBefore('=').equals("ed", true) }
         val normalized = buildString {
