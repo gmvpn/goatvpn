@@ -21,9 +21,9 @@ object ShareLinkParser {
                 raw.split('&').forEach { item ->
                     if (item.isEmpty()) return@forEach
                     val split = item.indexOf('=')
-                    val key = ShareLinkParser.canonical(ShareLinkParser.percentDecode(if (split < 0) item else item.substring(0, split)))
+                    val key = ShareLinkParser.canonical(ShareLinkParser.percentDecodeQuery(if (split < 0) item else item.substring(0, split)))
                     if (key.isBlank()) return@forEach
-                    val value = ShareLinkParser.percentDecode(if (split < 0) "" else item.substring(split + 1))
+                    val value = ShareLinkParser.percentDecodeQuery(if (split < 0) "" else item.substring(split + 1))
                     values.getOrPut(key) { mutableListOf() }.add(value)
                 }
             }
@@ -434,6 +434,10 @@ object ShareLinkParser {
 
     private fun percentDecode(value: String): String = try {
         URLDecoder.decode(value.replace("+", "%2B"), StandardCharsets.UTF_8.name())
+    } catch (_: Exception) { value }
+
+    private fun percentDecodeQuery(value: String): String = try {
+        URLDecoder.decode(value, StandardCharsets.UTF_8.name())
     } catch (_: Exception) { value }
 
     private fun parseBoolean(value: String): Boolean = when (value.trim().lowercase()) {
