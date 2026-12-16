@@ -63,25 +63,6 @@ jobs:
           grep -F 'com.github.singbox-android:libbox:1.14.9' probe/build.gradle.kts
           grep -F 'ENGINE_VERSION = "1.14.9"' probe/src/main/java/com/gmvpn/probe/SingBoxProbeCore.kt
 
-      - name: Inspect pinned libbox Java API
-        run: |
-          set -eu
-          chmod +x ./gradlew
-          ./gradlew --no-daemon :probe:compileDebugKotlin || true
-          aar="$(find "$HOME/.gradle/caches/modules-2/files-2.1/com.github.singbox-android/libbox/1.14.9" -name '*.aar' -print -quit)"
-          test -n "$aar"
-          unzip -p "$aar" classes.jar > /tmp/libbox-classes.jar
-          echo "=== libbox generated class names ==="
-          jar tf /tmp/libbox-classes.jar | grep "io/nekohasekai/libbox/" | sort | head -100
-          echo "=== Box binding ==="
-          javap -classpath /tmp/libbox-classes.jar io.nekohasekai.libbox.Box || true
-          echo "=== Libbox binding ==="
-          javap -classpath /tmp/libbox-classes.jar io.nekohasekai.libbox.Libbox || true
-          echo "=== SetupOptions binding ==="
-          javap -classpath /tmp/libbox-classes.jar io.nekohasekai.libbox.SetupOptions || true
-          echo "=== CommandServer binding ==="
-          javap -classpath /tmp/libbox-classes.jar io.nekohasekai.libbox.CommandServer || true
-
       - name: Run Probe unit tests
         run: |
           chmod +x ./gradlew
