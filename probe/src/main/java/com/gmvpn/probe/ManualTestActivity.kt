@@ -22,7 +22,7 @@ import org.json.JSONObject
  * Standalone manual proxy speed test UI.
  *
  * The actual test is delegated to the existing Probe service pipeline, which
- * runs the proxy download through libXray's downloadTest RPC.
+ * runs Health and Download through the embedded sing-box SOCKS runtime.
  */
 class ManualTestActivity : Activity() {
     private lateinit var configInput: EditText
@@ -65,7 +65,7 @@ class ManualTestActivity : Activity() {
             setPadding(0, 0, 0, 18)
         }
         val description = TextView(this).apply {
-            text = "Paste a VLESS, VMess, Trojan or Shadowsocks share URL. The proxy speed test runs through the Probe Xray Core RPC engine."
+            text = "Paste a VLESS, VMess, Trojan, Shadowsocks or Hysteria2 share URL. Health and Download run through the Probe sing-box engine."
             textSize = 14f
             setPadding(0, 0, 0, 16)
         }
