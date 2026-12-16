@@ -191,7 +191,7 @@ class ShareLinkParserTest {
         assertEquals(50, nested(mux, "brutal")["up_mbps"])
 
         val conflicting = ShareLinkParser.parseDescriptor(
-            "vless://00000000-0000-0000-0000-000000000001@edge.example?muxtype=smux&muxmaxc=4&mux=2"
+            "vless://00000000-0000-0000-0000-000000000001@edge.example?muxtype=smux&muxmaxc=4&muxsmax=2"
         )
         val error = assertThrows(ConversionException::class.java) {
             SingBoxRenderer.renderOutbound(conflicting)
@@ -278,6 +278,16 @@ class ShareLinkParserTest {
         assertEquals(listOf("h2", "http/1.1"), descriptor["alpn"])
     }
 
+
+
+    @Test fun allowsMultiplexMaxConnectionsTogetherWithMinStreams() {
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "vless://00000000-0000-0000-0000-000000000001@edge.example?muxtype=smux&muxmaxc=4&mux=2"
+        )
+        val mux = nested(SingBoxRenderer.renderOutbound(descriptor), "multiplex")
+        assertEquals(4, mux["max_connections"])
+        assertEquals(2, mux["min_streams"])
+    }
 
     @Test fun supportsShadowsocksMultiplexWhenRequested() {
         val descriptor = ShareLinkParser.parseDescriptor(
