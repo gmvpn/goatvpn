@@ -6,9 +6,9 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
 /**
- * Parses legacy vmess://Base64(JSON) exactly as the backend does and builds
- * the Xray VMess outbound directly. The outbound is still executed by the
- * pinned Xray 26.10.31 core through libXray.runXray.
+ * Parses legacy vmess://Base64(JSON) locally. The returned legacy-shaped
+ * object is only an intermediate input to the GM Engine descriptor adapter;
+ * it is rendered and executed by sing-box and never passed to an Xray core.
  */
 internal object LegacyVmessDecoder {
     fun normalizeShareText(rawText: String): String {
@@ -23,7 +23,7 @@ internal object LegacyVmessDecoder {
 
     /**
      * Build the legacy parser's intermediate VMess outbound shape.
-     * Returns null for non-legacy links so they use libXray's share converter.
+     * Returns null for non-legacy links so they use the native GM Engine URI parser.
      */
     fun buildLegacyVmessOutbound(linkText: String): JSONObject? {
         val lines = linkText.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
@@ -106,7 +106,7 @@ internal object LegacyVmessDecoder {
             ?: throw IllegalArgumentException("Invalid legacy VMess alterId")
         if (alterId != 0) {
             throw UnsupportedVmessFeatureException(
-                "Legacy VMess alterId=$alterId is not supported by Xray 26.10.31"
+                "Legacy VMess alterId=$alterId is not supported by the legacy VMess parser"
             )
         }
 
@@ -261,7 +261,7 @@ internal object LegacyVmessDecoder {
         "mkcp" -> "kcp"
         "splithttp" -> "xhttp"
         "http", "h2" -> throw UnsupportedVmessFeatureException(
-            "Legacy HTTP/2 transport is not supported by Xray 26.10.31; use XHTTP only when the server supports it"
+            "Legacy HTTP/2 transport is not supported by the legacy VMess parser; use XHTTP only when the server supports it"
         )
         "raw", "ws", "grpc", "httpupgrade", "xhttp", "kcp" -> raw
         else -> throw UnsupportedVmessFeatureException("Unsupported legacy VMess transport: $raw")
