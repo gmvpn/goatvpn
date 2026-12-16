@@ -332,6 +332,33 @@ class ShareLinkParserTest {
         }
     }
 
+
+    @Test fun rejectsConflictingHysteria2AuthSources() {
+        assertThrows(ConversionException::class.java) {
+            ShareLinkParser.parseDescriptor(
+                "hysteria2://user:pass@edge.example?auth=other"
+            )
+        }
+    }
+
+    @Test fun rejectsConflictingShadowsocksPluginOptions() {
+        assertThrows(ConversionException::class.java) {
+            ShareLinkParser.parseDescriptor(
+                "ss://YWVzLTI1Ni1nY206cGFzcw==@edge.example:8388" +
+                    "?plugin=obfs-local%3Bobfs%3Dhttp&plugin_opts=obfs%3Dtls"
+            )
+        }
+    }
+
+    @Test fun rejectsConflictingVmessCipherSources() {
+        assertThrows(ConversionException::class.java) {
+            ShareLinkParser.parseDescriptor(
+                "vmess://00000000-0000-0000-0000-000000000001@edge.example" +
+                    "?security=aes-128-gcm&encryption=chacha20-poly1305"
+            )
+        }
+    }
+
     @Test fun rejectsUnsupportedProtocolsExplicitly() {
         val error = assertThrows(ConversionException::class.java) {
             ShareLinkParser.parseDescriptor("ssr://YWJj")
