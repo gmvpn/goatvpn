@@ -52,57 +52,55 @@ class LegacyVmessDecoderTest {
     }
 
     @Test
-    fun buildsXhttpPathAndModeLikeBackend() {
+    fun rejectsXhttpBecausePinnedSingBoxHasNoXhttpTransport() {
         val input = legacy(
             """{"add":"xhttp.example.com","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"xhttp","path":"/xhttp","mode":"stream-up"}"""
         )
-        val xhttp = LegacyVmessDecoder.buildLegacyVmessOutbound(input)!!
-            .getJSONObject("streamSettings").getJSONObject("xhttpSettings")
-        assertEquals("/xhttp", xhttp.getString("path"))
-        assertEquals("stream-up", xhttp.getString("mode"))
+        assertThrows(UnsupportedVmessFeatureException::class.java) {
+            LegacyVmessDecoder.buildLegacyVmessOutbound(input)
+        }
     }
 
     @Test
-    fun buildsKcpSeedAndHeaderTypeLikeBackend() {
+    fun rejectsKcpBecausePinnedSingBoxHasNoKcpTransport() {
         val input = legacy(
             """{"add":"kcp.example.com","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"kcp","seed":"kcp-seed","headerType":"wechat-video"}"""
         )
-        val kcp = LegacyVmessDecoder.buildLegacyVmessOutbound(input)!!
-            .getJSONObject("streamSettings").getJSONObject("kcpSettings")
-        assertEquals("kcp-seed", kcp.getString("seed"))
-        assertEquals("wechat-video", kcp.getJSONObject("header").getString("type"))
-        assertEquals(1350, kcp.getInt("mtu"))
-        assertEquals(20, kcp.getInt("tti"))
+        assertThrows(UnsupportedVmessFeatureException::class.java) {
+            LegacyVmessDecoder.buildLegacyVmessOutbound(input)
+        }
     }
 
     @Test
-    fun buildsTcpHttpHeaderAsRawSettingsLikeBackend() {
+    fun rejectsTcpHttpHeaderBecauseSingBoxRawTransportDoesNotSupportIt() {
         val input = legacy(
             """{"add":"tcp.example.com","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"tcp","headerType":"http"}"""
         )
-        val stream = LegacyVmessDecoder.buildLegacyVmessOutbound(input)!!.getJSONObject("streamSettings")
-        assertEquals("raw", stream.getString("network"))
-        assertEquals("http", stream.getJSONObject("rawSettings").getJSONObject("header").getString("type"))
-    }
-
-    @Test
-    fun rejectsRemovedHttp2TransportLikeBackend() {
-        val input = legacy(
-            """{"add":"edge.example.com","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"http"}"""
-        )
         assertThrows(UnsupportedVmessFeatureException::class.java) {
             LegacyVmessDecoder.buildLegacyVmessOutbound(input)
         }
     }
 
     @Test
-    fun rejectsNonZeroAlterIdAsUnsupportedNotMalformed() {
+    fun supportsHttpTransportFromLegacyVmess() {
+        val input = legacy(
+            """{"add":"edge.example.com","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"http","host":"cdn.example","path":"/rpc"}"""
+        )
+        val stream = LegacyVmessDecoder.buildLegacyVmessOutbound(input)!!.getJSONObject("streamSettings")
+        assertEquals("http", stream.getString("network"))
+        assertEquals("/rpc", stream.getJSONObject("httpSettings").getString("path"))
+        assertEquals("cdn.example", stream.getJSONObject("httpSettings").getJSONArray("host").getString(0))
+    }
+
+    @Test
+    fun preservesNonZeroAlterIdSupportedBySingBox() {
         val input = legacy(
             """{"add":"edge.example.com","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":1}"""
         )
-        assertThrows(UnsupportedVmessFeatureException::class.java) {
-            LegacyVmessDecoder.buildLegacyVmessOutbound(input)
-        }
+        val outbound = LegacyVmessDecoder.buildLegacyVmessOutbound(input)!!
+        val user = outbound.getJSONObject("settings").getJSONArray("vnext").getJSONObject(0)
+            .getJSONArray("users").getJSONObject(0)
+        assertEquals(1, user.getInt("alterId"))
     }
 
     @Test
