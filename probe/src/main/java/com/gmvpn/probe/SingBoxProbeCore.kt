@@ -65,8 +65,8 @@ internal class SingBoxProbeCore(context: Context) {
                 fixAndroidStack = false
                 commandServerListenPort = 0
                 commandServerSecret = ""
-                logMaxLines = 500L
-                debug = false
+                logMaxLines = 2000L
+                debug = true
                 crashReportSource = "GMVPN-Probe"
                 appVersion = "0.1.0"
                 appMarketingVersion = "0.1.0"
@@ -166,7 +166,9 @@ internal class SingBoxProbeCore(context: Context) {
                 }
                 "connectSSHAgent" -> -1
                 "writeDebugMessage" -> {
-                    Log.d(TAG, args?.firstOrNull()?.toString().orEmpty())
+                    val nativeMessage = args?.firstOrNull()?.toString().orEmpty()
+                    ProbeCrashLog.recordNativeLog(app, nativeMessage)
+                    Log.d(TAG, ProbeCrashLog.redactSensitiveText(nativeMessage).take(3000))
                     null
                 }
                 "serviceStop", "serviceReload", "setSystemProxyEnabled",
@@ -187,28 +189,56 @@ internal class SingBoxProbeCore(context: Context) {
     fun start(descriptor: Map<String, Any?>): Session {
         ensureSetup()
         val port = ServerSocket(0).use { it.localPort }
+        ProbeCrashLog.mark(app, "SINGBOX_START_BEGIN engine=${ENGINE_VERSION} protocol=${descriptor["protocol"]} socksPort=${port}")
         val server = Libbox.newCommandServer(commandHandler(), platformInterface())
         try {
+            ProbeCrashLog.mark(app, "SINGBOX_COMMAND_SERVER_START_BEGIN")
             server.start()
+            ProbeCrashLog.mark(app, "SINGBOX_COMMAND_SERVER_STARTED")
             val config = SingBoxRenderer.renderConfig(descriptor, port)
             val configJson = JSONObject(config).toString()
-            // Validate against the exact embedded sing-box build before opening sockets.
+            val summary = safeConfigSummary(JSONObject(configJson), descriptor, port)
+            ProbeCrashLog.mark(app, "SINGBOX_CONFIG_RENDERED $summary")
+            ProbeCrashLog.mark(app, "SINGBOX_CONFIG_CHECK_BEGIN")
             Libbox.checkConfig(configJson)
+            ProbeCrashLog.mark(app, "SINGBOX_CONFIG_CHECK_OK engine=${Libbox.version()} $summary")
             Log.i(TAG, "SINGBOX_CONFIG_VALIDATED engine=" + Libbox.version())
             val overrideOptions = OverrideOptions().apply {
                 autoRedirect = false
                 includePackage = emptyStringIterator()
                 excludePackage = emptyStringIterator()
             }
+            ProbeCrashLog.mark(app, "SINGBOX_SERVICE_START_BEGIN")
             server.startOrReloadService(configJson, overrideOptions)
+            ProbeCrashLog.mark(app, "SINGBOX_SERVICE_START_RETURNED engine=${ENGINE_VERSION} port=${port}")
             Log.i(TAG, "SINGBOX_START_REQUEST engine=" + ENGINE_VERSION + " port=" + port +
                 " protocol=" + descriptor["protocol"])
             return Session(port, server)
-        } catch (error: Exception) {
-            runCatching { server.closeService() }
-            runCatching { server.close() }
+        } catch (error: Throwable) {
+            ProbeCrashLog.recordException(app, "SINGBOX_START_FAILED protocol=${descriptor["protocol"]} port=${port}", error)
+            val serviceClose = runCatching { server.closeService() }.isSuccess
+            val serverClose = runCatching { server.close() }.isSuccess
+            ProbeCrashLog.mark(app, "SINGBOX_START_CLEANUP serviceClose=${serviceClose} serverClose=${serverClose}")
             throw error
         }
+    }
+
+    private fun safeConfigSummary(config: JSONObject, descriptor: Map<String, Any?>, port: Int): String {
+        val inbounds = config.optJSONArray("inbounds")
+        val outbounds = config.optJSONArray("outbounds")
+        val outbound = outbounds?.optJSONObject(0)
+        val tls = outbound?.optJSONObject("tls")
+        val transport = outbound?.optJSONObject("transport")
+        return "protocol=${descriptor["protocol"]} server=${descriptor["server"] ?: "unknown"} serverPort=${descriptor["port"] ?: -1} " +
+            "transport=${descriptor["transport"] ?: "tcp"} security=${descriptor["security"] ?: "none"} " +
+            "flow=${descriptor["flow"] ?: "none"} sniPresent=${!descriptor["sni"].toString().isNullOrBlank()} " +
+            "fingerprintPresent=${!descriptor["fingerprint"].toString().isNullOrBlank()} " +
+            "realityPublicKeyPresent=${!descriptor["publicKey"].toString().isNullOrBlank()} " +
+            "realityShortIdPresent=${!descriptor["shortId"].toString().isNullOrBlank()} " +
+            "inboundCount=${inbounds?.length() ?: 0} outboundCount=${outbounds?.length() ?: 0} " +
+            "inboundType=${inbounds?.optJSONObject(0)?.optString("type") ?: "none"} " +
+            "outboundType=${outbound?.optString("type") ?: "none"} tlsEnabled=${tls?.optBoolean("enabled", false) ?: false} " +
+            "outboundTransportType=${transport?.optString("type") ?: "none"} socksPort=${port}"
     }
 
     fun stop(session: Session): Boolean {
