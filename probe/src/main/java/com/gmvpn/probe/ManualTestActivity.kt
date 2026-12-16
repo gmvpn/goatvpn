@@ -29,6 +29,7 @@ class ManualTestActivity : Activity() {
     private lateinit var testButton: Button
     private lateinit var status: TextView
     private lateinit var result: TextView
+    private lateinit var diagnostics: TextView
     private var receiverRegistered = false
 
     private val statusReceiver = object : BroadcastReceiver() {
@@ -39,6 +40,7 @@ class ManualTestActivity : Activity() {
                 result.text = renderResult(resultJson)
                 testButton.isEnabled = true
                 testButton.text = "Test again"
+                refreshDiagnostics()
                 return
             }
 
@@ -54,6 +56,8 @@ class ManualTestActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ProbeCrashLog.install(applicationContext)
+        ProbeCrashLog.mark(this, "MANUAL_TEST_ACTIVITY_ON_CREATE")
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -94,6 +98,31 @@ class ManualTestActivity : Activity() {
             setTextIsSelectable(true)
             setPadding(0, 8, 0, 20)
         }
+        val logHeading = TextView(this).apply {
+            text = "Diagnostic log"
+            textSize = 18f
+            setPadding(0, 18, 0, 6)
+        }
+        diagnostics = TextView(this).apply {
+            text = "Press Refresh log to load diagnostics."
+            textSize = 11f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(8, 8, 8, 8)
+        }
+        val logActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val refreshLog = Button(this).apply {
+            text = "Refresh log"
+            setOnClickListener { refreshDiagnostics() }
+        }
+        val shareLog = Button(this).apply {
+            text = "Share log"
+            setOnClickListener { shareDiagnostics() }
+        }
+        logActions.addView(refreshLog, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        logActions.addView(shareLog, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val back = Button(this).apply {
             text = "Back"
             setOnClickListener { finish() }
@@ -105,6 +134,9 @@ class ManualTestActivity : Activity() {
         content.addView(testButton)
         content.addView(status)
         content.addView(result)
+        content.addView(logHeading)
+        content.addView(logActions)
+        content.addView(diagnostics)
         content.addView(back)
 
         val scroll = ScrollView(this).apply { addView(content) }
@@ -126,10 +158,12 @@ class ManualTestActivity : Activity() {
             return
         }
 
+        ProbeCrashLog.mark(this, "MANUAL_TEST_UI_REQUEST type=SPEED")
         testButton.isEnabled = false
         testButton.text = "Testing…"
         status.text = "Queued. If an automatic config is running, this test will start after that config finishes."
-        result.text = "The test result will appear here when the RPC download finishes."
+        result.text = "The test result will appear here when the sing-box download finishes."
+        refreshDiagnostics()
 
         val serviceIntent = Intent(this, ProbeForegroundService::class.java)
             .setAction(ProbeForegroundService.ACTION_TEST_SPEED)
@@ -141,10 +175,29 @@ class ManualTestActivity : Activity() {
                 startService(serviceIntent)
             }
         } catch (error: Exception) {
+            ProbeCrashLog.recordException(this, "MANUAL_TEST_SERVICE_START_FAILED", error)
             testButton.isEnabled = true
             testButton.text = "Test"
             status.text = "Could not start Probe test: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+            refreshDiagnostics()
         }
+    }
+
+    private fun refreshDiagnostics() {
+        if (!::diagnostics.isInitialized) return
+        diagnostics.text = "File: ${ProbeCrashLog.logFilePath(this)}\n\n" +
+            ProbeCrashLog.readTail(this, 40_000)
+    }
+
+    private fun shareDiagnostics() {
+        ProbeCrashLog.mark(this, "UI_ACTION manual_test_export_diagnostics")
+        val report = ProbeCrashLog.readAll(this)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "GMVPN Probe diagnostic report")
+            putExtra(Intent.EXTRA_TEXT, report)
+        }
+        startActivity(Intent.createChooser(send, "Share Probe diagnostic report"))
     }
 
     private fun renderResult(raw: String): String = runCatching {
@@ -165,6 +218,7 @@ class ManualTestActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        ProbeCrashLog.mark(this, "MANUAL_TEST_ACTIVITY_ON_START")
         val filter = IntentFilter(ProbeForegroundService.ACTION_STATUS)
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -182,9 +236,11 @@ class ManualTestActivity : Activity() {
         } else if (snapshot.message.isNotBlank()) {
             status.text = snapshot.message
         }
+        refreshDiagnostics()
     }
 
     override fun onStop() {
+        ProbeCrashLog.mark(this, "MANUAL_TEST_ACTIVITY_ON_STOP")
         if (receiverRegistered) {
             unregisterReceiver(statusReceiver)
             receiverRegistered = false
