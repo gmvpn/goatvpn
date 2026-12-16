@@ -308,6 +308,21 @@ class ShareLinkParserTest {
         assertEquals("flow_requires_tls", error.field)
     }
 
+
+    @Test fun rejectsHysteria2LinksThatDisableRequiredTls() {
+        assertThrows(ConversionException::class.java) {
+            ShareLinkParser.parseDescriptor("hysteria2://secret@edge.example?security=none")
+        }
+    }
+
+    @Test fun rejectsContradictoryVmessTlsFlags() {
+        assertThrows(ConversionException::class.java) {
+            ShareLinkParser.parseDescriptor(
+                "vmess://00000000-0000-0000-0000-000000000001@edge.example?security=none&tls=1"
+            )
+        }
+    }
+
     @Test fun rejectsUnsupportedProtocolsExplicitly() {
         val error = assertThrows(ConversionException::class.java) {
             ShareLinkParser.parseDescriptor("ssr://YWJj")
