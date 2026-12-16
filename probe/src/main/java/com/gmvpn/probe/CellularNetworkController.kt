@@ -21,6 +21,7 @@ import android.util.Log
  */
 class CellularNetworkController(context: Context) {
     private val appContext = context.applicationContext
+    private val ownershipToken = ProbeProcessOwnership.claim()
     private val connectivity =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
@@ -37,6 +38,11 @@ class CellularNetworkController(context: Context) {
 
     @Synchronized
     fun requestCellular(onState: (Boolean, String) -> Unit) {
+        if (!ProbeProcessOwnership.isCurrent(ownershipToken)) {
+            ProbeCrashLog.mark(appContext, "CELLULAR_REQUEST_IGNORED_STALE_OWNER token=$ownershipToken")
+            onState(false, "Cellular request belongs to an obsolete Probe service instance")
+            return
+        }
         if (isReady()) {
             onState(true, "IranCell verified (PLMN 43235); direct cellular network already bound (VPN bypass)")
             return
@@ -86,6 +92,11 @@ class CellularNetworkController(context: Context) {
 
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                if (!ProbeProcessOwnership.isCurrent(ownershipToken)) {
+                    ProbeCrashLog.mark(appContext, "CELLULAR_CALLBACK_IGNORED_STALE token=$ownershipToken event=onAvailable")
+                    clearCallback()
+                    return
+                }
                 val caps = connectivity.getNetworkCapabilities(network)
                 val isCellular = caps?.hasTransport(
                     NetworkCapabilities.TRANSPORT_CELLULAR
@@ -122,7 +133,15 @@ class CellularNetworkController(context: Context) {
                     return
                 }
 
-                val bound = connectivity.bindProcessToNetwork(network)
+                val bound = synchronized(ProbeProcessOwnership.lock) {
+                    if (!ProbeProcessOwnership.isCurrent(ownershipToken)) false
+                    else connectivity.bindProcessToNetwork(network)
+                }
+                if (!ProbeProcessOwnership.isCurrent(ownershipToken)) {
+                    ProbeCrashLog.mark(appContext, "CELLULAR_BIND_SUPERSEDED token=$ownershipToken")
+                    clearCallback()
+                    return
+                }
                 if (bound) {
                     cellularNetwork = network
                     verifiedDataSubscriptionId = dataSubscriptionId
@@ -146,6 +165,10 @@ class CellularNetworkController(context: Context) {
             }
 
             override fun onLost(network: Network) {
+                if (!ProbeProcessOwnership.isCurrent(ownershipToken)) {
+                    ProbeCrashLog.mark(appContext, "CELLULAR_CALLBACK_IGNORED_STALE token=$ownershipToken event=onLost")
+                    return
+                }
                 if (cellularNetwork == network) {
                     ready = false
                     cellularNetwork = null
@@ -161,6 +184,10 @@ class CellularNetworkController(context: Context) {
             }
 
             override fun onUnavailable() {
+                if (!ProbeProcessOwnership.isCurrent(ownershipToken)) {
+                    ProbeCrashLog.mark(appContext, "CELLULAR_CALLBACK_IGNORED_STALE token=$ownershipToken event=onUnavailable")
+                    return
+                }
                 ready = false
                 cellularNetwork = null
                 verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
@@ -184,6 +211,7 @@ class CellularNetworkController(context: Context) {
      * The carrier is queried here, not inside every download-buffer iteration.
      */
     fun isReady(): Boolean {
+        if (!ProbeProcessOwnership.isCurrent(ownershipToken)) return false
         if (!isBoundAndVerified()) return false
         val network = cellularNetwork ?: return false
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
@@ -216,6 +244,7 @@ class CellularNetworkController(context: Context) {
      * isReady(), which is called at test and HTTP-request boundaries.
      */
     fun isBoundAndVerified(): Boolean {
+        if (!ProbeProcessOwnership.isCurrent(ownershipToken)) return false
         val network = cellularNetwork ?: return false
         val caps = connectivity.getNetworkCapabilities(network) ?: return false
         val stillCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
@@ -249,10 +278,16 @@ class CellularNetworkController(context: Context) {
         cellularNetwork = null
         verifiedDataSubscriptionId = SubscriptionManager.INVALID_SUBSCRIPTION_ID
         clearCallback()
-        // Only release the binding owned by this controller; never clear a
-        // different component's process binding.
-        if (previousNetwork != null && connectivity.boundNetworkForProcess == previousNetwork) {
-            connectivity.bindProcessToNetwork(null)
+        // Serialize lease validation with a new controller's claim. A stale
+        // shutdown thread must never clear a newer service's process binding.
+        synchronized(ProbeProcessOwnership.lock) {
+            if (ProbeProcessOwnership.isCurrent(ownershipToken) && previousNetwork != null &&
+                connectivity.boundNetworkForProcess == previousNetwork) {
+                val released = connectivity.bindProcessToNetwork(null)
+                ProbeCrashLog.mark(appContext, "CELLULAR_PROCESS_UNBIND token=$ownershipToken released=$released")
+            } else {
+                ProbeCrashLog.mark(appContext, "CELLULAR_PROCESS_UNBIND_SKIPPED_STALE token=$ownershipToken current=${ProbeProcessOwnership.currentToken()}")
+            }
         }
     }
 
