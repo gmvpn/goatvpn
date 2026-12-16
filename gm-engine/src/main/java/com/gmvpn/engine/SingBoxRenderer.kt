@@ -219,7 +219,7 @@ object SingBoxRenderer {
                 out["uuid"] = required(d, "uuid")
                 val cipher = str(d, "cipher") ?: "auto"
                 if (cipher !in setOf("auto", "none", "zero", "aes-128-gcm",
-                        "chacha20-poly1305", "aes-128-cfb"))
+                        "chacha20-poly1305", "aes-128-ctr", "aes-128-cfb"))
                     throw ConversionException("UNSUPPORTED_FEATURE", "cipher")
                 out["security"] = cipher
                 val aid = int(d, "alterId", 0)!!
@@ -446,9 +446,7 @@ object SingBoxRenderer {
         val maxConnections = muxInt("max_connections")
         val minStreams = muxInt("min_streams")
         val maxStreams = muxInt("max_streams")
-        if (maxConnections != null && (minStreams != null || maxStreams != null))
-            throw ConversionException("INVALID_CONFIG", "multiplex_limits_conflict")
-        if (minStreams != null && maxStreams != null)
+        if (maxStreams != null && (maxConnections != null || minStreams != null))
             throw ConversionException("INVALID_CONFIG", "multiplex_limits_conflict")
         maxConnections?.let { result["max_connections"] = it }
         minStreams?.let { result["min_streams"] = it }
