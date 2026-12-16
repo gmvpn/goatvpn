@@ -54,6 +54,15 @@ class ProbeEngineShadowTest {
         assertFalse(audit.structure.orEmpty().contains("edge.example"))
     }
 
+    @Test fun flattenedVlessOutboundFromShareConverterIsAccepted() {
+        val outbound = JSONObject("""{"protocol":"vless","settings":{"address":"edge.example","port":443,"id":"00000000-0000-0000-0000-000000000001","encryption":"none"},"streamSettings":{"network":"raw","security":"tls","tlsSettings":{"serverName":"www.example"}}}""")
+        val descriptor = ProbeEngineShadow.descriptorFromXrayOutbound(outbound)
+        assertEquals("vless", descriptor["protocol"])
+        assertEquals("edge.example", descriptor["server"])
+        assertEquals(443, descriptor["port"])
+        assertEquals("00000000-0000-0000-0000-000000000001", descriptor["uuid"])
+    }
+
     @Test fun rendererValidationFailureIsDistinguishedFromDescriptorFailure() {
         val outbound = JSONObject("""{"protocol":"vless","settings":{"vnext":[{"address":"edge.example","port":443,"users":[{"id":"id","flow":"unsupported-flow"}]}]}}""")
         val audit = ProbeEngineShadow.auditXrayOutbound(outbound)
