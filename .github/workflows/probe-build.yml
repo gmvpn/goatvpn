@@ -10,6 +10,7 @@ on:
       - feature/probe-subscription-gate
       - feat/probe-batched-jobs-20
       - feature/probe-full-performance
+      - feature/probe-gm-engine-shadow
       - test
   pull_request:
     branches:
