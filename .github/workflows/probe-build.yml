@@ -57,10 +57,13 @@ jobs:
           actual_aar_blob="$(git rev-parse HEAD:app/libs/libXray.aar)"
           test "$actual_aar_blob" = "$LIBXRAY_AAR_GIT_BLOB"
 
-      - name: Assemble isolated Probe APK
+      - name: Run Probe unit tests
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon --stacktrace --info :probe:testDebugUnitTest :probe:assembleDebug
+          ./gradlew --no-daemon --stacktrace :probe:testDebugUnitTest
+
+      - name: Assemble isolated Probe APK
+        run: ./gradlew --no-daemon --stacktrace :probe:assembleDebug
 
       - name: Upload Probe test reports
         if: always()
