@@ -34,7 +34,7 @@ internal object ProbeEngineShadow {
                 e.code, e.field, stage, e.javaClass.simpleName, structure)
         } catch (e: com.gmvpn.engine.ConversionException) {
             Audit("REJECTED", protocol, SingBoxRenderer.ENGINE_VERSION,
-                e.code, e.field, stage, e.javaClass.simpleName)
+                e.code, e.field, stage, e.javaClass.simpleName, structure)
         } catch (e: Exception) {
             // Never log exception messages: parser errors may include source data.
             Audit("INCONCLUSIVE", protocol, SingBoxRenderer.ENGINE_VERSION,
