@@ -545,6 +545,16 @@ class ProbeTestRunner(
             convertedOutbounds
         }
 
+        // Shadow-only renderer validation; no second core, sockets, or verdict changes.
+        if (outbounds.length() > 0) {
+            val shadow = ProbeEngineShadow.auditXrayOutbound(outbounds.getJSONObject(0))
+            val line = "GM_ENGINE_SHADOW status=${shadow.status} protocol=${shadow.protocol ?: "unknown"} " +
+                "engine=${shadow.engineVersion} errorCode=${shadow.errorCode ?: "none"} " +
+                "errorField=${shadow.errorField ?: "none"}"
+            Log.i(TAG, line)
+            ProbeCrashLog.mark(appContext, line)
+        }
+
         val portResponse = invokeLibXray("getFreePorts", JSONObject().put("count", 1))
         val ports = portResponse.optJSONObject("data")?.optJSONArray("ports")
             ?: throw IllegalStateException("Xray did not return a free local port")
