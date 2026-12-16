@@ -1,12 +1,18 @@
 package com.gmvpn.probe
 
+import com.gmvpn.engine.ConversionException
 import com.gmvpn.engine.ShareLinkParser
 import com.gmvpn.engine.SingBoxRenderer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ShareLinkParserTest {
+    private fun nested(map: Map<String, Any?>, key: String): Map<String, Any?> =
+        map[key] as Map<String, Any?>
+
     @Test fun parsesVlessRealityWebSocketAndRendersIt() {
         val descriptor = ShareLinkParser.parseDescriptor(
             "vless://00000000-0000-0000-0000-000000000001@edge.example:443" +
@@ -20,7 +26,9 @@ class ShareLinkParserTest {
         assertEquals("ws", descriptor["transport"])
         assertEquals("/gate", descriptor["path"])
         assertEquals("cdn.example", descriptor["host"])
-        SingBoxRenderer.renderOutbound(descriptor)
+        val outbound = SingBoxRenderer.renderOutbound(descriptor)
+        assertEquals("xudp", outbound["packet_encoding"])
+        assertEquals(true, nested(outbound, "tls")["enabled"])
     }
 
     @Test fun parsesTrojanGrpcTlsAndRendersIt() {
@@ -31,64 +39,133 @@ class ShareLinkParserTest {
         assertEquals("p@ss:word", descriptor["password"])
         assertEquals("grpc", descriptor["transport"])
         assertEquals("tunnel", descriptor["serviceName"])
-        SingBoxRenderer.renderOutbound(descriptor)
+        assertEquals("grpc", nested(SingBoxRenderer.renderOutbound(descriptor), "transport")["type"])
     }
 
-    @Test fun parsesSip002ShadowsocksBase64Credentials() {
+    @Test fun parsesSip002ShadowsocksBase64CredentialsAndPlugin() {
         val descriptor = ShareLinkParser.parseDescriptor(
-            "ss://YWVzLTI1Ni1nY206cGFzcw==@edge.example:8388#test"
+            "ss://YWVzLTI1Ni1nY206cGFzcw==@edge.example:8388?plugin=obfs-local%3Bobfs%3Dhttp#test"
         )
         assertEquals("shadowsocks", descriptor["protocol"])
         assertEquals("aes-256-gcm", descriptor["method"])
         assertEquals("pass", descriptor["password"])
-        SingBoxRenderer.renderOutbound(descriptor)
+        val outbound = SingBoxRenderer.renderOutbound(descriptor)
+        assertEquals("obfs-local", outbound["plugin"])
+        assertEquals("obfs=http", outbound["plugin_opts"])
     }
 
-    @Test fun parsesHysteria2WithSalamanderObfs() {
+    @Test fun parsesHysteria2UserPassAndSalamanderObfs() {
         val descriptor = ShareLinkParser.parseDescriptor(
-            "hysteria2://secret@edge.example:443?sni=www.example&obfs=salamander" +
-                "&obfs-password=obfs-secret&insecure=1&up=20&down=100"
+            "hysteria2://user:secret@edge.example:443?hostname=cdn.example&obfs=salamander" +
+                "&obfs_password=obfs-secret&allow_insecure=1&up=20&down=100"
         )
         assertEquals("hysteria2", descriptor["protocol"])
-        assertEquals("secret", descriptor["auth"])
+        assertEquals("user:secret", descriptor["auth"])
         assertEquals("salamander", descriptor["obfs"])
         assertEquals("obfs-secret", descriptor["obfsPassword"])
         assertTrue(descriptor["insecure"] == true)
-        SingBoxRenderer.renderOutbound(descriptor)
+        val outbound = SingBoxRenderer.renderOutbound(descriptor)
+        assertEquals("user:secret", outbound["password"])
+        assertEquals(20, outbound["up_mbps"])
+        assertEquals("cdn.example", nested(outbound, "tls")["server_name"])
     }
 
-    @Test fun parsesModernVmessUri() {
+    @Test fun parsesModernVmessCipherAndTlsIndependently() {
         val descriptor = ShareLinkParser.parseDescriptor(
             "vmess://00000000-0000-0000-0000-000000000001@edge.example:443" +
-                "?encryption=auto&security=tls&sni=www.example&type=ws&path=%2F"
+                "?security=aes-128-cfb&tls=1&sni=www.example&type=ws"
         )
-        assertEquals("vmess", descriptor["protocol"])
-        assertEquals("auto", descriptor["cipher"])
-        assertEquals(0, descriptor["alterId"])
-        SingBoxRenderer.renderOutbound(descriptor)
+        assertEquals("aes-128-cfb", descriptor["cipher"])
+        assertEquals("tls", descriptor["security"])
+        val outbound = SingBoxRenderer.renderOutbound(descriptor)
+        assertEquals("aes-128-cfb", outbound["security"])
+        assertEquals(true, nested(outbound, "tls")["enabled"])
+        assertEquals(true, outbound["authenticated_length"])
+        assertEquals(false, outbound["global_padding"])
     }
-
 
     @Test fun realityWithoutFingerprintDefaultsToChromeUtls() {
         val descriptor = ShareLinkParser.parseDescriptor(
             "vless://00000000-0000-0000-0000-000000000001@edge.example:443" +
                 "?encryption=none&security=reality&sni=www.example&pbk=public-key&sid=0123456789abcdef"
         )
-        val outbound = SingBoxRenderer.renderOutbound(descriptor)
-        @Suppress("UNCHECKED_CAST")
-        val tls = outbound["tls"] as Map<String, Any?>
-        @Suppress("UNCHECKED_CAST")
-        val utls = tls["utls"] as Map<String, Any?>
+        val tls = nested(SingBoxRenderer.renderOutbound(descriptor), "tls")
+        val utls = nested(tls, "utls")
         assertEquals(true, utls["enabled"])
         assertEquals("chrome", utls["fingerprint"])
     }
 
-    @Test fun rejectsUnsupportedProtocolsExplicitly() {
-        try {
-            ShareLinkParser.parseDescriptor("ssr://YWJj")
-            throw AssertionError("Expected unsupported protocol")
-        } catch (error: com.gmvpn.engine.ConversionException) {
-            assertEquals("UNSUPPORTED_PROTOCOL", error.code)
+    @Test fun preservesRepeatedAlpnAndNormalizesQueryNames() {
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "trojan://secret@edge.example?security=tls&allow_insecure=1&alpn=h2&alpn=http%2F1.1"
+        )
+        assertEquals(443, descriptor["port"])
+        assertEquals("edge.example", descriptor["sni"])
+        assertEquals(listOf("h2", "http/1.1"), descriptor["alpn"])
+        assertEquals(true, descriptor["insecure"])
+        assertEquals(listOf("h2", "http/1.1"), nested(SingBoxRenderer.renderOutbound(descriptor), "tls")["alpn"])
+    }
+
+    @Test fun supportsQuicTransportAndWebsocketEarlyData() {
+        val quic = ShareLinkParser.parseDescriptor(
+            "vless://00000000-0000-0000-0000-000000000001@edge.example?type=quic"
+        )
+        assertEquals("quic", nested(SingBoxRenderer.renderOutbound(quic), "transport")["type"])
+
+        val ws = ShareLinkParser.parseDescriptor(
+            "trojan://secret@edge.example?type=ws&ed=2048&eh=Sec-WebSocket-Protocol"
+        )
+        val transport = nested(SingBoxRenderer.renderOutbound(ws), "transport")
+        assertEquals(2048, transport["max_early_data"])
+        assertEquals("Sec-WebSocket-Protocol", transport["early_data_header_name"])
+    }
+
+    @Test fun rejectsConflictingRepeatedScalarValuesInsteadOfDroppingOne() {
+        assertThrows(ConversionException::class.java) {
+            ShareLinkParser.parseDescriptor(
+                "trojan://secret@edge.example?security=tls&sni=one.example&sni=two.example"
+            )
         }
+    }
+
+    @Test fun rejectsUnsupportedXhttpAndUnsupportedGrpcAuthorityExplicitly() {
+        assertThrows(ConversionException::class.java) {
+            ShareLinkParser.parseDescriptor(
+                "vless://00000000-0000-0000-0000-000000000001@edge.example?type=xhttp"
+            )
+        }
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "trojan://secret@edge.example?type=grpc&serviceName=tunnel&authority=grpc.example"
+        )
+        val error = assertThrows(ConversionException::class.java) {
+            SingBoxRenderer.renderOutbound(descriptor)
+        }
+        assertEquals("UNSUPPORTED_FEATURE", error.code)
+        assertEquals("authority", error.field)
+    }
+
+    @Test fun normalizesLegacyIdentityKeysAndPreservesPacketEncoding() {
+        val descriptor = SingBoxRenderer.normalizeLegacyIdentity(
+            mapOf(
+                "protocol" to "vless",
+                "server" to "edge.example",
+                "port" to 443,
+                "uuid" to "00000000-0000-0000-0000-000000000001",
+                "type" to "ws",
+                "packet_encoding" to "xudp",
+                "sni" to "www.example"
+            )
+        )
+        assertEquals("ws", descriptor["transport"])
+        assertEquals("xudp", descriptor["packetEncoding"])
+        assertFalse(descriptor.containsKey("packet_encoding"))
+        assertEquals("www.example", descriptor["sni"])
+    }
+
+    @Test fun rejectsUnsupportedProtocolsExplicitly() {
+        val error = assertThrows(ConversionException::class.java) {
+            ShareLinkParser.parseDescriptor("ssr://YWJj")
+        }
+        assertEquals("UNSUPPORTED_PROTOCOL", error.code)
     }
 }
