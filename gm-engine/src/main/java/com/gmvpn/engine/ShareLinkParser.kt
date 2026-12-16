@@ -239,12 +239,13 @@ object ShareLinkParser {
         val d = base("shadowsocks", host!!, if (port == -1) 443 else port)
         d["method"] = decodedAuth.substring(0, separator)
         d["password"] = decodedAuth.substring(separator + 1)
-        q.one("plugin")?.takeIf { it.isNotBlank() }?.let { pluginValue ->
+        val pluginValue = q.one("plugin")
+        if (!pluginValue.isNullOrBlank()) {
             val parts = pluginValue.split(';', limit = 2)
             d["plugin"] = parts[0]
             val options = parts.getOrNull(1) ?: q.one("pluginopts", "pluginOptions").orEmpty()
             if (options.isNotBlank()) d["pluginOptions"] = options
-        } ?: if (q.one("pluginopts", "pluginOptions")?.isNotBlank() == true) {
+        } else if (q.one("pluginopts", "pluginOptions")?.isNotBlank() == true) {
             throw ConversionException("INVALID_CONFIG", "pluginOptions")
         }
         return d
