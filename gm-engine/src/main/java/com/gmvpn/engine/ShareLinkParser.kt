@@ -276,7 +276,21 @@ object ShareLinkParser {
     ) {
         val security = (securityOverride ?: q.one("security")?.lowercase() ?: defaultSecurity).ifBlank { defaultSecurity }
         when (security) {
-            "", "none", "auto" -> return
+            "", "none", "auto" -> {
+                val hasTlsParameters =
+                    !q.one("sni", "serverName", "hostname").isNullOrBlank() ||
+                    !q.one("fp", "fingerprint").isNullOrBlank() ||
+                    q.list("alpn").isNotEmpty() ||
+                    q.bool("insecure", "allowInsecure") == true ||
+                    q.bool("disableSni", "noSni") == true ||
+                    !q.one("minVersion").isNullOrBlank() ||
+                    !q.one("maxVersion").isNullOrBlank() ||
+                    q.one("ech")?.let { it != "0" && !it.equals("false", true) } == true ||
+                    q.bool("fragment") == true ||
+                    !q.one("pbk", "publicKey", "sid", "shortId", "spx", "spiderX").isNullOrBlank()
+                if (hasTlsParameters) throw ConversionException("INVALID_CONFIG", "tls_parameters_without_tls")
+                return
+            }
             "tls" -> d["security"] = "tls"
             "reality" -> {
                 if (!realityAllowed) throw ConversionException("UNSUPPORTED_FEATURE", "reality")
