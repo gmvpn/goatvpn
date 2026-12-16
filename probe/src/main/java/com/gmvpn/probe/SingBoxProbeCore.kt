@@ -236,7 +236,7 @@ internal class SingBoxProbeCore(context: Context) {
         set("addresses", stringIterator(addresses))
         set("flags", flags)
         set("type", type)
-        set("dnSServer", stringIterator(dnsServers))
+        set("DNSServer", stringIterator(dnsServers))
         set("gateway", stringIterator(gateways))
         set("metered", metered)
         instance
