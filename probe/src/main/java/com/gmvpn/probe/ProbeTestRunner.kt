@@ -94,7 +94,7 @@ class ProbeTestRunner(
         private const val CONNECT_TIMEOUT_MS = 5_000
         private const val HEALTH_CONNECT_TIMEOUT_MS = 3_000
         private const val RESPONSE_TIMEOUT_MS = 5_000
-        private const val TRANSFER_TIMEOUT_MS = 5_000
+        private const val TRANSFER_TIMEOUT_MS = 12_000
         private const val HARD_CONFIG_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_CLOUDFLARE =
             "https://speed.cloudflare.com/__down?bytes=262144"
@@ -545,13 +545,19 @@ class ProbeTestRunner(
             convertedOutbounds
         }
 
-        // Shadow-only renderer validation; no second core, sockets, or verdict changes.
-        if (outbounds.length() > 0) {
-            val shadow = ProbeEngineShadow.auditXrayOutbound(outbounds.getJSONObject(0))
-            val line = "GM_ENGINE_SHADOW status=${shadow.status} protocol=${shadow.protocol ?: "unknown"} " +
-                "engine=${shadow.engineVersion} errorCode=${shadow.errorCode ?: "none"} " +
-                "errorField=${shadow.errorField ?: "none"} errorStage=${shadow.errorStage ?: "none"} " +
-                "errorType=${shadow.errorType ?: "none"}"
+        // Shadow-only renderer validation for each supported proxy outbound.
+        // This is conversion only: no second core, sockets, or verdict changes.
+        val shadowProtocols = setOf("vless", "vmess", "trojan", "shadowsocks")
+        for (index in 0 until outbounds.length()) {
+            val candidate = outbounds.optJSONObject(index) ?: continue
+            val candidateProtocol = candidate.optString("protocol").lowercase()
+            if (candidateProtocol !in shadowProtocols) continue
+            val shadow = ProbeEngineShadow.auditXrayOutbound(candidate)
+            val line = "GM_ENGINE_SHADOW index=$index status=${shadow.status} " +
+                "protocol=${shadow.protocol ?: "unknown"} engine=${shadow.engineVersion} " +
+                "errorCode=${shadow.errorCode ?: "none"} errorField=${shadow.errorField ?: "none"} " +
+                "errorStage=${shadow.errorStage ?: "none"} errorType=${shadow.errorType ?: "none"} " +
+                "structure=${shadow.structure ?: "none"}"
             Log.i(TAG, line)
             ProbeCrashLog.mark(appContext, line)
         }
@@ -742,14 +748,18 @@ class ProbeTestRunner(
                 .put("operationId", operationId)
                 .put("proxy", "socks5://127.0.0.1:$socksPort")
 
-            Log.i(TAG, "LIBXRAY_DOWNLOAD_START url=$urlString bytes=$targetBytes proxyPort=$socksPort operationId=$operationId")
+            val rpcStartedNs = System.nanoTime()
+            Log.i(TAG, "LIBXRAY_DOWNLOAD_START host=${runCatching { URL(urlString).host }.getOrDefault("unknown")} bytes=$targetBytes responseTimeoutMs=$RESPONSE_TIMEOUT_MS transferTimeoutMs=$TRANSFER_TIMEOUT_MS proxyPort=$socksPort operationId=$operationId")
             ProbeCrashLog.mark(appContext, "RPC_DOWNLOAD_START url=$urlString targetBytes=$targetBytes port=$socksPort operationId=$operationId")
             val response = invokeLibXray("downloadTest", payload)
             requireCellularReady()
             requireCellularBindingReady()
             val data = response.optJSONObject("data")
                 ?: throw IllegalStateException("downloadTest returned no measurement data")
+            val rpcElapsedMs = ((System.nanoTime() - rpcStartedNs) / 1_000_000L).coerceAtLeast(1L)
             val bytesRead = data.optLong("bytesRead", 0L).coerceAtLeast(0L)
+            val httpStatus = data.optInt("statusCode", -1)
+            val contentLength = data.optLong("contentLength", -1L)
             val rawSpeed = if (data.has("speedKbps") && !data.isNull("speedKbps")) {
                 data.optDouble("speedKbps", Double.NaN)
             } else Double.NaN
@@ -768,12 +778,12 @@ class ProbeTestRunner(
             )
             Log.i(
                 TAG,
-                "LIBXRAY_DOWNLOAD_RESULT url=$urlString bytes=${measurement.bytes}/$targetBytes " +
+                "LIBXRAY_DOWNLOAD_RESULT host=${runCatching { URL(urlString).host }.getOrDefault("unknown")} statusCode=$httpStatus contentLength=$contentLength rpcElapsedMs=$rpcElapsedMs bytes=${measurement.bytes}/$targetBytes " +
                     "speedKbps=${measurement.speedKbps} ttfbMs=${measurement.ttfbMs} " +
                     "transferMs=${measurement.transferMs} complete=${measurement.complete} " +
                     "timedOut=$timedOut operationId=$operationId reason=${measurement.reason}"
             )
-            ProbeCrashLog.mark(appContext, "RPC_DOWNLOAD_RESULT url=$urlString bytes=${measurement.bytes}/$targetBytes speedKbps=${measurement.speedKbps} ttfbMs=${measurement.ttfbMs} transferMs=${measurement.transferMs} complete=${measurement.complete} timedOut=$timedOut operationId=$operationId reason=${measurement.reason?.take(400)}")
+            ProbeCrashLog.mark(appContext, "RPC_DOWNLOAD_RESULT host=${runCatching { URL(urlString).host }.getOrDefault("unknown")} statusCode=$httpStatus contentLength=$contentLength rpcElapsedMs=$rpcElapsedMs bytes=${measurement.bytes}/$targetBytes speedKbps=${measurement.speedKbps} ttfbMs=${measurement.ttfbMs} transferMs=${measurement.transferMs} complete=${measurement.complete} timedOut=$timedOut operationId=$operationId reason=${measurement.reason?.take(400)}")
             return measurement
         } catch (error: Exception) {
             if (Thread.currentThread().isInterrupted) {
