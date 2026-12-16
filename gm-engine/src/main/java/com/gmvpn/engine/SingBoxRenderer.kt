@@ -395,7 +395,11 @@ object SingBoxRenderer {
     }
 
     private fun renderTls(d: Map<String, Any?>, protocol: String): Map<String, Any?>? {
-        val security = (str(d, "security") ?: if (protocol == "trojan" || protocol == "hysteria2") "tls" else "").lowercase()
+        val security = when (val value = d["security"]) {
+            is String -> value.lowercase()
+            is Boolean -> if (value) "tls" else ""
+            else -> if (protocol == "trojan" || protocol == "hysteria2") "tls" else ""
+        }
         val tlsValue = d["tls"]
         if (tlsValue != null && tlsValue !is Boolean && tlsValue !is String)
             throw ConversionException("INVALID_CONFIG", "tls")
