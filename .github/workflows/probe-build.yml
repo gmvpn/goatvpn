@@ -70,37 +70,15 @@ jobs:
           test -n "$aar"
           unzip -p "$aar" classes.jar > /tmp/libbox-classes.jar
           echo "=== libbox generated class names ==="
-          jar tf /tmp/libbox-classes.jar | grep '^io/nekohasekai/libbox/.*class
-
-      - name: Assemble isolated Probe APK
-        run: ./gradlew --no-daemon --stacktrace :probe:assembleDebug
-
-      - name: Upload Probe test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gmvpn-probe-test-reports
-          path: |
-            probe/build/reports/tests/testDebugUnitTest/
-            probe/build/test-results/testDebugUnitTest/
-          if-no-files-found: warn
-          retention-days: 7
-
-      - name: Upload Probe APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gmvpn-probe-debug
-          path: probe/build/outputs/apk/debug/probe-debug.apk
-          if-no-files-found: error
-          retention-days: 7
- | sort | head -100
-          for name in Box Libbox SetupOptions OverrideOptions SystemProxyStatus CommandServer CommandServerHandler PlatformInterface; do
-            if jar tf /tmp/libbox-classes.jar | grep -q "io/nekohasekai/libbox/$name.class"; then
-              echo "=== $name ==="
-              javap -classpath /tmp/libbox-classes.jar "io.nekohasekai.libbox.$name"
-            fi
-          done
+          jar tf /tmp/libbox-classes.jar | grep "io/nekohasekai/libbox/" | sort | head -100
+          echo "=== Box binding ==="
+          javap -classpath /tmp/libbox-classes.jar io.nekohasekai.libbox.Box || true
+          echo "=== Libbox binding ==="
+          javap -classpath /tmp/libbox-classes.jar io.nekohasekai.libbox.Libbox || true
+          echo "=== SetupOptions binding ==="
+          javap -classpath /tmp/libbox-classes.jar io.nekohasekai.libbox.SetupOptions || true
+          echo "=== CommandServer binding ==="
+          javap -classpath /tmp/libbox-classes.jar io.nekohasekai.libbox.CommandServer || true
 
       - name: Run Probe unit tests
         run: |
