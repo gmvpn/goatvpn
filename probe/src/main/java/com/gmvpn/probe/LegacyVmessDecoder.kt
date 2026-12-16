@@ -8,7 +8,7 @@ import java.nio.charset.StandardCharsets
 /**
  * Parses legacy vmess://Base64(JSON) locally. The returned legacy-shaped
  * object is only an intermediate input to the GM Engine descriptor adapter;
- * it is rendered and executed by sing-box and never passed to an Xray core.
+ * it is converted into the canonical GM Engine descriptor and executed only by sing-box.
  */
 internal object LegacyVmessDecoder {
     fun normalizeShareText(rawText: String): String {
