@@ -61,7 +61,7 @@ object SingBoxRenderer {
 
     /** Normalize config_parser identity keys without losing case/underscore variants. */
     fun normalizeLegacyIdentity(identity: Map<String, Any?>): Map<String, Any?> {
-        fun norm(value: String) = value.lowercase().replace("_", "").replace("-", "")
+        fun norm(value: String) = value.trim().lowercase().replace("_", "").replace("-", "")
         val protocolRaw = identity.entries.firstOrNull { norm(it.key) == "protocol" }?.value as? String
             ?: throw ConversionException("INVALID_CONFIG", "protocol")
         val protocol = when (norm(protocolRaw)) {
