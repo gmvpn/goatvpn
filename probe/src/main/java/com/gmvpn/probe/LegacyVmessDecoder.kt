@@ -80,6 +80,7 @@ internal object LegacyVmessDecoder {
             .put("globalPadding", node.optBoolean("globalPadding", false))
             .put("authenticatedLength", node.optBoolean("authenticatedLength", true))
             .put("transportAlpnOverride", rawNetwork in setOf("ws", "websocket", "grpc", "httpupgrade", "h2"))
+            .put("transportHttpMethod", if (network == "http" && node.optString("security").trim().lowercase() != "tls") "GET" else "")
     }
 
     /**
@@ -119,12 +120,14 @@ internal object LegacyVmessDecoder {
             "ws", "httpupgrade", "http" -> {
                 if (host.isNotEmpty()) query += "host" to host
                 if (path.isNotEmpty()) query += "path" to path
-                if (network == "ws") {
+                        if (network == "ws") {
                     val ed = node.opt("ed")?.toString()?.toIntOrNull()
                     if (ed != null && ed > 0) query += "ed" to ed.toString()
                     val eh = node.optString("eh").trim()
                     if (eh.isNotEmpty()) query += "eh" to eh
                 }
+                if (network == "http" && node.optString("security").trim().lowercase() != "tls")
+                    query += "httpMethod" to "GET"
             }
             "grpc" -> {
                 val serviceName = node.optString("serviceName").trim().ifBlank { path.trimStart('/') }
