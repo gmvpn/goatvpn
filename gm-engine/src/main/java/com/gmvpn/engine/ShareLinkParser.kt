@@ -287,7 +287,7 @@ object ShareLinkParser {
     }
 
     private fun parsePathAndEarlyData(path: String, q: Query): Pair<String, Int?> {
-        if (path.isBlank()) return "" to q.one("ed", "maxEarlyData")?.toIntOrNull()
+        if (path.isBlank()) return "" to q.int("ed", "maxEarlyData")
         val uri = try { URI(path) } catch (_: Exception) { return path to q.int("ed", "maxEarlyData") }
         val pathQuery = Query(uri.rawQuery)
         val early = q.int("ed", "maxEarlyData") ?: pathQuery.int("ed")
