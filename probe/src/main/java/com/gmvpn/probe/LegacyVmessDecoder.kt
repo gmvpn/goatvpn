@@ -209,6 +209,8 @@ internal object LegacyVmessDecoder {
                 val host = node.optString("host").trim()
                 if (host.isNotEmpty()) ws.put("headers", JSONObject().put("Host", host))
                 if (parsedPath.second < 0) throw UnsupportedVmessFeatureException("Negative VMess WebSocket early-data value")
+                if (parsedPath.first.isBlank() && (parsedPath.second > 0 || node.optString("eh").isNotBlank()))
+                    throw UnsupportedVmessFeatureException("VMess WebSocket early-data requires a non-empty path")
                 if (parsedPath.second > 0) ws.put("maxEarlyData", parsedPath.second)
                 if (parsedPath.first.isNotBlank()) {
                     ws.put("earlyDataHeaderName", node.optString("eh").trim().ifBlank { "Sec-WebSocket-Protocol" })
