@@ -68,6 +68,59 @@ class EngineRoutePlannerTest {
         assertEquals(listOf("gm-node-0", "gm-node-1"), selector["outbounds"])
     }
 
+    @Test fun tuicUsesExtendedSingBoxAdapter() {
+        val plan = EngineRoutePlanner.plan("tuic://11111111-1111-1111-1111-111111111111:secret@example.com:443?congestion_control=bbr&udp_relay_mode=native&sni=example.com&alpn=h3")
+        assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
+        assertEquals("SING_BOX_EXTENDED_URI", plan.reason)
+    }
+
+    @Test fun masqueUsesXrayAuxiliaryAdapter() {
+        val plan = EngineRoutePlanner.plan("masque://my-secret-key@masque.example.com:443/?publickey=my-public-key&address=172.16.0.2%2F32&dns=1.1.1.1&alpn=h3")
+        assertEquals(EngineRoutePlanner.Engine.XRAY, plan.engine)
+        assertEquals("XRAY_MASQUE_AUXILIARY", plan.reason)
+    }
+
+    @Test fun clashYamlUsesSingBox() {
+        val raw = """
+            proxies:
+              - name: node-a
+                type: tuic
+                server: example.com
+                port: 443
+                uuid: 11111111-1111-1111-1111-111111111111
+                password: secret
+                congestion-controller: bbr
+                udp-relay-mode: native
+                sni: example.com
+                alpn:
+                  - h3
+        """.trimIndent()
+        val plan = EngineRoutePlanner.plan(raw)
+        assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
+        assertEquals("CLASH_YAML_TO_SING_BOX", plan.reason)
+    }
+
+    @Test fun wireGuardWgQuickUsesSingBoxEndpoint() {
+        val raw = """
+            [Interface]
+            PrivateKey = private-key
+            Address = 10.0.0.2/32
+            [Peer]
+            PublicKey = peer-public-key
+            AllowedIPs = 0.0.0.0/0
+            Endpoint = example.com:51820
+        """.trimIndent()
+        val plan = EngineRoutePlanner.plan(raw)
+        assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
+        assertEquals("WIREGUARD_TO_SING_BOX", plan.reason)
+    }
+
+    @Test fun base64SubscriptionIsNormalizedBeforeRouting() {
+        val encoded = "dmxlc3M6Ly8xMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTFAZXhhbXBsZS5jb206NDQzP2VuY3J5cHRpb249bm9uZSZzZWN1cml0eT10bHMmc25pPWV4YW1wbGUuY29t"
+        val plan = EngineRoutePlanner.plan(encoded)
+        assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
+    }
+
     @Test fun xrayNativeJsonUsesXray() {
         val plan = EngineRoutePlanner.plan("""{"outbounds":[{"protocol":"vless","settings":{}}]}""")
         assertEquals(EngineRoutePlanner.Engine.XRAY, plan.engine)
