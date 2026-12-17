@@ -53,6 +53,7 @@ jobs:
           curl --fail --location --retry 3 "$LIBBOX_AAR_URL" --output probe/libs/libbox.aar
           echo "$LIBBOX_AAR_SHA256  probe/libs/libbox.aar" | sha256sum --check
           unzip -t probe/libs/libbox.aar
+          python scripts/prepare-libbox-aar.py
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
