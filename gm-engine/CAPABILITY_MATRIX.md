@@ -25,6 +25,7 @@ Status is based on the implementation in this branch (not on live-device results
 | SOCKS URI (`socks://`) | libXray share-link converter | Xray 26.10.31 auxiliary | Optional username/password; converted to Xray SOCKS outbound. |
 | Xray share-link transport variants | libXray share-link converter | Xray 26.10.31 auxiliary | Xray converter supports RAW/TCP, mKCP, WebSocket, gRPC, HTTPUpgrade and XHTTP/SplitHTTP fields accepted by the pinned Xray core; exact options are validated by the converter and Core. |
 | Full sing-box JSON config | Native JSON adapter | sing-box 1.14.9 primary | Preserves the supplied outbounds (including sing-box-only outbound types and options), replaces inbound with a local SOCKS listener, and routes the test through one selected proxy outbound after `Libbox.checkConfig`. |
+| Full Xray JSON config | libXray share converter | Xray 26.10.31 auxiliary | Accepts Xray JSON containing `outbounds`, projects buildable outbounds through the pinned Xray config builder, and uses the first resulting outbound as the default test route. |
 
 ## Transport and feature coverage
 
