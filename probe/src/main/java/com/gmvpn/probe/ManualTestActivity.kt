@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -16,19 +18,21 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONObject
 
 /**
  * Standalone manual proxy speed test UI.
  *
  * The actual test is delegated to the existing Probe service pipeline, which
- * runs the proxy download through libXray's downloadTest RPC.
+ * runs Health and Download through the embedded sing-box SOCKS runtime.
  */
 class ManualTestActivity : Activity() {
     private lateinit var configInput: EditText
     private lateinit var testButton: Button
     private lateinit var status: TextView
     private lateinit var result: TextView
+    private lateinit var diagnostics: TextView
     private var receiverRegistered = false
 
     private val statusReceiver = object : BroadcastReceiver() {
@@ -39,6 +43,7 @@ class ManualTestActivity : Activity() {
                 result.text = renderResult(resultJson)
                 testButton.isEnabled = true
                 testButton.text = "Test again"
+                refreshDiagnostics()
                 return
             }
 
@@ -54,6 +59,8 @@ class ManualTestActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ProbeCrashLog.install(applicationContext)
+        ProbeCrashLog.mark(this, "MANUAL_TEST_ACTIVITY_ON_CREATE")
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -65,7 +72,7 @@ class ManualTestActivity : Activity() {
             setPadding(0, 0, 0, 18)
         }
         val description = TextView(this).apply {
-            text = "Paste a VLESS, VMess, Trojan or Shadowsocks share URL. The proxy speed test runs through the Probe Xray Core RPC engine."
+            text = "Paste a VLESS, VMess, Trojan, Shadowsocks or Hysteria2 share URL. Health and Download run through the Probe sing-box engine."
             textSize = 14f
             setPadding(0, 0, 0, 16)
         }
@@ -94,6 +101,31 @@ class ManualTestActivity : Activity() {
             setTextIsSelectable(true)
             setPadding(0, 8, 0, 20)
         }
+        val logHeading = TextView(this).apply {
+            text = "Diagnostic log"
+            textSize = 18f
+            setPadding(0, 18, 0, 6)
+        }
+        diagnostics = TextView(this).apply {
+            text = "Press Refresh log to load diagnostics."
+            textSize = 11f
+            typeface = android.graphics.Typeface.MONOSPACE
+            setTextIsSelectable(true)
+            setPadding(8, 8, 8, 8)
+        }
+        val logActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val refreshLog = Button(this).apply {
+            text = "Refresh log"
+            setOnClickListener { refreshDiagnostics() }
+        }
+        val shareLog = Button(this).apply {
+            text = "Share log"
+            setOnClickListener { shareDiagnostics() }
+        }
+        logActions.addView(refreshLog, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        logActions.addView(shareLog, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         val back = Button(this).apply {
             text = "Back"
             setOnClickListener { finish() }
@@ -105,6 +137,9 @@ class ManualTestActivity : Activity() {
         content.addView(testButton)
         content.addView(status)
         content.addView(result)
+        content.addView(logHeading)
+        content.addView(logActions)
+        content.addView(diagnostics)
         content.addView(back)
 
         val scroll = ScrollView(this).apply { addView(content) }
@@ -126,10 +161,12 @@ class ManualTestActivity : Activity() {
             return
         }
 
+        ProbeCrashLog.mark(this, "MANUAL_TEST_UI_REQUEST type=SPEED")
         testButton.isEnabled = false
         testButton.text = "Testing…"
         status.text = "Queued. If an automatic config is running, this test will start after that config finishes."
-        result.text = "The test result will appear here when the RPC download finishes."
+        result.text = "The test result will appear here when the sing-box download finishes."
+        refreshDiagnostics()
 
         val serviceIntent = Intent(this, ProbeForegroundService::class.java)
             .setAction(ProbeForegroundService.ACTION_TEST_SPEED)
@@ -141,9 +178,34 @@ class ManualTestActivity : Activity() {
                 startService(serviceIntent)
             }
         } catch (error: Exception) {
+            ProbeCrashLog.recordException(this, "MANUAL_TEST_SERVICE_START_FAILED", error)
             testButton.isEnabled = true
             testButton.text = "Test"
             status.text = "Could not start Probe test: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+            refreshDiagnostics()
+        }
+    }
+
+    private fun refreshDiagnostics() {
+        if (!::diagnostics.isInitialized) return
+        diagnostics.text = "File: ${ProbeCrashLog.logFilePath(this)}\n\n" +
+            ProbeCrashLog.readTail(this, 40_000)
+    }
+
+    private fun shareDiagnostics() {
+        // Copy directly instead of launching a system share chooser. This avoids
+        // resolver crashes and Binder failures caused by large EXTRA_TEXT payloads.
+        ProbeCrashLog.mark(this, "UI_ACTION manual_test_copy_diagnostics")
+        val report = ProbeCrashLog.readAll(this)
+        try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("GMVPN Probe diagnostic report", report))
+            Toast.makeText(this, "Diagnostic log copied. Paste it into the chat.", Toast.LENGTH_LONG).show()
+            ProbeCrashLog.mark(this, "MANUAL_DIAGNOSTIC_REPORT_COPIED chars=${report.length}")
+        } catch (error: Throwable) {
+            ProbeCrashLog.recordException(this, "MANUAL_DIAGNOSTIC_CLIPBOARD_COPY_FAILED", error)
+            status.text = "Could not copy diagnostic log: ${error.javaClass.simpleName}"
+            refreshDiagnostics()
         }
     }
 
@@ -165,6 +227,7 @@ class ManualTestActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        ProbeCrashLog.mark(this, "MANUAL_TEST_ACTIVITY_ON_START")
         val filter = IntentFilter(ProbeForegroundService.ACTION_STATUS)
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -182,9 +245,11 @@ class ManualTestActivity : Activity() {
         } else if (snapshot.message.isNotBlank()) {
             status.text = snapshot.message
         }
+        refreshDiagnostics()
     }
 
     override fun onStop() {
+        ProbeCrashLog.mark(this, "MANUAL_TEST_ACTIVITY_ON_STOP")
         if (receiverRegistered) {
             unregisterReceiver(statusReceiver)
             receiverRegistered = false

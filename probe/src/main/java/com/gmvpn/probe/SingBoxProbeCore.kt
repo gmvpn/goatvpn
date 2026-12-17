@@ -1,0 +1,407 @@
+package com.gmvpn.probe
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.os.Build
+import android.util.Log
+import com.gmvpn.engine.SingBoxRenderer
+import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandServerHandler
+import io.nekohasekai.libbox.OverrideOptions
+import io.nekohasekai.libbox.PlatformInterface
+import io.nekohasekai.libbox.SetupOptions
+import io.nekohasekai.libbox.SystemProxyStatus
+import io.nekohasekai.libbox.WIFIState
+import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.NetworkInterfaceIterator
+import io.nekohasekai.libbox.StringIterator
+import org.json.JSONObject
+import java.io.File
+import java.lang.reflect.InvocationHandler
+import java.lang.reflect.Proxy
+import java.net.ServerSocket
+import java.net.NetworkInterface as JavaNetworkInterface
+
+/**
+ * Real sing-box 1.14.9 runtime for Probe's local SOCKS-only measurements.
+ * The Probe process is already bound to the verified cellular Network.
+ */
+internal class SingBoxProbeCore(context: Context) {
+    private val app = context.applicationContext
+
+    data class Session internal constructor(
+        val port: Int,
+        internal val commandServer: CommandServer
+    )
+
+    companion object {
+        private const val TAG = "GMVPNProbeSingBox"
+        private const val ENGINE_VERSION = "1.14.9"
+        private val setupLock = Any()
+        @Volatile private var setupComplete = false
+
+        private fun defaultValue(type: Class<*>): Any? = when (type) {
+            java.lang.Boolean.TYPE -> false
+            java.lang.Integer.TYPE -> 0
+            java.lang.Long.TYPE -> 0L
+            java.lang.Float.TYPE -> 0f
+            java.lang.Double.TYPE -> 0.0
+            java.lang.Short.TYPE -> 0.toShort()
+            java.lang.Byte.TYPE -> 0.toByte()
+            java.lang.Character.TYPE -> 0.toChar()
+            else -> null
+        }
+    }
+
+    private fun ensureSetup() {
+        if (setupComplete) return
+        synchronized(setupLock) {
+            if (setupComplete) return
+            val base = File(app.filesDir, "singbox").apply { mkdirs() }
+            val work = File(app.filesDir, "singbox-work").apply { mkdirs() }
+            val temp = File(app.cacheDir, "singbox").apply { mkdirs() }
+            val setupOptions = SetupOptions().apply {
+                basePath = base.absolutePath
+                workingPath = work.absolutePath
+                tempPath = temp.absolutePath
+                fixAndroidStack = false
+                commandServerListenPort = 0
+                commandServerSecret = ""
+                logMaxLines = 2000L
+                debug = true
+                crashReportSource = "GMVPN-Probe"
+                appVersion = "0.1.0"
+                appMarketingVersion = "0.1.0"
+                oomKillerEnabled = false
+                oomKillerDisabled = true
+                oomMemoryLimit = 0L
+                powerReportEnabled = false
+                platformMetadata = JSONObject().apply {
+                    put("os", "Android " + Build.VERSION.RELEASE)
+                    put("sdk", Build.VERSION.SDK_INT)
+                    put("device", Build.MANUFACTURER + "/" + Build.MODEL)
+                }.toString()
+            }
+            Libbox.setup(setupOptions)
+            setupComplete = true
+            Log.i(TAG, "LIBBOX_SETUP_OK engine=" + ENGINE_VERSION)
+        }
+    }
+
+    private fun platformInterface(): PlatformInterface {
+        val handler = InvocationHandler { proxy, method, args ->
+            when (method.name) {
+                "usePlatformAutoDetectInterfaceControl" -> {
+                    ProbeCrashLog.mark(app, "SINGBOX_PLATFORM_CALLBACK name=usePlatformAutoDetectInterfaceControl result=true")
+                    true
+                }
+                // The whole Probe process is already bound to the validated
+                // cellular Network; do not rebind native sockets to another net.
+                "autoDetectInterfaceControl", "clearDNSCache", "registerMyInterface",
+                "closeDefaultInterfaceMonitor", "startNeighborMonitor", "closeNeighborMonitor",
+                "sendNotification", "cancelNotification" -> null
+                "openTun" -> {
+                    ProbeCrashLog.mark(app, "SINGBOX_PLATFORM_UNEXPECTED_CALLBACK name=openTun")
+                    throw UnsupportedOperationException("Probe sing-box runtime does not use TUN")
+                }
+                "findConnectionOwner" -> throw UnsupportedOperationException("Connection owner lookup is not used by Probe")
+                "getInterfaces" -> {
+                    val interfaces = readBoundNetworkInterfaces()
+                    ProbeCrashLog.mark(app, "SINGBOX_PLATFORM_CALLBACK name=getInterfaces count=${interfaces.size} boundInterface=${boundInterfaceName() ?: "unknown"} cellularBindingOwnedByProbe=true")
+                    networkInterfaceIterator(interfaces)
+                }
+                "startDefaultInterfaceMonitor" -> {
+                    val listener = args?.firstOrNull()
+                    val (name, index) = boundInterfaceName()?.let { interfaceName ->
+                        val networkInterface = runCatching { JavaNetworkInterface.getByName(interfaceName) }.getOrNull()
+                        if (networkInterface != null) interfaceName to networkInterface.index else null
+                    } ?: ("" to -1)
+                    if (listener != null && name.isNotBlank() && index > 0) {
+                        runCatching {
+                            listener.javaClass.methods.firstOrNull { it.name == "updateDefaultInterface" && it.parameterTypes.size == 4 }
+                                ?.invoke(listener, name, index, false, false)
+                        }.onFailure { ProbeCrashLog.recordException(app, "SINGBOX_DEFAULT_INTERFACE_CALLBACK_FAILED", it) }
+                    }
+                    ProbeCrashLog.mark(app, "SINGBOX_DEFAULT_INTERFACE_MONITOR_STARTED name=${name.ifBlank { "none" }} index=$index")
+                    null
+                }
+                "underNetworkExtension", "underAppStore", "includeAllNetworks",
+                "usePlatformShell", "usePlatformBridge" -> false
+                "readWIFIState" -> Libbox.newWIFIState("", "")
+                "localDNSTransport" -> {
+                    ProbeCrashLog.mark(app, "SINGBOX_PLATFORM_CALLBACK name=localDNSTransport result=null")
+                    null
+                }
+                "tailscaleHostname" -> "GMVPN-Probe"
+                "checkPlatformShell", "openShellSession", "lookupUser",
+                "lookupSFTPServer", "readSystemSSHHostKey", "createBridge" ->
+                    throw UnsupportedOperationException("Platform operation is not used by Probe: " + method.name)
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.firstOrNull()
+                "toString" -> "GMVPNProbePlatformInterface"
+                else -> defaultValue(method.returnType)
+            }
+        }
+        return Proxy.newProxyInstance(
+            PlatformInterface::class.java.classLoader,
+            arrayOf(PlatformInterface::class.java),
+            handler
+        ) as PlatformInterface
+    }
+
+    private fun boundNetwork(): Network? = runCatching {
+        (app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).boundNetworkForProcess
+    }.getOrNull()
+
+    private fun boundInterfaceName(): String? {
+        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = boundNetwork() ?: return null
+        return runCatching { connectivity.getLinkProperties(network)?.interfaceName }
+            .getOrNull()?.takeIf { it.isNotBlank() }
+    }
+
+    private fun readBoundNetworkInterfaces(): List<Any> {
+        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = boundNetwork()
+        val linkProperties = network?.let { runCatching { connectivity.getLinkProperties(it) }.getOrNull() }
+        val selectedName = linkProperties?.interfaceName
+        val dnsServers = linkProperties?.dnsServers.orEmpty().mapNotNull { it.hostAddress?.substringBefore('%') }
+        val gateways = linkProperties?.routes.orEmpty()
+            .filter { it.isDefaultRoute }
+            .mapNotNull { it.gateway?.hostAddress?.substringBefore('%') }
+        val result = mutableListOf<Any>()
+
+        val enumeration = runCatching { JavaNetworkInterface.getNetworkInterfaces() }.getOrNull()
+            ?: return result
+        while (enumeration.hasMoreElements()) {
+            val item = enumeration.nextElement()
+            val addresses = runCatching {
+                item.interfaceAddresses.mapNotNull { entry ->
+                    val host = entry.address?.hostAddress?.substringBefore('%') ?: return@mapNotNull null
+                    "$host/${entry.networkPrefixLength}"
+                }
+            }.getOrDefault(emptyList())
+            if (addresses.isEmpty() && item.name != selectedName) continue
+
+            val flags = (if (runCatching { item.isUp }.getOrDefault(false)) 0x1 else 0) or
+                (if (runCatching { item.supportsMulticast() }.getOrDefault(false)) 0x1000 else 0) or
+                (if (runCatching { item.isLoopback }.getOrDefault(false)) 0x8 else 0) or
+                (if (runCatching { item.isPointToPoint }.getOrDefault(false)) 0x10 else 0)
+            val nativeInterface = newLibboxNetworkInterface(
+                index = item.index,
+                mtu = runCatching { item.mtu }.getOrDefault(1500),
+                name = item.name,
+                addresses = addresses,
+                flags = flags,
+                type = if (item.name == selectedName) 1 else 3,
+                dnsServers = if (item.name == selectedName) dnsServers else emptyList(),
+                gateways = if (item.name == selectedName) gateways else emptyList(),
+                metered = item.name == selectedName
+            )
+            if (nativeInterface != null) result += nativeInterface
+        }
+        return result
+    }
+
+    private fun newLibboxNetworkInterface(
+        index: Int,
+        mtu: Int,
+        name: String,
+        addresses: List<String>,
+        flags: Int,
+        type: Int,
+        dnsServers: List<String>,
+        gateways: List<String>,
+        metered: Boolean
+    ): Any? = runCatching {
+        val clazz = Class.forName("io.nekohasekai.libbox.NetworkInterface")
+        val instance = clazz.getDeclaredConstructor().newInstance()
+        fun set(property: String, value: Any) {
+            val suffix = property.replaceFirstChar { it.uppercase() }
+            val setter = clazz.methods.firstOrNull {
+                it.name == "set$suffix" && it.parameterTypes.size == 1
+            }
+            if (setter != null) {
+                setter.invoke(instance, value)
+            } else {
+                val field = runCatching { clazz.getDeclaredField(property) }.getOrNull()
+                field?.isAccessible = true
+                field?.set(instance, value)
+            }
+        }
+        set("index", index)
+        set("mtu", mtu)
+        set("name", name)
+        set("addresses", stringIterator(addresses))
+        set("flags", flags)
+        set("type", type)
+        set("DNSServer", stringIterator(dnsServers))
+        set("gateway", stringIterator(gateways))
+        set("metered", metered)
+        instance
+    }.onFailure {
+        ProbeCrashLog.recordException(app, "SINGBOX_NETWORK_INTERFACE_BUILD_FAILED name=$name", it)
+    }.getOrNull()
+
+    private fun stringIterator(values: List<String>): StringIterator {
+        var index = 0
+        val handler = InvocationHandler { proxy, method, args ->
+            when (method.name) {
+                "len" -> values.size
+                "hasNext" -> index < values.size
+                "next" -> values.getOrNull(index++) ?: ""
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.firstOrNull()
+                "toString" -> "GMVPNProbeStringIterator"
+                else -> defaultValue(method.returnType)
+            }
+        }
+        return Proxy.newProxyInstance(
+            StringIterator::class.java.classLoader,
+            arrayOf(StringIterator::class.java),
+            handler
+        ) as StringIterator
+    }
+
+    private fun networkInterfaceIterator(values: List<Any>): NetworkInterfaceIterator {
+        var index = 0
+        val handler = InvocationHandler { proxy, method, args ->
+            when (method.name) {
+                "hasNext" -> index < values.size
+                "next" -> values.getOrNull(index++)
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.firstOrNull()
+                "toString" -> "GMVPNProbeNetworkInterfaceIterator"
+                else -> defaultValue(method.returnType)
+            }
+        }
+        return Proxy.newProxyInstance(
+            NetworkInterfaceIterator::class.java.classLoader,
+            arrayOf(NetworkInterfaceIterator::class.java),
+            handler
+        ) as NetworkInterfaceIterator
+    }
+
+    private fun emptyStringIterator(): StringIterator {
+        val handler = InvocationHandler { proxy, method, args ->
+            when (method.name) {
+                "len" -> 0
+                "hasNext" -> false
+                "next" -> ""
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.firstOrNull()
+                "toString" -> "GMVPNProbeEmptyStringIterator"
+                else -> defaultValue(method.returnType)
+            }
+        }
+        return Proxy.newProxyInstance(
+            StringIterator::class.java.classLoader,
+            arrayOf(StringIterator::class.java),
+            handler
+        ) as StringIterator
+    }
+
+    private fun commandHandler(): CommandServerHandler {
+        val handler = InvocationHandler { proxy, method, args ->
+            when (method.name) {
+                "getSystemProxyStatus" -> SystemProxyStatus().apply {
+                    available = false
+                    enabled = false
+                }
+                "connectSSHAgent" -> -1
+                "writeDebugMessage" -> {
+                    val nativeMessage = args?.firstOrNull()?.toString().orEmpty()
+                    ProbeCrashLog.recordNativeLog(app, nativeMessage)
+                    Log.d(TAG, ProbeCrashLog.redactSensitiveText(nativeMessage).take(3000))
+                    null
+                }
+                "serviceStop", "serviceReload", "setSystemProxyEnabled",
+                "triggerNativeCrash" -> null
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.firstOrNull()
+                "toString" -> "GMVPNProbeCommandHandler"
+                else -> defaultValue(method.returnType)
+            }
+        }
+        return Proxy.newProxyInstance(
+            CommandServerHandler::class.java.classLoader,
+            arrayOf(CommandServerHandler::class.java),
+            handler
+        ) as CommandServerHandler
+    }
+
+    fun start(descriptor: Map<String, Any?>): Session {
+        ensureSetup()
+        val port = ServerSocket(0).use { it.localPort }
+        ProbeCrashLog.mark(app, "SINGBOX_START_BEGIN engine=${ENGINE_VERSION} protocol=${descriptor["protocol"]} socksPort=${port}")
+        val server = Libbox.newCommandServer(commandHandler(), platformInterface())
+        try {
+            ProbeCrashLog.mark(app, "SINGBOX_COMMAND_SERVER_START_BEGIN")
+            server.start()
+            ProbeCrashLog.mark(app, "SINGBOX_COMMAND_SERVER_STARTED")
+            val config = SingBoxRenderer.renderConfig(descriptor, port)
+            val configJson = JSONObject(config).toString()
+            val summary = safeConfigSummary(JSONObject(configJson), descriptor, port)
+            ProbeCrashLog.mark(app, "SINGBOX_CONFIG_RENDERED $summary")
+            ProbeCrashLog.mark(app, "SINGBOX_CONFIG_CHECK_BEGIN")
+            Libbox.checkConfig(configJson)
+            ProbeCrashLog.mark(app, "SINGBOX_CONFIG_CHECK_OK engine=${Libbox.version()} $summary")
+            Log.i(TAG, "SINGBOX_CONFIG_VALIDATED engine=" + Libbox.version())
+            val overrideOptions = OverrideOptions().apply {
+                autoRedirect = false
+                includePackage = emptyStringIterator()
+                excludePackage = emptyStringIterator()
+            }
+            ProbeCrashLog.mark(app, "SINGBOX_SERVICE_START_BEGIN")
+            server.startOrReloadService(configJson, overrideOptions)
+            ProbeCrashLog.mark(app, "SINGBOX_SERVICE_START_RETURNED engine=${ENGINE_VERSION} port=${port}")
+            Log.i(TAG, "SINGBOX_START_REQUEST engine=" + ENGINE_VERSION + " port=" + port +
+                " protocol=" + descriptor["protocol"])
+            return Session(port, server)
+        } catch (error: Throwable) {
+            ProbeCrashLog.recordException(app, "SINGBOX_START_FAILED protocol=${descriptor["protocol"]} port=${port}", error)
+            val serviceClose = runCatching { server.closeService() }.isSuccess
+            val serverClose = runCatching { server.close() }.isSuccess
+            ProbeCrashLog.mark(app, "SINGBOX_START_CLEANUP serviceClose=${serviceClose} serverClose=${serverClose}")
+            throw error
+        }
+    }
+
+    private fun safeConfigSummary(config: JSONObject, descriptor: Map<String, Any?>, port: Int): String {
+        val inbounds = config.optJSONArray("inbounds")
+        val outbounds = config.optJSONArray("outbounds")
+        val outbound = outbounds?.optJSONObject(0)
+        val tls = outbound?.optJSONObject("tls")
+        val transport = outbound?.optJSONObject("transport")
+        return "protocol=${descriptor["protocol"]} server=${descriptor["server"] ?: "unknown"} serverPort=${descriptor["port"] ?: -1} " +
+            "transport=${descriptor["transport"] ?: "tcp"} security=${descriptor["security"] ?: "none"} " +
+            "flow=${descriptor["flow"] ?: "none"} sniPresent=${!descriptor["sni"].toString().isNullOrBlank()} " +
+            "fingerprintPresent=${!descriptor["fingerprint"].toString().isNullOrBlank()} " +
+            "realityPublicKeyPresent=${!descriptor["publicKey"].toString().isNullOrBlank()} " +
+            "realityShortIdPresent=${!descriptor["shortId"].toString().isNullOrBlank()} " +
+            "inboundCount=${inbounds?.length() ?: 0} outboundCount=${outbounds?.length() ?: 0} " +
+            "inboundType=${inbounds?.optJSONObject(0)?.optString("type") ?: "none"} " +
+            "outboundType=${outbound?.optString("type") ?: "none"} tlsEnabled=${tls?.optBoolean("enabled", false) ?: false} " +
+            "utlsEnabled=${tls?.optJSONObject("utls")?.optBoolean("enabled", false) ?: false} " +
+            "utlsFingerprint=${tls?.optJSONObject("utls")?.optString("fingerprint") ?: "none"} " +
+            "realityEnabled=${tls?.optJSONObject("reality")?.optBoolean("enabled", false) ?: false} " +
+            "outboundTransportType=${transport?.optString("type") ?: "none"} socksPort=${port}"
+    }
+
+    fun stop(session: Session): Boolean {
+        return try {
+            ProbeCrashLog.mark(app, "SINGBOX_STOP_BEGIN port=${session.port}")
+            session.commandServer.closeService()
+            ProbeCrashLog.mark(app, "SINGBOX_CLOSE_SERVICE_OK port=${session.port}")
+            session.commandServer.close()
+            ProbeCrashLog.mark(app, "SINGBOX_COMMAND_SERVER_CLOSE_OK port=${session.port}")
+            Log.i(TAG, "SINGBOX_STOP_REQUEST port=" + session.port)
+            true
+        } catch (error: Throwable) {
+            ProbeCrashLog.recordException(app, "SINGBOX_STOP_FAILED port=${session.port}", error)
+            Log.e(TAG, "SINGBOX_STOP_FAILED type=" + error.javaClass.simpleName)
+            false
+        }
+    }
+}

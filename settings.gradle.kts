@@ -7,7 +7,7 @@ pluginManagement {
                     "com.google.devtools.ksp:symbol-processing-gradle-plugin:${requested.version}"
                 )
             }
-            if (requested.id.id == "com.android.application") {
+            if (requested.id.id == "com.android.application" || requested.id.id == "com.android.library") {
                 useModule("com.android.tools.build:gradle:${requested.version}")
             }
         }
@@ -29,6 +29,7 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven { url = uri("https://jitpack.io") }
         maven {
             url = uri("https://maven.aliyun.com/repository/google")
         }
@@ -36,4 +37,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "GoatVPN"
-include(":app", ":probe")
+include(":app", ":probe", ":gm-engine")

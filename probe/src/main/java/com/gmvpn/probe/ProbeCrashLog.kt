@@ -55,10 +55,24 @@ object ProbeCrashLog {
     }
 
     fun recordException(context: Context?, event: String, error: Throwable) {
+        // Throwable messages can embed share links, credentials, or request URLs.
+        // Persist exception classes and stack locations, never exception messages.
         val writer = StringWriter()
-        error.printStackTrace(PrintWriter(writer))
+        val out = PrintWriter(writer)
+        val seen = java.util.Collections.newSetFromMap(
+            java.util.IdentityHashMap<Throwable, Boolean>()
+        )
+        fun writeSafe(current: Throwable, label: String) {
+            if (!seen.add(current)) return
+            out.println("$label ${current.javaClass.name}")
+            current.stackTrace.forEach { frame -> out.println("    at $frame") }
+            current.suppressed.forEach { writeSafe(it, "Suppressed:") }
+            current.cause?.let { writeSafe(it, "Caused by:") }
+        }
+        writeSafe(error, "EXCEPTION")
+        out.flush()
         append(context, "EXCEPTION $event\n${writer}")
-        Log.e(TAG, event, error)
+        Log.e(TAG, "$event type=${error.javaClass.simpleName}")
     }
 
     fun readAll(context: Context): String {
@@ -67,8 +81,33 @@ object ProbeCrashLog {
             runCatching { file.readText(Charsets.UTF_8) }
                 .getOrDefault("Could not read diagnostic log.")
         } else {
-            "No diagnostic log has been recorded yet."
+            "No diagnostic log has been recorded yet.\nExpected file: ${file.absolutePath}"
         }
+    }
+
+    fun readTail(context: Context, maxChars: Int = 40_000): String {
+        val all = readAll(context)
+        return if (all.length <= maxChars) all else
+            "[Showing last $maxChars characters of probe-diagnostics.log]\n" + all.takeLast(maxChars)
+    }
+
+    fun logFilePath(context: Context): String =
+        File(context.applicationContext.filesDir, FILE_NAME).absolutePath
+
+    fun recordNativeLog(context: Context?, rawMessage: String) {
+        if (rawMessage.isBlank()) return
+        append(context, "SINGBOX_NATIVE " + redactSensitiveText(rawMessage).take(6000))
+    }
+
+    fun redactSensitiveText(value: String): String {
+        var safe = value
+        safe = safe.replace(Regex("""(?i)(vless|vmess|trojan|ss|hysteria2?)://[^\s"']+"""), "$1://[REDACTED_LINK]")
+        safe = safe.replace(Regex("""(?i)("(?:uuid|password|passwd|token|secret|authorization|public[_-]?key|private[_-]?key|short[_-]?id|pbk|sid)"\s*:\s*")([^"]*)(")"""), "$1[REDACTED]$3")
+        safe = safe.replace(Regex("""(?i)((?:uuid|password|passwd|token|secret|authorization|public[_-]?key|private[_-]?key|short[_-]?id|pbk|sid)\s*[:=]\s*)[^\s,;"}']+"""), "$1[REDACTED]")
+        safe = safe.replace(Regex("""(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\b"""), "[REDACTED_UUID]")
+        safe = safe.replace(Regex("""(?i)(pbk|sid|auth|obfs-password|password|token)=([^&\s]+)"""), "$1=[REDACTED]")
+        safe = safe.replace(Regex("""(?i)Bearer\s+[A-Za-z0-9._~+/-]+=*"""), "Bearer [REDACTED]")
+        return safe
     }
 
     private fun append(context: Context?, message: String) {

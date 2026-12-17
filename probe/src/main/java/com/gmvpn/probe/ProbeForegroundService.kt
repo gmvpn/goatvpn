@@ -9,7 +9,6 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
-import libXray.LibXray
 import org.json.JSONObject
 import org.json.JSONArray
 import java.text.SimpleDateFormat
@@ -107,7 +106,7 @@ class ProbeForegroundService : Service() {
                 ProbeCrashLog.mark(this, "MANUAL_TEST_QUEUED requestId=${request.requestId} type=$type queueDepth=${pendingManualTests.size} automaticRunning=${testRunning.get()}")
                 broadcastStatus(networkController?.isReady() == true,
                     if (testRunning.get()) "Manual $type test queued; it will run between automatic config tests"
-                    else "Manual $type test queued; waiting for IranCell and Xray")
+                    else "Manual $type test queued; waiting for IranCell and sing-box")
                 ensureCellularNetwork()
             }
             else -> ensureCellularNetwork()
@@ -132,23 +131,6 @@ class ProbeForegroundService : Service() {
                 cellularRetryAttempt = 0
                 cellularRetryTask?.cancel(false)
                 cellularRetryTask = null
-                runCatching {
-                    LibXray.touch()
-                    Log.i(TAG, "LIBXRAY_26_10_31_LOADED")
-                }.onFailure { error ->
-                    Log.e(TAG, "LIBXRAY_LOAD_FAILED", error)
-                    broadcastStatus(false, "libXray load failed: ${error.javaClass.simpleName}")
-                    updateNotification("Xray core unavailable")
-                    while (true) {
-                        val request = pendingManualTests.poll() ?: break
-                        broadcastResult(ProbeTestRunner.Result(
-                            request.type, "INCONCLUSIVE", null, null, null, null,
-                            null, null, 0, null, "libXray could not be loaded: ${error.javaClass.simpleName}"
-                        ))
-                        ProbeCrashLog.mark(this, "MANUAL_TEST_REJECTED requestId=${request.requestId} reason=LIBXRAY_LOAD_FAILED")
-                    }
-                    return@requestCellular
-                }
                 runPendingTest()
                 if (queuePollingEnabled) startQueuePolling()
             } else {
@@ -231,8 +213,8 @@ class ProbeForegroundService : Service() {
                 queuePollingEnabled = false
                 queueTask?.cancel(false)
                 queueTask = null
-                broadcastStatus(false, "Probe queue paused: Xray shutdown is not verified; restart the Probe process before resuming")
-                updateNotification("Probe queue paused — Xray state is uncertain")
+                broadcastStatus(false, "Probe queue paused: sing-box shutdown is not verified; restart the Probe process before resuming")
+                updateNotification("Probe queue paused — sing-box state is uncertain")
                 return
             }
             var checkpoint = store.loadActiveBatch()?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -294,7 +276,7 @@ class ProbeForegroundService : Service() {
                             throw InterruptedException("Probe service stopping; batch checkpoint retained")
                         }
                         if (runner?.canRunTests() != true) {
-                            throw IllegalStateException("Xray worker is poisoned or unavailable; batch checkpoint retained")
+                            throw IllegalStateException("sing-box worker is poisoned or unavailable; batch checkpoint retained")
                         }
                         if (!controller.isReady()) {
                             throw IllegalStateException("IranCell binding was lost; batch checkpoint retained")
@@ -303,7 +285,7 @@ class ProbeForegroundService : Service() {
                             throw IllegalStateException("Probe GitHub claim lease could not be renewed; batch checkpoint retained")
                         }
                         runQueuedManualTests()
-                        if (runner?.canRunTests() != true) throw IllegalStateException("Xray shutdown is not verified after a queued manual test")
+                        if (runner?.canRunTests() != true) throw IllegalStateException("sing-box shutdown is not verified after a queued manual test")
                         val config = job.configs[nextIndex]
                         val started = System.nanoTime()
                         ProbeCrashLog.mark(this, "PROBE_CONFIG_STARTED batch=${job.batchId} index=${nextIndex + 1}/${job.configs.size} jobId=${config.jobId}")
@@ -340,8 +322,8 @@ class ProbeForegroundService : Service() {
                         if (isServiceStopping || Thread.currentThread().isInterrupted) {
                             throw InterruptedException("Probe stopped during config test; current config retained for retry")
                         }
-                        val overall = ProbeVerdict.overall(health?.status)
                         val speedStatus = ProbeVerdict.speed(health?.status, speed?.status)
+                        val overall = ProbeVerdict.overall(health?.status, speedStatus)
                         val duration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
                         val failureReason = listOfNotNull(failure, health?.reason, speed?.reason).distinct().joinToString(" | ")
                         ProbeCrashLog.mark(this, "PROBE_CONFIG_STAGES batch=${job.batchId} jobId=${config.jobId} health=${health?.status ?: "MISSING"} speed=${speed?.status ?: "SKIPPED"} healthMs=${healthDurationMs ?: -1L} speedMs=${speedDurationMs ?: -1L} healthBytes=${health?.bytesRead ?: 0L} speedBytes=${speed?.bytesRead ?: 0L} healthKbps=${health?.speedKbps} speedKbps=${speed?.speedKbps} reason=${failureReason.take(500)}")
@@ -474,14 +456,14 @@ class ProbeForegroundService : Service() {
     }
 
     // Called only on the single testWorker thread: manual requests are run at
-    // safe boundaries between automatic configs, never concurrently with Xray.
+    // safe boundaries between automatic configs, never concurrently with sing-box.
     private fun runQueuedManualTests() {
         val controller = networkController ?: return
         while (!isServiceStopping) {
             val request = pendingManualTests.poll() ?: break
             ProbeCrashLog.mark(this, "MANUAL_TEST_STARTED requestId=${request.requestId} type=${request.type} remaining=${pendingManualTests.size}")
             broadcastStatus(controller.isReady(), "Manual ${request.type} test started")
-            updateNotification("Running manual Xray ${request.type} test over IranCell")
+            updateNotification("Running manual sing-box ${request.type} test over IranCell")
             val result = try {
                 if (!controller.isReady()) ProbeTestRunner.Result(request.type, "INCONCLUSIVE", false, null, null, null,
                     null, null, 0, null, "IranCell binding was lost before manual test start")
@@ -528,11 +510,11 @@ class ProbeForegroundService : Service() {
         testWorker.shutdownNow()
         val controller = networkController
         val capturedRunner = runner
-        // Do not unbind the process while a native Xray call or download is
+        // Do not unbind the process while a native sing-box call or download is
         // still unwinding. Release the cellular binding after the worker exits.
         Thread({
             try {
-                // Wait for both queue HTTP calls and Xray/test work to finish
+                // Wait for both queue HTTP calls and sing-box/test work to finish
                 // before releasing the process-wide cellular network binding.
                 while (!queueScheduler.isTerminated) {
                     queueScheduler.awaitTermination(1, TimeUnit.SECONDS)
@@ -543,7 +525,7 @@ class ProbeForegroundService : Service() {
                 while (!testWorker.isTerminated) {
                     testWorker.awaitTermination(1, TimeUnit.SECONDS)
                 }
-                // The runner owns a separate executor because native Xray calls
+                // The runner owns a separate executor because native sing-box calls
                 // may outlive the service's queue/test worker interruption.
                 capturedRunner?.shutdownAndAwait()
                 ProbeCrashLog.mark(this, "SERVICE_SHUTDOWN_RUNNER_FINISHED canRun=${capturedRunner?.canRunTests()}")

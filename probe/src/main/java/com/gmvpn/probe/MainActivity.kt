@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -14,6 +16,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import org.json.JSONObject
 
 class MainActivity : Activity() {
@@ -52,7 +55,7 @@ class MainActivity : Activity() {
             setPadding(40, 48, 40, 40)
         }
         val title = TextView(this).apply {
-            text = "GMVPN Probe — Xray 26.10.31"
+            text = "GMVPN Probe — sing-box 1.14.9"
             textSize = 21f
         }
         val manualTest = Button(this).apply {
@@ -144,7 +147,7 @@ class MainActivity : Activity() {
             setOnClickListener { shareDiagnosticLog() }
         }
         val note = TextView(this).apply {
-            text = "Tests run through the pinned libXray core over the verified IranCell mobile network. Wi-Fi and the personal VPN are not used as fallback. If cellular binding is lost, the result is INCONCLUSIVE."
+            text = "Tests run through the pinned sing-box 1.14.9 core over the verified IranCell mobile network. Wi-Fi and the personal VPN are not used as fallback. If cellular binding is lost, the result is INCONCLUSIVE."
             textSize = 12f
             setPadding(0, 16, 0, 0)
         }
@@ -202,8 +205,8 @@ class MainActivity : Activity() {
             throw error
         }
         status.text = when (action) {
-            ProbeForegroundService.ACTION_TEST_HEALTH -> "Starting Xray Health test over IranCell…"
-            ProbeForegroundService.ACTION_TEST_SPEED -> "Starting Xray Speed test over IranCell…"
+            ProbeForegroundService.ACTION_TEST_HEALTH -> "Starting sing-box Health test over IranCell…"
+            ProbeForegroundService.ACTION_TEST_SPEED -> "Starting sing-box Speed test over IranCell…"
             ProbeForegroundService.ACTION_QUEUE_START -> "Connecting to GitHub Probe queue over IranCell…"
             ProbeForegroundService.ACTION_STOP -> "Stopping Probe…"
             else -> "Starting cellular-only Probe service…"
@@ -211,14 +214,19 @@ class MainActivity : Activity() {
     }
 
     private fun shareDiagnosticLog() {
-        ProbeCrashLog.mark(this, "UI_ACTION export_diagnostics")
+        // Avoid ACTION_SEND/Chooser: on some Android builds the resolver handoff
+        // crashes or terminates this standalone Probe activity.
+        ProbeCrashLog.mark(this, "UI_ACTION copy_diagnostics")
         val report = ProbeCrashLog.readAll(this)
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "GMVPN Probe diagnostic report")
-            putExtra(Intent.EXTRA_TEXT, report)
+        try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText("GMVPN Probe diagnostic report", report))
+            Toast.makeText(this, "Diagnostic log copied. Paste it into the chat.", Toast.LENGTH_LONG).show()
+            ProbeCrashLog.mark(this, "DIAGNOSTIC_REPORT_COPIED chars=${report.length}")
+        } catch (error: Throwable) {
+            ProbeCrashLog.recordException(this, "DIAGNOSTIC_CLIPBOARD_COPY_FAILED", error)
+            status.text = "Could not copy diagnostic log: ${error.javaClass.simpleName}"
         }
-        startActivity(Intent.createChooser(send, "Share Probe diagnostic report"))
     }
 
     private fun renderResult(raw: String): String {

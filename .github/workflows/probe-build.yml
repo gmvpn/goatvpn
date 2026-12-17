@@ -10,6 +10,7 @@ on:
       - feature/probe-subscription-gate
       - feat/probe-batched-jobs-20
       - feature/probe-full-performance
+      - feature/probe-gm-engine-shadow
       - test
   pull_request:
     branches:
@@ -47,20 +48,19 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Verify shared Xray pin
+      - name: Verify pinned sing-box Android runtime
         run: |
           set -eu
-          . toolchain/xray-version.env
-          grep -F "Xray Core version: ${XRAY_CORE_VERSION}" app/libs/libXray.version
-          grep -F "Xray Core commit: ${XRAY_CORE_COMMIT}" app/libs/libXray.version
-          grep -F "libXray tag: ${LIBXRAY_TAG}" app/libs/libXray.version
-          actual_aar_blob="$(git rev-parse HEAD:app/libs/libXray.aar)"
-          test "$actual_aar_blob" = "$LIBXRAY_AAR_GIT_BLOB"
+          grep -F 'com.github.singbox-android:libbox:1.14.9' probe/build.gradle.kts
+          grep -F 'ENGINE_VERSION = "1.14.9"' probe/src/main/java/com/gmvpn/probe/SingBoxProbeCore.kt
 
-      - name: Assemble isolated Probe APK
+      - name: Run Probe unit tests
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon --stacktrace --info :probe:testDebugUnitTest :probe:assembleDebug
+          ./gradlew --no-daemon --stacktrace :probe:testDebugUnitTest
+
+      - name: Assemble isolated Probe APK
+        run: ./gradlew --no-daemon --stacktrace :probe:assembleDebug
 
       - name: Upload Probe test reports
         if: always()

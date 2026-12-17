@@ -1,16 +1,16 @@
 package com.gmvpn.probe
 
+import com.gmvpn.engine.ShareLinkParser
+
 import android.content.Context
 import android.util.Log
-import libXray.LibXray
-import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
+import java.security.MessageDigest
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.locks.ReentrantLock
@@ -20,7 +20,7 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Runs real Xray-backed Health and Speed checks.
+ * Runs real sing-box-backed Health and Speed checks.
  *
  * The Probe process must already be bound to the verified IranCell network.
  * No request is allowed to use Android's default route unless the cellular
@@ -32,10 +32,11 @@ class ProbeTestRunner(
     private val isCellularBindingReady: () -> Boolean = isCellularReady
 ) {
     private val appContext = context.applicationContext
-    private val coreExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "GMVPN-Probe-Xray-Core").apply { isDaemon = true } }
+    private val coreExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "GMVPN-Probe-SingBox-Core").apply { isDaemon = true } }
     private val corePoisoned: Boolean get() = PROCESS_CORE_POISONED.get()
     @Volatile private var healthFailureDetails: String = ""
-    private val activeDownloadOperationId = AtomicReference<String?>(null)
+    private val activeDownloadConnection = AtomicReference<HttpURLConnection?>(null)
+    private val singBoxCore = SingBoxProbeCore(appContext)
 
     data class Result(
         val type: String,
@@ -81,20 +82,21 @@ class ProbeTestRunner(
         val reason: String?
     )
 
-    private data class CoreSession(val port: Int)
+    private data class CoreSession(val port: Int, val runtime: SingBoxProbeCore.Session)
 
     companion object {
         private const val TAG = "GMVPNProbeRunner"
         private val PROCESS_CORE_POISONED = java.util.concurrent.atomic.AtomicBoolean(false)
         private val PROCESS_CORE_LOCK = ReentrantLock()
-        private const val API_VERSION = 3
         private const val HEALTH_BYTES = 8L * 1024L
         private const val PROXY_SPEED_BYTES = 256L * 1024L
-        private const val DIRECT_SPEED_BYTES = 128L * 1024L
-        private const val CONNECT_TIMEOUT_MS = 5_000
+        private const val DIRECT_SPEED_BYTES = 64L * 1024L
+        private const val CONNECT_TIMEOUT_MS = 8_000
         private const val HEALTH_CONNECT_TIMEOUT_MS = 3_000
-        private const val RESPONSE_TIMEOUT_MS = 5_000
-        private const val TRANSFER_TIMEOUT_MS = 5_000
+        private const val RESPONSE_TIMEOUT_MS = 8_000
+        // Per-read inactivity timeout is distinct from the total target deadline.
+        private const val TRANSFER_TIMEOUT_MS = 15_000
+        private const val MAX_TARGET_TRANSFER_MS = 35_000L
         private const val HARD_CONFIG_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_CLOUDFLARE =
             "https://speed.cloudflare.com/__down?bytes=262144"
@@ -115,22 +117,22 @@ class ProbeTestRunner(
             )
             task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
-            ProbeCrashLog.mark(appContext, "RUNNER_TIMEOUT type=$normalizedType; cancelling active RPC and requesting orderly Xray stop")
-            cancelActiveDownloadRpc("per-config timeout")
+            ProbeCrashLog.mark(appContext, "RUNNER_TIMEOUT type=$normalizedType; cancelling active RPC and requesting orderly sing-box stop")
+            cancelActiveDownload("per-config timeout")
             task.cancel(true)
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
                 null, null, 0, null,
-                "Per-config Health+Speed hard timeout reached; Xray shutdown requested"
+                "Per-config Health+Speed hard timeout reached; sing-box shutdown requested"
             )
         } catch (_: InterruptedException) {
             ProbeCrashLog.mark(appContext, "RUNNER_INTERRUPTED type=$normalizedType; shutdown verification delegated to core worker")
-            cancelActiveDownloadRpc("caller interrupted")
+            cancelActiveDownload("caller interrupted")
             task.cancel(true)
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
                 null, null, 0, null,
-                "Probe stage was interrupted; Xray shutdown requested"
+                "Probe stage was interrupted; sing-box shutdown requested"
             )
         } catch (error: Exception) {
             Result(
@@ -142,8 +144,8 @@ class ProbeTestRunner(
     }
 
     /**
-     * Runs Health and (only after Health PASS) Speed through one Xray session.
-     * The same SOCKS listener is reused; Xray is shut down once at the end.
+     * Runs Health and (only after Health PASS) Speed through one sing-box session.
+     * The same SOCKS listener is reused; sing-box is shut down once at the end.
      */
     fun runHealthAndSpeed(
         shareLink: String,
@@ -158,19 +160,19 @@ class ProbeTestRunner(
         return try {
             task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
-            ProbeCrashLog.mark(appContext, "RUNNER_COMBINED_TIMEOUT; cancelling active RPC and requesting orderly Xray stop")
-            cancelActiveDownloadRpc("combined test timeout")
+            ProbeCrashLog.mark(appContext, "RUNNER_COMBINED_TIMEOUT; cancelling active RPC and requesting orderly sing-box stop")
+            cancelActiveDownload("combined test timeout")
             task.cancel(true)
             CombinedResult(
-                inconclusive("HEALTH", "Per-config Health+Speed hard timeout reached; Xray shutdown requested"),
+                inconclusive("HEALTH", "Per-config Health+Speed hard timeout reached; sing-box shutdown requested"),
                 null, null, null
             )
         } catch (_: InterruptedException) {
             ProbeCrashLog.mark(appContext, "RUNNER_COMBINED_INTERRUPTED; shutdown verification delegated to core worker")
-            cancelActiveDownloadRpc("combined caller interrupted")
+            cancelActiveDownload("combined caller interrupted")
             task.cancel(true)
             CombinedResult(
-                inconclusive("HEALTH", "Probe stage was interrupted; Xray shutdown requested"),
+                inconclusive("HEALTH", "Probe stage was interrupted; sing-box shutdown requested"),
                 null, null, null
             )
         } catch (error: Exception) {
@@ -191,7 +193,7 @@ class ProbeTestRunner(
         requireCellularReady()
         if (corePoisoned) {
             return CombinedResult(
-                inconclusive("HEALTH", "Previous Xray shutdown could not be verified; refusing to start another core"),
+                inconclusive("HEALTH", "Previous sing-box shutdown could not be verified; refusing to start another core"),
                 null, null, null
             )
         }
@@ -205,7 +207,7 @@ class ProbeTestRunner(
         try {
             Log.i(TAG, "PROBE_COMBINED_TEST_START")
             ProbeCrashLog.mark(appContext, "CORE_TEST_START combined=true")
-            core = startXray(shareLink)
+            core = startSingBox(shareLink)
             requireCellularReady()
             ProbeCrashLog.mark(appContext, "HEALTH_STAGE_STARTED port=${core.port}")
             val healthResult = runHealth(core.port)
@@ -248,10 +250,10 @@ class ProbeTestRunner(
             }
         }
 
-        if (core != null && !stopXray(core)) {
+        if (core != null && !stopSingBox(core)) {
             PROCESS_CORE_POISONED.set(true)
             ProbeCrashLog.mark(appContext, "CORE_SHUTDOWN_UNVERIFIED port=${core.port}; runner poisoned")
-            val shutdownReason = "Xray shutdown could not be verified; further tests are blocked"
+            val shutdownReason = "sing-box shutdown could not be verified; further tests are blocked"
             health = health?.copy(
                 status = "INCONCLUSIVE",
                 reason = listOfNotNull(health?.reason, shutdownReason).joinToString("; ")
@@ -281,8 +283,8 @@ class ProbeTestRunner(
 
     fun shutdownAndAwait() {
         ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_BEGIN poisoned=$corePoisoned executorShutdown=${coreExecutor.isShutdown}")
-        cancelActiveDownloadRpc("runner shutdown")
-        // Let the active core task finish its stopXray() verification without
+        cancelActiveDownload("runner shutdown")
+        // Let the active core task finish its stopSingBox() verification without
         // injecting a second interrupt into the native shutdown sequence.
         coreExecutor.shutdown()
         try {
@@ -315,7 +317,7 @@ class ProbeTestRunner(
             return Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
                 null, null, 0, null,
-                "Previous Xray shutdown could not be verified; refusing to start another core"
+                "Previous sing-box shutdown could not be verified; refusing to start another core"
             )
         }
 
@@ -324,7 +326,7 @@ class ProbeTestRunner(
         try {
             Log.i(TAG, "PROBE_TEST_START type=$normalizedType")
             ProbeCrashLog.mark(appContext, "CORE_TEST_START type=$normalizedType combined=false")
-            core = startXray(shareLink)
+            core = startSingBox(shareLink)
             requireCellularReady()
             result = if (normalizedType == "HEALTH") {
                 runHealth(core.port)
@@ -352,13 +354,13 @@ class ProbeTestRunner(
             )
         }
 
-        if (core != null && !stopXray(core)) {
+        if (core != null && !stopSingBox(core)) {
             PROCESS_CORE_POISONED.set(true)
             result = result.copy(
                 status = "INCONCLUSIVE",
                 reason = listOfNotNull(
                     result.reason,
-                    "Xray shutdown could not be verified; further tests are blocked"
+                    "sing-box shutdown could not be verified; further tests are blocked"
                 ).joinToString("; ")
             )
         }
@@ -516,78 +518,60 @@ class ProbeTestRunner(
         )
     }
 
-    private fun startXray(shareLink: String): CoreSession {
+    private fun startSingBox(shareLink: String): CoreSession {
         requireCellularReady()
-        // Match the backend's VMess path: decode the legacy QR JSON and build
-        // a native Xray outbound rather than feeding it to libXray's URI parser.
-        // It is still executed by the same pinned libXray/Xray core.
+
+        // Legacy VMess JSON is decoded locally; all URI protocols are parsed
+        // by the independent GM Engine parser. No sing-box runtime or parser is loaded.
         val legacyVmessOutbound = LegacyVmessDecoder.buildLegacyVmessOutbound(shareLink)
-        val outbounds = if (legacyVmessOutbound != null) {
-            Log.i(TAG, "LEGACY_VMESS_NATIVE_OUTBOUND_READY")
-            JSONArray().put(legacyVmessOutbound)
+        val descriptor = if (legacyVmessOutbound != null) {
+            ProbeEngineShadow.descriptorFromParserOutbound(legacyVmessOutbound)
         } else {
-            // Modern URI links and non-VMess protocols keep the standard
-            // libXray share conversion path used by the main application.
-            val normalizedShareLink = LegacyVmessDecoder.normalizeShareText(shareLink)
-            val convertRequest = JSONObject()
-                .put("apiVersion", API_VERSION)
-                .put("method", "convertShareLinksToXrayJson")
-                .put("payload", JSONObject().put("text", normalizedShareLink))
-            val converted = JSONObject(LibXray.invoke(convertRequest.toString()))
-            if (!converted.optBoolean("success")) {
-                throw IllegalArgumentException(converted.optString("error", "Xray rejected share link"))
-            }
-            val convertedOutbounds = converted.optJSONObject("data")?.optJSONArray("outbounds")
-                ?: throw IllegalStateException("Xray converter returned no outbounds")
-            if (convertedOutbounds.length() == 0) {
-                throw IllegalArgumentException("No Xray outbound was produced")
-            }
-            convertedOutbounds
+            ShareLinkParser.parseDescriptor(LegacyVmessDecoder.normalizeShareText(shareLink))
+        }
+        val audit = ProbeEngineShadow.auditDescriptor(descriptor)
+        val realityKey = descriptor["publicKey"]?.toString()
+        val realityKeyFingerprint = if (realityKey.isNullOrBlank()) "none" else
+            MessageDigest.getInstance("SHA-256").digest(realityKey.toByteArray(Charsets.UTF_8))
+                .take(6).joinToString("") { "%02x".format(it) }
+        val realityShortIdLength = descriptor["shortId"]?.toString()?.length ?: 0
+        ProbeCrashLog.mark(
+            appContext,
+            "GM_ENGINE_RENDER status=" + audit.status +
+                " protocol=" + descriptor["protocol"] +
+                " engineVersion=1.14.9 errorStage=" + (audit.errorStage ?: "none") +
+                " errorCode=" + (audit.errorCode ?: "none") +
+                " errorField=" + (audit.errorField ?: "none") +
+                " realityKeyFingerprint=" + realityKeyFingerprint +
+                " realityShortIdLength=" + realityShortIdLength
+        )
+        check(audit.status == "RENDERED") {
+            "GM Engine descriptor rejected: " + (audit.errorCode ?: "UNKNOWN")
         }
 
-        val portResponse = invokeLibXray("getFreePorts", JSONObject().put("count", 1))
-        val ports = portResponse.optJSONObject("data")?.optJSONArray("ports")
-            ?: throw IllegalStateException("Xray did not return a free local port")
-        if (ports.length() == 0) throw IllegalStateException("No free local SOCKS port")
-        val port = ports.getInt(0)
-
-        val inbound = JSONObject()
-            .put("tag", "probe-socks-in")
-            .put("listen", "127.0.0.1")
-            .put("port", port)
-            .put("protocol", "socks")
-            .put("settings", JSONObject()
-                .put("auth", "noauth")
-                .put("udp", true)
-                .put("userLevel", 0))
-
-        val logFile = File(appContext.filesDir, "probe-xray-error.log").absolutePath
-        val xrayConfig = JSONObject()
-            .put("log", JSONObject().put("loglevel", "warning").put("error", logFile))
-            .put("inbounds", JSONArray().put(inbound))
-            .put("outbounds", outbounds)
-
-        // runXray may partially initialize before returning an error, so
-        // every failed startup attempts an explicit native shutdown.
-        val session = CoreSession(port)
+        val runtime = singBoxCore.start(descriptor)
+        val session = CoreSession(runtime.port, runtime)
         try {
-            ProbeCrashLog.mark(appContext, "XRAY_START_REQUEST port=$port outboundCount=${outbounds.length()}")
-            invokeLibXray("runXray", JSONObject().put("xrayJson", xrayConfig.toString()))
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+            ProbeCrashLog.mark(
+                appContext,
+                "SINGBOX_START_REQUEST port=" + session.port +
+                    " protocol=" + descriptor["protocol"] + " engineVersion=1.14.9"
+            )
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
             while (System.nanoTime() < deadline) {
                 requireCellularReady()
-                if (isSocksReady(port)) {
-                    ProbeCrashLog.mark(appContext, "XRAY_READY port=$port")
+                if (isSocksReady(session.port)) {
+                    ProbeCrashLog.mark(appContext, "SINGBOX_READY port=" + session.port + " engineVersion=1.14.9")
                     return session
                 }
                 Thread.sleep(100L)
             }
-            throw IllegalStateException("Xray did not open a working SOCKS5 listener on port $port")
+            throw IllegalStateException("sing-box did not open a working SOCKS5 listener on port " + session.port)
         } catch (error: Exception) {
-            if (!stopXray(session)) {
+            if (!stopSingBox(session)) {
                 PROCESS_CORE_POISONED.set(true)
                 throw IllegalStateException(
-                    "Xray startup failed and native shutdown is unconfirmed; refusing further starts",
+                    "sing-box startup failed and native shutdown is unconfirmed; refusing further starts",
                     error
                 )
             }
@@ -595,21 +579,24 @@ class ProbeTestRunner(
         }
     }
 
-    private fun stopXray(session: CoreSession): Boolean {
+    private fun stopSingBox(session: CoreSession): Boolean {
         val interruptedBeforeStop = Thread.interrupted()
-        ProbeCrashLog.mark(appContext, "XRAY_STOP_REQUEST port=${session.port} interruptedBeforeStop=$interruptedBeforeStop")
+        ProbeCrashLog.mark(
+            appContext,
+            "SINGBOX_STOP_REQUEST port=" + session.port + " interruptedBeforeStop=" + interruptedBeforeStop
+        )
         return try {
-            invokeLibXray("stopXray")
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+            val closed = singBoxCore.stop(session.runtime)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             while (System.nanoTime() < deadline && isSocksReady(session.port)) {
                 Thread.sleep(100L)
             }
-            val stopped = !isSocksReady(session.port)
-            ProbeCrashLog.mark(appContext, "XRAY_STOP_VERIFICATION port=${session.port} stopped=$stopped")
-            if (!stopped) Log.e(TAG, "XRAY_STOP_UNVERIFIED port=${session.port}")
+            val stopped = closed && !isSocksReady(session.port)
+            ProbeCrashLog.mark(appContext, "SINGBOX_STOP_VERIFICATION port=" + session.port + " stopped=" + stopped)
+            if (!stopped) Log.e(TAG, "SINGBOX_STOP_UNVERIFIED port=" + session.port)
             stopped
         } catch (error: Exception) {
-            ProbeCrashLog.recordException(appContext, "XRAY_STOP_FAILED port=${session.port}", error)
+            ProbeCrashLog.recordException(appContext, "SINGBOX_STOP_FAILED port=" + session.port, error)
             false
         }
     }
@@ -629,18 +616,6 @@ class ProbeTestRunner(
         }
     }
 
-    private fun invokeLibXray(method: String, payload: JSONObject = JSONObject()): JSONObject {
-        val request = JSONObject()
-            .put("apiVersion", API_VERSION)
-            .put("method", method)
-            .put("payload", payload)
-        val response = JSONObject(LibXray.invoke(request.toString()))
-        if (!response.optBoolean("success")) {
-            throw IllegalStateException(response.optString("error", "$method failed"))
-        }
-        return response
-    }
-
     private fun health204(urlString: String, socksPort: Int?): Boolean =
         health204Latency(urlString, socksPort) != null
 
@@ -652,6 +627,8 @@ class ProbeTestRunner(
         requireCellularReady()
         var connection: HttpURLConnection? = null
         val started = System.nanoTime()
+        val route = if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS"
+        ProbeCrashLog.mark(appContext, "HEALTH_HTTP_START route=$route host=${runCatching { URL(urlString).host }.getOrDefault("unknown")} proxyPort=${socksPort ?: 0}")
         return try {
             val url = URL(urlString)
             val raw = if (socksPort != null) {
@@ -669,113 +646,56 @@ class ProbeTestRunner(
             connection.instanceFollowRedirects = false
             connection.setRequestProperty("Cache-Control", "no-cache")
             val responseCode = connection.responseCode
+            val elapsed = elapsedMs(started)
             val passed = responseCode == HttpURLConnection.HTTP_NO_CONTENT
             requireCellularReady()
-            if (passed) elapsedMs(started) else {
-                recordHealthFailure("$urlString HTTP $responseCode (expected 204)")
+            ProbeCrashLog.mark(appContext, "HEALTH_HTTP_RESULT route=$route code=$responseCode passed=$passed elapsedMs=$elapsed")
+            if (passed) elapsed else {
+                recordHealthFailure("$route HTTP_$responseCode elapsedMs=$elapsed")
                 null
             }
         } catch (error: Exception) {
             requireCellularReady()
-            recordHealthFailure("$urlString ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
-            ProbeCrashLog.recordException(appContext, "HEALTH_204_FAILED url=$urlString", error)
+            val elapsed = elapsedMs(started)
+            val failureStage = classifyHealthFailure(error, elapsed, route)
+            recordHealthFailure("$route $failureStage ${error.javaClass.simpleName} elapsedMs=$elapsed")
+            ProbeCrashLog.mark(appContext, "HEALTH_HTTP_FAILURE route=$route stage=$failureStage errorType=${error.javaClass.simpleName} elapsedMs=$elapsed")
+            ProbeCrashLog.recordException(appContext, "HEALTH_204_FAILED route=$route stage=$failureStage", error)
             null
         } finally {
             runCatching { connection?.disconnect() }
         }
     }
 
-
     /**
-     * Proxy downloads use the exact libXray RPC measurement engine used by
-     * GoatVPN. Direct cellular control downloads deliberately stay on the
-     * existing HttpURLConnection path below.
+     * Classifies the observable failure stage without claiming which remote hop
+     * failed. A timeout near the configured connect deadline is separated from
+     * a later response/body timeout; native sing-box dial errors remain in the
+     * redacted SINGBOX_NATIVE diagnostic stream.
      */
-    private fun downloadViaLibXray(
-        urlString: String,
-        targetBytes: Long,
-        socksPort: Int
-    ): Measurement {
-        requireCellularReady()
-        requireCellularBindingReady()
-        val operationId = "probe-${System.nanoTime()}-${Thread.currentThread().id}"
-        check(activeDownloadOperationId.compareAndSet(null, operationId)) {
-            "Another libXray download operation is already active"
-        }
-        try {
-            val payload = JSONObject()
-                .put("url", urlString)
-                .put("maxBytes", targetBytes)
-                .put("responseTimeoutMs", RESPONSE_TIMEOUT_MS)
-                .put("transferTimeoutMs", TRANSFER_TIMEOUT_MS)
-                .put("operationId", operationId)
-                .put("proxy", "socks5://127.0.0.1:$socksPort")
-
-            Log.i(TAG, "LIBXRAY_DOWNLOAD_START url=$urlString bytes=$targetBytes proxyPort=$socksPort operationId=$operationId")
-            ProbeCrashLog.mark(appContext, "RPC_DOWNLOAD_START url=$urlString targetBytes=$targetBytes port=$socksPort operationId=$operationId")
-            val response = invokeLibXray("downloadTest", payload)
-            requireCellularReady()
-            requireCellularBindingReady()
-            val data = response.optJSONObject("data")
-                ?: throw IllegalStateException("downloadTest returned no measurement data")
-            val bytesRead = data.optLong("bytesRead", 0L).coerceAtLeast(0L)
-            val rawSpeed = if (data.has("speedKbps") && !data.isNull("speedKbps")) {
-                data.optDouble("speedKbps", Double.NaN)
-            } else Double.NaN
-            val speed = rawSpeed.takeIf { it.isFinite() && it > 0.0 }
-            val timedOut = data.optBoolean("timedOut", false)
-            val reason = data.optString("error").takeIf { it.isNotBlank() }
-                ?: if (timedOut) "libXray download transfer timed out" else null
-            val measurement = Measurement(
-                complete = data.optBoolean("completed", false) &&
-                    ProbeSpeedPolicy.isPass(bytesRead, targetBytes),
-                bytes = bytesRead,
-                speedKbps = speed,
-                ttfbMs = data.optLong("ttfbMs", 0L).takeIf { it > 0L },
-                transferMs = data.optLong("transferElapsedMs", 0L).takeIf { it > 0L },
-                reason = reason
-            )
-            Log.i(
-                TAG,
-                "LIBXRAY_DOWNLOAD_RESULT url=$urlString bytes=${measurement.bytes}/$targetBytes " +
-                    "speedKbps=${measurement.speedKbps} ttfbMs=${measurement.ttfbMs} " +
-                    "transferMs=${measurement.transferMs} complete=${measurement.complete} " +
-                    "timedOut=$timedOut operationId=$operationId reason=${measurement.reason}"
-            )
-            ProbeCrashLog.mark(appContext, "RPC_DOWNLOAD_RESULT url=$urlString bytes=${measurement.bytes}/$targetBytes speedKbps=${measurement.speedKbps} ttfbMs=${measurement.ttfbMs} transferMs=${measurement.transferMs} complete=${measurement.complete} timedOut=$timedOut operationId=$operationId reason=${measurement.reason?.take(400)}")
-            return measurement
-        } catch (error: Exception) {
-            if (Thread.currentThread().isInterrupted) {
-                throw InterruptedException("libXray download interrupted").apply { initCause(error) }
-            }
-            ProbeCrashLog.recordException(appContext, "LIBXRAY_DOWNLOAD_FAILED url=$urlString operationId=$operationId", error)
-            return Measurement(
-                complete = false,
-                bytes = 0L,
-                speedKbps = null,
-                ttfbMs = null,
-                transferMs = null,
-                reason = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
-            )
-        } finally {
-            activeDownloadOperationId.compareAndSet(operationId, null)
+    private fun classifyHealthFailure(error: Throwable, elapsedMs: Long, route: String): String {
+        val chain = generateSequence(error) { it.cause }.take(8).toList()
+        return when {
+            chain.any { it is java.net.UnknownHostException } -> "DNS_RESOLUTION"
+            chain.any { it is javax.net.ssl.SSLException } -> "TLS_HANDSHAKE_OR_SESSION"
+            chain.any { it is java.net.NoRouteToHostException } -> "NO_ROUTE"
+            chain.any { it is java.net.ConnectException } -> "TCP_CONNECT"
+            chain.any { it is java.net.SocketTimeoutException } &&
+                route == "LOCAL_SOCKS" && elapsedMs <= HEALTH_CONNECT_TIMEOUT_MS + 750L ->
+                "PROXY_CONNECT_OR_SOCKS_HANDSHAKE_TIMEOUT"
+            chain.any { it is java.net.SocketTimeoutException } &&
+                elapsedMs <= HEALTH_CONNECT_TIMEOUT_MS + 750L -> "TCP_CONNECT_TIMEOUT"
+            chain.any { it is java.net.SocketTimeoutException } -> "HTTP_RESPONSE_OR_READ_TIMEOUT"
+            else -> "HTTP_CLIENT_OR_PROXY"
         }
     }
 
-    private fun cancelActiveDownloadRpc(reason: String) {
-        val operationId = activeDownloadOperationId.get() ?: return
-        try {
-            val response = invokeLibXray(
-                "cancelDownloadTest",
-                JSONObject().put("operationId", operationId)
-            )
-            val cancelled = response.optJSONObject("data")
-                ?.optBoolean("cancelled", false) == true
-            Log.i(TAG, "LIBXRAY_DOWNLOAD_CANCEL reason=$reason operationId=$operationId cancelled=$cancelled")
-            ProbeCrashLog.mark(appContext, "RPC_DOWNLOAD_CANCEL reason=$reason operationId=$operationId cancelled=$cancelled")
-        } catch (error: Exception) {
-            ProbeCrashLog.recordException(appContext, "LIBXRAY_DOWNLOAD_CANCEL_FAILED reason=$reason operationId=$operationId", error)
-        }
+
+    /** Disconnect the active HTTP request on timeout/cancellation. */
+    private fun cancelActiveDownload(reason: String) {
+        val connection = activeDownloadConnection.getAndSet(null) ?: return
+        runCatching { connection.disconnect() }
+        ProbeCrashLog.mark(appContext, "DOWNLOAD_CANCEL reason=" + reason + " connectionDisconnected=true")
     }
 
     private fun download(
@@ -785,9 +705,6 @@ class ProbeTestRunner(
         useRange: Boolean = false
     ): Measurement {
         requireCellularReady()
-        if (socksPort != null) {
-            return downloadViaLibXray(urlString, targetBytes, socksPort)
-        }
         var connection: HttpURLConnection? = null
         var bytes = 0L
         var ttfb: Long? = null
@@ -804,6 +721,7 @@ class ProbeTestRunner(
                 url.openConnection()
             }
             connection = raw as HttpURLConnection
+            activeDownloadConnection.set(connection)
             connection.connectTimeout = CONNECT_TIMEOUT_MS
             connection.readTimeout = RESPONSE_TIMEOUT_MS
             connection.requestMethod = "GET"
@@ -822,26 +740,48 @@ class ProbeTestRunner(
             requireCellularReady()
             val response = connection.responseCode
             ttfb = elapsedMs(started)
+            ProbeCrashLog.mark(
+                appContext,
+                "DOWNLOAD_HTTP_RESULT route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
+                    " host=" + url.host + " status=" + response +
+                    " contentLength=" + connection.contentLengthLong + " ttfbMs=" + ttfb
+            )
             if (response !in 200..299) {
                 return Measurement(false, 0, null, ttfb, null, "HTTP $response")
             }
 
             val transferStarted = System.nanoTime()
             transferStartedNs = transferStarted
-            // Five seconds is a per-read inactivity timeout, matching backend semantics;
-            // it is not a total body-transfer deadline. Slow steady transfers may PASS.
+            // The read timeout below is a per-read inactivity threshold, not a
+            // total transfer deadline. Slow but steadily progressing bodies may PASS.
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16 * 1024)
+                val transferDeadlineNs = transferStarted + TimeUnit.MILLISECONDS.toNanos(MAX_TARGET_TRANSFER_MS)
+                var lastProgressLogBytes = 0L
                 while (bytes < targetBytes) {
                     requireCellularBindingReady()
-                    connection.readTimeout = TRANSFER_TIMEOUT_MS
-                    val count = try {
-                        input.read(buffer, 0, minOf(buffer.size.toLong(), targetBytes - bytes).toInt())
-                    } catch (timeout: java.net.SocketTimeoutException) {
-                        throw timeout
+                    val remainingMs = TimeUnit.NANOSECONDS.toMillis(transferDeadlineNs - System.nanoTime())
+                    if (remainingMs <= 0L) {
+                        throw java.net.SocketTimeoutException("total target transfer deadline elapsed")
                     }
+                    connection.readTimeout = minOf(TRANSFER_TIMEOUT_MS.toLong(), remainingMs)
+                        .coerceAtLeast(1L).toInt()
+                    val count = input.read(
+                        buffer, 0, minOf(buffer.size.toLong(), targetBytes - bytes).toInt()
+                    )
                     if (count < 0) break
-                    if (count > 0) bytes += count
+                    if (count > 0) {
+                        bytes += count
+                        if (bytes == count.toLong() || bytes - lastProgressLogBytes >= 64L * 1024L || bytes >= targetBytes) {
+                            lastProgressLogBytes = bytes
+                            ProbeCrashLog.mark(
+                                appContext,
+                                "DOWNLOAD_BODY_PROGRESS route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
+                                    " host=" + url.host + " bytes=$bytes target=$targetBytes elapsedMs=" +
+                                    elapsedMs(transferStarted)
+                            )
+                        }
+                    }
                 }
             }
             val measuredTransferMs =
@@ -860,11 +800,19 @@ class ProbeTestRunner(
             // duration of the body transfer. Keep the actual elapsed time so a
             // late timeout cannot inflate the reported partial throughput.
             val speed = elapsedTransfer?.let { ProbeSpeedPolicy.throughputKbps(bytes, it) }
+            ProbeCrashLog.mark(
+                appContext,
+                "DOWNLOAD_BODY_FAILED route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
+                    " host=" + runCatching { URL(urlString).host }.getOrDefault("unknown") +
+                    " bytes=$bytes target=$targetBytes elapsedMs=${elapsedTransfer ?: -1L} " +
+                    "errorType=${error.javaClass.simpleName} reason=${error.message.orEmpty().take(180)}"
+            )
             return Measurement(
                 false, bytes, speed, ttfb, elapsedTransfer,
                 "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
             )
         } finally {
+            activeDownloadConnection.compareAndSet(connection, null)
             runCatching { connection?.disconnect() }
         }
     }
