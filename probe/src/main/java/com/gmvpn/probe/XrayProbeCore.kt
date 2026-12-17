@@ -20,6 +20,7 @@ import java.util.concurrent.atomic.AtomicReference
  * start and stop so Android cannot destroy the native Core during measurements.
  */
 internal class XrayProbeCore(private val context: Context) {
+    private companion object { const val MSG_START = 1; const val MSG_STOP = 2 }
     data class Session(val port: Int)
 
     private val lock = Any()
@@ -101,7 +102,7 @@ internal class XrayProbeCore(private val context: Context) {
             putParcelable("cellularNetwork", network)
         }
         return try {
-            val result = request(XrayProbeService.MSG_START, payload, keepBound = true)
+            val result = request(MSG_START, payload, keepBound = true)
             val port = result.getInt("port", -1)
             require(port in 1..65535) { "Isolated Xray returned an invalid SOCKS port" }
             Session(port)
@@ -112,7 +113,7 @@ internal class XrayProbeCore(private val context: Context) {
     }
 
     fun stop(): Boolean = try {
-        request(XrayProbeService.MSG_STOP, keepBound = false).getBoolean("stopped", false)
+        request(MSG_STOP, keepBound = false).getBoolean("stopped", false)
     } catch (error: Exception) {
         disconnect()
         throw error
