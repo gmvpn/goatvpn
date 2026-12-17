@@ -31,7 +31,7 @@ class EngineRoutePlannerTest {
         """.trimIndent()
         val plan = EngineRoutePlanner.plan(raw)
         assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
-        assertEquals("vless,ss", plan.protocol)
+        assertEquals("vless,shadowsocks", plan.protocol)
     }
 
     @Test fun singBoxEndpointOnlyJsonUsesSingBox() {
