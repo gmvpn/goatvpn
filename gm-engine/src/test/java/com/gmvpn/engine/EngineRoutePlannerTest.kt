@@ -137,6 +137,22 @@ class EngineRoutePlannerTest {
         assertEquals(EngineRoutePlanner.InputFormat.XRAY_JSON, plan.format)
     }
 
+    @Test fun xrayOutboundYamlUsesXrayRuntime() {
+        val raw = """
+            - protocol: vless
+              tag: proxy
+              settings:
+                vnext:
+                  - address: example.com
+                    port: 443
+                    users:
+                      - id: 11111111-1111-4111-8111-111111111111
+        """.trimIndent()
+        val plan = EngineRoutePlanner.plan(raw)
+        assertEquals(EngineRoutePlanner.Engine.XRAY, plan.engine)
+        assertEquals(EngineRoutePlanner.InputFormat.XRAY_JSON, plan.format)
+    }
+
     @Test fun singBoxNativeJsonUsesSingBox() {
         val plan = EngineRoutePlanner.plan("""{"outbounds":[{"type":"vless","server":"example.com","server_port":443}]}""")
         assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
