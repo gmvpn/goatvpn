@@ -1,5 +1,8 @@
 package com.goatvpn.app
 
+import com.goatvpn.app.engine.NativeXrayBridge
+import com.goatvpn.app.engine.NativeXrayProtectCallback
+
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -12,8 +15,6 @@ import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
 import android.util.Log
-import libXray.DialerController
-import libXray.LibXray
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -55,8 +56,7 @@ class ProbeXrayService : Service() {
             true
         })
         try {
-            LibXray.touch()
-            LibXray.registerDialerController(object : DialerController {
+            NativeXrayBridge.registerProtectCallback(object : NativeXrayProtectCallback {
                 override fun protectFd(fd: Long): Boolean {
                     // This is a plain Service, not a VpnService. The isolated
                     // process is bound to the Probe-selected cellular Network.
@@ -112,7 +112,7 @@ class ProbeXrayService : Service() {
     private fun invoke(method: String, payload: JSONObject? = null): JSONObject {
         val request = JSONObject().put("apiVersion", 3).put("method", method)
         if (payload != null) request.put("payload", payload)
-        val response = JSONObject(LibXray.invoke(request.toString()))
+        val response = JSONObject(NativeXrayBridge.invokeNative(request.toString()))
         if (!response.optBoolean("success", false)) {
             throw IllegalStateException(response.optString("error").ifBlank { "libXray method failed: $method" })
         }
