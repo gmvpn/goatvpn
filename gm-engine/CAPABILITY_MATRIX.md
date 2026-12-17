@@ -56,11 +56,14 @@ Adapter, Render, or CI native validation alone do not prove live-server connecti
 - Native Xray test routing preserves supplied routing rules, remaps their inbound tags to the isolated SOCKS inbound, and adds a proxy fallback. Production Native Xray routing adds the same selected-proxy fallback.
 - Native sing-box production routing now sets the selected proxy as route.final and replaces an unqualified catch-all direct route, while retaining domain/network-specific rules.
 - The sing-box automated runner accepts native sing-box JSON, Clash YAML, WireGuard and extended URI adapters when they can be converted without loss.
+- The shared extended sing-box adapter now combines standard VLESS/VMess/Trojan/Shadowsocks/Hysteria2 descriptors with TUIC, AnyTLS, ShadowTLS, Hysteria v1, SOCKS, HTTP(S), SSH, NaiveProxy and WireGuard URI entries into one selector config. Probe uses the same standard descriptor renderer for mixed subscriptions rather than failing the whole subscription after the first non-standard URI.
+- The `shadowsocks://` alias is normalized to the canonical `ss://` form at ingestion and in Android subscription normalization; payload data is preserved.
 - The exact Core version/adapter acceptance is not proof of every option combination or live endpoint. Protocol fixture coverage and physical Redmi Note 9S / Irancell acceptance remain required.
 - Separate IPv4/IPv6 capability comparison and switching still require independent end-to-end device validation.
 
 ### Probe
 - Probe has sing-box primary and Xray auxiliary execution paths, including native JSON and Xray YAML classification.
+- Probe's URI pipeline now handles mixed standard and extended sing-box subscriptions as one native selector configuration; every line must be representable or the whole subscription is rejected.
 - Probe result contract: `status` mirrors Health; `speed_status` is independent. Speed must be SKIPPED unless Health passes. Backend enforces this contract.
 - Xray execution depends on the compatible GoatVPN APK providing ProbeXrayService, signed with the same certificate.
 - Confirm protocol-specific UDP/QUIC, DNS, IPv4/IPv6 and stop/restart behavior on the physical device before advertising full runtime support.
