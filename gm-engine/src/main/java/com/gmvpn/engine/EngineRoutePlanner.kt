@@ -30,11 +30,26 @@ object EngineRoutePlanner {
     private val singBoxShareSchemes = setOf("vless", "vmess", "trojan", "ss", "hy2", "hysteria2")
 
     fun plan(rawInput: String): RoutePlan {
-        val normalized = rawInput.trim()
+        val normalized = SubscriptionTextNormalizer.decode(rawInput).trim()
         if (normalized.isEmpty()) throw RouteException("EMPTY_INPUT", "Configuration is empty")
 
         val json = runCatching { JSONTokener(normalized).nextValue() }.getOrNull()
         if (json is JSONObject || json is JSONArray) return planJson(json)
+
+        // Structured formats and extended protocol URIs are parsed by the
+        // same adapters used by the app's production config renderer.
+        runCatching { ClashYamlParser.parse(normalized) }.getOrNull()?.let {
+            return planJson(JSONTokener(it).nextValue()).copy(reason = "CLASH_YAML_TO_SING_BOX")
+        }
+        runCatching { WireGuardConfigParser.parse(normalized) }.getOrNull()?.let {
+            return planJson(JSONTokener(it).nextValue()).copy(reason = "WIREGUARD_TO_SING_BOX")
+        }
+        runCatching { ExtendedXrayUriParser.parse(normalized) }.getOrNull()?.let {
+            return planJson(JSONTokener(it).nextValue()).copy(reason = "XRAY_MASQUE_AUXILIARY")
+        }
+        runCatching { ExtendedSingBoxUriParser.parse(normalized) }.getOrNull()?.let {
+            return planJson(JSONTokener(it).nextValue()).copy(reason = "SING_BOX_EXTENDED_URI")
+        }
 
         val lines = normalized.replace("\r\n", "\n").lineSequence()
             .map { it.trim() }
