@@ -467,7 +467,7 @@ internal class SingBoxProbeCore(context: Context) {
                 val hasDirect = (0 until outbounds.length()).any {
                     outbounds.optJSONObject(it)?.optString("type")?.equals("direct", true) == true
                 }
-                if (!hasDirect) outbounds.put(JSONObject().put("type", "direct").put("tag", "gm-probe-direct"))
+                if (!hasDirect) outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
                 outbounds.put(JSONObject()
                     .put("type", "selector")
                     .put("tag", selectorTag)
@@ -477,6 +477,14 @@ internal class SingBoxProbeCore(context: Context) {
             }
         }
         val finalTag = selectedTag ?: throw IllegalArgumentException("sing-box JSON has no usable proxy outbound or endpoint")
+        // Probe's DNS bootstrap transport uses an explicit direct detour. Some
+        // imported single-outbound configs omit a direct outbound entirely.
+        val hasDirectTag = (0 until outbounds.length()).any {
+            val item = outbounds.optJSONObject(it)
+            item?.optString("type")?.equals("direct", true) == true &&
+                item.optString("tag") == "direct"
+        }
+        if (!hasDirectTag) outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
         config.put("outbounds", outbounds)
         if (endpoints.length() > 0) config.put("endpoints", endpoints)
 
