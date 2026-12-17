@@ -1,5 +1,8 @@
 package com.goatvpn.app
 
+import com.goatvpn.app.engine.NativeXrayBridge
+import com.goatvpn.app.engine.NativeXrayProtectCallback
+
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -26,7 +29,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import libXray.LibXray
 import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigInteger
@@ -221,7 +223,7 @@ class GoatVpnService : VpnService() {
     private val configSwitchMutex = Mutex()
     private val xrayStatsMutex = Mutex()
 
-    private val dialerController = object : libXray.DialerController {
+    private val dialerController = object : NativeXrayProtectCallback {
         override fun protectFd(fd: Long): Boolean {
             return protect(fd.toInt())
         }
@@ -242,14 +244,11 @@ class GoatVpnService : VpnService() {
         )
 
         activeInstance = this
+        NativeXrayBridge.registerProtectCallback(dialerController)
         ipFamilySelectorClient = IpFamilySelectorClient(applicationContext)
 
         // Foreground VPN startup has priority over every VPN-off maintenance test.
         ProcessTestGate.preemptAll("FOREGROUND_VPN_SERVICE_CREATED")
-
-        LibXray.touch()
-        LibXray.registerDialerController(dialerController)
-
         createNotificationChannel()
 
         Log.i("GoatVPN", "VPN service created")
@@ -329,9 +328,7 @@ class GoatVpnService : VpnService() {
                         "endpoint=$dnsEndpoint source=$dnsSource"
                 )
 
-                LibXray.setDNS(
-                    dialerController,
-                    dnsEndpoint
+                NativeXrayBridge.setDns(dnsEndpoint
                 )
 
                 xrayDnsResolverConfigured = true
@@ -391,7 +388,7 @@ class GoatVpnService : VpnService() {
 
             try {
 
-                LibXray.resetDNS()
+                NativeXrayBridge.resetDns()
 
                 xrayDnsResolverConfigured = false
 
@@ -523,7 +520,7 @@ class GoatVpnService : VpnService() {
             .put("method", method)
             .put("payload", payload)
 
-        val responseText = LibXray.invoke(request.toString())
+        val responseText = NativeXrayBridge.invokeNative(request.toString())
         val response = JSONObject(responseText)
 
         if (!response.optBoolean("success")) {
@@ -561,7 +558,7 @@ class GoatVpnService : VpnService() {
                         JSONObject().put("count", 1)
                     )
 
-                val response = JSONObject(LibXray.invoke(request.toString()))
+                val response = JSONObject(NativeXrayBridge.invokeNative(request.toString()))
                 if (!response.optBoolean("success")) {
                     throw IllegalStateException(
                         response.optString("error", "Unable to allocate Xray metrics port")
