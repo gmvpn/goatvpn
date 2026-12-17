@@ -48,21 +48,23 @@ object EngineRoutePlanner {
             line.substring(0, separator).lowercase()
         }
         val unique = schemes.distinct()
-        if (unique.size == 1 && unique.single() in singBoxShareSchemes) {
-            // Validate every line with the exact production adapter. Legacy
-            // VMess Base64(JSON) is intentionally routed to Xray's converter.
-            val singBoxConvertible = lines.all { line ->
-                runCatching {
-                    val descriptor = ShareLinkParser.parseDescriptor(line)
-                    SingBoxRenderer.renderConfig(descriptor, 2080)
-                }.isSuccess
-            }
-            if (singBoxConvertible) {
-                return RoutePlan(
-                    Engine.SING_BOX, InputFormat.SHARE_LINK, unique.single(),
-                    "SING_BOX_PRIMARY_ADAPTER_ACCEPTED", false
-                )
-            }
+        // Validate each entry independently. A subscription may legitimately
+        // contain several sing-box protocol families (for example VLESS + SS).
+        // Legacy VMess Base64(JSON) and any unsupported feature force the
+        // whole subscription through the Xray converter instead of dropping
+        // only the incompatible node.
+        val singBoxConvertible = lines.all { line ->
+            val scheme = line.substringBefore("://").lowercase()
+            scheme in singBoxShareSchemes && runCatching {
+                val descriptor = ShareLinkParser.parseDescriptor(line)
+                SingBoxRenderer.renderConfig(descriptor, 2080)
+            }.isSuccess
+        }
+        if (singBoxConvertible) {
+            return RoutePlan(
+                Engine.SING_BOX, InputFormat.SHARE_LINK, unique.joinToString(","),
+                "SING_BOX_PRIMARY_ADAPTER_ACCEPTED", false
+            )
         }
 
         val protocol = unique.joinToString(",")
@@ -84,9 +86,33 @@ object EngineRoutePlanner {
             format = InputFormat.OUTBOUND_ARRAY
         } else {
             root = value as JSONObject
-            outbounds = root.optJSONArray("outbounds")
-                ?: throw RouteException("UNRECOGNIZED_JSON", "JSON has no outbounds array")
-            format = InputFormat.SING_BOX_JSON
+            val directType = root.optString("type").trim()
+            val directProtocol = root.optString("protocol").trim()
+            if (directType.isNotEmpty() && directProtocol.isNotEmpty()) {
+                throw RouteException("AMBIGUOUS_OUTBOUND", "JSON mixes sing-box and Xray outbound schema")
+            }
+            if (directType.isNotEmpty()) {
+                outbounds = JSONArray().put(root)
+                format = InputFormat.OUTBOUND_ARRAY
+            } else if (directProtocol.isNotEmpty()) {
+                outbounds = JSONArray().put(root)
+                format = InputFormat.XRAY_JSON
+            } else {
+                outbounds = root.optJSONArray("outbounds") ?: JSONArray()
+                format = InputFormat.SING_BOX_JSON
+                if (outbounds.length() == 0) {
+                    val endpoints = root.optJSONArray("endpoints")
+                    if (endpoints != null && endpoints.length() > 0 &&
+                        (0 until endpoints.length()).all { endpoints.optJSONObject(it)?.optString("type").orEmpty().isNotBlank() }) {
+                        val firstEndpointType = endpoints.optJSONObject(0)?.optString("type").orEmpty()
+                        return RoutePlan(
+                            Engine.SING_BOX, InputFormat.SING_BOX_JSON, firstEndpointType,
+                            "SING_BOX_NATIVE_ENDPOINTS", false
+                        )
+                    }
+                    throw RouteException("EMPTY_OUTBOUNDS", "JSON contains no typed outbounds or endpoints")
+                }
+            }
         }
         if (outbounds.length() == 0) throw RouteException("EMPTY_OUTBOUNDS", "JSON contains no outbounds")
 
