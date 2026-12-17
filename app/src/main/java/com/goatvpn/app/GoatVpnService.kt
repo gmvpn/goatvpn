@@ -1567,11 +1567,16 @@ class GoatVpnService : VpnService() {
     private fun prepareCoreConfig(
         fd: Int,
         rawConfig: String,
-        ipFamily: String
+        ipFamily: String,
+        preferredEngine: CoreEngine? = null
     ): PreparedCoreConfig {
         val plan = EngineRoutePlanner.plan(rawConfig)
-        return when (plan.engine) {
-            EngineRoutePlanner.Engine.SING_BOX -> {
+        val selectedEngine = preferredEngine ?: when (plan.engine) {
+            EngineRoutePlanner.Engine.SING_BOX -> CoreEngine.SING_BOX
+            EngineRoutePlanner.Engine.XRAY -> CoreEngine.XRAY
+        }
+        return when (selectedEngine) {
+            CoreEngine.SING_BOX -> {
                 val json = when (plan.format) {
                     EngineRoutePlanner.InputFormat.SHARE_LINK -> {
                         val descriptors = ShareLinkParser.parseSubscriptionDescriptors(rawConfig)
@@ -1584,7 +1589,7 @@ class GoatVpnService : VpnService() {
                 }
                 PreparedCoreConfig(CoreEngine.SING_BOX, json, plan.protocol)
             }
-            EngineRoutePlanner.Engine.XRAY -> {
+            CoreEngine.XRAY -> {
                 val json = when (plan.format) {
                     EngineRoutePlanner.InputFormat.SHARE_LINK -> buildXrayConfig(fd, rawConfig, ipFamily)
                     EngineRoutePlanner.InputFormat.XRAY_JSON,
@@ -1950,7 +1955,8 @@ class GoatVpnService : VpnService() {
                 prepareCoreConfig(
                     fd = fd,
                     rawConfig = it.config,
-                    ipFamily = oldIpFamily
+                    ipFamily = oldIpFamily,
+                    preferredEngine = oldEngine
                 )
             }
         } catch (error: Exception) {
@@ -2113,6 +2119,12 @@ class GoatVpnService : VpnService() {
                 )
 
                 val replacementStopped = stopCoreSafely(newPreparedCore.engine)
+                if (replacementStopped &&
+                    newPreparedCore.engine == CoreEngine.XRAY &&
+                    oldEngine == CoreEngine.SING_BOX
+                ) {
+                    resetXrayDnsResolverSafely()
+                }
                 if (!replacementStopped) {
                     // Do not launch the old Core while the failed replacement
                     // may still be alive. Keep the runtime pointer aligned with
