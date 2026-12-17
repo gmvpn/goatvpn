@@ -428,9 +428,19 @@ internal class SingBoxProbeCore(context: Context) {
         config.put("inbounds", org.json.JSONArray().put(JSONObject()
             .put("type", "socks").put("tag", "gm-probe-socks")
             .put("listen", "127.0.0.1").put("listen_port", port)))
-        // A Probe run must measure one chosen proxy path, not inherit a
-        // provider's device routing rules or unrelated inbounds.
-        config.put("route", JSONObject().put("final", finalTag))
+        // Preserve the supplied DNS, rule-sets, selectors and route settings.
+        // Prepend a Probe-inbound rule so only traffic arriving through our
+        // local SOCKS listener is forced through the selected proxy outbound.
+        val route = config.optJSONObject("route") ?: JSONObject()
+        val rules = route.optJSONArray("rules") ?: org.json.JSONArray()
+        val probeRule = JSONObject()
+            .put("inbound", org.json.JSONArray().put("gm-probe-socks"))
+            .put("action", "route")
+            .put("outbound", finalTag)
+        rules.put(0, probeRule)
+        route.put("rules", rules)
+        if (route.optString("final").isBlank()) route.put("final", finalTag)
+        config.put("route", route)
         if (!config.has("log")) {
             config.put("log", JSONObject().put("disabled", false).put("level", "warn").put("timestamp", true))
         }
