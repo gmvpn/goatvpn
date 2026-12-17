@@ -1312,10 +1312,13 @@ class XrayTestClient(
             normalized.startsWith("{") || normalized.startsWith("[") -> normalized
             plan.reason == "SING_BOX_SUBSCRIPTION_ADAPTER" ->
                 SingBoxSubscriptionAdapter.parse(normalized)
+                    ?: throw IllegalArgumentException("Sing-box subscription adapter rejected the configuration")
             plan.reason == "CLASH_YAML_TO_SING_BOX" ->
                 ClashYamlParser.parse(normalized)
+                    ?: throw IllegalArgumentException("Clash YAML adapter rejected the configuration")
             plan.reason == "SING_BOX_EXTENDED_URI" ->
                 ExtendedSingBoxUriParser.parse(normalized)
+                    ?: throw IllegalArgumentException("Extended sing-box URI adapter rejected the configuration")
             else -> throw IllegalArgumentException("No lossless sing-box test adapter for ${plan.format}/${plan.reason}")
         }
         val parsed = JSONTokener(jsonText).nextValue()
