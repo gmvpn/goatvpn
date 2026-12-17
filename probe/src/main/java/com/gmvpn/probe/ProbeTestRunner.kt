@@ -567,7 +567,7 @@ class ProbeTestRunner(
             val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             val cellularNetwork = connectivity.boundNetworkForProcess
                 ?: throw IllegalStateException("Probe has no process-bound cellular Network for Xray JSON")
-            val runtime = xrayProbeCore.startRawConfig(shareLink, cellularNetwork)
+            val runtime = xrayProbeCore.startRawConfig(nativeConfigText, cellularNetwork)
             val session = CoreSession(runtime.port, "xray")
             try {
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
