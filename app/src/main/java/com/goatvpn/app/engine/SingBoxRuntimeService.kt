@@ -136,8 +136,11 @@ class SingBoxRuntimeService : Service() {
                 running = true
                 Log.i(TAG, "SINGBOX_SERVICE_RUNNING version=" + Libbox.version())
             } catch (error: Throwable) {
-                runCatching { statusClient?.disconnect() }
+                val failedClient = statusClient
                 statusClient = null
+                if (failedClient != null) {
+                    Thread({ runCatching { failedClient.disconnect() } }, "GoatVPN-SingBox-StatusStop").start()
+                }
                 commandServer = null
                 running = false
                 runCatching { server.closeService() }
@@ -202,8 +205,11 @@ class SingBoxRuntimeService : Service() {
 
     private fun stopRuntime(): Boolean = synchronized(lock) {
         val server = commandServer ?: return@synchronized true
-        runCatching { statusClient?.disconnect() }
+        val client = statusClient
         statusClient = null
+        if (client != null) {
+            Thread({ runCatching { client.disconnect() } }, "GoatVPN-SingBox-StatusStop").start()
+        }
         var serviceClosed = false
         var serverClosed = false
         try {
