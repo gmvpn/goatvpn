@@ -54,42 +54,22 @@ jobs:
           "$CC" --version
           go mod download
           mkdir -p dist/arm64-v8a
-          # libXray pins wlynxg/anet v0.0.5, which uses go:linkname
-          # against net.zoneCache. Go 1.23+ blocks this reference unless
-          # checklinkname is explicitly disabled. Keep this narrowly scoped
-          # to the Xray native build and validate the resulting runtime on-device.
+          # libXray pins anet v0.0.5, which uses go:linkname against
+          # net.zoneCache. Keep this compatibility switch scoped to this build.
           go build -trimpath -buildvcs=false \
             -ldflags="-s -w -buildid= -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" \
             -buildmode=c-shared -o dist/arm64-v8a/libXray.so ./cgo_bridge
           test -s dist/arm64-v8a/libXray.so
-          # Use the LLVM utilities shipped inside the configured Android NDK.
+          test -s dist/arm64-v8a/libXray.h
           LLVM_NM="$TOOLCHAIN/llvm-nm"
           LLVM_READELF="$TOOLCHAIN/llvm-readelf"
           test -x "$LLVM_NM"
           test -x "$LLVM_READELF"
           "$LLVM_NM" -D --defined-only dist/arm64-v8a/libXray.so | tee /tmp/xray-symbols.txt
-          grep -E '[[:space:]]CGoInvoke
-          test -s dist/arm64-v8a/libXray.h
-
-      - name: Upload native library and C header
-        uses: actions/upload-artifact@v4
-        with:
-          name: xray-android-jni-arm64
-          path: libxray/dist/arm64-v8a/
-          if-no-files-found: error
- /tmp/xray-symbols.txt
-          grep -E '[[:space:]]CGoFree
-          test -s dist/arm64-v8a/libXray.h
-
-      - name: Upload native library and C header
-        uses: actions/upload-artifact@v4
-        with:
-          name: xray-android-jni-arm64
-          path: libxray/dist/arm64-v8a/
-          if-no-files-found: error
- /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoInvoke$' /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoFree$' /tmp/xray-symbols.txt
           "$LLVM_READELF" -h dist/arm64-v8a/libXray.so
-          test -s dist/arm64-v8a/libXray.h
+          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
 
       - name: Upload native library and C header
         uses: actions/upload-artifact@v4
