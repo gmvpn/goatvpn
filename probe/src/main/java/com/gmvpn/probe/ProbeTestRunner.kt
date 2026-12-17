@@ -39,6 +39,7 @@ class ProbeTestRunner(
     @Volatile private var healthFailureDetails: String = ""
     private val activeDownloadConnection = AtomicReference<HttpURLConnection?>(null)
     private val singBoxCore = SingBoxProbeCore(appContext)
+    private val xrayProbeCore = XrayProbeCore(appContext)
 
     data class Result(
         val type: String,
