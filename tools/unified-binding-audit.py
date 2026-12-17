@@ -87,8 +87,10 @@ def main() -> int:
         errors.append("GoatVpnService Active switching is not routed through the engine planner")
     if "rollbackPreparedCore" not in goat or "preferredEngine = oldEngine" not in goat:
         errors.append("Engine-aware rollback does not preserve the previously active engine")
-    if "SingBoxSubscriptionAdapter.parse" not in planner or "SingBoxSubscriptionAdapter.parse" not in adapter:
+    if "SingBoxSubscriptionAdapter.parse" not in planner or "fun parse(" not in adapter:
         errors.append("Shared multi-protocol sing-box subscription adapter is not wired")
+    if "trafficStats" not in engine_aidl or "trafficStats" not in client:
+        errors.append("sing-box traffic counters are not exposed through the host Binder client")
     if "EngineRoutePlannerTest" not in str(ROUTE_TEST) or "SingBoxSubscriptionAdapterTest" not in str(SUBSCRIPTION_TEST):
         errors.append("Engine routing/adapter test files are missing")
 
