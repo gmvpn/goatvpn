@@ -55,8 +55,8 @@ internal object ProbeSingBoxConfigNormalizer {
      * Native Go DNS on Android can inherit a loopback resolver (for example
      * [::1]:53) which is not listening inside the Probe process. Pin sing-box
      * bootstrap DNS to the DNS server advertised by the already-selected
-     * cellular Network. The DNS detour is direct so resolving a proxy hostname
-     * never depends on the proxy being connected first.
+     * cellular Network. sing-box uses its implicit direct dialer for DNS
+     * bootstrap here; an explicit detour to an empty direct outbound is invalid.
      */
     private fun configureCellularDns(config: JSONObject, cellularDnsServers: List<String>) {
         // Prefer IPv4 where the cellular network advertises both families; it
@@ -83,7 +83,6 @@ internal object ProbeSingBoxConfigNormalizer {
                 server.put("type", "udp")
                 server.put("server", dnsAddress)
                 server.put("server_port", 53)
-                server
                 server.remove("tls")
                 server.remove("path")
                 server.remove("headers")
@@ -104,7 +103,6 @@ internal object ProbeSingBoxConfigNormalizer {
             server.put("tag", tag)
             server.put("server", dnsAddress)
             server.put("server_port", 53)
-            server
             server.remove("tls")
             server.remove("path")
             server.remove("headers")
