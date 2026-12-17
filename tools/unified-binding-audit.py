@@ -1,80 +1,67 @@
 #!/usr/bin/env python3
-"""Compare two Android gomobile AARs for duplicate packaged classes and native libraries."""
+"""Source-level audit for the JNI Xray + gomobile sing-box packaging boundary."""
 from __future__ import annotations
-import argparse
-import hashlib
 import json
+import re
 import sys
-import zipfile
 from pathlib import Path
 
-
-def sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def inspect_aar(path: Path) -> dict:
-    if not path.is_file():
-        raise FileNotFoundError(f"AAR not found: {path}")
-    with zipfile.ZipFile(path) as aar:
-        names = aar.namelist()
-        classes: set[str] = set()
-        nested_jars = [name for name in names if name.endswith(".jar")]
-        for jar_name in nested_jars:
-            with zipfile.ZipFile(aar.open(jar_name)) as jar:
-                classes.update(name for name in jar.namelist()
-                               if name.endswith(".class") and not name.startswith("META-INF/"))
-        native = sorted(name for name in names if name.startswith("jni/") and name.endswith(".so"))
-        return {"file": str(path), "sha256": sha256(path), "aar_entries": len(names),
-                "nested_jars": nested_jars, "classes": sorted(classes), "native_libraries": native}
-
+ROOT = Path(__file__).resolve().parents[1]
+APP_GRADLE = ROOT / "app/build.gradle.kts"
+BRIDGE_KT = ROOT / "app/src/main/java/com/goatvpn/app/engine/NativeXrayBridge.kt"
+JNI_C = ROOT / "app/src/main/cpp/xray_jni.c"
+ANDROID_WORKFLOW = ROOT / ".github/workflows/android-build.yml"
 
 def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("xray_aar", type=Path)
-    parser.add_argument("singbox_aar", type=Path)
-    parser.add_argument("--json-output", type=Path)
-    args = parser.parse_args()
-    xray, singbox = inspect_aar(args.xray_aar), inspect_aar(args.singbox_aar)
-    class_collisions = sorted(set(xray["classes"]) & set(singbox["classes"]))
-    xray_native = {Path(item).name for item in xray["native_libraries"]}
-    singbox_native = {Path(item).name for item in singbox["native_libraries"]}
-    native_collisions = sorted(xray_native & singbox_native)
+    gradle = APP_GRADLE.read_text(encoding="utf-8")
+    kotlin = BRIDGE_KT.read_text(encoding="utf-8")
+    jni = JNI_C.read_text(encoding="utf-8")
+    workflow = ANDROID_WORKFLOW.read_text(encoding="utf-8")
+
+    errors: list[str] = []
+    if 'com.github.singbox-android:libbox:1.14.9' not in gradle:
+        errors.append("GoatVPN app does not declare the pinned sing-box libbox binding")
+    if 'files("libs/libXray.aar")' in gradle:
+        errors.append("Legacy libXray gomobile AAR is still packaged")
+    if 'abiFilters += listOf("arm64-v8a")' not in gradle:
+        errors.append("Native Xray output is arm64-only but Gradle ABI filters are not explicit")
+    if "app/src/main/jniLibs/arm64-v8a/" not in workflow:
+        errors.append("Android workflow does not stage JNI libraries into jniLibs")
+
+    methods = [
+        "invokeNative", "registerProtectCallback", "clearProtectCallbackNative",
+        "setDnsNative", "resetDnsNative",
+    ]
+    for method in methods:
+        if not re.search(r"external\\s+fun\\s+" + re.escape(method) + r"\\b", kotlin):
+            errors.append(f"Kotlin JNI declaration missing: {method}")
+        if f"Java_com_goatvpn_app_engine_NativeXrayBridge_{method}" not in jni:
+            errors.append(f"JNI C implementation missing: {method}")
+
+    legacy: list[str] = []
+    for path in (ROOT / "app/src/main").rglob("*.kt"):
+        content = path.read_text(encoding="utf-8")
+        if re.search(r"import\\s+libXray\\.|LibXray\\.(?:invoke|setDNS|resetDNS|touch|registerDialerController)\\s*\\(", content):
+            legacy.append(str(path.relative_to(ROOT)))
+    if legacy:
+        errors.append("Legacy libXray API references remain: " + ", ".join(legacy))
+
     report = {
-        "audit": "gomobile-aar-collision-audit",
-        "xray": {k: v for k, v in xray.items() if k != "classes"},
-        "singbox": {k: v for k, v in singbox.items() if k != "classes"},
-        "class_count": {"xray": len(xray["classes"]), "singbox": len(singbox["classes"])},
-        "duplicate_class_count": len(class_collisions),
-        "duplicate_classes": class_collisions,
-        "duplicate_native_library_names": native_collisions,
-        "result": "COLLISIONS_FOUND" if class_collisions or native_collisions else "NO_PACKAGING_COLLISIONS_FOUND",
+        "audit": "xray-jni-singbox-packaging-boundary",
+        "xray": "C-shared + JNI; no gomobile AAR",
+        "sing_box": "pinned libbox 1.14.9",
+        "native_abi": "arm64-v8a",
+        "jni_methods_checked": methods,
+        "legacy_xray_references": legacy,
+        "errors": errors,
+        "result": "PASS" if not errors else "FAIL",
         "limitations": [
-            "A clean class/native-name audit does not prove Go runtime compatibility.",
-            "The audit does not merge AARs or validate JNI symbol interactions.",
-            "A unified gomobile binding still requires compiling and exercising both engines in one Go package."
+            "This source audit does not prove both Go runtimes are safe in one process.",
+            "Production sing-box VPN service and physical-device acceptance tests are still required."
         ]
     }
-    rendered = json.dumps(report, indent=2)
-    print(rendered)
-    if args.json_output:
-        args.json_output.write_text(rendered + "\n", encoding="utf-8")
-    if class_collisions:
-        print("\nDuplicate Java classes detected:", file=sys.stderr)
-        for name in class_collisions:
-            print(f"  {name}", file=sys.stderr)
-        return 2
-    if native_collisions:
-        print("\nNative library filename collisions detected:", file=sys.stderr)
-        for name in native_collisions:
-            print(f"  {name}", file=sys.stderr)
-        return 3
-    return 0
-
+    print(json.dumps(report, indent=2))
+    return 0 if not errors else 2
 
 if __name__ == "__main__":
     raise SystemExit(main())
