@@ -81,17 +81,20 @@ internal object XrayConfigConverter {
         return validateOutbounds(outbounds, logTag)
     }
 
-    fun nativeXrayRouting(input: String): JSONObject? {
+    fun nativeXrayConfig(input: String): JSONObject? {
         val normalized = SubscriptionTextNormalizer.decode(input).trim()
-        val jsonText = if (normalized.startsWith("{")) normalized
-            else runCatching { ClashYamlParser.parse(normalized) }.getOrNull() ?: return null
+        val jsonText = when {
+            normalized.startsWith("{") -> normalized
+            normalized.startsWith("[") -> JSONObject().put("outbounds", JSONArray(normalized)).toString()
+            else -> runCatching { ClashYamlParser.parse(normalized) }.getOrNull() ?: return null
+        }
         val root = try {
             JSONObject(jsonText)
         } catch (error: Exception) {
             throw IllegalArgumentException("Malformed native Xray JSON/YAML", error)
         }
         if (root.optJSONArray("outbounds") == null && root.optString("protocol").isBlank()) return null
-        return root.optJSONObject("routing")?.let { JSONObject(it.toString()) }
+        return JSONObject(root.toString())
     }
 
     private fun parseNativeXrayOutbounds(input: String): JSONArray? {
