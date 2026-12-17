@@ -44,7 +44,12 @@ class XrayProbeService : Service() {
         super.onCreate()
         handlerThread = HandlerThread("GMVPN-Xray-IPC").apply { start() }
         messenger = Messenger(Handler(handlerThread.looper) { message ->
-            worker.execute { handle(message) }
+            // Android recycles Message objects as soon as this callback returns.
+            // Copy every field needed by the worker before enqueueing the task.
+            val what = message.what
+            val data = Bundle(message.data ?: Bundle())
+            val replyTo = message.replyTo
+            if (replyTo != null) worker.execute { handle(what, data, replyTo) }
             true
         })
         try {
@@ -65,15 +70,14 @@ class XrayProbeService : Service() {
 
     override fun onBind(intent: Intent?): IBinder = messenger.binder
 
-    private fun handle(message: Message) {
-        val reply = message.replyTo ?: return
+    private fun handle(what: Int, data: Bundle, reply: Messenger) {
         val result = Bundle()
         try {
             if (!initialized.get()) throw IllegalStateException("libXray isolated process initialization failed")
-            when (message.what) {
+            when (what) {
                 MSG_START -> {
-                    val link = message.data.getString("shareLink").orEmpty()
-                    val network = message.data.getParcelable<Network>("cellularNetwork")
+                    val link = data.getString("shareLink").orEmpty()
+                    val network = data.getParcelable<Network>("cellularNetwork")
                         ?: throw IllegalStateException("Probe did not provide its bound cellular Network")
                     result.putInt("port", startXray(link, network))
                     result.putBoolean("success", true)
@@ -87,11 +91,11 @@ class XrayProbeService : Service() {
                 else -> throw IllegalArgumentException("Unknown Xray IPC operation")
             }
         } catch (error: Throwable) {
-            ProbeCrashLog.recordException(applicationContext, "XRAY_ISOLATED_OPERATION_FAILED what=${message.what}", error)
+            ProbeCrashLog.recordException(applicationContext, "XRAY_ISOLATED_OPERATION_FAILED what=$what", error)
             result.putBoolean("success", false)
             result.putString("error", (error.message ?: error.javaClass.simpleName).take(300))
         }
-        runCatching { reply.send(Message.obtain(null, message.what).apply { data = result }) }
+        runCatching { reply.send(Message.obtain(null, what).apply { data = result }) }
             .onFailure { Log.e(TAG, "Unable to return Xray IPC result", it) }
     }
 
