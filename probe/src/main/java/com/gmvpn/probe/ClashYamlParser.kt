@@ -2,7 +2,9 @@ package com.gmvpn.probe
 
 import org.json.JSONArray
 import org.json.JSONObject
+import org.yaml.snakeyaml.LoaderOptions
 import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.constructor.SafeConstructor
 
 /**
  * Converts the common Clash / Clash.Meta proxy subset to a native sing-box
@@ -11,7 +13,19 @@ import org.yaml.snakeyaml.Yaml
  */
 internal object ClashYamlParser {
     fun parse(raw: String): String? {
-        val root = runCatching { Yaml().load<Any?>(raw) }.getOrNull() as? Map<*, *> ?: return null
+        val parsed = runCatching { safeYaml().load<Any?>(raw) }.getOrNull() ?: return null
+        if (parsed is Map<*, *>) {
+            if (parsed["proxies"] == null &&
+                (parsed["outbounds"] != null || parsed["endpoints"] != null)) {
+                return JSONObject(parsed).toString()
+            }
+        } else if (parsed is List<*>) {
+            if (parsed.isNotEmpty() && parsed.all { it is Map<*, *> && it["type"]?.toString()?.isNotBlank() == true }) {
+                return JSONObject().put("outbounds", JSONArray(parsed.map { JSONObject(it as Map<*, *>) })).toString()
+            }
+            return null
+        } else return null
+        val root = parsed as Map<*, *>
         val proxies = root["proxies"] as? List<*> ?: return null
         require(proxies.isNotEmpty()) { "Clash config contains no proxies" }
 
@@ -227,7 +241,7 @@ internal object ClashYamlParser {
                 val transport = JSONObject().put("type", "http")
                 text(opts, "path")?.let { raw ->
                     val path = if (raw.startsWith("[")) {
-                        runCatching { (Yaml().load<Any?>(raw) as? List<*>)?.firstOrNull()?.toString() }.getOrNull() ?: raw
+                        runCatching { (safeYaml().load<Any?>(raw) as? List<*>)?.firstOrNull()?.toString() }.getOrNull() ?: raw
                     } else raw
                     transport.put("path", path)
                 }
@@ -245,6 +259,8 @@ internal object ClashYamlParser {
             else -> throw IllegalArgumentException("Unsupported Clash transport '$network'")
         }
     }
+
+    private fun safeYaml(): Yaml = Yaml(SafeConstructor(LoaderOptions()))
 
     private fun requiredText(map: Map<*, *>, vararg keys: String): String =
         text(map, *keys)?.takeIf { it.isNotBlank() }
