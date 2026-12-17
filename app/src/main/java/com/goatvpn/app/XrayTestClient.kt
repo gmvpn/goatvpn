@@ -1282,7 +1282,7 @@ class XrayTestClient(
         }
 
         val xrayTestUnsupported = setOf(
-            "tuic", "anytls", "shadowtls", "hysteria",
+            "tuic", "anytls", "shadowtls", "hysteria", "hysteria2",
             "naive", "naive+https", "wireguard", "ssh"
         )
         val unsupported = plan.protocol.split(",")
