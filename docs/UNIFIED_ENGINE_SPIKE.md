@@ -2,67 +2,71 @@
 
 ## Product target
 
-One GoatVPN APK with **sing-box as the primary VPN engine** and **Xray as the auxiliary engine**. The app must detect the input format, attempt the sing-box adapter first, and use Xray only when the configuration is not representable by the pinned sing-box runtime. Unsupported by both engines must fail explicitly; no protocol may be silently rewritten or discarded.
+One GoatVPN APK with **sing-box as the primary VPN engine** and **Xray as the auxiliary engine**. The app detects the input format and routes each configuration to the engine whose adapter can represent it. Native startup/network failures are not hidden by retrying a different engine.
 
-The app must retain the existing Active/Reserve/General scheduler, manual-test isolation, traffic-health checks, DNS policy, per-app bypass settings, and rollback behavior.
+The app must retain the Active/Reserve/General scheduler, manual-test isolation, traffic-health checks, DNS policy, per-app bypass settings, IPv4/IPv6 policy and rollback behavior.
 
 ## Pinned runtimes
 
 - sing-box Android binding: `com.github.singbox-android:libbox:1.14.9`.
 - Xray source: `gmvpn/libXray@05e464c33d252ee50d4259a4f909ea6c56dbabbb`.
-- Xray Core: `a4a3dff5b20c2faae567b742c172c7b95e75c083`.
-- Supported app ABI in this spike: `arm64-v8a` only.
+- Xray Core: `26.10.31`.
+- Current app ABI in this spike: `arm64-v8a` only.
 
-## Native packaging and process boundary
+## Native packaging and process isolation
 
-The old Xray Gomobile AAR is not used by the app. The Android Build workflow compiles the pinned Xray source as `libXray.so` and the JNI facade as `libxray_jni.so`. The APK also packages `libbox.so`.
+The old Xray Gomobile AAR is not used by the app. CI compiles the pinned Xray source as `libXray.so` and the JNI facade as `libxray_jni.so`. The APK also packages `libbox.so`.
 
-The Xray and sing-box Go runtimes **must never be initialized in the same Android process**. The intended production boundary is:
-- Existing `GoatVpnService` process owns the Android `VpnService`, the TUN descriptor and Xray JNI runtime.
-- A dedicated `:singbox_engine` process owns `Libbox.setup`, `CommandServer` and the sing-box Go runtime.
-- A narrow Binder contract passes a duplicated TUN file descriptor to sing-box and forwards socket-protection requests back to the owning `VpnService`. The host retains the original TUN descriptor for safe teardown.
-- Only one engine may own the active TUN at a time. Switching is transactional: stop and confirm the old engine, start and verify the selected engine, then commit the Active role; on failure, restore the previous engine/config. Never start the replacement over an unconfirmed old core.
+The Go runtimes are isolated:
+- The existing `GoatVpnService` process owns Android `VpnService`, the original TUN descriptor and the Xray JNI runtime.
+- `SingBoxRuntimeService` runs in Android process `:singbox_engine` and owns `Libbox.setup`, `CommandServer` and the sing-box Go runtime.
+- AIDL Binder passes a duplicated TUN FD to sing-box and forwards socket-protection requests to `VpnService.protect()` in the host process. The host retains the original TUN FD for teardown.
+- The sing-box `openTun` callback validates `auto_route=false` and MTU 1300 before accepting the host-owned TUN FD.
+- Only one engine may own the active TUN at a time. Engine changes stop and confirm the old runtime, start and verify the new runtime, then commit Active. Rollback uses the exact previously active engine/config.
+- sing-box status counters are collected through libbox `CommandClient` and bridged to the host process.
 
-This is the selected architecture, **not yet implemented**. Probe's sing-box SOCKS-only helper is not the production VPN engine.
+This process boundary is implemented in the spike. It must still pass physical-device validation; packaging and successful Kotlin compilation do not prove runtime correctness.
 
-## Shared engine routing
+## Production engine routing
 
-`gm-engine` is now linked into the GoatVPN app. It contains the pure-Kotlin `EngineRoutePlanner`, which does not load either native runtime and can safely run in the coordinator/Xray process.
+`GoatVpnService.switchActiveConfig` now calls the pure-Kotlin `EngineRoutePlanner` and starts the selected engine:
+- sing-box is primary for inputs accepted by the shared sing-box adapters or native sing-box JSON.
+- Xray is auxiliary for Xray-native JSON, MASQUE and share links/features the sing-box adapter cannot represent.
+- A malformed sing-box-only URI (for example invalid TUIC parameters) is rejected explicitly; it is not mislabeled as an Xray candidate.
+- ShadowsocksR is explicitly unsupported by the pinned adapters. No SSR-to-Shadowsocks downgrade is attempted.
+- A mixed sing-box/Xray native outbound schema is rejected rather than guessed.
+- A sing-box native/runtime/network failure is not automatically retried in Xray. Fallback is for format/capability incompatibility only.
 
-Current planner behavior:
-- Common VLESS, VMess URI, Trojan, Shadowsocks and Hysteria2 share links are parsed and rendered through the sing-box adapter first.
-- Legacy VMess Base64(JSON), unsupported transports/features and other share-link schemes become explicit Xray auxiliary candidates for the Xray converter to accept or reject.
-- Native sing-box JSON/outbound arrays route to sing-box; native Xray JSON routes to Xray.
-- Mixed sing-box/Xray native outbound schemas are rejected instead of being guessed.
-- Native startup/connectivity failure is not automatically retried in Xray. Fallback is for format/capability incompatibility, not a way to hide network failures or broken credentials.
+### Shared input adapters in `gm-engine`
 
-**Important:** The planner is currently a tested shared component; it is not yet wired into `GoatVpnService.switchActiveConfig`, the production TUN lifecycle, the test scheduler, or the IP-family selector. The current active VPN path therefore remains Xray-only until those integrations are implemented and tested.
+The app now uses the shared parsers and renderers for:
+- VLESS, VMess URI, Trojan, Shadowsocks and Hysteria2 share links.
+- TUIC, AnyTLS, ShadowTLS, Hysteria v1, SOCKS, HTTP(S), SSH and NaiveProxy links.
+- WireGuard URI and wg-quick configuration.
+- Common Clash / Clash.Meta YAML proxy subsets.
+- MASQUE URI to an Xray-native config.
+- Standard and URL-safe Base64 subscription bodies.
+- Native sing-box JSON/outbounds/endpoints and native Xray JSON.
 
-## Protocol coverage policy
+Subscriptions containing several sing-box protocol families are merged into one sing-box selector without dropping nodes. Unsupported mixed-engine subscriptions are not silently truncated. Full native JSON remains the lossless path for advanced outbound/endpoint options supported by the pinned cores.
 
-"All protocols" means all protocol/outbound types actually compiled into the pinned sing-box 1.14.9 or Xray build, with the exact config format accepted by that runtime. It does not mean every URI dialect is already supported.
+### Active VPN lifecycle
 
-- Prefer native sing-box JSON for sing-box-only outbound types and endpoints.
-- Prefer sing-box URI adapters for common share links where strict conversion is implemented.
-- Route Xray-specific transports such as XHTTP/SplitHTTP or MASQUE to the Xray adapter when the pinned converter/core accepts them.
-- Never map SSR to ordinary Shadowsocks or silently drop transport/security fields.
-- Add dedicated adapters for subscription dialects only with fixtures and tests; retain native JSON as the lossless path for advanced options.
-- Maintain an explicit capability matrix with tested, conditional, and unsupported states. A successful parse/render is not a runtime or connectivity PASS.
+Implemented in this spike:
+- TUN-mode sing-box config rendering, with the same TUN addresses/MTU as the host-owned Android interface.
+- Isolated sing-box runtime service and AIDL host callbacks for TUN FD duplication and socket protection.
+- sing-box native config validation with `Libbox.checkConfig` before start.
+- Engine-aware Active switch, shutdown, status, traffic snapshot and rollback paths.
+- Xray DNS hooks are reset when leaving Xray and reconfigured when returning.
+- Xray-specific IP-family selector is not sent to sing-box; it is currently paused while sing-box is Active.
+- Redacted sing-box native logs are forwarded to the GoatVPN diagnostic journal.
 
-## CI
+## Remaining acceptance gates
 
-- `.github/workflows/xray-android-jni-spike.yml`: builds/audits the isolated Xray C-shared/JNI ABI.
-- `.github/workflows/android-build.yml`: runs shared engine-routing tests and Probe tests, builds GoatVPN/Probe, and verifies all three native libraries in the GoatVPN APK.
-- `.github/workflows/unified-binding-audit.yml`: checks the JNI packaging boundary.
+1. Make the Active/Reserve/General automatic and manual test scheduler engine-aware. It currently still relies on the Xray test path; sing-box-only nodes must be tested with the sing-box probe path before being promoted.
+2. Implement sing-box-aware IPv4/IPv6 comparison and switching. The current Xray-specific selector is intentionally skipped for sing-box.
+3. Validate DNS A/AAAA, UDP, app bypass, traffic counters, process death, stop/restart, switching and rollback on device.
+4. Verify every advertised protocol with fixtures, `Libbox.checkConfig` or Xray native validation, and a real network test. Parsing/rendering PASS is not runtime PASS.
+5. Test on Redmi Note 9S / Android 12 / Irancell, then add other ABIs only with native builds and device tests.
 
-## Acceptance gates still open
-
-1. Implement the isolated sing-box runtime service and Binder host contract.
-2. Implement a production TUN config renderer and a real `PlatformInterface.openTun` implementation that receives the existing VpnService TUN FD; implement socket protection through the host.
-3. Wire engine routing into Active switching, rollback, startup restore, bootstrap, scheduler tests, health checks, traffic stats and shutdown.
-4. Make IP-family selection engine-aware; do not send Xray-specific commands to sing-box.
-5. Port/complete URI and native-config adapters so every protocol advertised by the UI has a tested execution path.
-6. Run parser/renderer/native validation tests, then physical-device acceptance on Redmi Note 9S / Android 12 / Irancell: each protocol family, DNS A/AAAA, UDP, IPv4/IPv6, app bypass, stop/restart, engine switching, rollback and crash recovery.
-7. Add more ABIs only after native builds and device validation for each ABI.
-
-Do not merge this Draft spike into `main` or claim production dual-engine support until all gates above pass.
+Do not merge this Draft spike into `main` or claim production-ready dual-engine support until the remaining acceptance gates pass.
