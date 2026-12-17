@@ -31,6 +31,7 @@ internal class XrayProbeCore(private val context: Context) {
     private fun ensureConnected() {
         synchronized(lock) {
             if (remote != null) return
+            if (isBound) disconnect()
             val connected = CountDownLatch(1)
             val serviceConnection = object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName?, binder: android.os.IBinder?) {
