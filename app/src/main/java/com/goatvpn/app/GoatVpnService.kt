@@ -7,6 +7,11 @@ import com.goatvpn.app.engine.SingBoxEngineClient
 import com.gmvpn.engine.EngineRoutePlanner
 import com.gmvpn.engine.ShareLinkParser
 import com.gmvpn.engine.SingBoxRenderer
+import com.gmvpn.engine.SubscriptionTextNormalizer
+import com.gmvpn.engine.ClashYamlParser
+import com.gmvpn.engine.WireGuardConfigParser
+import com.gmvpn.engine.ExtendedSingBoxUriParser
+import com.gmvpn.engine.ExtendedXrayUriParser
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -1545,8 +1550,13 @@ class GoatVpnService : VpnService() {
         ipFamily: String = XrayIpFamilyPolicy.AUTO
     ): String {
 
+        val normalized = SubscriptionTextNormalizer.decode(shareLink)
+        val masqueConfig = runCatching { ExtendedXrayUriParser.parse(normalized) }.getOrNull()
+        if (masqueConfig != null) {
+            return buildNativeXrayVpnConfig(fd, masqueConfig, ipFamily)
+        }
         val outbounds = XrayConfigConverter.convertShareLinksToOutbounds(
-            links = shareLink,
+            links = normalized,
             logTag = "GoatVPN"
         )
         XrayIpFamilyPolicy.apply(outbounds, ipFamily)
@@ -1579,7 +1589,7 @@ class GoatVpnService : VpnService() {
             CoreEngine.SING_BOX -> {
                 val json = when (plan.format) {
                     EngineRoutePlanner.InputFormat.SHARE_LINK -> {
-                        val descriptors = ShareLinkParser.parseSubscriptionDescriptors(rawConfig)
+                        val descriptors = ShareLinkParser.parseSubscriptionDescriptors(SubscriptionTextNormalizer.decode(rawConfig))
                         JSONObject(SingBoxRenderer.renderVpnConfig(descriptors)).toString()
                     }
                     EngineRoutePlanner.InputFormat.SING_BOX_JSON,
@@ -1603,11 +1613,15 @@ class GoatVpnService : VpnService() {
     }
 
     private fun buildNativeSingBoxVpnConfig(rawConfig: String): String {
-        val trimmed = rawConfig.trim()
+        val normalized = SubscriptionTextNormalizer.decode(rawConfig)
+        val adapted = runCatching { ClashYamlParser.parse(normalized) }.getOrNull()
+            ?: runCatching { WireGuardConfigParser.parse(normalized) }.getOrNull()
+            ?: runCatching { ExtendedSingBoxUriParser.parse(normalized) }.getOrNull()
+        val trimmed = (adapted ?: normalized).trim()
         val root = when {
             trimmed.startsWith("[") -> JSONObject().put("outbounds", JSONArray(trimmed))
             trimmed.startsWith("{") -> JSONObject(trimmed)
-            else -> throw IllegalArgumentException("Invalid sing-box JSON")
+            else -> throw IllegalArgumentException("Invalid sing-box JSON or supported sing-box input")
         }
         if (root.optString("type").isNotBlank()) {
             val outbound = JSONObject(root.toString())
@@ -1660,11 +1674,13 @@ class GoatVpnService : VpnService() {
         rawConfig: String,
         ipFamily: String
     ): String {
-        val trimmed = rawConfig.trim()
+        val normalized = SubscriptionTextNormalizer.decode(rawConfig)
+        val adapted = runCatching { ExtendedXrayUriParser.parse(normalized) }.getOrNull()
+        val trimmed = (adapted ?: normalized).trim()
         val root = when {
             trimmed.startsWith("[") -> JSONObject().put("outbounds", JSONArray(trimmed))
             trimmed.startsWith("{") -> JSONObject(trimmed)
-            else -> throw IllegalArgumentException("Invalid Xray JSON")
+            else -> throw IllegalArgumentException("Invalid Xray JSON or supported Xray input")
         }
         if (root.optString("protocol").isNotBlank()) {
             val outbound = JSONObject(root.toString())
