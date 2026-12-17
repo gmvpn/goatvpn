@@ -137,6 +137,10 @@ class SingBoxRuntimeService : Service() {
                 startStatusClient()
                 Log.i(TAG, "SINGBOX_SERVICE_RUNNING version=" + Libbox.version())
             } catch (error: Throwable) {
+                runCatching { statusClient?.disconnect() }
+                statusClient = null
+                commandServer = null
+                running = false
                 runCatching { server.closeService() }
                 runCatching { server.close() }
                 Log.e(TAG, "SINGBOX_START_FAILED type=" + error.javaClass.simpleName, error)
