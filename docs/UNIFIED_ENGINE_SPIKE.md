@@ -43,8 +43,8 @@ The app now uses the shared parsers and renderers for:
 - VLESS, VMess URI, Trojan, Shadowsocks and Hysteria2 share links.
 - TUIC, AnyTLS, ShadowTLS, Hysteria v1, SOCKS, HTTP(S), SSH and NaiveProxy links.
 - WireGuard URI and wg-quick configuration.
-- Common Clash / Clash.Meta YAML proxy subsets.
-- MASQUE URI to an Xray-native config.
+- Common Clash / Clash.Meta YAML proxy subsets; routing rules, DNS/TUN/listeners, multiple groups and unsupported group semantics are rejected rather than discarded.
+- MASQUE URI to an Xray-native config, including mixed MASQUE + Xray-compatible share-link subscriptions.
 - Standard and URL-safe Base64 subscription bodies.
 - Native sing-box JSON/outbounds/endpoints and native Xray JSON.
 
