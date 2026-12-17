@@ -82,7 +82,7 @@ class ProbeTestRunner(
         val reason: String?
     )
 
-    private data class CoreSession(val port: Int, val runtime: SingBoxProbeCore.Session)
+    private data class CoreSession(val port: Int, val engine: String, val singBoxRuntime: SingBoxProbeCore.Session? = null)
 
     companion object {
         private const val TAG = "GMVPNProbeRunner"
@@ -207,7 +207,7 @@ class ProbeTestRunner(
         try {
             Log.i(TAG, "PROBE_COMBINED_TEST_START")
             ProbeCrashLog.mark(appContext, "CORE_TEST_START combined=true")
-            core = startSingBox(shareLink)
+            core = startCore(shareLink)
             requireCellularReady()
             ProbeCrashLog.mark(appContext, "HEALTH_STAGE_STARTED port=${core.port}")
             val healthResult = runHealth(core.port)
@@ -250,7 +250,7 @@ class ProbeTestRunner(
             }
         }
 
-        if (core != null && !stopSingBox(core)) {
+        if (core != null && !stopCore(core)) {
             PROCESS_CORE_POISONED.set(true)
             ProbeCrashLog.mark(appContext, "CORE_SHUTDOWN_UNVERIFIED port=${core.port}; runner poisoned")
             val shutdownReason = "sing-box shutdown could not be verified; further tests are blocked"
@@ -326,7 +326,7 @@ class ProbeTestRunner(
         try {
             Log.i(TAG, "PROBE_TEST_START type=$normalizedType")
             ProbeCrashLog.mark(appContext, "CORE_TEST_START type=$normalizedType combined=false")
-            core = startSingBox(shareLink)
+            core = startCore(shareLink)
             requireCellularReady()
             result = if (normalizedType == "HEALTH") {
                 runHealth(core.port)
@@ -354,7 +354,7 @@ class ProbeTestRunner(
             )
         }
 
-        if (core != null && !stopSingBox(core)) {
+        if (core != null && !stopCore(core)) {
             PROCESS_CORE_POISONED.set(true)
             result = result.copy(
                 status = "INCONCLUSIVE",
@@ -518,85 +518,129 @@ class ProbeTestRunner(
         )
     }
 
-    private fun startSingBox(shareLink: String): CoreSession {
+    /**
+     * Engine routing is capability-based:
+     * - sing-box is the preferred runtime whenever the GM descriptor can be
+     *   rendered and validated.
+     * - libXray is used only when the link cannot be represented by the current
+     *   GM/sing-box adapter. Native startup failures are never retried in Xray.
+     */
+    private fun startCore(shareLink: String): CoreSession {
         requireCellularReady()
+        var descriptor: Map<String, Any?>? = null
+        var audit: ProbeEngineShadow.Audit? = null
+        var singBoxCapabilityFailure: String? = null
 
-        // Legacy VMess JSON is decoded locally; all URI protocols are parsed
-        // by the independent GM Engine parser. No sing-box runtime or parser is loaded.
-        val legacyVmessOutbound = LegacyVmessDecoder.buildLegacyVmessOutbound(shareLink)
-        val descriptor = if (legacyVmessOutbound != null) {
-            ProbeEngineShadow.descriptorFromParserOutbound(legacyVmessOutbound)
-        } else {
-            ShareLinkParser.parseDescriptor(LegacyVmessDecoder.normalizeShareText(shareLink))
-        }
-        val audit = ProbeEngineShadow.auditDescriptor(descriptor)
-        val realityKey = descriptor["publicKey"]?.toString()
-        val realityKeyFingerprint = if (realityKey.isNullOrBlank()) "none" else
-            MessageDigest.getInstance("SHA-256").digest(realityKey.toByteArray(Charsets.UTF_8))
-                .take(6).joinToString("") { "%02x".format(it) }
-        val realityShortIdLength = descriptor["shortId"]?.toString()?.length ?: 0
-        ProbeCrashLog.mark(
-            appContext,
-            "GM_ENGINE_RENDER status=" + audit.status +
-                " protocol=" + descriptor["protocol"] +
-                " engineVersion=1.14.9 errorStage=" + (audit.errorStage ?: "none") +
-                " errorCode=" + (audit.errorCode ?: "none") +
-                " errorField=" + (audit.errorField ?: "none") +
-                " realityKeyFingerprint=" + realityKeyFingerprint +
-                " realityShortIdLength=" + realityShortIdLength
-        )
-        check(audit.status == "RENDERED") {
-            "GM Engine descriptor rejected: " + (audit.errorCode ?: "UNKNOWN")
-        }
-
-        val runtime = singBoxCore.start(descriptor)
-        val session = CoreSession(runtime.port, runtime)
         try {
+            val legacyVmessOutbound = LegacyVmessDecoder.buildLegacyVmessOutbound(shareLink)
+            descriptor = if (legacyVmessOutbound != null) {
+                ProbeEngineShadow.descriptorFromParserOutbound(legacyVmessOutbound)
+            } else {
+                ShareLinkParser.parseDescriptor(LegacyVmessDecoder.normalizeShareText(shareLink))
+            }
+            audit = ProbeEngineShadow.auditDescriptor(descriptor)
             ProbeCrashLog.mark(
                 appContext,
-                "SINGBOX_START_REQUEST port=" + session.port +
-                    " protocol=" + descriptor["protocol"] + " engineVersion=1.14.9"
+                "ENGINE_CAPABILITY_CHECK engine=sing-box protocol=${descriptor["protocol"]} status=${audit.status} code=${audit.errorCode ?: "none"} field=${audit.errorField ?: "none"}"
             )
+            if (audit.status != "RENDERED") {
+                singBoxCapabilityFailure = "${audit.errorCode ?: audit.status}:${audit.errorField ?: "unknown"}"
+            }
+        } catch (error: Exception) {
+            // Parsing is a local capability check. Let the Xray converter make
+            // an independent attempt; conversion errors remain INCONCLUSIVE.
+            singBoxCapabilityFailure = error.javaClass.simpleName + ":" +
+                (error.message ?: "sing-box adapter rejected the link").take(160)
+            ProbeCrashLog.mark(
+                appContext,
+                "ENGINE_CAPABILITY_CHECK engine=sing-box status=UNAVAILABLE errorType=${error.javaClass.simpleName}"
+            )
+        }
+
+        if (descriptor != null && audit?.status == "RENDERED") {
+            val d = descriptor
+            val realityKey = d["publicKey"]?.toString()
+            val realityKeyFingerprint = if (realityKey.isNullOrBlank()) "none" else
+                MessageDigest.getInstance("SHA-256").digest(realityKey.toByteArray(Charsets.UTF_8))
+                    .take(6).joinToString("") { "%02x".format(it) }
+            val realityShortIdLength = d["shortId"]?.toString()?.length ?: 0
+            ProbeCrashLog.mark(
+                appContext,
+                "GM_ENGINE_RENDER status=RENDERED protocol=${d["protocol"]} engineVersion=1.14.9 " +
+                    "realityKeyFingerprint=$realityKeyFingerprint realityShortIdLength=$realityShortIdLength"
+            )
+            val runtime = singBoxCore.start(d)
+            val session = CoreSession(runtime.port, "sing-box", runtime)
+            try {
+                ProbeCrashLog.mark(appContext, "CORE_START_REQUEST engine=sing-box port=${session.port} protocol=${d["protocol"]}")
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                while (System.nanoTime() < deadline) {
+                    requireCellularReady()
+                    if (isSocksReady(session.port)) {
+                        ProbeCrashLog.mark(appContext, "CORE_READY engine=sing-box port=${session.port}")
+                        return session
+                    }
+                    Thread.sleep(100L)
+                }
+                throw IllegalStateException("sing-box did not open a working SOCKS5 listener on port ${session.port}")
+            } catch (error: Exception) {
+                if (!stopCore(session)) {
+                    PROCESS_CORE_POISONED.set(true)
+                    throw IllegalStateException("sing-box startup failed and native shutdown is unconfirmed", error)
+                }
+                throw error
+            }
+        }
+
+        ProbeCrashLog.mark(
+            appContext,
+            "ENGINE_FALLBACK_REQUEST from=sing-box to=xray reason=${singBoxCapabilityFailure ?: "descriptor-not-renderable"}"
+        )
+        requireCellularReady()
+        val xraySession = xrayProbeCore.start(shareLink)
+        val session = CoreSession(xraySession.port, "xray")
+        try {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
             while (System.nanoTime() < deadline) {
                 requireCellularReady()
                 if (isSocksReady(session.port)) {
-                    ProbeCrashLog.mark(appContext, "SINGBOX_READY port=" + session.port + " engineVersion=1.14.9")
+                    ProbeCrashLog.mark(appContext, "CORE_READY engine=xray port=${session.port}")
                     return session
                 }
                 Thread.sleep(100L)
             }
-            throw IllegalStateException("sing-box did not open a working SOCKS5 listener on port " + session.port)
+            throw IllegalStateException("Xray did not open a working SOCKS5 listener on port ${session.port}")
         } catch (error: Exception) {
-            if (!stopSingBox(session)) {
+            if (!stopCore(session)) {
                 PROCESS_CORE_POISONED.set(true)
-                throw IllegalStateException(
-                    "sing-box startup failed and native shutdown is unconfirmed; refusing further starts",
-                    error
-                )
+                throw IllegalStateException("Xray startup failed and native shutdown is unconfirmed", error)
             }
             throw error
         }
     }
 
-    private fun stopSingBox(session: CoreSession): Boolean {
+    private fun stopCore(session: CoreSession): Boolean {
         val interruptedBeforeStop = Thread.interrupted()
         ProbeCrashLog.mark(
             appContext,
-            "SINGBOX_STOP_REQUEST port=" + session.port + " interruptedBeforeStop=" + interruptedBeforeStop
+            "CORE_STOP_REQUEST engine=${session.engine} port=${session.port} interruptedBeforeStop=$interruptedBeforeStop"
         )
         return try {
-            val closed = singBoxCore.stop(session.runtime)
+            val closeRequested = when (session.engine) {
+                "sing-box" -> session.singBoxRuntime?.let { singBoxCore.stop(it) } ?: false
+                "xray" -> xrayProbeCore.stop()
+                else -> false
+            }
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             while (System.nanoTime() < deadline && isSocksReady(session.port)) {
                 Thread.sleep(100L)
             }
-            val stopped = closed && !isSocksReady(session.port)
-            ProbeCrashLog.mark(appContext, "SINGBOX_STOP_VERIFICATION port=" + session.port + " stopped=" + stopped)
-            if (!stopped) Log.e(TAG, "SINGBOX_STOP_UNVERIFIED port=" + session.port)
+            val stopped = closeRequested && !isSocksReady(session.port)
+            ProbeCrashLog.mark(appContext, "CORE_STOP_VERIFICATION engine=${session.engine} port=${session.port} stopped=$stopped")
+            if (!stopped) Log.e(TAG, "CORE_STOP_UNVERIFIED engine=${session.engine} port=${session.port}")
             stopped
         } catch (error: Exception) {
-            ProbeCrashLog.recordException(appContext, "SINGBOX_STOP_FAILED port=" + session.port, error)
+            ProbeCrashLog.recordException(appContext, "CORE_STOP_FAILED engine=${session.engine} port=${session.port}", error)
             false
         }
     }
