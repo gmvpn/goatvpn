@@ -95,7 +95,7 @@ class XrayProbeService : Service() {
             result.putBoolean("success", false)
             result.putString("error", (error.message ?: error.javaClass.simpleName).take(300))
         }
-        runCatching { reply.send(Message.obtain(null, what).apply { data = result }) }
+        runCatching { reply.send(Message.obtain(null, what).apply { setData(result) }) }
             .onFailure { Log.e(TAG, "Unable to return Xray IPC result", it) }
     }
 
