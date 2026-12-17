@@ -56,6 +56,15 @@ object ShareLinkParser {
             names.asSequence().mapNotNull { values[ShareLinkParser.canonical(it)] }.flatten().toList()
     }
 
+    fun parseSubscriptionDescriptors(rawText: String): List<Map<String, Any?>> {
+        val lines = rawText.replace("\r\n", "\n").lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
+            .toList()
+        if (lines.isEmpty()) throw ConversionException("INVALID_SHARE_LINK", "emptySubscription")
+        return lines.map { parseDescriptor(it) }
+    }
+
     fun parseDescriptor(rawText: String): Map<String, Any?> {
         val lines = rawText.replace("\r\n", "\n").lineSequence()
             .map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toList()
