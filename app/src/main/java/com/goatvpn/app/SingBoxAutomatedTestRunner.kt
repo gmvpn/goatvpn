@@ -125,7 +125,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             val config = configFactory(port)
             val version = engine.start(config, hostBinder())
             started = true
-            Log.i(TAG, "SINGBOX_AUTO_TEST_STARTED protocol=${descriptor["protocol"]} version=$version socksPort=$port")
+            Log.i(TAG, "SINGBOX_AUTO_TEST_STARTED engine=sing-box version=$version socksPort=$port")
 
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(1L))
             var ready = false
