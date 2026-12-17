@@ -83,7 +83,6 @@ internal object XrayConfigConverter {
 
     fun nativeXrayRouting(input: String): JSONObject? {
         val normalized = SubscriptionTextNormalizer.decode(input).trim()
-        if (!normalized.startsWith("{")) return null
         val jsonText = if (normalized.startsWith("{")) normalized
             else runCatching { ClashYamlParser.parse(normalized) }.getOrNull() ?: return null
         val root = try {
