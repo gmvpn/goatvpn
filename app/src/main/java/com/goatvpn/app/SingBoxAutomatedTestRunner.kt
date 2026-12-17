@@ -39,6 +39,17 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     private val app = context.applicationContext
     private val engine = SingBoxTestEngineClient(app)
     private val activeConnection = AtomicReference<HttpURLConnection?>(null)
+    @Volitile private var activeWorker: Thread? = null
+    @Volatile private var cancelled = false
+
+    fun cancel() {
+        cancelled = true
+        activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+        activeWorker?.interrupt()
+        // Stop is idempotent; this also unblocks a native service that is still
+        // waiting for a local SOCKS operation to finish.
+        Thread({ runCatching { engine.stop() } }, "GoatVPN-SingBoxTest-Cancel").start()
+    }
 
     private data class Measurement(
         val ok: Boolean,
@@ -56,6 +67,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         var port = -1
         var started = false
         val began = System.nanoTime()
+        activeWorker = Thread.currentThread()
         try {
             require(shareLink.isNotBlank()) { "empty sing-box share link" }
             require(thresholdKbps.isFinite() && thresholdKbps >= 0.0) { "invalid speed threshold" }
@@ -122,6 +134,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             Log.e(TAG, "SINGBOX_AUTO_TEST_ERROR", error)
             return inconclusive("sing-box test setup/runtime error: ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
         } finally {
+            activeWorker = null
             activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
             if (started) {
                 val stopped = engine.stop()
@@ -192,7 +205,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     }.isSuccess
 
     private fun ensureNotInterrupted() {
-        if (Thread.currentThread().isInterrupted) throw InterruptedException("sing-box test interrupted")
+        if (cancelled || Thread.currentThread().isInterrupted) throw InterruptedException("sing-box test interrupted")
     }
 
     private fun inconclusive(reason: String) = XrayTestResult(
