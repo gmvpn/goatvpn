@@ -331,6 +331,16 @@ internal class SingBoxProbeCore(context: Context) {
         ) as CommandServerHandler
     }
 
+    /** Validate renderer output before selecting the native runtime. */
+    fun validateDescriptor(descriptor: Map<String, Any?>) {
+        ensureSetup()
+        val port = ServerSocket(0).use { it.localPort }
+        val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port)).toString()
+        ProbeCrashLog.mark(app, "SINGBOX_CAPABILITY_VALIDATION_BEGIN protocol=${descriptor["protocol"]}")
+        Libbox.checkConfig(config)
+        ProbeCrashLog.mark(app, "SINGBOX_CAPABILITY_VALIDATION_OK protocol=${descriptor["protocol"]} engine=${Libbox.version()}")
+    }
+
     fun start(descriptor: Map<String, Any?>): Session {
         ensureSetup()
         val port = ServerSocket(0).use { it.localPort }
