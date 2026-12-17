@@ -81,7 +81,12 @@ class ProbeTestRunner(
         val reason: String?
     )
 
-    private data class CoreSession(val port: Int)
+    private enum class CoreEngine { XRAY, SING_BOX }
+    private data class CoreSession(
+        val port: Int,
+        val engine: CoreEngine = CoreEngine.XRAY,
+        val libbox: LibboxNoTunSession? = null
+    )
 
     companion object {
         private const val TAG = "GMVPNProbeRunner"
@@ -205,7 +210,7 @@ class ProbeTestRunner(
         try {
             Log.i(TAG, "PROBE_COMBINED_TEST_START")
             ProbeCrashLog.mark(appContext, "CORE_TEST_START combined=true")
-            core = startXray(shareLink)
+            core = startCore(shareLink)
             requireCellularReady()
             ProbeCrashLog.mark(appContext, "HEALTH_STAGE_STARTED port=${core.port}")
             val healthResult = runHealth(core.port)
@@ -248,7 +253,7 @@ class ProbeTestRunner(
             }
         }
 
-        if (core != null && !stopXray(core)) {
+        if (core != null && !stopCore(core)) {
             PROCESS_CORE_POISONED.set(true)
             ProbeCrashLog.mark(appContext, "CORE_SHUTDOWN_UNVERIFIED port=${core.port}; runner poisoned")
             val shutdownReason = "Xray shutdown could not be verified; further tests are blocked"
@@ -516,6 +521,44 @@ class ProbeTestRunner(
         )
     }
 
+    private fun startCore(shareLink: String): CoreSession {
+        requireCellularReady()
+        val descriptor = runCatching { com.gmvpn.engine.ShareLinkParser.parseDescriptor(shareLink) }
+            .getOrNull()
+        return if (descriptor?.get("protocol") == "hysteria2") startSingBox(descriptor)
+        else startXray(shareLink)
+    }
+
+    /** Xray has no Hysteria2 implementation; use the pinned no-TUN sing-box adapter. */
+    private fun startSingBox(descriptor: Map<String, Any?>): CoreSession {
+        requireCellularReady()
+        val port = java.net.ServerSocket(0).use { it.localPort }
+        val libboxSession = LibboxNoTunSession.start(appContext, descriptor, port)
+        val session = CoreSession(port, CoreEngine.SING_BOX, libboxSession)
+        try {
+            ProbeCrashLog.mark(appContext, "SINGBOX_START_REQUEST port=$port protocol=${descriptor["protocol"]} noTun=true")
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (System.nanoTime() < deadline) {
+                requireCellularReady()
+                if (isSocksReady(port)) {
+                    ProbeCrashLog.mark(appContext, "SINGBOX_READY port=$port protocol=${descriptor["protocol"]}")
+                    return session
+                }
+                Thread.sleep(100L)
+            }
+            throw IllegalStateException("sing-box did not open a working SOCKS5 listener on port $port")
+        } catch (error: Exception) {
+            if (!stopCore(session)) {
+                PROCESS_CORE_POISONED.set(true)
+                throw IllegalStateException(
+                    "sing-box startup failed and service shutdown is unconfirmed; refusing further starts",
+                    error
+                )
+            }
+            throw error
+        }
+    }
+
     private fun startXray(shareLink: String): CoreSession {
         requireCellularReady()
         // Match the backend's VMess path: decode the legacy QR JSON and build
@@ -595,21 +638,25 @@ class ProbeTestRunner(
         }
     }
 
-    private fun stopXray(session: CoreSession): Boolean {
+    private fun stopCore(session: CoreSession): Boolean {
         val interruptedBeforeStop = Thread.interrupted()
-        ProbeCrashLog.mark(appContext, "XRAY_STOP_REQUEST port=${session.port} interruptedBeforeStop=$interruptedBeforeStop")
+        ProbeCrashLog.mark(appContext, "CORE_STOP_REQUEST engine=${session.engine} port=${session.port} interruptedBeforeStop=$interruptedBeforeStop")
         return try {
-            invokeLibXray("stopXray")
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
-            while (System.nanoTime() < deadline && isSocksReady(session.port)) {
-                Thread.sleep(100L)
+            when (session.engine) {
+                CoreEngine.XRAY -> invokeLibXray("stopXray")
+                CoreEngine.SING_BOX -> {
+                    val closed = session.libbox?.close() == true
+                    if (!closed) throw IllegalStateException("libbox closeService was not confirmed")
+                }
             }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (System.nanoTime() < deadline && isSocksReady(session.port)) Thread.sleep(100L)
             val stopped = !isSocksReady(session.port)
-            ProbeCrashLog.mark(appContext, "XRAY_STOP_VERIFICATION port=${session.port} stopped=$stopped")
-            if (!stopped) Log.e(TAG, "XRAY_STOP_UNVERIFIED port=${session.port}")
+            ProbeCrashLog.mark(appContext, "CORE_STOP_VERIFICATION engine=${session.engine} port=${session.port} stopped=$stopped")
+            if (!stopped) Log.e(TAG, "CORE_STOP_UNVERIFIED engine=${session.engine} port=${session.port}")
             stopped
         } catch (error: Exception) {
-            ProbeCrashLog.recordException(appContext, "XRAY_STOP_FAILED port=${session.port}", error)
+            ProbeCrashLog.recordException(appContext, "CORE_STOP_FAILED engine=${session.engine} port=${session.port}", error)
             false
         }
     }
