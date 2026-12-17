@@ -36,22 +36,10 @@ object NativeOutboundRoutingPolicy {
         val selectedTag = selectXrayProxyOutbound(outbounds)
         val routing = root.optJSONObject("routing") ?: JSONObject()
         val rules = routing.optJSONArray("rules") ?: JSONArray()
-        val alreadyPresent = (0 until rules.length()).any { index ->
-            val rule = rules.optJSONObject(index) ?: return@any false
-            val inbound = rule.opt("inboundTag")
-            val matchesInbound = when (inbound) {
-                is String -> inbound == inboundTag
-                is JSONArray -> (0 until inbound.length()).any { inbound.optString(it) == inboundTag }
-                else -> false
-            }
-            matchesInbound && rule.optString("outboundTag") == selectedTag
-        }
-        if (!alreadyPresent) {
-            rules.put(JSONObject()
-                .put("type", "field")
-                .put("inboundTag", JSONArray().put(inboundTag))
-                .put("outboundTag", selectedTag))
-        }
+        rules.put(JSONObject()
+            .put("type", "field")
+            .put("inboundTag", JSONArray().put(inboundTag))
+            .put("outboundTag", selectedTag))
         routing.put("rules", rules)
         root.put("routing", routing)
         root.put("outbounds", outbounds)
