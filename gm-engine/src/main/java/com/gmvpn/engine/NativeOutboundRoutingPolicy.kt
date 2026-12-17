@@ -93,10 +93,10 @@ object NativeOutboundRoutingPolicy {
         val rules = route.optJSONArray("rules") ?: JSONArray()
         for (index in 0 until rules.length()) {
             val rule = rules.optJSONObject(index) ?: continue
-            if (rule.optString("action") != "route") continue
+            if (rule.optString("action").isNotBlank() && rule.optString("action") != "route") continue
             val outboundTag = rule.optString("outbound")
             val hasMatchCriteria = rule.keys().asSequence().any {
-                it !in setOf("action", "outbound", "outbound_tag")
+                it !in setOf("action", "outbound", "outbound_tag", "inbound")
             }
             if (!hasMatchCriteria && outboundTag in directTags) {
                 rule.put("outbound", selectedTag)
