@@ -36,6 +36,11 @@
         </receiver>
 
         <service
+            android:name=".XrayProbeService"
+            android:process=":xray_engine"
+            android:exported="false" />
+
+        <service
             android:name=".ProbeForegroundService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
