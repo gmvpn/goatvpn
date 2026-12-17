@@ -29,6 +29,7 @@ class XrayProbeService : Service() {
     companion object {
         const val MSG_START = 1
         const val MSG_STOP = 2
+        const val MSG_START_JSON = 3
         private const val TAG = "GMVPNProbeXrayService"
     }
 
@@ -82,6 +83,13 @@ class XrayProbeService : Service() {
                     result.putInt("port", startXray(link, network))
                     result.putBoolean("success", true)
                 }
+                MSG_START_JSON -> {
+                    val rawConfig = data.getString("xrayJson").orEmpty()
+                    val network = data.getParcelable<Network>("cellularNetwork")
+                        ?: throw IllegalStateException("Probe did not provide its bound cellular Network")
+                    result.putInt("port", startXrayJson(rawConfig, network))
+                    result.putBoolean("success", true)
+                }
                 MSG_STOP -> {
                     val stopped = stopXray()
                     result.putBoolean("stopped", stopped)
@@ -125,36 +133,82 @@ class XrayProbeService : Service() {
         return outbounds
     }
 
-    private fun startXray(link: String, network: Network): Int {
-        check(activePort == null && !startAttempted) { "An Xray test is already active or its previous shutdown is unconfirmed" }
+    private fun bindCellularNetwork(network: Network) {
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         check(connectivity.bindProcessToNetwork(network)) {
             "Unable to bind isolated Xray process to Probe cellular Network"
         }
         boundNetwork = network
+    }
+
+    private fun startXray(link: String, network: Network): Int {
+        require(link.isNotBlank()) { "Share link is empty" }
+        val outbounds = convert(link)
+        val config = JSONObject()
+            .put("log", JSONObject().put("loglevel", "warning"))
+            .put("outbounds", outbounds)
+        return launchXrayConfig(config, network, "share-link")
+    }
+
+    private fun startXrayJson(rawConfig: String, network: Network): Int {
+        require(rawConfig.isNotBlank()) { "Xray JSON config is empty" }
+        val config = JSONObject(rawConfig)
+        val outbounds = config.optJSONArray("outbounds")
+            ?: throw IllegalArgumentException("Xray JSON has no outbounds array")
+        require(outbounds.length() > 0) { "Xray JSON has no outbounds" }
+
+        var selectedTag: String? = null
+        for (index in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(index)
+                ?: throw IllegalArgumentException("Invalid Xray outbound at index $index")
+            val protocol = outbound.optString("protocol").lowercase()
+            require(protocol.isNotBlank()) { "Xray outbound[$index] has no protocol" }
+            val tag = outbound.optString("tag").ifBlank { "probe-xray-out-$index" }
+            outbound.put("tag", tag)
+            if (selectedTag == null && protocol !in setOf("freedom", "blackhole", "dns", "loopback")) {
+                selectedTag = tag
+            }
+        }
+        val routeTag = selectedTag ?: throw IllegalArgumentException("Xray JSON has no proxy outbound")
+        val routing = config.optJSONObject("routing") ?: JSONObject()
+        val rules = routing.optJSONArray("rules") ?: JSONArray()
+        val probeRule = JSONObject()
+            .put("type", "field")
+            .put("inboundTag", JSONArray().put("probe-socks-in"))
+            .put("outboundTag", routeTag)
+        rules.put(0, probeRule)
+        routing.put("rules", rules)
+        config.put("routing", routing)
+        return launchXrayConfig(config, network, "raw-json route=$routeTag")
+    }
+
+    private fun launchXrayConfig(config: JSONObject, network: Network, source: String): Int {
+        check(activePort == null && !startAttempted) {
+            "An Xray test is already active or its previous shutdown is unconfirmed"
+        }
+        bindCellularNetwork(network)
+        val port = ServerSocket(0).use { it.localPort }
+        val inbound = JSONObject()
+            .put("tag", "probe-socks-in").put("listen", "127.0.0.1")
+            .put("port", port).put("protocol", "socks")
+            .put("settings", JSONObject().put("auth", "noauth").put("udp", false).put("ip", "127.0.0.1"))
+        config.put("inbounds", JSONArray().put(inbound))
+        val logDir = File(filesDir, "xray-probe").apply { mkdirs() }
+        val log = config.optJSONObject("log") ?: JSONObject()
+        log.put("loglevel", log.optString("loglevel").ifBlank { "warning" })
+        log.put("error", File(logDir, "error.log").absolutePath)
+        log.put("access", File(logDir, "access.log").absolutePath)
+        config.put("log", log)
+        val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
+        ProbeCrashLog.mark(applicationContext, "XRAY_START_BEGIN source=$source port=$port count=${outbounds.length()} cellularBound=true")
+        startAttempted = true
         try {
-            val outbounds = convert(link)
-            val port = ServerSocket(0).use { it.localPort }
-            val inbound = JSONObject()
-                .put("tag", "probe-socks-in").put("listen", "127.0.0.1")
-                .put("port", port).put("protocol", "socks")
-                .put("settings", JSONObject().put("auth", "noauth").put("udp", false).put("ip", "127.0.0.1"))
-            val logDir = File(filesDir, "xray-probe").apply { mkdirs() }
-            val config = JSONObject()
-                .put("log", JSONObject().put("loglevel", "warning")
-                    .put("error", File(logDir, "error.log").absolutePath)
-                    .put("access", File(logDir, "access.log").absolutePath))
-                .put("inbounds", JSONArray().put(inbound))
-                .put("outbounds", outbounds)
-            ProbeCrashLog.mark(applicationContext, "XRAY_START_BEGIN port=$port count=${outbounds.length()} cellularBound=true")
-            startAttempted = true
             invoke("runXray", JSONObject().put("xrayJson", config.toString()))
             activePort = port
-            ProbeCrashLog.mark(applicationContext, "XRAY_START_RETURNED port=$port")
+            ProbeCrashLog.mark(applicationContext, "XRAY_START_RETURNED source=$source port=$port")
             return port
         } catch (error: Throwable) {
-            connectivity.bindProcessToNetwork(null)
-            boundNetwork = null
+            ProbeCrashLog.recordException(applicationContext, "XRAY_START_FAILED source=$source port=$port", error)
             throw error
         }
     }
