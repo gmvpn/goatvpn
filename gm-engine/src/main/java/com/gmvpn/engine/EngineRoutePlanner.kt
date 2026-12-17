@@ -157,6 +157,7 @@ object EngineRoutePlanner {
         var hasSingBox = false
         var hasXray = false
         var firstProtocol = "unknown"
+        val protocols = linkedSetOf<String>()
         for (index in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(index)
                 ?: throw RouteException("INVALID_OUTBOUND", "Outbound $index is not an object")
@@ -167,12 +168,16 @@ object EngineRoutePlanner {
             }
             if (type.isNotEmpty()) {
                 hasSingBox = true
-                if (firstProtocol == "unknown" && type !in setOf("selector", "urltest")) {
-                    firstProtocol = type
+                if (type !in setOf("selector", "urltest", "direct", "block", "dns")) {
+                    protocols.add(type)
+                    if (firstProtocol == "unknown") firstProtocol = type
                 }
             } else if (protocol.isNotEmpty()) {
                 hasXray = true
-                if (firstProtocol == "unknown") firstProtocol = protocol
+                if (protocol !in setOf("freedom", "blackhole", "dns")) {
+                    protocols.add(protocol)
+                    if (firstProtocol == "unknown") firstProtocol = protocol
+                }
             } else {
                 throw RouteException("INVALID_OUTBOUND", "Outbound $index has no type/protocol")
             }
@@ -180,10 +185,11 @@ object EngineRoutePlanner {
         if (hasSingBox && hasXray) {
             throw RouteException("MIXED_NATIVE_SCHEMA", "A single runtime config cannot mix sing-box and Xray outbound schemas")
         }
+        val protocolSummary = protocols.joinToString(",").ifBlank { firstProtocol }
         return if (hasXray) {
-            RoutePlan(Engine.XRAY, InputFormat.XRAY_JSON, firstProtocol, "XRAY_NATIVE_JSON", false)
+            RoutePlan(Engine.XRAY, InputFormat.XRAY_JSON, protocolSummary, "XRAY_NATIVE_JSON", false)
         } else {
-            RoutePlan(Engine.SING_BOX, format, firstProtocol, "SING_BOX_NATIVE_JSON", false)
+            RoutePlan(Engine.SING_BOX, format, protocolSummary, "SING_BOX_NATIVE_JSON", false)
         }
     }
 }
