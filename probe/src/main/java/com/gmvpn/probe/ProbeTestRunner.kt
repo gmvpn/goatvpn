@@ -534,9 +534,10 @@ class ProbeTestRunner(
         // Native JSON is classified by its outbound schema, not by filename
         // or a brittle first-field assumption. Both full configs and single
         // outbound documents are supported.
-        val yamlOrClashConfig = ClashYamlParser.parse(shareLink)
-        val extendedSingBoxConfig = if (yamlOrClashConfig == null) ExtendedSingBoxUriParser.parse(shareLink) else null
-        val nativeConfigText = yamlOrClashConfig ?: extendedSingBoxConfig ?: shareLink
+        val normalizedShareText = SubscriptionTextNormalizer.decode(shareLink)
+        val yamlOrClashConfig = ClashYamlParser.parse(normalizedShareText)
+        val extendedSingBoxConfig = if (yamlOrClashConfig == null) ExtendedSingBoxUriParser.parse(normalizedShareText) else null
+        val nativeConfigText = yamlOrClashConfig ?: extendedSingBoxConfig ?: normalizedShareText
         val nativeConfig = NativeConfigClassifier.classify(nativeConfigText)
         if (nativeConfig?.kind == NativeConfigClassifier.Kind.SING_BOX) {
             ProbeCrashLog.mark(appContext, "ENGINE_ROUTE selected=sing-box mode=native-json")
@@ -592,11 +593,11 @@ class ProbeTestRunner(
         var singBoxCapabilityFailure: String? = null
 
         try {
-            val legacyVmessOutbound = LegacyVmessDecoder.buildLegacyVmessOutbound(shareLink)
+            val legacyVmessOutbound = LegacyVmessDecoder.buildLegacyVmessOutbound(normalizedShareText)
             descriptor = if (legacyVmessOutbound != null) {
                 ProbeEngineShadow.descriptorFromParserOutbound(legacyVmessOutbound)
             } else {
-                ShareLinkParser.parseDescriptor(LegacyVmessDecoder.normalizeShareText(shareLink))
+                ShareLinkParser.parseDescriptor(LegacyVmessDecoder.normalizeShareText(normalizedShareText))
             }
             audit = ProbeEngineShadow.auditDescriptor(descriptor)
             ProbeCrashLog.mark(
@@ -673,7 +674,7 @@ class ProbeTestRunner(
         val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val cellularNetwork = connectivity.boundNetworkForProcess
             ?: throw IllegalStateException("Probe has no process-bound cellular Network for Xray fallback")
-        val xraySession = xrayProbeCore.start(shareLink, cellularNetwork)
+        val xraySession = xrayProbeCore.start(normalizedShareText, cellularNetwork)
         val session = CoreSession(xraySession.port, "xray")
         try {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
