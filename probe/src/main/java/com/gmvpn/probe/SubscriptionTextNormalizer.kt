@@ -6,7 +6,7 @@ import java.io.ByteArrayOutputStream
 /** Decodes standard and URL-safe base64 subscription bodies without altering plain links/configs. */
 internal object SubscriptionTextNormalizer {
     private val knownSchemes = listOf(
-        "vless://", "vmess://", "trojan://", "ss://", "ssr://", "hy2://", "hysteria://",
+        "vless://", "vmess://", "trojan://", "ss://", "shadowsocks://", "ssr://", "hy2://", "hysteria://",
         "hysteria2://", "tuic://", "anytls://", "shadowtls://", "socks://", "socks5://",
         "socks4://", "http://", "https://", "ssh://", "wg://", "wireguard://", "naive://", "naive+https://", "masque://"
     )
@@ -16,7 +16,7 @@ internal object SubscriptionTextNormalizer {
         if (text.isEmpty()) return text
         if (text.startsWith("{") || text.startsWith("[") ||
             text.contains("://") || text.contains("proxies:") || text.contains("outbounds:") ||
-            text.contains("endpoints:")) return text
+            text.contains("endpoints:")) return normalizeAliases(text)
 
         val body = text.lineSequence().filterNot { line ->
             val lower = line.trim().lowercase()
@@ -27,8 +27,11 @@ internal object SubscriptionTextNormalizer {
         if (body.isEmpty()) return text
 
         val decoded = decodeBase64(body)?.takeIf { looksLikeConfig(it) }
-        return decoded?.trim() ?: text
+        return normalizeAliases(decoded?.trim() ?: text)
     }
+
+    private fun normalizeAliases(value: String): String =
+        value.replace(Regex("(?i)(?<![A-Za-z0-9+.-])shadowsocks://"), "ss://")
 
     // Android's java.util.Base64 is unavailable on API 24-25. This small
     // strict decoder accepts standard and URL-safe alphabets without raising
