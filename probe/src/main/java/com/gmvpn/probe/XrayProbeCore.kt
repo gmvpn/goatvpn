@@ -16,45 +16,69 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * IPC client for the isolated Xray process. libXray and libbox must never be
- * loaded into the same process because each embeds an independent Go runtime.
+ * IPC client for the isolated Xray process. Keeps the service bound between
+ * start and stop so Android cannot destroy the native Core during measurements.
  */
 internal class XrayProbeCore(private val context: Context) {
     data class Session(val port: Int)
 
-    private fun request(what: Int, payload: Bundle = Bundle()): Bundle {
-        val connected = CountDownLatch(1)
-        val replied = CountDownLatch(1)
-        val remote = AtomicReference<Messenger?>()
-        val response = AtomicReference<Bundle?>()
-        val connection = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName?, binder: android.os.IBinder?) {
-                remote.set(Messenger(binder))
-                connected.countDown()
+    private val lock = Any()
+    @Volatile private var remote: Messenger? = null
+    private var connection: ServiceConnection? = null
+    private var isBound = false
+
+    private fun ensureConnected() {
+        synchronized(lock) {
+            if (remote != null) return
+            val connected = CountDownLatch(1)
+            val serviceConnection = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName?, binder: android.os.IBinder?) {
+                    remote = binder?.let(::Messenger)
+                    connected.countDown()
+                }
+                override fun onServiceDisconnected(name: ComponentName?) {
+                    remote = null
+                }
             }
-            override fun onServiceDisconnected(name: ComponentName?) {
-                remote.set(null)
-                connected.countDown()
+            // Avoid loading XrayProbeService (and therefore any libXray class
+            // references) in the libbox-owning Probe process.
+            val intent = Intent().setClassName(context, "com.gmvpn.probe.XrayProbeService")
+            val bound = context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+            if (!bound) throw IllegalStateException("Unable to bind isolated Xray service")
+            connection = serviceConnection
+            isBound = true
+            if (!connected.await(10, TimeUnit.SECONDS) || remote == null) {
+                disconnect()
+                throw IllegalStateException("Timed out binding isolated Xray service")
             }
         }
+    }
+
+    private fun disconnect() {
+        synchronized(lock) {
+            val old = connection
+            connection = null
+            remote = null
+            if (isBound && old != null) runCatching { context.unbindService(old) }
+            isBound = false
+        }
+    }
+
+    private fun request(what: Int, payload: Bundle = Bundle(), keepBound: Boolean): Bundle {
+        ensureConnected()
+        val replied = CountDownLatch(1)
+        val response = AtomicReference<Bundle?>()
         val replyMessenger = Messenger(Handler(Looper.getMainLooper()) { message ->
             response.set(message.data)
             replied.countDown()
             true
         })
-        val intent = Intent(context, XrayProbeService::class.java)
-        val bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-        if (!bound) throw IllegalStateException("Unable to bind isolated Xray service")
         try {
-            if (!connected.await(10, TimeUnit.SECONDS)) {
-                throw IllegalStateException("Timed out binding isolated Xray service")
-            }
-            val target = remote.get() ?: throw IllegalStateException("Isolated Xray service disconnected")
-            val message = Message.obtain(null, what).apply {
+            val target = remote ?: throw IllegalStateException("Isolated Xray service disconnected")
+            target.send(Message.obtain(null, what).apply {
                 data = payload
                 replyTo = replyMessenger
-            }
-            target.send(message)
+            })
             if (!replied.await(35, TimeUnit.SECONDS)) {
                 throw IllegalStateException("Timed out waiting for isolated Xray engine response")
             }
@@ -66,7 +90,7 @@ internal class XrayProbeCore(private val context: Context) {
         } catch (error: RemoteException) {
             throw IllegalStateException("Isolated Xray IPC failed", error)
         } finally {
-            runCatching { context.unbindService(connection) }
+            if (!keepBound) disconnect()
         }
     }
 
@@ -76,11 +100,21 @@ internal class XrayProbeCore(private val context: Context) {
             putString("shareLink", shareLink)
             putParcelable("cellularNetwork", network)
         }
-        val result = request(XrayProbeService.MSG_START, payload)
-        val port = result.getInt("port", -1)
-        require(port in 1..65535) { "Isolated Xray returned an invalid SOCKS port" }
-        return Session(port)
+        return try {
+            val result = request(XrayProbeService.MSG_START, payload, keepBound = true)
+            val port = result.getInt("port", -1)
+            require(port in 1..65535) { "Isolated Xray returned an invalid SOCKS port" }
+            Session(port)
+        } catch (error: Exception) {
+            disconnect()
+            throw error
+        }
     }
 
-    fun stop(): Boolean = request(XrayProbeService.MSG_STOP).getBoolean("stopped", false)
+    fun stop(): Boolean = try {
+        request(XrayProbeService.MSG_STOP, keepBound = false).getBoolean("stopped", false)
+    } catch (error: Exception) {
+        disconnect()
+        throw error
+    }
 }
