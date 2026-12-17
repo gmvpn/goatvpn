@@ -2,6 +2,7 @@ package com.goatvpn.app
 
 import com.goatvpn.app.engine.NativeXrayBridge
 import com.goatvpn.app.engine.NativeXrayProtectCallback
+import com.gmvpn.engine.NativeOutboundRoutingPolicy
 
 import android.content.Context
 import android.content.Intent
@@ -3243,6 +3244,9 @@ class XrayTestService : VpnService() {
             .put("log", logConfig)
             .put("inbounds", JSONArray().put(inbound))
             .put("outbounds", outbounds)
+
+        val selectedOutbound = NativeOutboundRoutingPolicy.ensureXrayFallback(xrayConfig, "socks-in")
+        Log.i(TAG, "TEST_PROXY_OUTBOUND_SELECTED tag=$selectedOutbound")
 
         val payload = JSONObject()
             .put("xrayJson", xrayConfig.toString())
