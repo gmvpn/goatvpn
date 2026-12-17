@@ -5,6 +5,7 @@ import com.goatvpn.app.engine.NativeXrayProtectCallback
 import com.goatvpn.app.engine.ISingBoxVpnHost
 import com.goatvpn.app.engine.SingBoxEngineClient
 import com.gmvpn.engine.EngineRoutePlanner
+import com.gmvpn.engine.NativeOutboundRoutingPolicy
 import com.gmvpn.engine.ShareLinkParser
 import com.gmvpn.engine.SingBoxRenderer
 import com.gmvpn.engine.SubscriptionTextNormalizer
@@ -1769,7 +1770,7 @@ class GoatVpnService : VpnService() {
             .put("stack", "system")
         root.put("inbounds", JSONArray().put(tunInbound))
 
-        if (route.optString("final").isBlank()) route.put("final", selectedTag)
+        NativeOutboundRoutingPolicy.setSingBoxFinal(route, selectedTag ?: throw IllegalArgumentException("sing-box proxy outbound was not selected"))
         route.put("auto_detect_interface", false)
         if ((0 until rules.length()).none { rules.optJSONObject(it)?.optString("action") == "hijack-dns" }) {
             rules.put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
@@ -1843,6 +1844,7 @@ class GoatVpnService : VpnService() {
                 rule.put("inboundTag", mapped)
             }
         }
+        NativeOutboundRoutingPolicy.ensureXrayFallback(root, tunTag)
         val tunInbound = JSONObject()
             .put("tag", tunTag)
             .put("port", 0)
