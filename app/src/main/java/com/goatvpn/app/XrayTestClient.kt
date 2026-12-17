@@ -78,10 +78,10 @@ data class XrayTestResult(
             status == "UNSUPPORTED"
 
     val hasValidDownloadMeasurement: Boolean
-        get() = (isPassed || isSlow) &&
+        get() = (isPassed || isSlow || isFailed) &&
             downloadSpeedKbps != null &&
             downloadSpeedKbps.isFinite() &&
-            downloadSpeedKbps >= 0.0
+            downloadSpeedKbps > 0.0
 }
 
 class XrayTestClient(
