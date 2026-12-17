@@ -65,4 +65,51 @@ class ProbeSingBoxConfigNormalizerTest {
 
         assertEquals(before, config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).toString())
     }
+
+    @Test
+    fun injectsCellularDnsWhenConfigWouldUseLoopbackSystemResolver() {
+        val config = JSONObject()
+        ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456, listOf("10.20.30.1"))
+
+        val dns = config.getJSONObject("dns")
+        assertEquals("gm-probe-cellular-dns", dns.getString("final"))
+        val server = dns.getJSONArray("servers").getJSONObject(0)
+        assertEquals("udp", server.getString("type"))
+        assertEquals("10.20.30.1", server.getString("server"))
+        assertEquals(53, server.getInt("server_port"))
+        assertEquals("direct", server.getString("detour"))
+    }
+
+    @Test
+    fun replacesLoopbackDnsFinalWithoutDeletingExistingDnsEntries() {
+        val loopback = JSONObject()
+            .put("type", "udp").put("tag", "broken-local")
+            .put("server", "::1").put("server_port", 53)
+        val config = JSONObject().put("dns", JSONObject()
+            .put("servers", JSONArray().put(loopback))
+            .put("final", "broken-local"))
+
+        ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456, listOf("10.20.30.1"))
+
+        val dns = config.getJSONObject("dns")
+        assertEquals("gm-probe-cellular-dns", dns.getString("final"))
+        assertEquals("broken-local", dns.getJSONArray("servers").getJSONObject(0).getString("tag"))
+        assertEquals(2, dns.getJSONArray("servers").length())
+    }
+
+    @Test
+    fun doesNotInjectCellularDnsWhenExplicitRemoteDnsIsAlreadyFinal() {
+        val remote = JSONObject().put("type", "https").put("tag", "remote")
+            .put("server", "1.1.1.1").put("server_port", 443)
+        val config = JSONObject().put("dns", JSONObject()
+            .put("servers", JSONArray().put(remote))
+            .put("final", "remote"))
+
+        ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456, listOf("10.20.30.1"))
+
+        val dns = config.getJSONObject("dns")
+        assertEquals("remote", dns.getString("final"))
+        assertEquals(1, dns.getJSONArray("servers").length())
+    }
+
 }
