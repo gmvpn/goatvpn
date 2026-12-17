@@ -15,6 +15,7 @@ import com.gmvpn.engine.EngineRoutePlanner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
@@ -88,6 +89,8 @@ class XrayTestClient(
     // ---------------------------------------------------------
 
     private val testSlotMutex = Mutex()
+
+    @Volatile private var activeSingBoxRunner: SingBoxAutomatedTestRunner? = null
 
     @Volatile
     private var serviceMessenger: Messenger? = null
@@ -1213,6 +1216,11 @@ class XrayTestClient(
             }
         }
 
+        if (typeToCancel != null) {
+            activeSingBoxRunner?.cancel()
+            Log.w(TAG, "ACTIVE_HEALTH_PREEMPT: sing-box test cancellation requested type=$typeToCancel")
+        }
+
         if (typeToCancel == null) {
 
             Log.i(
@@ -1272,6 +1280,14 @@ class XrayTestClient(
         val plan = runCatching { EngineRoutePlanner.plan(shareLink) }.getOrNull() ?: return null
         if (plan.engine != EngineRoutePlanner.Engine.SING_BOX) return null
 
+        // All share links accepted by the pinned sing-box adapter are tested
+        // by sing-box first. Native JSON / YAML / WireGuard require their own
+        // lossless test-config adapter and must not be misrouted through Xray.
+        if (plan.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
+            plan.reason == "SING_BOX_PRIMARY_ADAPTER_ACCEPTED") {
+            return "SING_BOX_TEST_ENGINE_REQUIRED:${plan.protocol}"
+        }
+
         if (plan.reason in setOf(
                 "SING_BOX_NATIVE_JSON",
                 "CLASH_YAML_TO_SING_BOX",
@@ -1310,10 +1326,7 @@ class XrayTestClient(
             )
         }
 
-        singBoxTestEngineRequiredReason(shareLink)?.let { reason ->
-            Log.i(TAG, "CONFIG_TEST_SKIPPED reason=" + reason)
-            return XrayTestResult(status = "INCONCLUSIVE", reason = reason)
-        }
+        val singBoxRequiredReason = singBoxTestEngineRequiredReason(shareLink)
 
         if (
             !slowThresholdKbps.isFinite() ||
@@ -1369,6 +1382,42 @@ class XrayTestClient(
                 status = "CANCELLED",
                 reason = "Preempted by Active Health before start"
             )
+        }
+
+        if (singBoxRequiredReason != null &&
+            singBoxRequiredReason.startsWith("SING_BOX_TEST_ENGINE_REQUIRED:") &&
+            EngineRoutePlanner.plan(shareLink).format == EngineRoutePlanner.InputFormat.SHARE_LINK) {
+            val runner = SingBoxAutomatedTestRunner(appContext)
+            activeSingBoxRunner = runner
+            synchronized(stateLock) {
+                activeTestType = testType
+                testCallback = { }
+            }
+            var completed = false
+            val singBoxResult = try {
+                val measured = withTimeoutOrNull(timeoutMs) {
+                    withContext(Dispatchers.IO) {
+                        runner.run(shareLink, slowThresholdKbps, timeoutMs)
+                    }
+                }
+                completed = measured != null
+                measured ?: XrayTestResult(
+                    status = "INCONCLUSIVE",
+                    reason = "sing-box test timed out after ${timeoutMs}ms"
+                )
+            } finally {
+                if (!completed) runner.cancel()
+                activeSingBoxRunner = null
+                releaseTestSlotIfOwned(requestId)
+            }
+            Log.i(TAG, "SINGBOX_AUTOMATED_TEST_RESULT type=$testType status=${singBoxResult.status} reason=${singBoxResult.reason}")
+            return singBoxResult
+        }
+
+        if (singBoxRequiredReason != null) {
+            Log.i(TAG, "CONFIG_TEST_SKIPPED reason=" + singBoxRequiredReason)
+            releaseTestSlotIfOwned(requestId)
+            return XrayTestResult(status = "INCONCLUSIVE", reason = singBoxRequiredReason)
         }
 
         val result = withTimeoutOrNull(timeoutMs) {
