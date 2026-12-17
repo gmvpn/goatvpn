@@ -376,8 +376,8 @@ internal class SingBoxProbeCore(context: Context) {
      */
     fun startRawConfig(rawConfig: String): Session {
         ensureSetup()
-        val source = JSONObject(rawConfig)
-        val outbounds = source.optJSONArray("outbounds")
+        val config = JSONObject(rawConfig)
+        val outbounds = config.optJSONArray("outbounds")
             ?: throw IllegalArgumentException("sing-box JSON has no outbounds array")
         require(outbounds.length() > 0) { "sing-box JSON contains no outbounds" }
 
@@ -410,7 +410,6 @@ internal class SingBoxProbeCore(context: Context) {
         val finalTag = selectedTag ?: throw IllegalArgumentException("sing-box JSON has no proxy outbound")
 
         val port = ServerSocket(0).use { it.localPort }
-        val config = JSONObject(rawConfig)
         config.put("inbounds", org.json.JSONArray().put(JSONObject()
             .put("type", "socks").put("tag", "gm-probe-socks")
             .put("listen", "127.0.0.1").put("listen_port", port)))
