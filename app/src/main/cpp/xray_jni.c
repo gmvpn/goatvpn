@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 
 #include "libXray.h"
 
@@ -93,6 +94,122 @@ static jstring utf8_to_jstring(JNIEnv *env, const char *input) {
     jstring result = (*env)->NewString(env, out, n);
     free(out);
     return result;
+}
+
+ 
+static JavaVM *g_vm = NULL;
+static jobject g_protect_callback = NULL;
+static jmethodID g_protect_method = NULL;
+static pthread_mutex_t g_java_callback_mutex = PTHREAD_MUTEX_INITIALIZER;
+
+static int GoatProtectFd(uintptr_t fd) {
+    JavaVM *vm = g_vm;
+    if (vm == NULL) return 0;
+
+    JNIEnv *env = NULL;
+    jint state = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
+    int attached = 0;
+    if (state == JNI_EDETACHED) {
+        if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return 0;
+        attached = 1;
+    } else if (state != JNI_OK) {
+        return 0;
+    }
+
+    pthread_mutex_lock(&g_java_callback_mutex);
+    jobject callback = g_protect_callback == NULL
+        ? NULL : (*env)->NewLocalRef(env, g_protect_callback);
+    jmethodID method = g_protect_method;
+    pthread_mutex_unlock(&g_java_callback_mutex);
+
+    int protected = 0;
+    if (callback != NULL && method != NULL) {
+        jboolean result = (*env)->CallBooleanMethod(env, callback, method, (jlong)fd);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+        } else {
+            protected = result == JNI_TRUE;
+        }
+        (*env)->DeleteLocalRef(env, callback);
+    }
+
+    if (attached) (*vm)->DetachCurrentThread(vm);
+    return protected;
+}
+
+JNIEXPORT void JNICALL
+Java_com_goatvpn_app_engine_NativeXrayBridge_registerProtectCallback(
+        JNIEnv *env, jclass clazz, jobject callback) {
+    (void)clazz;
+    if (callback == NULL) {
+        jclass exception = (*env)->FindClass(env, "java/lang/IllegalArgumentException");
+        if (exception != NULL) (*env)->ThrowNew(env, exception, "protect callback must not be null");
+        return;
+    }
+
+    JavaVM *vm = NULL;
+    if ((*env)->GetJavaVM(env, &vm) != JNI_OK) {
+        jclass exception = (*env)->FindClass(env, "java/lang/IllegalStateException");
+        if (exception != NULL) (*env)->ThrowNew(env, exception, "Unable to obtain JavaVM");
+        return;
+    }
+
+    jclass callback_class = (*env)->GetObjectClass(env, callback);
+    if (callback_class == NULL) return;
+    jmethodID method = (*env)->GetMethodID(env, callback_class, "protectFd", "(J)Z");
+    (*env)->DeleteLocalRef(env, callback_class);
+    if (method == NULL) return;
+
+    jobject global_callback = (*env)->NewGlobalRef(env, callback);
+    if (global_callback == NULL) return;
+
+    pthread_mutex_lock(&g_java_callback_mutex);
+    if (g_protect_callback != NULL) (*env)->DeleteGlobalRef(env, g_protect_callback);
+    g_vm = vm;
+    g_protect_callback = global_callback;
+    g_protect_method = method;
+    pthread_mutex_unlock(&g_java_callback_mutex);
+
+    CGoSetProtectCallback((void *)GoatProtectFd);
+    CGoRegisterDialerController();
+}
+
+JNIEXPORT void JNICALL
+Java_com_goatvpn_app_engine_NativeXrayBridge_clearProtectCallbackNative(
+        JNIEnv *env, jclass clazz) {
+    (void)clazz;
+    CGoSetProtectCallback(NULL);
+    pthread_mutex_lock(&g_java_callback_mutex);
+    if (g_protect_callback != NULL) (*env)->DeleteGlobalRef(env, g_protect_callback);
+    g_protect_callback = NULL;
+    g_protect_method = NULL;
+    pthread_mutex_unlock(&g_java_callback_mutex);
+}
+
+JNIEXPORT jstring JNICALL
+Java_com_goatvpn_app_engine_NativeXrayBridge_setDnsNative(
+        JNIEnv *env, jclass clazz, jstring server) {
+    (void)clazz;
+    char *server_utf8 = utf16_to_utf8(env, server);
+    if (server_utf8 == NULL) {
+        jclass exception = (*env)->FindClass(env, "java/lang/IllegalArgumentException");
+        if (exception != NULL) (*env)->ThrowNew(env, exception, "DNS server must not be null");
+        return NULL;
+    }
+    char *error = CGoSetDNS(server_utf8);
+    free(server_utf8);
+    if (error == NULL) return (*env)->NewStringUTF(env, "");
+    jstring result = utf8_to_jstring(env, error);
+    CGoFree(error);
+    return result;
+}
+
+JNIEXPORT void JNICALL
+Java_com_goatvpn_app_engine_NativeXrayBridge_resetDnsNative(
+        JNIEnv *env, jclass clazz) {
+    (void)env;
+    (void)clazz;
+    CGoResetDNS();
 }
 
 JNIEXPORT jstring JNICALL
