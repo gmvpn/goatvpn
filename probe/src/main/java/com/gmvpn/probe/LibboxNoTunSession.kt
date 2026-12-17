@@ -88,6 +88,9 @@ internal class LibboxNoTunSession private constructor(
             check((0 until inbounds.length()).all {
                 inbounds.getJSONObject(it).optString("type") != "tun"
             }) { "Probe sing-box config unexpectedly contains a TUN inbound" }
+            val hasTun = libbox.getMethod("hasTunInbound", String::class.java)
+                .invoke(null, configJson) as Boolean
+            check(!hasTun) { "Pinned libbox reports a TUN inbound in Probe config" }
 
             synchronized(setupLock) {
                 if (setupDone.compareAndSet(false, true)) {
@@ -124,6 +127,9 @@ internal class LibboxNoTunSession private constructor(
 
             val handlerClass = loader.loadClass("$LIBBOX_PACKAGE.CommandServerHandler")
             val platformClass = loader.loadClass("$LIBBOX_PACKAGE.PlatformInterface")
+            val systemProxyStatus = runCatching {
+                loader.loadClass("$LIBBOX_PACKAGE.SystemProxyStatus").getConstructor().newInstance()
+            }.getOrNull()
             val handler = Proxy.newProxyInstance(
                 handlerClass.classLoader, arrayOf(handlerClass),
                 InvocationHandler { proxy, method, args ->
@@ -134,7 +140,7 @@ internal class LibboxNoTunSession private constructor(
                             null
                         }
                         "connectSSHAgent" -> 0
-                        "getSystemProxyStatus" -> null
+                        "getSystemProxyStatus" -> systemProxyStatus
                         "toString" -> "GMVPNProbeLibboxCommandHandler"
                         "hashCode" -> System.identityHashCode(proxy)
                         "equals" -> proxy === args?.firstOrNull()
