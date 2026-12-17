@@ -32,7 +32,7 @@ class ProbeTestRunner(
     private val isCellularBindingReady: () -> Boolean = isCellularReady
 ) {
     private val appContext = context.applicationContext
-    private val coreExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "GMVPN-Probe-SingBox-Core").apply { isDaemon = true } }
+    private val coreExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "GMVPN-Probe-Core").apply { isDaemon = true } }
     private val corePoisoned: Boolean get() = PROCESS_CORE_POISONED.get()
     @Volatile private var healthFailureDetails: String = ""
     private val activeDownloadConnection = AtomicReference<HttpURLConnection?>(null)
@@ -193,7 +193,7 @@ class ProbeTestRunner(
         requireCellularReady()
         if (corePoisoned) {
             return CombinedResult(
-                inconclusive("HEALTH", "Previous sing-box shutdown could not be verified; refusing to start another core"),
+                inconclusive("HEALTH", "Previous native core shutdown could not be verified; refusing to start another core"),
                 null, null, null
             )
         }
@@ -253,7 +253,7 @@ class ProbeTestRunner(
         if (core != null && !stopCore(core)) {
             PROCESS_CORE_POISONED.set(true)
             ProbeCrashLog.mark(appContext, "CORE_SHUTDOWN_UNVERIFIED port=${core.port}; runner poisoned")
-            val shutdownReason = "sing-box shutdown could not be verified; further tests are blocked"
+            val shutdownReason = "native core shutdown could not be verified; further tests are blocked"
             health = health?.copy(
                 status = "INCONCLUSIVE",
                 reason = listOfNotNull(health?.reason, shutdownReason).joinToString("; ")
@@ -284,7 +284,7 @@ class ProbeTestRunner(
     fun shutdownAndAwait() {
         ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_BEGIN poisoned=$corePoisoned executorShutdown=${coreExecutor.isShutdown}")
         cancelActiveDownload("runner shutdown")
-        // Let the active core task finish its stopSingBox() verification without
+        // Let the active core task finish its stopCore() verification without
         // injecting a second interrupt into the native shutdown sequence.
         coreExecutor.shutdown()
         try {
