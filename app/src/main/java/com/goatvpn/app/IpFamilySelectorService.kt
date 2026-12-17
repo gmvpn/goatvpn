@@ -1,5 +1,8 @@
 package com.goatvpn.app
 
+import com.goatvpn.app.engine.NativeXrayBridge
+import com.goatvpn.app.engine.NativeXrayProtectCallback
+
 import android.app.Service
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -15,8 +18,6 @@ import android.os.Messenger
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
-import libXray.LibXray
-import libXray.DialerController
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -136,7 +137,7 @@ class IpFamilySelectorService : Service() {
         }
     }
 
-    private val dialerController = object : DialerController {
+    private val dialerController = object : NativeXrayProtectCallback {
         override fun protectFd(fd: Long): Boolean {
             val network = selectedUnderlyingNetwork
             if (network != null) {
@@ -992,8 +993,7 @@ class IpFamilySelectorService : Service() {
     private fun ensureLibXrayInitialized() {
         synchronized(this) {
             if (!libXrayInitialized) {
-                LibXray.touch()
-                LibXray.registerDialerController(dialerController)
+                NativeXrayBridge.registerProtectCallback(dialerController)
                 libXrayInitialized = true
             }
             ensureBridgeReady()
@@ -1009,11 +1009,11 @@ class IpFamilySelectorService : Service() {
                 configuredDnsNetwork != network
             ) {
                 if (dnsConfigured) {
-                    LibXray.resetDNS()
+                    NativeXrayBridge.resetDns()
                     dnsConfigured = false
                     configuredDnsEndpoint = null
                 }
-                LibXray.setDNS(dialerController, endpoint)
+                NativeXrayBridge.setDns(endpoint)
                 configuredDnsEndpoint = endpoint
                 configuredDnsNetwork = network
                 dnsConfigured = true
@@ -1114,7 +1114,7 @@ class IpFamilySelectorService : Service() {
             .put("apiVersion", 3)
             .put("method", method)
             .put("payload", payload)
-        val response = JSONObject(LibXray.invoke(request.toString()))
+        val response = JSONObject(NativeXrayBridge.invokeNative(request.toString()))
         if (!response.optBoolean("success")) {
             throw IllegalStateException(response.optString("error", method + " failed"))
         }
@@ -1138,7 +1138,7 @@ class IpFamilySelectorService : Service() {
             }
             val stopped = stopCore()
             if (stopped && dnsConfigured) {
-                runCatching { LibXray.resetDNS() }
+                runCatching { NativeXrayBridge.resetDns() }
                     .onFailure { Log.e(TAG, "SELECTOR_DNS_RESET_FAILED", it) }
                 dnsConfigured = false
                 configuredDnsEndpoint = null
