@@ -1,6 +1,16 @@
-# Probe sing-box capability matrix
+# Probe multi-engine capability matrix
 
-Status is based on the implementation in this branch (not on the main branch and not on live-device results). Runtime target is the pinned sing-box Android binding **1.14.9**. Probe runs a local SOCKS inbound and does not create a TUN interface.
+Status is based on the implementation in this branch (not on live-device results). Primary runtime is the pinned sing-box Android binding **1.14.9**. Auxiliary runtime is the repository-pinned libXray AAR (**Xray Core 26.10.31**, commit `a4a3dff5b20c2faae567b742c172c7b95e75c083`). Probe runs a local SOCKS inbound and does not create a TUN interface. sing-box is preferred when the GM parser/renderer can represent the link; Xray is selected only after local sing-box capability conversion fails. A native start/connectivity failure is not retried in another engine.
+
+## Engine routing
+
+| Stage | Behavior |
+|---|---|
+| Primary | GM parser + sing-box renderer + `Libbox.checkConfig` + libbox runtime. |
+| Auxiliary | libXray share-link conversion + Xray runtime for links not representable by the current GM/sing-box adapter. |
+| Fallback boundary | Fallback occurs only during local parse/descriptor/render capability evaluation. A sing-box native startup, SOCKS readiness, health, or speed failure is reported as that engine's result and is not hidden by retrying Xray. |
+| Common measurement path | Both engines expose a local SOCKS5 listener; the existing cellular-bound Health and Speed measurement code is shared. |
+| Shutdown | The selected engine receives its native stop call; Probe verifies the SOCKS listener has closed. Unverified shutdown poisons the process test slot. |
 
 ## Protocols
 
@@ -38,6 +48,12 @@ Status is based on the implementation in this branch (not on the main branch and
 - Repeated ALPN values are preserved.
 - A successful parse/render is not a connectivity or speed-test PASS. The embedded sing-box validator and the actual network test remain separate stages.
 - Protocol support is conditional on the descriptor being valid for sing-box 1.14.9 and on the remote server's configuration.
+
+## Auxiliary Xray runtime
+
+The Probe module now links the same `app/libs/libXray.aar` artifact used by GoatVPN. It initializes `LibXray`, registers a Probe-specific `DialerController`, converts links through `convertShareLinksToXrayJson`, and starts/stops Xray through the libXray API. The Probe process is not a `VpnService`; its process-level cellular network binding is the routing boundary, so the Xray socket-protection callback does not need the GoatVPN VPN bridge. The Xray converter/runtime remains authoritative for which Xray links and options it accepts; a successful conversion is not proof that a remote endpoint is reachable.
+
+**Coverage is not yet complete for every sing-box-only protocol.** The current GM parser/renderer still needs adapters for protocol families not represented by its descriptor model (for example TUIC, AnyTLS, ShadowTLS, and WireGuard link/config forms). Those must be added to the primary sing-box path and validated against libbox 1.14.9 rather than incorrectly sent to Xray.
 
 ## Validation status
 
