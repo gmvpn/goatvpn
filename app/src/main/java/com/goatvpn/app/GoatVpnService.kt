@@ -1601,12 +1601,21 @@ class GoatVpnService : VpnService() {
                 PreparedCoreConfig(CoreEngine.SING_BOX, json, plan.protocol)
             }
             CoreEngine.XRAY -> {
+                val normalized = SubscriptionTextNormalizer.decode(rawConfig).trim()
                 val json = when (plan.format) {
-                    EngineRoutePlanner.InputFormat.SHARE_LINK -> buildXrayConfig(fd, rawConfig, ipFamily)
+                    EngineRoutePlanner.InputFormat.SHARE_LINK -> buildXrayConfig(fd, normalized, ipFamily)
                     EngineRoutePlanner.InputFormat.XRAY_JSON,
-                    EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY -> buildNativeXrayVpnConfig(fd, rawConfig, ipFamily)
-                    EngineRoutePlanner.InputFormat.SING_BOX_JSON ->
-                        throw IllegalArgumentException("sing-box JSON cannot be started by Xray")
+                    EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY -> buildNativeXrayVpnConfig(fd, normalized, ipFamily)
+                    EngineRoutePlanner.InputFormat.SING_BOX_JSON -> {
+                        // During rollback, preserve a previously running Xray
+                        // share-link engine even if the new planner now prefers
+                        // the sing-box URI adapter for the same link.
+                        if (normalized.contains("://") && !normalized.startsWith("{") && !normalized.startsWith("[")) {
+                            buildXrayConfig(fd, normalized, ipFamily)
+                        } else {
+                            throw IllegalArgumentException("sing-box native JSON cannot be started by Xray")
+                        }
+                    }
                 }
                 PreparedCoreConfig(CoreEngine.XRAY, json, plan.protocol)
             }
