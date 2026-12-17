@@ -95,6 +95,64 @@ class ClashYamlParserTest {
     }
 
     @Test(expected = IllegalArgumentException::class)
+    fun rejectsClashRoutingRulesRatherThanDroppingThem() {
+        ClashYamlParser.parse(
+            """
+                proxies:
+                  - name: node
+                    type: tuic
+                    server: example.com
+                    port: 443
+                    uuid: 11111111-1111-1111-1111-111111111111
+                    password: secret
+                rules:
+                  - MATCH,PROXY
+            """.trimIndent()
+        )
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsUnsupportedProxyGroupTypes() {
+        ClashYamlParser.parse(
+            """
+                proxies:
+                  - name: node
+                    type: tuic
+                    server: example.com
+                    port: 443
+                    uuid: 11111111-1111-1111-1111-111111111111
+                    password: secret
+                proxy-groups:
+                  - name: AUTO
+                    type: url-test
+                    proxies:
+                      - node
+            """.trimIndent()
+        )
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsUnknownProxyGroupMembers() {
+        ClashYamlParser.parse(
+            """
+                proxies:
+                  - name: node
+                    type: tuic
+                    server: example.com
+                    port: 443
+                    uuid: 11111111-1111-1111-1111-111111111111
+                    password: secret
+                proxy-groups:
+                  - name: SELECT
+                    type: select
+                    proxies:
+                      - node
+                      - missing-node
+            """.trimIndent()
+        )
+    }
+
+    @Test(expected = IllegalArgumentException::class)
     fun rejectsUnknownClashProxyTypes() {
         ClashYamlParser.parse(
             """
