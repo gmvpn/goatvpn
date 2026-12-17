@@ -14,25 +14,26 @@ from pathlib import Path
 
 AAR = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("probe/libs/libbox.aar")
 ASSET_DIR = Path("probe/src/main/assets/libbox")
-JNI_DIR = Path("probe/src/main/jniLibs/arm64-v8a")
+JNI_ROOT = Path("probe/src/main/jniLibs")
+SUPPORTED_ABIS = ("arm64-v8a", "x86_64")
 
 
 def main() -> None:
     if not AAR.is_file():
         raise SystemExit(f"libbox AAR not found: {AAR}")
     ASSET_DIR.mkdir(parents=True, exist_ok=True)
-    JNI_DIR.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(AAR) as archive:
         classes = archive.read("classes.jar")
-        native = archive.read("jni/arm64-v8a/libbox.so")
-    if len(classes) < 100_000 or len(native) < 10_000_000:
+        native_by_abi = {abi: archive.read(f"jni/{abi}/libbox.so") for abi in SUPPORTED_ABIS}
+    if len(classes) < 100_000 or any(len(native) < 10_000_000 for native in native_by_abi.values()):
         raise SystemExit("Pinned libbox AAR payload is unexpectedly small")
     (ASSET_DIR / "classes.jar").write_bytes(classes)
-    (JNI_DIR / "libbox.so").write_bytes(native)
-    print(
-        f"Prepared isolated libbox runtime: classes.jar={len(classes)} bytes, "
-        f"arm64 libbox.so={len(native)} bytes"
-    )
+    for abi, native in native_by_abi.items():
+        jni_dir = JNI_ROOT / abi
+        jni_dir.mkdir(parents=True, exist_ok=True)
+        (jni_dir / "libbox.so").write_bytes(native)
+        print(f"Prepared {abi} libbox.so={len(native)} bytes")
+    print(f"Prepared isolated libbox classes.jar={len(classes)} bytes")
 
 
 if __name__ == "__main__":
