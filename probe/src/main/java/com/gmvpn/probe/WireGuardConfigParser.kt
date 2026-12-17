@@ -39,6 +39,14 @@ internal object WireGuardConfigParser {
         require(interfaces.size == 1) { "WireGuard config must contain exactly one Interface section" }
         require(peerSections.isNotEmpty()) { "WireGuard config has no Peer section" }
         val iface = interfaces.single().second
+        val interfaceKeys = setOf("privatekey", "address", "dns", "mtu", "listenport", "fwmark", "table", "saveconfig")
+        val peerKeys = setOf("publickey", "presharedkey", "endpoint", "allowedips", "persistentkeepalive")
+        val unknownInterfaceKey = iface.keys.firstOrNull { it !in interfaceKeys }
+        require(unknownInterfaceKey == null) { "Unsupported WireGuard Interface key '$unknownInterfaceKey'" }
+        peerSections.forEachIndexed { index, section ->
+            val unknownPeerKey = section.second.keys.firstOrNull { it !in peerKeys }
+            require(unknownPeerKey == null) { "Unsupported WireGuard Peer[$index] key '$unknownPeerKey'" }
+        }
         val privateKey = iface["privatekey"]?.takeIf { it.isNotBlank() }
             ?: throw IllegalArgumentException("WireGuard Interface has no PrivateKey")
         val addresses = iface["address"]?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() }
