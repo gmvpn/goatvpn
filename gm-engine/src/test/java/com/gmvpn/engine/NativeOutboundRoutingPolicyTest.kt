@@ -17,7 +17,7 @@ class NativeOutboundRoutingPolicyTest {
         val selected = NativeOutboundRoutingPolicy.ensureXrayFallback(root, "tun-in")
 
         assertEquals("gm-native-outbound-1", selected)
-        assertEquals(selected, root.getJSONObject("outbounds").optJSONObject(1)?.optString("tag"))
+        assertEquals(selected, root.getJSONArray("outbounds").optJSONObject(1)?.optString("tag"))
         val rules = root.getJSONObject("routing").getJSONArray("rules")
         assertEquals(selected, rules.getJSONObject(0).optString("outboundTag"))
         assertEquals("tun-in", rules.getJSONObject(0).getJSONArray("inboundTag").getString(0))
