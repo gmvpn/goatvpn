@@ -40,6 +40,34 @@ class EngineRoutePlannerTest {
         assertEquals("wireguard", plan.protocol)
     }
 
+    @Test fun productionRendererCreatesTunInboundAndDnsHijack() {
+        val descriptor = ShareLinkParser.parseDescriptor(
+            "vless://11111111-1111-4111-8111-111111111111@example.com:443?encryption=none&security=tls&sni=example.com"
+        )
+        val config = SingBoxRenderer.renderVpnConfig(listOf(descriptor))
+        val inbounds = config["inbounds"] as List<*>
+        val tun = inbounds.single() as Map<*, *>
+        assertEquals("tun", tun["type"])
+        assertEquals(false, tun["auto_route"])
+        val route = config["route"] as Map<*, *>
+        assertEquals("proxy", route["final"])
+        assertTrue((route["rules"] as List<*>).isNotEmpty())
+    }
+
+    @Test fun productionRendererBuildsSelectorForMultipleNodes() {
+        val descriptors = ShareLinkParser.parseSubscriptionDescriptors(
+            """
+            vless://11111111-1111-4111-8111-111111111111@example.com:443?encryption=none&security=tls&sni=example.com
+            trojan://password@example.net:443?sni=example.net
+            """.trimIndent()
+        )
+        val config = SingBoxRenderer.renderVpnConfig(descriptors)
+        val outbounds = config["outbounds"] as List<*>
+        val selector = outbounds.first() as Map<*, *>
+        assertEquals("selector", selector["type"])
+        assertEquals(listOf("gm-node-0", "gm-node-1"), selector["outbounds"])
+    }
+
     @Test fun xrayNativeJsonUsesXray() {
         val plan = EngineRoutePlanner.plan("""{"outbounds":[{"protocol":"vless","settings":{}}]}""")
         assertEquals(EngineRoutePlanner.Engine.XRAY, plan.engine)
