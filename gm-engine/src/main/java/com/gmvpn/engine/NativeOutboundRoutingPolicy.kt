@@ -66,7 +66,7 @@ object NativeOutboundRoutingPolicy {
             val hasMatchCriteria = rule.keys().asSequence().any {
                 it !in setOf("type", "inboundTag", "outboundTag", "balancerTag")
             }
-            if (!hasMatchCriteria && protocolByTag[outboundTag] in nonProxyXrayProtocols) {
+            if (!hasMatchCriteria && protocolByTag[outboundTag]?.let { it in nonProxyXrayProtocols } == true) {
                 rule.put("outboundTag", selectedTag)
             }
         }
