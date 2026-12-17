@@ -2904,7 +2904,7 @@ class XrayTestService : VpnService() {
             startXrayForDownload(
                 outbounds = outbounds,
                 port = port,
-                nativeRouting = XrayConfigConverter.nativeXrayRouting(shareLink)
+                nativeConfig = XrayConfigConverter.nativeXrayConfig(shareLink)
             )
 
             ensureTestNotCancelled()
@@ -3205,7 +3205,7 @@ class XrayTestService : VpnService() {
     private fun startXrayForDownload(
         outbounds: JSONArray,
         port: Int,
-        nativeRouting: JSONObject? = null
+        nativeConfig: JSONObject? = null
     ) {
 
         ensureTestNotCancelled()
@@ -3246,9 +3246,17 @@ class XrayTestService : VpnService() {
             .put("log", logConfig)
             .put("inbounds", JSONArray().put(inbound))
             .put("outbounds", outbounds)
-        nativeRouting?.let {
+        nativeConfig?.let { source ->
+            val keys = source.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key !in setOf("inbounds", "outbounds", "log", "env", "metrics")) {
+                    xrayConfig.put(key, source.get(key))
+                }
+            }
+        }
+        xrayConfig.optJSONObject("routing")?.let {
             NativeOutboundRoutingPolicy.remapXrayInboundRules(it, "socks-in")
-            xrayConfig.put("routing", it)
         }
 
         val selectedOutbound = NativeOutboundRoutingPolicy.ensureXrayFallback(xrayConfig, "socks-in")
