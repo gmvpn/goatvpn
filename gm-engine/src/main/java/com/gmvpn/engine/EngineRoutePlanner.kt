@@ -36,6 +36,10 @@ object EngineRoutePlanner {
         val json = runCatching { JSONTokener(normalized).nextValue() }.getOrNull()
         if (json is JSONObject || json is JSONArray) return planJson(json)
 
+        runCatching { SingBoxSubscriptionAdapter.parse(normalized) }.getOrNull()?.let {
+            return planJson(JSONTokener(it).nextValue()).copy(reason = "SING_BOX_SUBSCRIPTION_ADAPTER")
+        }
+
         // Structured formats and extended protocol URIs are parsed by the
         // same adapters used by the app's production config renderer.
         runCatching { ClashYamlParser.parse(normalized) }.getOrNull()?.let {
