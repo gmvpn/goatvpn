@@ -59,22 +59,43 @@ internal object ProbeSingBoxConfigNormalizer {
      * never depends on the proxy being connected first.
      */
     private fun configureCellularDns(config: JSONObject, cellularDnsServers: List<String>) {
-        val dnsAddress = cellularDnsServers.firstOrNull { it.isNotBlank() } ?: return
+        // Prefer IPv4 where the cellular network advertises both families; it
+        // avoids a dead IPv6-only resolver on IPv4-only mobile APNs.
+        val dnsAddress = cellularDnsServers.firstOrNull { !it.contains(":") }
+            ?: cellularDnsServers.firstOrNull { it.isNotBlank() }
+            ?: return
         val dns = config.optJSONObject("dns") ?: JSONObject()
         val servers = dns.optJSONArray("servers") ?: JSONArray()
+
+        fun isLoopback(hostValue: String): Boolean {
+            val host = hostValue.trim().removePrefix("[").removeSuffix("]").lowercase()
+            return host == "localhost" || host == "::1" ||
+                host == "0:0:0:0:0:0:0:1" || host.startsWith("127.") ||
+                host == "0.0.0.0"
+        }
+
+        // Rewrite local/loopback entries in place so any existing DNS rules
+        // that reference their tags continue to work.
+        for (index in 0 until servers.length()) {
+            val server = servers.optJSONObject(index) ?: continue
+            if (server.optString("type").equals("local", ignoreCase = true) ||
+                isLoopback(server.optString("server"))) {
+                server.put("type", "udp")
+                server.put("server", dnsAddress)
+                server.put("server_port", 53)
+                server.put("detour", "direct")
+                server.remove("tls")
+                server.remove("path")
+                server.remove("headers")
+                server.remove("client_subnet")
+            }
+        }
+
         val finalTag = dns.optString("final")
         val finalServer = (0 until servers.length())
             .mapNotNull { servers.optJSONObject(it) }
             .firstOrNull { it.optString("tag") == finalTag }
-        val finalHost = finalServer?.optString("server").orEmpty()
-            .trim().removePrefix("[").removeSuffix("]").lowercase()
-        val finalIsLocal = finalServer == null ||
-            finalServer.optString("type").equals("local", ignoreCase = true) ||
-            finalHost == "localhost" || finalHost == "::1" ||
-            finalHost == "0:0:0:0:0:0:0:1" || finalHost.startsWith("127.") ||
-            finalHost == "0.0.0.0"
-
-        if (finalIsLocal) {
+        if (finalTag.isBlank() || finalServer == null) {
             val tag = "gm-probe-cellular-dns"
             val existing = (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
                 .firstOrNull { it.optString("tag") == tag }
@@ -84,15 +105,14 @@ internal object ProbeSingBoxConfigNormalizer {
             server.put("server", dnsAddress)
             server.put("server_port", 53)
             server.put("detour", "direct")
-            // Fields belonging to HTTPS/TLS DNS transports are invalid for UDP.
             server.remove("tls")
             server.remove("path")
             server.remove("headers")
             server.remove("client_subnet")
-            dns.put("servers", servers)
             dns.put("final", tag)
-            config.put("dns", dns)
         }
+        dns.put("servers", servers)
+        config.put("dns", dns)
     }
 
     private fun migrateLegacyHttpsDns(config: JSONObject) {
