@@ -20,6 +20,7 @@ ROUTE_PLANNER = ROOT / "gm-engine/src/main/java/com/gmvpn/engine/EngineRoutePlan
 SUBSCRIPTION_ADAPTER = ROOT / "gm-engine/src/main/java/com/gmvpn/engine/SingBoxSubscriptionAdapter.kt"
 ROUTE_TEST = ROOT / "gm-engine/src/test/java/com/gmvpn/engine/EngineRoutePlannerTest.kt"
 SUBSCRIPTION_TEST = ROOT / "gm-engine/src/test/java/com/gmvpn/engine/SingBoxSubscriptionAdapterTest.kt"
+XRAY_TEST_CLIENT = ROOT / "app/src/main/java/com/goatvpn/app/XrayTestClient.kt"
 
 def read(path: Path, errors: list[str]) -> str:
     if not path.is_file():
@@ -43,6 +44,7 @@ def main() -> int:
     adapter = read(SUBSCRIPTION_ADAPTER, errors)
     route_test = read(ROUTE_TEST, errors)
     adapter_test = read(SUBSCRIPTION_TEST, errors)
+    xray_test_client = read(XRAY_TEST_CLIENT, errors)
 
     if 'com.github.singbox-android:libbox:1.14.9' not in gradle:
         errors.append("GoatVPN app does not declare pinned sing-box libbox 1.14.9")
@@ -91,6 +93,8 @@ def main() -> int:
         errors.append("Shared multi-protocol sing-box subscription adapter is not wired")
     if "trafficStats" not in engine_aidl or "trafficStats" not in client:
         errors.append("sing-box traffic counters are not exposed through the host Binder client")
+    if "SING_BOX_TEST_ENGINE_REQUIRED" not in xray_test_client:
+        errors.append("Xray-only test client can still falsely fail sing-box-only configs")
     if "EngineRoutePlannerTest" not in str(ROUTE_TEST) or "SingBoxSubscriptionAdapterTest" not in str(SUBSCRIPTION_TEST):
         errors.append("Engine routing/adapter test files are missing")
 
