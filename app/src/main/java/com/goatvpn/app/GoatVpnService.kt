@@ -511,7 +511,8 @@ class GoatVpnService : VpnService() {
         synchronized(this) {
             val id = activeConfigId
             val config = activeConfig
-            if (status == STATUS_CORE_RUNNING && !id.isNullOrBlank() && config != null) {
+            if (status == STATUS_CORE_RUNNING && activeEngine == CoreEngine.XRAY &&
+                !id.isNullOrBlank() && config != null) {
                 if (selectorPublishedActiveId != id) {
                     val generation = selectorGeneration.incrementAndGet()
                     selectorPublishedActiveId = id
@@ -936,9 +937,9 @@ class GoatVpnService : VpnService() {
         }
 
         runCatching {
-            isXrayRunning()
+            isCoreRunning(activeEngine)
         }.onFailure { error ->
-            Log.w("GoatVPN", "MAIN_XRAY_STATE_UNKNOWN", error)
+            Log.w("GoatVPN", "MAIN_CORE_STATE_UNKNOWN engine=$activeEngine", error)
         }.getOrNull()
     }
 
@@ -2360,6 +2361,14 @@ class GoatVpnService : VpnService() {
         expectedGeneration: Long,
         requestedFamily: String
     ): Boolean = configSwitchMutex.withLock configLock@ {
+        if (activeEngine != CoreEngine.XRAY) {
+            DiagnosticLogger.record(
+                category = "IP_FAMILY", event = "IP_FAMILY_SWITCH_SKIPPED_ENGINE_UNSUPPORTED",
+                level = "INFO", module = "GoatVpnService",
+                fields = mapOf("engine" to activeEngine)
+            )
+            return@configLock false
+        }
         val current = activeConfig
         if (shutdownRequested || !connectionStarted || tunInterface == null ||
             current == null || activeConfigId != expectedConfigId ||
@@ -3133,8 +3142,9 @@ class GoatVpnService : VpnService() {
          * Keep activeInstance available until Core shutdown is attempted,
          * because its DialerController may still need VpnService.protect().
          */
+        val engineAtDestroy = activeEngine
         val coreStopped = if (teardownJobsStopped) {
-            stopXraySafely()
+            stopCoreSafely(engineAtDestroy)
         } else {
             Log.e(
                 "GoatVPN",
@@ -3154,6 +3164,8 @@ class GoatVpnService : VpnService() {
         }
 
         if (coreStopped) {
+            singBoxEngineClient.shutdown()
+            activeEngine = CoreEngine.XRAY
             if (activeInstance === this) {
                 activeInstance = null
             }
