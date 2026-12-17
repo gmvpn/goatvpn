@@ -14,4 +14,6 @@ class ProbeFailureClassifierTest {
     @Test fun localSocksFailureIsDistinct() = assertEquals("LOCAL_SOCKS_FAILURE", ProbeFailureClassifier.classify("SOCKS proxy connection failed"))
     @Test fun httpStatusIsDistinct() = assertEquals("HTTP_STATUS", ProbeFailureClassifier.classify("HTTP 403 status code"))
     @Test fun bodyTransferFailureIsDistinct() = assertEquals("BODY_TRANSFER", ProbeFailureClassifier.classify("unexpected end of stream"))
+    @Test fun libboxStartupFailureIsCoreStartup() = assertEquals("CORE_STARTUP", ProbeFailureClassifier.classify("Pinned libbox service failed to start"))
+
 }
