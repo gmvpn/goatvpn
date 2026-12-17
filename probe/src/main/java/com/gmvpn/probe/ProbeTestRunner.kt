@@ -848,7 +848,10 @@ class ProbeTestRunner(
             connection = raw as HttpURLConnection
             activeDownloadConnection.set(connection)
             connection.connectTimeout = CONNECT_TIMEOUT_MS
-            connection.readTimeout = RESPONSE_TIMEOUT_MS
+            // HttpURLConnection applies SO_TIMEOUT when it creates the underlying
+            // socket. Changing readTimeout after responseCode may not update that
+            // socket on Android; configure the body inactivity timeout up front.
+            connection.readTimeout = TRANSFER_TIMEOUT_MS
             connection.requestMethod = "GET"
             connection.useCaches = false
             connection.instanceFollowRedirects = true
@@ -869,7 +872,11 @@ class ProbeTestRunner(
                 appContext,
                 "DOWNLOAD_HTTP_RESULT route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
                     " host=" + url.host + " status=" + response +
-                    " contentLength=" + connection.contentLengthLong + " ttfbMs=" + ttfb
+                    " contentLength=" + connection.contentLengthLong +
+                    " contentRange=" + connection.getHeaderField("Content-Range").orEmpty().take(100) +
+                    " contentEncoding=" + connection.getHeaderField("Content-Encoding").orEmpty().take(40) +
+                    " acceptRanges=" + connection.getHeaderField("Accept-Ranges").orEmpty().take(40) +
+                    " ttfbMs=" + ttfb + " readTimeoutMs=$TRANSFER_TIMEOUT_MS"
             )
             if (response !in 200..299) {
                 return Measurement(false, 0, null, ttfb, null, "HTTP $response")
@@ -877,12 +884,18 @@ class ProbeTestRunner(
 
             val transferStarted = System.nanoTime()
             transferStartedNs = transferStarted
-            // The read timeout below is a per-read inactivity threshold, not a
-            // total transfer deadline. Slow but steadily progressing bodies may PASS.
+            // The socket inactivity timeout was configured before responseCode.
+            // This monotonic deadline bounds the total body duration between reads.
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16 * 1024)
                 val transferDeadlineNs = transferStarted + TimeUnit.MILLISECONDS.toNanos(MAX_TARGET_TRANSFER_MS)
                 var lastProgressLogBytes = 0L
+                var lastProgressLogNs = transferStarted
+                ProbeCrashLog.mark(
+                    appContext,
+                    "DOWNLOAD_BODY_BEGIN route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
+                        " host=${url.host} target=$targetBytes inactivityTimeoutMs=$TRANSFER_TIMEOUT_MS totalDeadlineMs=$MAX_TARGET_TRANSFER_MS"
+                )
                 while (bytes < targetBytes) {
                     requireCellularBindingReady()
                     val remainingMs = TimeUnit.NANOSECONDS.toMillis(transferDeadlineNs - System.nanoTime())
@@ -897,13 +910,21 @@ class ProbeTestRunner(
                     if (count < 0) break
                     if (count > 0) {
                         bytes += count
-                        if (bytes == count.toLong() || bytes - lastProgressLogBytes >= 64L * 1024L || bytes >= targetBytes) {
+                        if (bytes == count.toLong() || bytes - lastProgressLogBytes >= 16L * 1024L || bytes >= targetBytes) {
+                            val nowNs = System.nanoTime()
+                            val deltaBytes = bytes - lastProgressLogBytes
+                            val deltaMs = ((nowNs - lastProgressLogNs) / 1_000_000L).coerceAtLeast(1L)
+                            val averageKbps = ProbeSpeedPolicy.throughputKbps(
+                                bytes, ((nowNs - transferStarted) / 1_000_000L).coerceAtLeast(1L)
+                            )
+                            val intervalKbps = ProbeSpeedPolicy.throughputKbps(deltaBytes, deltaMs)
                             lastProgressLogBytes = bytes
+                            lastProgressLogNs = nowNs
                             ProbeCrashLog.mark(
                                 appContext,
                                 "DOWNLOAD_BODY_PROGRESS route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
-                                    " host=" + url.host + " bytes=$bytes target=$targetBytes elapsedMs=" +
-                                    elapsedMs(transferStarted)
+                                    " host=" + url.host + " bytes=$bytes target=$targetBytes deltaBytes=$deltaBytes " +
+                                    "elapsedMs=${elapsedMs(transferStarted)} deltaMs=$deltaMs intervalKbps=$intervalKbps averageKbps=$averageKbps"
                             )
                         }
                     }
@@ -930,7 +951,9 @@ class ProbeTestRunner(
                 "DOWNLOAD_BODY_FAILED route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
                     " host=" + runCatching { URL(urlString).host }.getOrDefault("unknown") +
                     " bytes=$bytes target=$targetBytes elapsedMs=${elapsedTransfer ?: -1L} " +
-                    "errorType=${error.javaClass.simpleName} reason=${error.message.orEmpty().take(180)}"
+                    "ttfbMs=${ttfb ?: -1L} inactivityTimeoutMs=$TRANSFER_TIMEOUT_MS " +
+                    "totalDeadlineMs=$MAX_TARGET_TRANSFER_MS errorType=${error.javaClass.simpleName} " +
+                    "reason=${error.message.orEmpty().take(180)}"
             )
             return Measurement(
                 false, bytes, speed, ttfb, elapsedTransfer,
