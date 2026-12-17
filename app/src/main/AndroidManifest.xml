@@ -51,6 +51,10 @@
 
         </service>
         <service
+            android:name=".engine.SingBoxRuntimeService"
+            android:process=":singbox_engine"
+            android:exported="false" />
+        <service
             android:name=".BridgeService"
             android:exported="false" />
         <service
