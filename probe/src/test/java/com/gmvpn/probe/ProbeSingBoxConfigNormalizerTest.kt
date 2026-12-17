@@ -1,0 +1,68 @@
+package com.gmvpn.probe
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ProbeSingBoxConfigNormalizerTest {
+    @Test
+    fun prependsProbeRuleWithoutReplacingExistingRules() {
+        val first = JSONObject().put("domain_suffix", JSONArray().put("example.org"))
+            .put("action", "route").put("outbound", "direct")
+        val second = JSONObject().put("protocol", "dns").put("action", "hijack-dns")
+        val config = JSONObject().put("route", JSONObject()
+            .put("rules", JSONArray().put(first).put(second))
+            .put("final", "existing-final"))
+
+        ProbeSingBoxConfigNormalizer.prepare(config, "proxy-node", 23456)
+
+        val route = config.getJSONObject("route")
+        val rules = route.getJSONArray("rules")
+        assertEquals(3, rules.length())
+        assertEquals("gm-probe-socks", rules.getJSONObject(0).getJSONArray("inbound").getString(0))
+        assertEquals("proxy-node", rules.getJSONObject(0).getString("outbound"))
+        assertEquals(first.toString(), rules.getJSONObject(1).toString())
+        assertEquals(second.toString(), rules.getJSONObject(2).toString())
+        assertEquals("existing-final", route.getString("final"))
+        assertFalse(route.getBoolean("auto_detect_interface"))
+        assertEquals(23456, config.getJSONArray("inbounds").getJSONObject(0).getInt("listen_port"))
+    }
+
+    @Test
+    fun migratesLegacyHttpsDnsAddressToSingBox114Schema() {
+        val dnsServer = JSONObject()
+            .put("tag", "remote")
+            .put("address", "https://1.1.1.1/dns-query?name=example.org")
+            .put("detour", "proxy")
+        val config = JSONObject().put("dns", JSONObject()
+            .put("servers", JSONArray().put(dnsServer)))
+
+        ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 12345)
+
+        val migrated = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
+        assertFalse(migrated.has("address"))
+        assertEquals("https", migrated.getString("type"))
+        assertEquals("1.1.1.1", migrated.getString("server"))
+        assertEquals(443, migrated.getInt("server_port"))
+        assertEquals("/dns-query?name=example.org", migrated.getString("path"))
+        assertEquals("cloudflare-dns.com", migrated.getJSONObject("tls").getString("server_name"))
+        assertTrue(migrated.getJSONObject("tls").getBoolean("enabled"))
+        assertEquals("proxy", migrated.getString("detour"))
+    }
+
+    @Test
+    fun leavesAlreadyModernDnsServerUntouched() {
+        val server = JSONObject().put("type", "https").put("tag", "remote")
+            .put("server", "dns.google").put("server_port", 443)
+            .put("tls", JSONObject().put("enabled", true))
+        val config = JSONObject().put("dns", JSONObject().put("servers", JSONArray().put(server)))
+        val before = server.toString()
+
+        ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 12345)
+
+        assertEquals(before, config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).toString())
+    }
+}
