@@ -535,7 +535,9 @@ class ProbeTestRunner(
         val suppliedJson = runCatching { JSONObject(shareLink.trim()) }.getOrNull()
         val suppliedOutbounds = suppliedJson?.optJSONArray("outbounds")
         val isSingBoxJson = suppliedOutbounds?.let { array ->
-            array.length() > 0 && array.optJSONObject(0)?.optString("type").orEmpty().isNotBlank()
+            (0 until array.length()).any { index ->
+                array.optJSONObject(index)?.optString("type").orEmpty().isNotBlank()
+            }
         } ?: false
         if (isSingBoxJson) {
             ProbeCrashLog.mark(appContext, "ENGINE_ROUTE selected=sing-box mode=raw-json reason=complete-outbound-config")
