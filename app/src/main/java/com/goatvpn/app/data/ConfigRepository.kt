@@ -959,10 +959,11 @@ class ConfigRepository(context: Context) {
                         )
                     }
 
-                    // A config-specific inconclusive result is recorded only when
-                    // direct internet is independently healthy. A network-level
-                    // inconclusive must remain immediately eligible for retry.
-                    if (result.directHealthy == true) {
+                    // Record a sing-box test-engine gate as INCONCLUSIVE so a
+                    // stale Xray PASS cannot keep the candidate promotable. This
+                    // does not increment failure streaks or delete the config.
+                    // Network-level inconclusive results remain retry-eligible.
+                    if (result.directHealthy == true || engineTestUnavailable) {
                         dao.updateGeneralTestResult(
                             id = configId,
                             testedAt = testedAt,
@@ -970,10 +971,12 @@ class ConfigRepository(context: Context) {
                             inconclusive = true,
                             slowSpeed = measuredLowProxySpeed
                         )
-                        deleteAfterLocalGeneralFailureStreak(
-                            configId = configId,
-                            outcome = "INCONCLUSIVE"
-                        )
+                        if (result.directHealthy == true) {
+                            deleteAfterLocalGeneralFailureStreak(
+                                configId = configId,
+                                outcome = "INCONCLUSIVE"
+                            )
+                        }
                     }
 
                     Log.d(
@@ -1023,7 +1026,7 @@ class ConfigRepository(context: Context) {
                         "general" to isGeneralTest,
                         "directHealthy" to result.directHealthy,
                         "failureCounterChanged" to (isGeneralTest && result.directHealthy == true && !engineTestUnavailable),
-                        "outcomeStored" to (!isGeneralTest && (result.directHealthy == true || engineTestUnavailable)),
+                        "outcomeStored" to (result.directHealthy == true || engineTestUnavailable),
                         "engineTestUnavailable" to engineTestUnavailable
                     )
                 )
