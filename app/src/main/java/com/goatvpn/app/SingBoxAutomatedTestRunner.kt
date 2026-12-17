@@ -65,18 +65,64 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         thresholdKbps: Double,
         timeoutMs: Long = 120_000L
     ): XrayTestResult {
+        require(shareLink.isNotBlank()) { "empty sing-box share link" }
+        return runWithConfig(thresholdKbps, timeoutMs) { port ->
+            val descriptor = ShareLinkParser.parseDescriptor(shareLink)
+            SingBoxRenderer.renderConfig(descriptor, port)
+        }
+    }
+
+    fun runNativeConfig(
+        configJson: String,
+        thresholdKbps: Double,
+        timeoutMs: Long = 120_000L
+    ): XrayTestResult {
+        require(configJson.isNotBlank()) { "empty sing-box native config" }
+        return runWithConfig(thresholdKbps, timeoutMs) { port ->
+            val root = JSONObject(configJson)
+            val inbounds = org.json.JSONArray().put(
+                JSONObject()
+                    .put("type", "socks")
+                    .put("tag", "gm-test-socks")
+                    .put("listen", "127.0.0.1")
+                    .put("listen_port", port)
+            )
+            root.put("inbounds", inbounds)
+            val route = root.optJSONObject("route") ?: JSONObject().also { root.put("route", it) }
+            if (route.optString("final").isBlank()) {
+                val outbounds = root.optJSONArray("outbounds")
+                val candidates = (0 until (outbounds?.length() ?: 0)).mapNotNull { index ->
+                    outbounds?.optJSONObject(index)
+                }.filter { it.optString("type") !in setOf("direct", "block", "dns") }
+                val selected = candidates.firstOrNull()
+                val selectedTag = selected?.optString("tag")?.takeIf { it.isNotBlank() }
+                val endpoint = root.optJSONArray("endpoints")?.optJSONObject(0)
+                val endpointTag = endpoint?.optString("tag")?.takeIf { it.isNotBlank() }
+                when {
+                    selectedTag != null -> route.put("final", selectedTag)
+                    endpointTag != null -> route.put("final", endpointTag)
+                    else -> throw IllegalArgumentException("sing-box config has no selectable proxy outbound or endpoint")
+                }
+            }
+            root.toString()
+        }
+    }
+
+    private fun runWithConfig(
+        thresholdKbps: Double,
+        timeoutMs: Long,
+        configFactory: (Int) -> String
+    ): XrayTestResult {
         var port = -1
         var started = false
         val began = System.nanoTime()
         activeWorker = Thread.currentThread()
         try {
             check(!PROCESS_POISONED.get()) { "previous sing-box test shutdown was unconfirmed; test process is poisoned" }
-            require(shareLink.isNotBlank()) { "empty sing-box share link" }
             require(thresholdKbps.isFinite() && thresholdKbps >= 0.0) { "invalid speed threshold" }
-            val descriptor = ShareLinkParser.parseDescriptor(shareLink)
             val portSocket = ServerSocket(0)
             port = try { portSocket.localPort } finally { portSocket.close() }
-            val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port)).toString()
+            val config = configFactory(port)
             val version = engine.start(config, hostBinder())
             started = true
             Log.i(TAG, "SINGBOX_AUTO_TEST_STARTED protocol=${descriptor["protocol"]} version=$version socksPort=$port")
