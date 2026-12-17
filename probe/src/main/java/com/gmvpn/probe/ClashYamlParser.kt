@@ -148,8 +148,8 @@ internal object ClashYamlParser {
             "hysteria" -> {
                 out.put("type", "hysteria")
                 text(proxy, "auth", "auth-str", "auth_str")?.let { out.put("auth_str", it) }
-                number(proxy, "up", "up-mbps")?.let { out.put("up_mbps", it) }
-                number(proxy, "down", "down-mbps")?.let { out.put("down_mbps", it) }
+                text(proxy, "up", "up-mbps")?.let { out.put("up_mbps", parseMbps(it, "up")) }
+                text(proxy, "down", "down-mbps")?.let { out.put("down_mbps", parseMbps(it, "down")) }
                 text(proxy, "obfs")?.let { out.put("obfs", it) }
                 addTls(out, proxy, required = true)
             }
