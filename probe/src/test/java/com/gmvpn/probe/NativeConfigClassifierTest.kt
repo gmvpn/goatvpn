@@ -44,6 +44,15 @@ class NativeConfigClassifierTest {
     }
 
     @Test
+    fun wrapsStandaloneXrayOutbound() {
+        val result = NativeConfigClassifier.classify(
+            """{"protocol":"vless","tag":"proxy","settings":{}}"""
+        )
+        assertNotNull(result)
+        assertEquals(NativeConfigClassifier.Kind.XRAY, result!!.kind)
+    }
+
+    @Test
     fun classifiesSingBoxEndpointOnlyConfig() {
         val result = NativeConfigClassifier.classify(
             """{"endpoints":[{"type":"wireguard","tag":"wg","address":["10.0.0.2/32"],"private_key":"key","peers":[]}]}"""
