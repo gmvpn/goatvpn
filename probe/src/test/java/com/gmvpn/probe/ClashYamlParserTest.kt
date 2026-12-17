@@ -67,6 +67,33 @@ class ClashYamlParserTest {
         assertEquals(NativeConfigClassifier.Kind.SING_BOX, NativeConfigClassifier.classify(configText)!!.kind)
     }
 
+    @Test
+    fun acceptsFullXrayYamlConfig() {
+        val raw = """
+            outbounds:
+              - protocol: vless
+                tag: proxy
+                settings:
+                  vnext: []
+        """.trimIndent()
+        val configText = ClashYamlParser.parse(raw)
+        assertNotNull(configText)
+        assertEquals(NativeConfigClassifier.Kind.XRAY, NativeConfigClassifier.classify(configText!!)!!.kind)
+    }
+
+    @Test
+    fun acceptsStandaloneXrayOutboundYaml() {
+        val raw = """
+            protocol: vless
+            tag: proxy
+            settings:
+              vnext: []
+        """.trimIndent()
+        val configText = ClashYamlParser.parse(raw)
+        assertNotNull(configText)
+        assertEquals(NativeConfigClassifier.Kind.XRAY, NativeConfigClassifier.classify(configText!!)!!.kind)
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun rejectsUnknownClashProxyTypes() {
         ClashYamlParser.parse(
