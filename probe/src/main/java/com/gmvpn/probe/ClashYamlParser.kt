@@ -55,15 +55,17 @@ internal object ClashYamlParser {
         require(members.isNotEmpty()) { "Clash config has no supported proxy entries" }
 
         val selectorTag = "gm-probe-clash-selector"
-        outbounds.put(0, JSONObject()
+        val selector = JSONObject()
             .put("type", "selector")
             .put("tag", selectorTag)
             .put("outbounds", JSONArray(members))
-            .put("default", members.first()))
+            .put("default", members.first())
+        val orderedOutbounds = JSONArray().put(selector)
+        for (index in 0 until outbounds.length()) orderedOutbounds.put(outbounds.get(index))
 
         val config = JSONObject()
             .put("log", JSONObject().put("disabled", false).put("level", "warn").put("timestamp", true))
-            .put("outbounds", outbounds)
+            .put("outbounds", orderedOutbounds)
             .put("route", JSONObject().put("final", selectorTag))
         if (endpoints.length() > 0) config.put("endpoints", endpoints)
         return config.toString()
