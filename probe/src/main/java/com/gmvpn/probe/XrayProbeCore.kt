@@ -44,9 +44,9 @@ internal class XrayProbeCore(private val context: Context) {
             }
             // Avoid loading XrayProbeService (and therefore any libXray class
             // references) in the libbox-owning Probe process.
-            val intent = Intent().setClassName(context, "com.gmvpn.probe.XrayProbeService")
+            val intent = Intent().setClassName("com.goatvpn.app", "com.goatvpn.app.ProbeXrayService")
             val bound = context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
-            if (!bound) throw IllegalStateException("Unable to bind isolated Xray service")
+            if (!bound) throw IllegalStateException("Unable to bind GoatVPN Xray helper; install GoatVPN signed with the same certificate as Probe")
             connection = serviceConnection
             isBound = true
             if (!connected.await(10, TimeUnit.SECONDS) || remote == null) {
