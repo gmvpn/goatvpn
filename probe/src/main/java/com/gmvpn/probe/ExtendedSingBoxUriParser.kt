@@ -26,6 +26,25 @@ internal object ExtendedSingBoxUriParser {
         ) return null
 
         val query = parseQuery(uri.rawQuery)
+        val allowedQueryKeys = when (scheme) {
+            "tuic" -> setOf("congestion_control", "congestioncontrol", "cc", "udp_relay_mode", "udprelaymode",
+                "udp_over_stream", "zero_rtt_handshake", "zerortt", "heartbeat", "sni", "peer", "servername",
+                "server_name", "insecure", "allow_insecure", "allowinsecure", "alpn", "fp", "fingerprint", "ech", "detour")
+            "anytls" -> setOf("sni", "servername", "server_name", "insecure", "allow_insecure", "allowinsecure",
+                "alpn", "fp", "fingerprint", "ech", "idle_session_check_interval", "idle_session_timeout", "min_idle_session")
+            "shadowtls" -> setOf("version", "password", "sni", "peer", "servername", "server_name", "insecure",
+                "allow_insecure", "allowinsecure", "alpn", "fp", "fingerprint", "ech", "detour")
+            "hysteria" -> setOf("auth", "upmbps", "up_mbps", "downmbps", "down_mbps", "obfs", "obfsparam",
+                "obfs_password", "server_ports", "mport", "hop_interval", "sni", "peer", "servername", "server_name",
+                "insecure", "allow_insecure", "allowinsecure", "alpn", "fp", "fingerprint", "ech")
+            "http", "https" -> setOf("path", "host", "sni", "servername", "server_name", "insecure",
+                "allow_insecure", "allowinsecure", "alpn", "fp", "fingerprint", "ech", "tls", "security")
+            "ssh" -> setOf("private_key", "privatekey", "pk", "private_key_passphrase", "privatekeypassphrase",
+                "pkpass", "host_key", "hostkey", "hk", "client_version", "udp_over_tcp")
+            "naive", "naive+https" -> setOf("sni", "servername", "server_name", "ech", "quic", "insecure_concurrency")
+            else -> emptySet()
+        }
+        query.validate(allowedQueryKeys)
         val host = uri.host?.removeSurrounding("[", "]")?.takeIf { it.isNotBlank() }
             ?: throw IllegalArgumentException("Invalid $scheme server host")
         val port = if (uri.port == -1) {
@@ -196,6 +215,11 @@ internal object ExtendedSingBoxUriParser {
         }
         fun int(vararg names: String): Int? = value(*names)?.toIntOrNull()
             ?: if (value(*names) == null) null else throw IllegalArgumentException("Invalid integer query parameter")
+        fun validate(allowed: Set<String>) {
+            val normalized = allowed.map { it.lowercase().replace("-", "").replace("_", "") }.toSet()
+            val unknown = values.keys.firstOrNull { it !in normalized }
+            require(unknown == null) { "Unsupported $unknown query parameter for this sing-box URI scheme" }
+        }
     }
 
     private fun parseQuery(raw: String?) = Query(raw)
