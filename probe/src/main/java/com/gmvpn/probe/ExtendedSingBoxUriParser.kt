@@ -21,7 +21,7 @@ internal object ExtendedSingBoxUriParser {
         val scheme = uri.scheme?.lowercase() ?: return null
         if (scheme !in setOf(
                 "tuic", "anytls", "shadowtls", "hysteria", "socks", "socks5", "socks4",
-                "http", "https", "ssh", "naive", "naive+https"
+                "http", "https", "ssh", "naive", "naive+https", "wg", "wireguard"
             )
         ) return null
 
@@ -42,6 +42,10 @@ internal object ExtendedSingBoxUriParser {
             "ssh" -> setOf("private_key", "privatekey", "pk", "private_key_passphrase", "privatekeypassphrase",
                 "pkpass", "host_key", "hostkey", "hk", "client_version", "udp_over_tcp")
             "naive", "naive+https" -> setOf("sni", "servername", "server_name", "ech", "quic", "insecure_concurrency")
+            "wg", "wireguard" -> setOf("pk", "privatekey", "private_key", "local_address", "localaddress",
+                "ip", "address", "peer_public_key", "publickey", "pub", "peerpub", "pre_shared_key",
+                "presharedkey", "psk", "mtu", "reserved", "allowed_ips", "allowedips", "persistent_keepalive",
+                "persistent_keepalive_interval")
             else -> emptySet()
         }
         query.validate(allowedQueryKeys)
@@ -179,6 +183,44 @@ internal object ExtendedSingBoxUriParser {
                     .put("tls", tls(query, host))
                 query.int("insecure_concurrency")?.let { outbound.put("insecure_concurrency", it) }
                 query.boolean("quic")?.let { outbound.put("quic", it) }
+            }
+            "wg", "wireguard" -> {
+                val privateKey = uri.rawUserInfo?.let(::decode)
+                    ?: query.value("pk", "privatekey", "private_key")
+                    ?: throw IllegalArgumentException("WireGuard link has no private key")
+                val publicKey = query.value("peer_public_key", "publickey", "pub", "peerpub")
+                    ?: throw IllegalArgumentException("WireGuard link has no peer public key")
+                val localAddresses = query.value("local_address", "localaddress", "ip", "address")
+                    ?: throw IllegalArgumentException("WireGuard link has no local address")
+                val allowed = query.value("allowed_ips", "allowedips") ?: "0.0.0.0/0,::/0"
+                val peer = JSONObject()
+                    .put("address", host)
+                    .put("port", port)
+                    .put("public_key", publicKey)
+                    .put("allowed_ips", JSONArray(allowed.split(',').map { it.trim() }))
+                query.value("pre_shared_key", "presharedkey", "psk")?.let { peer.put("pre_shared_key", it) }
+                query.int("persistent_keepalive", "persistent_keepalive_interval")?.let {
+                    peer.put("persistent_keepalive_interval", it)
+                }
+                query.value("reserved")?.let { raw ->
+                    val bytes = raw.split(',').map { it.trim().toIntOrNull()
+                        ?: throw IllegalArgumentException("Invalid WireGuard reserved byte") }
+                    require(bytes.size == 3 && bytes.all { it in 0..255 }) { "WireGuard reserved must contain three bytes" }
+                    peer.put("reserved", JSONArray(bytes))
+                }
+                val endpoint = JSONObject()
+                    .put("type", "wireguard")
+                    .put("tag", "gm-probe-wireguard")
+                    .put("address", JSONArray(localAddresses.split(',').map { it.trim() }))
+                    .put("private_key", privateKey)
+                    .put("peers", JSONArray().put(peer))
+                query.int("mtu")?.let { endpoint.put("mtu", it) }
+                val config = JSONObject()
+                    .put("log", JSONObject().put("disabled", false).put("level", "warn").put("timestamp", true))
+                    .put("endpoints", JSONArray().put(endpoint))
+                    .put("outbounds", JSONArray())
+                    .put("route", JSONObject())
+                return config.toString()
             }
         }
 
