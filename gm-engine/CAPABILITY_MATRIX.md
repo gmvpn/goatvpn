@@ -27,7 +27,7 @@ Status is based on the implementation in this branch (not on live-device results
 | Full sing-box JSON/YAML config, single outbound JSON, outbound JSON array | Native config adapter | sing-box 1.14.9 primary | Preserves supplied DNS, endpoints, rule sets and route options; replaces inbound with local SOCKS, prepends a Probe-only route rule, and validates with `Libbox.checkConfig`. |
 | Clash / Clash.Meta YAML | Safe YAML converter | sing-box 1.14.9 primary | Converts supported proxy nodes and the first usable proxy group into native outbounds/selector; unsupported proxy types fail explicitly. |
 | Full Xray JSON config and MASQUE URI | Native JSON / URI adapter | Xray 26.10.31 auxiliary | Preserves Xray config sections and outbounds; MASQUE URI maps to Xray `masque` outbound settings, then receives a Probe SOCKS inbound and inbound-specific route rule. |
-| TUIC, AnyTLS, ShadowTLS, Hysteria v1, WireGuard (`wg://`) | Extended URI adapter | sing-box 1.14.9 primary | Maps credentials, TLS, ALPN, SNI, fingerprint, congestion control, relay mode, obfuscation, WireGuard keys/peer/address/reserved fields; final schema validation is performed by libbox. |
+| TUIC, AnyTLS, ShadowTLS, Hysteria v1, WireGuard (`wg://`, wg-quick `.conf`) | Extended URI / INI adapter | sing-box 1.14.9 primary | Maps credentials, TLS, ALPN, SNI, fingerprint, congestion control, relay mode, obfuscation, WireGuard interface keys, peers, AllowedIPs, DNS and MTU; final schema validation is performed by libbox. |
 | SOCKS4/5, HTTP(S), SSH, NaiveProxy | Extended URI adapter | sing-box 1.14.9 primary | Parses URI credentials and protocol-specific options; NaiveProxy availability depends on the Android libbox build including its optional feature. |
 
 
