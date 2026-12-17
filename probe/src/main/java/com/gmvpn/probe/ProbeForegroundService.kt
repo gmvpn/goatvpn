@@ -309,8 +309,21 @@ class ProbeForegroundService : Service() {
                             healthDurationMs = combined.healthDurationMs
                             speedDurationMs = combined.speedDurationMs
                             healthProcessBound = controller.isReady()
-                            if (health.status == "PASS" && !healthProcessBound) {
-                                failure = "IranCell network was lost during the combined Health/Speed test"
+                            if (!healthProcessBound) {
+                                // A proxy measurement made while the verified
+                                // cellular binding is lost cannot be published as
+                                // a trustworthy PASS, even if an earlier request
+                                // in the combined test succeeded.
+                                val networkFailure = "IranCell network was lost during the combined Health/Speed test"
+                                health = health.copy(
+                                    status = "INCONCLUSIVE",
+                                    reason = listOfNotNull(health.reason, networkFailure).joinToString("; ")
+                                )
+                                speed = speed?.copy(
+                                    status = "INCONCLUSIVE",
+                                    reason = listOfNotNull(speed?.reason, networkFailure).joinToString("; ")
+                                )
+                                failure = networkFailure
                             } else if (health.status != "PASS") {
                                 failure = health.reason ?: "Health stage did not pass; Speed stage skipped"
                             } else if (speed == null) {
