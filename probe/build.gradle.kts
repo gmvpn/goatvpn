@@ -28,6 +28,9 @@ android {
 dependencies {
     // Reuse the exact same libXray AAR as GoatVPN; do not package a second core.
     implementation(files("../app/libs/libXray.aar"))
+    // Optional at local development time; CI downloads and verifies the pinned AAR.
+    val pinnedLibbox = file("libs/libbox.aar")
+    if (pinnedLibbox.exists()) implementation(files(pinnedLibbox))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }
