@@ -11,6 +11,7 @@ import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.util.Log
+import com.gmvpn.engine.EngineRoutePlanner
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -1267,6 +1268,29 @@ class XrayTestClient(
     // Config test execution
     // ---------------------------------------------------------
 
+    private fun singBoxTestEngineRequiredReason(shareLink: String): String? {
+        val plan = runCatching { EngineRoutePlanner.plan(shareLink) }.getOrNull() ?: return null
+        if (plan.engine != EngineRoutePlanner.Engine.SING_BOX) return null
+
+        if (plan.reason in setOf(
+                "SING_BOX_NATIVE_JSON",
+                "CLASH_YAML_TO_SING_BOX",
+                "WIREGUARD_TO_SING_BOX"
+            )
+        ) {
+            return "SING_BOX_TEST_ENGINE_REQUIRED:${plan.protocol}"
+        }
+
+        val xrayTestUnsupported = setOf(
+            "tuic", "anytls", "shadowtls", "hysteria",
+            "naive", "naive+https", "wireguard", "ssh"
+        )
+        val unsupported = plan.protocol.split(",")
+            .map { it.trim().lowercase() }
+            .firstOrNull { it in xrayTestUnsupported }
+        return unsupported?.let { "SING_BOX_TEST_ENGINE_REQUIRED:$it" }
+    }
+
     suspend fun testConfigDetailedAwait(
         shareLink: String,
         timeoutMs: Long = 120_000L,
@@ -1284,6 +1308,11 @@ class XrayTestClient(
                 status = "INCONCLUSIVE",
                 reason = "Config link is empty"
             )
+        }
+
+        singBoxTestEngineRequiredReason(shareLink)?.let { reason ->
+            Log.i(TAG, "CONFIG_TEST_SKIPPED reason=" + reason)
+            return XrayTestResult(status = "INCONCLUSIVE", reason = reason)
         }
 
         if (
@@ -1417,6 +1446,11 @@ class XrayTestClient(
                 status = "INCONCLUSIVE",
                 reason = "Config link is empty"
             )
+        }
+
+        singBoxTestEngineRequiredReason(shareLink)?.let { reason ->
+            Log.i(TAG, "IPV6_TEST_SKIPPED reason=" + reason)
+            return XrayTestResult(status = "INCONCLUSIVE", reason = reason)
         }
 
         if (activeHealthPending) {
