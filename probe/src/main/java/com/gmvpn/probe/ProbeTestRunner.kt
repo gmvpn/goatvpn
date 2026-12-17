@@ -534,8 +534,9 @@ class ProbeTestRunner(
         // Native JSON is classified by its outbound schema, not by filename
         // or a brittle first-field assumption. Both full configs and single
         // outbound documents are supported.
-        val extendedSingBoxConfig = ExtendedSingBoxUriParser.parse(shareLink)
-        val nativeConfigText = extendedSingBoxConfig ?: shareLink
+        val yamlOrClashConfig = ClashYamlParser.parse(shareLink)
+        val extendedSingBoxConfig = if (yamlOrClashConfig == null) ExtendedSingBoxUriParser.parse(shareLink) else null
+        val nativeConfigText = yamlOrClashConfig ?: extendedSingBoxConfig ?: shareLink
         val nativeConfig = NativeConfigClassifier.classify(nativeConfigText)
         if (nativeConfig?.kind == NativeConfigClassifier.Kind.SING_BOX) {
             ProbeCrashLog.mark(appContext, "ENGINE_ROUTE selected=sing-box mode=native-json")
