@@ -623,6 +623,62 @@ object SingBoxRenderer {
         return result
     }
 
+
+    /**
+     * Render a production VPN config. Unlike renderConfig(), this replaces
+     * Probe's loopback SOCKS inbound with a TUN inbound. The Android host
+     * supplies the already-established VpnService TUN fd through PlatformInterface.
+     */
+    fun renderVpnConfig(
+        descriptors: List<Map<String, Any?>>,
+        mtu: Int = 1300
+    ): Map<String, Any?> {
+        if (descriptors.isEmpty()) throw ConversionException("INVALID_CONFIG", "outbounds")
+        if (mtu !in 576..9000) throw ConversionException("INVALID_CONFIG", "mtu")
+
+        val tags = descriptors.indices.map { "gm-node-$it" }
+        val nodeOutbounds = descriptors.mapIndexed { index, descriptor ->
+            renderOutbound(descriptor).toMutableMap().apply { put("tag", tags[index]) }
+        }
+        val selector = linkedMapOf<String, Any?>(
+            "type" to "selector",
+            "tag" to "proxy",
+            "outbounds" to tags,
+            "default" to tags.first()
+        )
+        val tunInbound = linkedMapOf<String, Any?>(
+            "type" to "tun",
+            "tag" to "tun-in",
+            "address" to listOf("10.0.0.1/30", "fd00:676f:6174::1/126"),
+            "mtu" to mtu,
+            // GoatVpnService already owns the Android routes and per-app policy.
+            // libbox receives a duplicate of that TUN descriptor via Binder.
+            "auto_route" to false,
+            "strict_route" to false,
+            "stack" to "system"
+        )
+        return linkedMapOf(
+            "log" to mapOf("disabled" to false, "level" to "info", "timestamp" to true),
+            "dns" to mapOf(
+                "servers" to listOf(
+                    mapOf(
+                        "tag" to "goat-remote-dns",
+                        "address" to "https://1.1.1.1/dns-query",
+                        "detour" to "proxy"
+                    )
+                ),
+                "final" to "goat-remote-dns"
+            ),
+            "inbounds" to listOf(tunInbound),
+            "outbounds" to listOf(selector) + nodeOutbounds + listOf(mapOf("type" to "direct", "tag" to "direct")),
+            "route" to mapOf(
+                "rules" to listOf(mapOf("protocol" to "dns", "action" to "hijack-dns")),
+                "final" to "proxy",
+                "auto_detect_interface" to false
+            )
+        )
+    }
+
     fun renderConfig(descriptor: Map<String, Any?>, listenPort: Int = 2080): Map<String, Any?> {
         if (listenPort !in 1..65535) throw ConversionException("INVALID_CONFIG", "listenPort")
         return mapOf(
