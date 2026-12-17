@@ -1,6 +1,8 @@
 package com.goatvpn.app
 
 import com.goatvpn.app.engine.NativeXrayBridge
+import com.gmvpn.engine.ExtendedXrayUriParser
+import com.gmvpn.engine.SubscriptionTextNormalizer
 
 import android.util.Base64
 import android.util.Log
@@ -20,50 +22,88 @@ internal object XrayConfigConverter {
         logTag: String
     ): JSONArray {
         require(links.isNotBlank()) { "Config link is empty" }
+        val normalized = SubscriptionTextNormalizer.decode(links).trim()
+        require(normalized.isNotBlank()) { "Config contains no share links" }
 
-        val normalizedLinks = normalizeLegacyVmessLinks(links)
-        require(normalizedLinks.isNotBlank()) { "Config contains no share links" }
+        parseNativeXrayOutbounds(normalized)?.let { return validateOutbounds(it, logTag) }
 
-        val payload = JSONObject()
-            .put("text", normalizedLinks)
+        val lines = normalized.replace("\r\n", "\n").lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
+            .toList()
+        val masqueLines = lines.filter { it.substringBefore("://").equals("masque", true) }
+        val standardLines = lines.filterNot { it.substringBefore("://").equals("masque", true) }
+        val outbounds = JSONArray()
 
-        val request = JSONObject()
-            .put("apiVersion", 3)
-            .put("method", "convertShareLinksToXrayJson")
-            .put("payload", payload)
+        if (standardLines.isNotEmpty()) {
+            val normalizedLinks = normalizeLegacyVmessLinks(standardLines.joinToString("\n"))
+            val request = JSONObject()
+                .put("apiVersion", 3)
+                .put("method", "convertShareLinksToXrayJson")
+                .put("payload", JSONObject().put("text", normalizedLinks))
+            val responseText = NativeXrayBridge.invokeNative(request.toString())
+            val response = try {
+                JSONObject(responseText)
+            } catch (error: Exception) {
+                throw IllegalStateException("Invalid libXray conversion response", error)
+            }
+            if (!response.optBoolean("success")) {
+                throw IllegalStateException(
+                    response.optString("error").takeIf { it.isNotBlank() }
+                        ?: "Failed to convert proxy links"
+                )
+            }
+            val converted = response.optJSONObject("data")?.optJSONArray("outbounds")
+                ?: throw IllegalStateException("No valid outbounds returned")
+            for (index in 0 until converted.length()) {
+                val outbound = converted.optJSONObject(index)
+                    ?: throw IllegalStateException("Invalid converted outbound at index $index")
+                outbounds.put(JSONObject(outbound.toString()))
+            }
+        }
 
-        val responseText = NativeXrayBridge.invokeNative(request.toString())
-        val response = try {
-            JSONObject(responseText)
+        masqueLines.forEachIndexed { lineIndex, line ->
+            val native = ExtendedXrayUriParser.parse(line)
+                ?: throw IllegalArgumentException("MASQUE URI could not be converted")
+            val nativeOutbounds = JSONObject(native).optJSONArray("outbounds")
+                ?: throw IllegalArgumentException("MASQUE adapter returned no outbounds")
+            for (index in 0 until nativeOutbounds.length()) {
+                val outbound = JSONObject(nativeOutbounds.getJSONObject(index).toString())
+                outbound.put("tag", "gm-masque-$lineIndex-$index")
+                outbounds.put(outbound)
+            }
+        }
+        return validateOutbounds(outbounds, logTag)
+    }
+
+    private fun parseNativeXrayOutbounds(input: String): JSONArray? {
+        if (!input.startsWith("{") && !input.startsWith("[")) return null
+        val value = try {
+            if (input.startsWith("[")) JSONArray(input) else JSONObject(input)
         } catch (error: Exception) {
-            throw IllegalStateException("Invalid libXray conversion response", error)
+            throw IllegalArgumentException("Malformed native Xray JSON", error)
         }
-
-        if (!response.optBoolean("success")) {
-            throw IllegalStateException(
-                response.optString("error").takeIf { it.isNotBlank() }
-                    ?: "Failed to convert proxy links"
-            )
+        val outbounds = when (value) {
+            is JSONArray -> JSONArray(value.toString())
+            is JSONObject -> when {
+                value.optString("protocol").isNotBlank() -> JSONArray().put(JSONObject(value.toString()))
+                value.optJSONArray("outbounds") != null -> JSONArray(value.optJSONArray("outbounds").toString())
+                else -> null
+            }
+            else -> null
         }
+        return outbounds
+    }
 
-        val data = response.optJSONObject("data")
-            ?: throw IllegalStateException("Missing conversion data")
-        val outbounds = data.optJSONArray("outbounds")
-            ?: throw IllegalStateException("No valid outbounds returned")
-
-        if (outbounds.length() == 0) {
-            throw IllegalStateException("No valid outbound found")
-        }
-
-        // Validate the Xray outbound shape without restricting protocol names.
+    private fun validateOutbounds(outbounds: JSONArray, logTag: String): JSONArray {
+        if (outbounds.length() == 0) throw IllegalStateException("No valid outbound found")
         for (index in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(index)
                 ?: throw IllegalStateException("Invalid outbound at index $index")
             if (outbound.optString("protocol").isBlank()) {
-                throw IllegalStateException("Outbound at index $index has no protocol")
+                throw IllegalStateException("Outbound at index $index has no Xray protocol")
             }
         }
-
         // Never log outbound JSON: it may contain UUIDs, passwords or tokens.
         Log.d(logTag, "OUTBOUND_CONVERSION_SUCCESS count=${outbounds.length()}")
         return outbounds
