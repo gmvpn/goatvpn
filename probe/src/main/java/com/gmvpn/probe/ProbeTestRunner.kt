@@ -531,17 +531,12 @@ class ProbeTestRunner(
     private fun startCore(shareLink: String): CoreSession {
         requireCellularReady()
 
-        // Full sing-box JSON is the lossless adapter for protocols and options
-        // that have no compact share-URI representation in GM Engine yet.
-        val suppliedJson = runCatching { JSONObject(shareLink.trim()) }.getOrNull()
-        val suppliedOutbounds = suppliedJson?.optJSONArray("outbounds")
-        val isSingBoxJson = suppliedOutbounds?.let { array ->
-            (0 until array.length()).any { index ->
-                array.optJSONObject(index)?.optString("type").orEmpty().isNotBlank()
-            }
-        } ?: false
-        if (isSingBoxJson) {
-            ProbeCrashLog.mark(appContext, "ENGINE_ROUTE selected=sing-box mode=raw-json reason=complete-outbound-config")
+        // Native JSON is classified by its outbound schema, not by filename
+        // or a brittle first-field assumption. Both full configs and single
+        // outbound documents are supported.
+        val nativeConfig = NativeConfigClassifier.classify(shareLink)
+        if (nativeConfig?.kind == NativeConfigClassifier.Kind.SING_BOX) {
+            ProbeCrashLog.mark(appContext, "ENGINE_ROUTE selected=sing-box mode=native-json")
             val runtime = singBoxCore.startRawConfig(shareLink)
             val session = CoreSession(runtime.port, "sing-box", runtime)
             try {
@@ -549,16 +544,42 @@ class ProbeTestRunner(
                 while (System.nanoTime() < deadline) {
                     requireCellularReady()
                     if (isSocksReady(session.port)) {
-                        ProbeCrashLog.mark(appContext, "CORE_READY engine=sing-box mode=raw-json port=${session.port}")
+                        ProbeCrashLog.mark(appContext, "CORE_READY engine=sing-box mode=native-json port=${session.port}")
                         return session
                     }
                     Thread.sleep(100L)
                 }
-                throw IllegalStateException("sing-box raw-config SOCKS listener did not become ready")
+                throw IllegalStateException("sing-box native JSON SOCKS listener did not become ready")
             } catch (error: Exception) {
                 if (!stopCore(session)) {
                     PROCESS_CORE_POISONED.set(true)
-                    throw IllegalStateException("sing-box raw-config startup failed and native shutdown is unconfirmed", error)
+                    throw IllegalStateException("sing-box native JSON startup failed and shutdown is unconfirmed", error)
+                }
+                throw error
+            }
+        }
+        if (nativeConfig?.kind == NativeConfigClassifier.Kind.XRAY) {
+            ProbeCrashLog.mark(appContext, "ENGINE_ROUTE selected=xray mode=native-json")
+            val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val cellularNetwork = connectivity.boundNetworkForProcess
+                ?: throw IllegalStateException("Probe has no process-bound cellular Network for Xray JSON")
+            val runtime = xrayProbeCore.startRawConfig(shareLink, cellularNetwork)
+            val session = CoreSession(runtime.port, "xray")
+            try {
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                while (System.nanoTime() < deadline) {
+                    requireCellularReady()
+                    if (isSocksReady(session.port)) {
+                        ProbeCrashLog.mark(appContext, "CORE_READY engine=xray mode=native-json port=${session.port}")
+                        return session
+                    }
+                    Thread.sleep(100L)
+                }
+                throw IllegalStateException("Xray native JSON SOCKS listener did not become ready")
+            } catch (error: Exception) {
+                if (!stopCore(session)) {
+                    PROCESS_CORE_POISONED.set(true)
+                    throw IllegalStateException("Xray native JSON startup failed and shutdown is unconfirmed", error)
                 }
                 throw error
             }
