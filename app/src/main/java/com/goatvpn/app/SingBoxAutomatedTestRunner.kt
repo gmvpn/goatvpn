@@ -1,0 +1,224 @@
+package com.goatvpn.app
+
+import android.content.Context
+import android.os.ParcelFileDescriptor
+import android.util.Log
+import com.goatvpn.app.engine.ISingBoxVpnHost
+import com.goatvpn.app.engine.SingBoxTestEngineClient
+import com.gmvpn.engine.ShareLinkParser
+import com.gmvpn.engine.SingBoxRenderer
+import org.json.JSONObject
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URL
+import java.net.HttpURLConnection
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * First production test path for sing-box-native share links.
+ *
+ * The Go runtime is isolated in :singbox_test. Measurements are made by the
+ * app process through its test-only loopback SOCKS inbound. A failed proxy
+ * transfer is INCONCLUSIVE (not FAIL) because this runner does not yet have
+ * the independent direct-cellular control used by XrayTestService.
+ */
+internal class SingBoxAutomatedTestRunner(context: Context) {
+    companion object {
+        private const val TAG = "GoatVPN-SingBoxAutoTest"
+        private const val HEALTH_URL = "https://www.gstatic.com/generate_204"
+        private const val DOWNLOAD_PRIMARY = "https://speed.cloudflare.com/__down?bytes=524288"
+        private const val DOWNLOAD_SECONDARY = "https://cachefly.cachefly.net/1mb.test"
+        private const val CONNECT_TIMEOUT_MS = 8_000
+        private const val READ_TIMEOUT_MS = 12_000
+        private const val MAX_BYTES = 512L * 1024L
+    }
+
+    private val app = context.applicationContext
+    private val engine = SingBoxTestEngineClient(app)
+    private val activeConnection = AtomicReference<HttpURLConnection?>(null)
+
+    private data class Measurement(
+        val ok: Boolean,
+        val bytes: Long,
+        val speedKbps: Double?,
+        val ttfbMs: Long?,
+        val reason: String?
+    )
+
+    fun run(
+        shareLink: String,
+        thresholdKbps: Double,
+        timeoutMs: Long = 120_000L
+    ): XrayTestResult {
+        var port = -1
+        var started = false
+        val began = System.nanoTime()
+        try {
+            require(shareLink.isNotBlank()) { "empty sing-box share link" }
+            require(thresholdKbps.isFinite() && thresholdKbps >= 0.0) { "invalid speed threshold" }
+            val descriptor = ShareLinkParser.parseDescriptor(shareLink)
+            val portSocket = ServerSocket(0)
+            port = try { portSocket.localPort } finally { portSocket.close() }
+            val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port)).toString()
+            val version = engine.start(config, hostBinder())
+            started = true
+            Log.i(TAG, "SINGBOX_AUTO_TEST_STARTED protocol=${descriptor["protocol"]} version=$version socksPort=$port")
+
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(1L))
+            var ready = false
+            while (System.nanoTime() < deadline) {
+                ensureNotInterrupted()
+                if (isSocksReady(port)) {
+                    ready = true
+                    break
+                }
+                Thread.sleep(100L)
+            }
+            if (!ready) return inconclusive("sing-box SOCKS inbound did not become ready within timeout")
+
+            val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
+            val health = request(HEALTH_URL, proxy, 8L * 1024L, deadline, expect204 = true)
+            if (!health.ok) {
+                return inconclusive("sing-box health request failed: ${health.reason}")
+            }
+
+            val primary = request(DOWNLOAD_PRIMARY, proxy, MAX_BYTES, deadline)
+            val secondary = if (!primary.ok || primary.bytes < MAX_BYTES) {
+                request(DOWNLOAD_SECONDARY, proxy, MAX_BYTES, deadline)
+            } else null
+            val selected = listOfNotNull(primary, secondary).filter { it.ok && it.speedKbps != null }
+                .maxByOrNull { it.speedKbps ?: 0.0 }
+            if (selected == null) {
+                return inconclusive(
+                    "sing-box proxy download did not complete; " +
+                        "Cloudflare=${primary.bytes}B (${primary.reason}), " +
+                        "CacheFly=${secondary?.bytes ?: 0L}B (${secondary?.reason ?: "not attempted"})"
+                )
+            }
+            val speed = selected.speedKbps ?: return inconclusive("sing-box produced no valid throughput measurement")
+            val status = if (speed < thresholdKbps) "SLOW" else "PASS"
+            return XrayTestResult(
+                status = status,
+                downloadSpeedKbps = speed,
+                target1SpeedKbps = primary.speedKbps,
+                target2SpeedKbps = secondary?.speedKbps,
+                successfulDownloadTarget = if (selected === primary) "CLOUDFLARE" else "CACHEFLY",
+                bestMeasuredTarget = if ((primary.speedKbps ?: -1.0) >= (secondary?.speedKbps ?: -1.0)) "CLOUDFLARE" else "CACHEFLY",
+                proxyBytesRead = primary.bytes + (secondary?.bytes ?: 0L),
+                slowThresholdKbps = thresholdKbps,
+                target1TtfbMs = primary.ttfbMs,
+                target2TtfbMs = secondary?.ttfbMs,
+                reason = "engine=sing-box version=$version; directHealthy=unknown; " +
+                    "health=PASS; bestTarget=${if (selected === primary) "Cloudflare" else "CacheFly"}; " +
+                    "elapsedMs=${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began)}"
+            )
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            return XrayTestResult(status = "CANCELLED", reason = "sing-box test cancelled")
+        } catch (error: Throwable) {
+            Log.e(TAG, "SINGBOX_AUTO_TEST_ERROR", error)
+            return inconclusive("sing-box test setup/runtime error: ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
+        } finally {
+            activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
+            if (started) {
+                val stopped = engine.stop()
+                Log.i(TAG, "SINGBOX_AUTO_TEST_STOP_CONFIRMED=$stopped")
+                if (!stopped) {
+                    Log.e(TAG, "SINGBOX_AUTO_TEST_CORE_POISONED stopUnconfirmed=true")
+                } else {
+                    engine.shutdown()
+                }
+            } else {
+                engine.shutdown()
+            }
+        }
+    }
+
+    private fun request(
+        target: String,
+        proxy: Proxy,
+        maxBytes: Long,
+        deadlineNs: Long,
+        expect204: Boolean = false
+    ): Measurement {
+        ensureNotInterrupted()
+        val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+        if (remainingMs <= 0L) return Measurement(false, 0, null, null, "overall timeout")
+        var connection: HttpURLConnection? = null
+        val startedNs = System.nanoTime()
+        return try {
+            connection = URL(target).openConnection(proxy) as HttpURLConnection
+            activeConnection.set(connection)
+            connection.connectTimeout = minOf(CONNECT_TIMEOUT_MS.toLong(), remainingMs).toInt().coerceAtLeast(1)
+            connection.readTimeout = minOf(READ_TIMEOUT_MS.toLong(), remainingMs).toInt().coerceAtLeast(1)
+            connection.instanceFollowRedirects = true
+            connection.setRequestProperty("User-Agent", "GoatVPN-SingBox-Test/1.0")
+            val code = connection.responseCode
+            val ttfb = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+            if (expect204) {
+                return if (code == 204 || code in 200..299) Measurement(true, 0, null, ttfb, null)
+                else Measurement(false, 0, null, ttfb, "HTTP $code")
+            }
+            if (code !in 200..299) return Measurement(false, 0, null, ttfb, "HTTP $code")
+            var total = 0L
+            val buffer = ByteArray(16 * 1024)
+            connection.inputStream.use { input ->
+                while (total < maxBytes) {
+                    ensureNotInterrupted()
+                    if (System.nanoTime() >= deadlineNs) break
+                    val read = input.read(buffer, 0, minOf(buffer.size.toLong(), maxBytes - total).toInt())
+                    if (read < 0) break
+                    if (read > 0) total += read
+                }
+            }
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs).coerceAtLeast(1L)
+            val speed = if (total > 0) total.toDouble() / 1024.0 / (elapsedMs / 1000.0) else null
+            Measurement(total >= maxBytes, total, speed, ttfb, if (total >= maxBytes) null else "partial transfer")
+        } catch (error: Throwable) {
+            Measurement(false, 0, null, null, "${error.javaClass.simpleName}: ${error.message.orEmpty()}")
+        } finally {
+            if (connection != null) {
+                activeConnection.compareAndSet(connection, null)
+                runCatching { connection.disconnect() }
+            }
+        }
+    }
+
+    private fun isSocksReady(port: Int): Boolean = runCatching {
+        Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 250) }
+    }.isSuccess
+
+    private fun ensureNotInterrupted() {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("sing-box test interrupted")
+    }
+
+    private fun inconclusive(reason: String) = XrayTestResult(
+        status = "INCONCLUSIVE",
+        reason = "engine=sing-box; $reason"
+    )
+
+    private fun hostBinder(): ISingBoxVpnHost = object : ISingBoxVpnHost.Stub() {
+        override fun duplicateTunFd(): ParcelFileDescriptor {
+            throw UnsupportedOperationException("sing-box test runtime must not request a TUN")
+        }
+        override fun protectSocket(socket: ParcelFileDescriptor): Boolean {
+            return try {
+                GoatVpnService.protectSocket(socket.fd)
+            } finally {
+                runCatching { socket.close() }
+            }
+        }
+        override fun recordEngineLog(level: String, message: String) {
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = "SINGBOX_TEST_NATIVE_LOG",
+                level = level,
+                module = "SingBoxAutomatedTestRunner",
+                message = message.take(2000)
+            )
+        }
+    }
+}
