@@ -105,7 +105,7 @@ jobs:
       - name: Run engine routing and Probe unit tests
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon :gm-engine:testDebugUnitTest :probe:testDebugUnitTest
+          ./gradlew --no-daemon :gm-engine:testDebugUnitTest :probe:testDebugUnitTest :app:testDebugUnitTest
 
       - name: Assemble GoatVPN and Probe debug APKs
         run: ./gradlew --no-daemon :app:assembleDebug :probe:assembleDebug
