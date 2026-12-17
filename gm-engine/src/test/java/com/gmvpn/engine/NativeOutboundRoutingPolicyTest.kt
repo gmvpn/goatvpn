@@ -58,8 +58,35 @@ class NativeOutboundRoutingPolicyTest {
 
     @Test
     fun singBoxDefaultRouteUsesSelectedProxyEvenWhenConfigSaysDirect() {
-        val route = JSONObject().put("final", "direct")
-        NativeOutboundRoutingPolicy.setSingBoxFinal(route, "proxy")
+        val route = JSONObject()
+            .put("final", "direct")
+            .put("rules", JSONArray().put(JSONObject()
+                .put("action", "route")
+                .put("outbound", "direct")))
+        val outbounds = JSONArray()
+            .put(JSONObject().put("type", "direct").put("tag", "direct"))
+            .put(JSONObject().put("type", "vless").put("tag", "proxy"))
+
+        NativeOutboundRoutingPolicy.setSingBoxFinal(route, "proxy", outbounds)
+
         assertEquals("proxy", route.optString("final"))
+        assertEquals("proxy", route.getJSONArray("rules").getJSONObject(0).optString("outbound"))
+    }
+
+    @Test
+    fun xrayCatchAllDirectRuleIsReplacedWithProxyFallback() {
+        val root = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct"))
+                .put(JSONObject().put("protocol", "vless").put("tag", "proxy")))
+            .put("routing", JSONObject().put("rules", JSONArray().put(JSONObject()
+                .put("type", "field")
+                .put("outboundTag", "direct"))))
+
+        NativeOutboundRoutingPolicy.ensureXrayFallback(root, "tun-in")
+
+        val rules = root.getJSONObject("routing").getJSONArray("rules")
+        assertEquals("proxy", rules.getJSONObject(0).optString("outboundTag"))
+        assertEquals("proxy", rules.getJSONObject(1).optString("outboundTag"))
     }
 }
