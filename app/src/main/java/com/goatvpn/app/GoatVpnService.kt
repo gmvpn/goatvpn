@@ -1562,14 +1562,33 @@ class GoatVpnService : VpnService() {
     ): String {
 
         val normalized = SubscriptionTextNormalizer.decode(shareLink)
-        val masqueConfig = runCatching { ExtendedXrayUriParser.parse(normalized) }.getOrNull()
-        if (masqueConfig != null) {
-            return buildNativeXrayVpnConfig(fd, masqueConfig, ipFamily)
+        val lines = normalized.replace("\r\n", "\n").lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
+            .toList()
+        require(lines.isNotEmpty()) { "Xray subscription is empty" }
+        val outbounds = JSONArray()
+        lines.forEach { line ->
+            val scheme = line.substringBefore("://").lowercase()
+            if (scheme == "masque") {
+                val native = ExtendedXrayUriParser.parse(line)
+                    ?: throw IllegalArgumentException("MASQUE URI could not be converted")
+                val nativeOutbounds = JSONObject(native).optJSONArray("outbounds")
+                    ?: throw IllegalArgumentException("MASQUE adapter returned no outbounds")
+                for (index in 0 until nativeOutbounds.length()) {
+                    outbounds.put(nativeOutbounds.get(index))
+                }
+            } else {
+                val converted = XrayConfigConverter.convertShareLinksToOutbounds(
+                    links = line,
+                    logTag = "GoatVPN"
+                )
+                for (index in 0 until converted.length()) {
+                    outbounds.put(converted.get(index))
+                }
+            }
         }
-        val outbounds = XrayConfigConverter.convertShareLinksToOutbounds(
-            links = normalized,
-            logTag = "GoatVPN"
-        )
+        require(outbounds.length() > 0) { "Xray adapter produced no outbounds" }
         XrayIpFamilyPolicy.apply(outbounds, ipFamily)
 
         return createXrayConfig(
