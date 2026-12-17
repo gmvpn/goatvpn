@@ -8,6 +8,12 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import io.nekohasekai.libbox.CommandServer
+import io.nekohasekai.libbox.CommandClient
+import io.nekohasekai.libbox.CommandClientHandler
+import io.nekohasekai.libbox.CommandClientOptions
+import io.nekohasekai.libbox.CommandStatus
+import io.nekohasekai.libbox.StatusMessage
+import io.nekohasekai.libbox.newCommandClient
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.NetworkInterfaceIterator
@@ -48,6 +54,8 @@ class SingBoxRuntimeService : Service() {
 
     private val lock = Any()
     private var commandServer: CommandServer? = null
+    private var statusClient: CommandClient? = null
+    private var trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
     private var running = false
 
     private val binder = object : ISingBoxEngine.Stub() {
@@ -58,6 +66,7 @@ class SingBoxRuntimeService : Service() {
         override fun isRunning(): Boolean = synchronized(lock) { running }
         override fun engineVersion(): String =
             runCatching { Libbox.version() }.getOrDefault(ENGINE_VERSION)
+        override fun trafficStats(): LongArray = synchronized(lock) { trafficSnapshot.copyOf() }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -125,6 +134,7 @@ class SingBoxRuntimeService : Service() {
                 server.startOrReloadService(configJson, overrides)
                 commandServer = server
                 running = true
+                startStatusClient()
                 Log.i(TAG, "SINGBOX_SERVICE_RUNNING version=" + Libbox.version())
             } catch (error: Throwable) {
                 runCatching { server.closeService() }
@@ -135,8 +145,51 @@ class SingBoxRuntimeService : Service() {
         }
     }
 
+    private fun startStatusClient() {
+        val handler = Proxy.newProxyInstance(
+            CommandClientHandler::class.java.classLoader,
+            arrayOf(CommandClientHandler::class.java)
+        ) { proxy, method, args ->
+            when (method.name) {
+                "writeStatus" -> {
+                    val status = args?.firstOrNull() as? StatusMessage
+                    if (status != null) {
+                        synchronized(lock) {
+                            trafficSnapshot = longArrayOf(
+                                status.uplink,
+                                status.downlink,
+                                status.uplinkTotal,
+                                status.downlinkTotal,
+                                if (status.trafficAvailable) 1L else 0L
+                            )
+                        }
+                    }
+                    null
+                }
+                "connected", "disconnected", "setDefaultLogLevel", "clearLogs",
+                "writeLogs", "writeGroups", "writeOutbounds", "initializeClashMode",
+                "updateClashMode", "writeConnectionEvents" -> null
+                "hashCode" -> System.identityHashCode(proxy)
+                "equals" -> proxy === args?.firstOrNull()
+                "toString" -> "GoatVPNSingBoxStatusHandler"
+                else -> defaultValue(method.returnType)
+            }
+        } as CommandClientHandler
+        val options = CommandClientOptions().apply {
+            statusInterval = 1_000_000_000L
+            addCommand(CommandStatus)
+        }
+        val client = newCommandClient(handler, options)
+            ?: throw IllegalStateException("Unable to create sing-box status client")
+        client.connect()
+        statusClient = client
+        Log.i(TAG, "SINGBOX_STATUS_CLIENT_CONNECTED")
+    }
+
     private fun stopRuntime(): Boolean = synchronized(lock) {
         val server = commandServer ?: return@synchronized true
+        runCatching { statusClient?.disconnect() }
+        statusClient = null
         var serviceClosed = false
         var serverClosed = false
         try {
@@ -153,6 +206,7 @@ class SingBoxRuntimeService : Service() {
         }
         if (serviceClosed && serverClosed) {
             commandServer = null
+            trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
             running = false
             Log.i(TAG, "SINGBOX_STOP_CONFIRMED")
             true
