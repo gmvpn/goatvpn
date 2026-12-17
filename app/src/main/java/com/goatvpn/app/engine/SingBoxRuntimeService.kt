@@ -118,7 +118,7 @@ class SingBoxRuntimeService : Service() {
         synchronized(lock) {
             check(commandServer == null) { "sing-box runtime is already allocated" }
             ensureSetup()
-            val server = Libbox.newCommandServer(commandHandler(), platformInterface(host))
+            val server = Libbox.newCommandServer(commandHandler(host), platformInterface(host))
             try {
                 Log.i(TAG, "SINGBOX_COMMAND_SERVER_START_BEGIN")
                 server.start()
@@ -289,7 +289,7 @@ class SingBoxRuntimeService : Service() {
         ) as PlatformInterface
     }
 
-    private fun commandHandler(): CommandServerHandler {
+    private fun commandHandler(host: ISingBoxVpnHost): CommandServerHandler {
         val handler = InvocationHandler { proxy, method, args ->
             when (method.name) {
                 "getSystemProxyStatus" -> SystemProxyStatus().apply {
@@ -299,7 +299,9 @@ class SingBoxRuntimeService : Service() {
                 "connectSSHAgent" -> -1
                 "writeDebugMessage" -> {
                     val message = args?.firstOrNull()?.toString().orEmpty()
-                    Log.d(TAG, redactNativeLog(message).take(2500))
+                    val safeMessage = redactNativeLog(message).take(2500)
+                    Log.d(TAG, safeMessage)
+                    runCatching { host.recordEngineLog("DEBUG", safeMessage) }
                     null
                 }
                 "serviceStop", "serviceReload", "setSystemProxyEnabled",
@@ -356,8 +358,8 @@ class SingBoxRuntimeService : Service() {
 
     private fun redactNativeLog(input: String): String {
         return input
-            .replace(Regex("(?i)(password|passwd|uuid|token|authorization|private[_-]?key)(\\s*[=:]\\s*)[^\\s,;]+"), "$1$2[REDACTED]")
-            .replace(Regex("(?i)(vless|vmess|trojan|ss|hysteria2)://[^\\s]+"), "$1://[REDACTED]")
+            .replace(Regex("(?i)(password|passwd|auth(?:_str)?|secret|uuid|token|authorization|private[_-]?key)(\\s*[=:]\\s*)[^\\s,;]+"), "$1$2[REDACTED]")
+            .replace(Regex("(?i)(vless|vmess|trojan|ss|ssr|hysteria|hysteria2|tuic|anytls|shadowtls|masque|wireguard|wg|naive|socks5|socks4|socks|https?|ssh)://[^\\s]+"), "$1://[REDACTED]")
     }
 
     override fun onDestroy() {
