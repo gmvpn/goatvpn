@@ -54,7 +54,9 @@ jobs:
           grep -F 'com.github.singbox-android:libbox:1.14.9' probe/build.gradle.kts
           grep -F 'ENGINE_VERSION = "1.14.9"' probe/src/main/java/com/gmvpn/probe/SingBoxProbeCore.kt
           ! grep -F 'libXray.aar' probe/build.gradle.kts
-          grep -F 'libXray.aar' app/build.gradle.kts
+          ! grep -F 'libXray.aar' app/build.gradle.kts
+          grep -F 'com.github.singbox-android:libbox:1.14.9' app/build.gradle.kts
+          grep -F 'NativeXrayBridge' app/src/main/java/com/goatvpn/app/engine/NativeXrayBridge.kt
           grep -F 'ProbeXrayService' app/src/main/AndroidManifest.xml
 
       - name: Run Probe unit tests
