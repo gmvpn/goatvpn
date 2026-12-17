@@ -368,6 +368,84 @@ internal class SingBoxProbeCore(context: Context) {
         }
     }
 
+    /**
+     * Accept a complete sing-box JSON config as a lossless path for protocol
+     * families and options that do not have a share-URI adapter yet.
+     * Probe replaces the source inbound/route with a local SOCKS-only test path
+     * while preserving the supplied outbounds and DNS configuration.
+     */
+    fun startRawConfig(rawConfig: String): Session {
+        ensureSetup()
+        val source = JSONObject(rawConfig)
+        val outbounds = source.optJSONArray("outbounds")
+            ?: throw IllegalArgumentException("sing-box JSON has no outbounds array")
+        require(outbounds.length() > 0) { "sing-box JSON contains no outbounds" }
+
+        var selectedTag: String? = null
+        for (index in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(index)
+                ?: throw IllegalArgumentException("Invalid sing-box outbound at index $index")
+            val type = outbound.optString("type").lowercase()
+            if (type.isBlank()) throw IllegalArgumentException("sing-box outbound has no type")
+            if (type !in setOf("direct", "block", "dns", "selector", "urltest", "url-test")) {
+                val tag = outbound.optString("tag").ifBlank { "probe-outbound-$index" }
+                outbound.put("tag", tag)
+                selectedTag = tag
+                break
+            }
+        }
+        if (selectedTag == null) {
+            // A selector/urltest group is a valid proxy candidate when it is
+            // the only non-direct route in the supplied config.
+            for (index in 0 until outbounds.length()) {
+                val outbound = outbounds.optJSONObject(index) ?: continue
+                if (outbound.optString("type").lowercase() in setOf("selector", "urltest", "url-test")) {
+                    val tag = outbound.optString("tag").ifBlank { "probe-outbound-$index" }
+                    outbound.put("tag", tag)
+                    selectedTag = tag
+                    break
+                }
+            }
+        }
+        val finalTag = selectedTag ?: throw IllegalArgumentException("sing-box JSON has no proxy outbound")
+
+        val port = ServerSocket(0).use { it.localPort }
+        val config = JSONObject(rawConfig)
+        config.put("inbounds", org.json.JSONArray().put(JSONObject()
+            .put("type", "socks").put("tag", "gm-probe-socks")
+            .put("listen", "127.0.0.1").put("listen_port", port)))
+        // A Probe run must measure one chosen proxy path, not inherit a
+        // provider's device routing rules or unrelated inbounds.
+        config.put("route", JSONObject().put("final", finalTag))
+        if (!config.has("log")) {
+            config.put("log", JSONObject().put("disabled", false).put("level", "warn").put("timestamp", true))
+        }
+
+        val configJson = config.toString()
+        val summary = "rawSingBoxConfig=true outboundCount=${outbounds.length()} selectedOutbound=$finalTag socksPort=$port"
+        ProbeCrashLog.mark(app, "SINGBOX_RAW_CONFIG_CHECK_BEGIN $summary")
+        Libbox.checkConfig(configJson)
+        ProbeCrashLog.mark(app, "SINGBOX_RAW_CONFIG_CHECK_OK engine=${Libbox.version()} $summary")
+
+        val server = Libbox.newCommandServer(commandHandler(), platformInterface())
+        try {
+            server.start()
+            val overrideOptions = OverrideOptions().apply {
+                autoRedirect = false
+                includePackage = emptyStringIterator()
+                excludePackage = emptyStringIterator()
+            }
+            server.startOrReloadService(configJson, overrideOptions)
+            ProbeCrashLog.mark(app, "SINGBOX_RAW_CONFIG_SERVICE_STARTED $summary")
+            return Session(port, server)
+        } catch (error: Throwable) {
+            ProbeCrashLog.recordException(app, "SINGBOX_RAW_CONFIG_START_FAILED $summary", error)
+            runCatching { server.closeService() }
+            runCatching { server.close() }
+            throw error
+        }
+    }
+
     private fun safeConfigSummary(config: JSONObject, descriptor: Map<String, Any?>, port: Int): String {
         val inbounds = config.optJSONArray("inbounds")
         val outbounds = config.optJSONArray("outbounds")
