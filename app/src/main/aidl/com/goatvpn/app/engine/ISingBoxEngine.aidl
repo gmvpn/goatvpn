@@ -5,4 +5,5 @@ interface ISingBoxEngine {
     boolean stop();
     boolean isRunning();
     String engineVersion();
+    long[] trafficStats();
 }
