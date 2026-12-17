@@ -1730,9 +1730,38 @@ class GoatVpnService : VpnService() {
                 existingRoute.put("final", selectedTag)
             }
         }
+        val originalInbounds = root.optJSONArray("inbounds") ?: JSONArray()
+        val originalInboundTags = (0 until originalInbounds.length())
+            .mapNotNull { originalInbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
+            .distinct()
+        val tunTag = originalInboundTags.firstOrNull() ?: "tun-in"
+        val route = root.optJSONObject("route") ?: JSONObject()
+        val rules = route.optJSONArray("rules") ?: JSONArray()
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            when (val inboundValue = rule.opt("inbound")) {
+                is String -> {
+                    require(inboundValue in originalInboundTags) {
+                        "Native sing-box route references unknown inbound tag: " + inboundValue
+                    }
+                    rule.put("inbound", tunTag)
+                }
+                is JSONArray -> {
+                    val mapped = JSONArray()
+                    for (tagIndex in 0 until inboundValue.length()) {
+                        val oldTag = inboundValue.getString(tagIndex)
+                        require(oldTag in originalInboundTags) {
+                            "Native sing-box route references unknown inbound tag: " + oldTag
+                        }
+                        if ((0 until mapped.length()).none { mapped.getString(it) == tunTag }) mapped.put(tunTag)
+                    }
+                    rule.put("inbound", mapped)
+                }
+            }
+        }
         val tunInbound = JSONObject()
             .put("type", "tun")
-            .put("tag", "tun-in")
+            .put("tag", tunTag)
             .put("address", JSONArray().put("10.0.0.1/30").put("fd00:676f:6174::1/126"))
             .put("mtu", 1300)
             .put("auto_route", false)
@@ -1740,10 +1769,8 @@ class GoatVpnService : VpnService() {
             .put("stack", "system")
         root.put("inbounds", JSONArray().put(tunInbound))
 
-        val route = root.optJSONObject("route") ?: JSONObject()
         if (route.optString("final").isBlank()) route.put("final", selectedTag)
         route.put("auto_detect_interface", false)
-        val rules = route.optJSONArray("rules") ?: JSONArray()
         if ((0 until rules.length()).none { rules.optJSONObject(it)?.optString("action") == "hijack-dns" }) {
             rules.put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
         }
@@ -1788,8 +1815,35 @@ class GoatVpnService : VpnService() {
         val env = root.optJSONObject("env") ?: JSONObject()
         env.put("xray.tun.fd", fd.toString())
         root.put("env", env)
+        val originalInbounds = root.optJSONArray("inbounds") ?: JSONArray()
+        val originalInboundTags = (0 until originalInbounds.length())
+            .mapNotNull { originalInbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
+            .distinct()
+        val tunTag = originalInboundTags.firstOrNull() ?: "tun-in"
+        val routing = root.optJSONObject("routing")
+        val routingRules = routing?.optJSONArray("rules")
+        if (routingRules != null) {
+            for (index in 0 until routingRules.length()) {
+                val rule = routingRules.optJSONObject(index) ?: continue
+                val inboundTags = rule.opt("inboundTag") ?: continue
+                val values = when (inboundTags) {
+                    is JSONArray -> inboundTags
+                    is String -> JSONArray().put(inboundTags)
+                    else -> throw IllegalArgumentException("Invalid Xray inboundTag routing rule")
+                }
+                val mapped = JSONArray()
+                for (tagIndex in 0 until values.length()) {
+                    val oldTag = values.getString(tagIndex)
+                    require(oldTag in originalInboundTags) {
+                        "Native Xray route references unknown inbound tag: " + oldTag
+                    }
+                    if ((0 until mapped.length()).none { mapped.getString(it) == tunTag }) mapped.put(tunTag)
+                }
+                rule.put("inboundTag", mapped)
+            }
+        }
         val tunInbound = JSONObject()
-            .put("tag", "tun-in")
+            .put("tag", tunTag)
             .put("port", 0)
             .put("protocol", "tun")
             .put("settings", JSONObject().put("name", "goatvpn").put("mtu", 1300))
