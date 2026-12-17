@@ -2903,7 +2903,8 @@ class XrayTestService : VpnService() {
             xrayStartAttempted = true
             startXrayForDownload(
                 outbounds = outbounds,
-                port = port
+                port = port,
+                nativeRouting = XrayConfigConverter.nativeXrayRouting(shareLink)
             )
 
             ensureTestNotCancelled()
@@ -3203,7 +3204,8 @@ class XrayTestService : VpnService() {
 
     private fun startXrayForDownload(
         outbounds: JSONArray,
-        port: Int
+        port: Int,
+        nativeRouting: JSONObject? = null
     ) {
 
         ensureTestNotCancelled()
@@ -3244,6 +3246,10 @@ class XrayTestService : VpnService() {
             .put("log", logConfig)
             .put("inbounds", JSONArray().put(inbound))
             .put("outbounds", outbounds)
+        nativeRouting?.let {
+            NativeOutboundRoutingPolicy.remapXrayInboundRules(it, "socks-in")
+            xrayConfig.put("routing", it)
+        }
 
         val selectedOutbound = NativeOutboundRoutingPolicy.ensureXrayFallback(xrayConfig, "socks-in")
         Log.i(TAG, "TEST_PROXY_OUTBOUND_SELECTED tag=$selectedOutbound")
@@ -3517,7 +3523,11 @@ class XrayTestService : VpnService() {
             // Mark before entering native startup: runXray can partially start
             // and then throw, in which case cleanup must still stop it.
             xrayStartAttempted = true
-            startXrayForDownload(outbounds, port)
+            startXrayForDownload(
+                outbounds = outbounds,
+                port = port,
+                nativeRouting = XrayConfigConverter.nativeXrayRouting(shareLink)
+            )
 
             ensureTestNotCancelled()
 
