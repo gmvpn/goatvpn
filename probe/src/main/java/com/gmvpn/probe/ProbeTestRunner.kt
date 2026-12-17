@@ -885,7 +885,8 @@ class ProbeTestRunner(
             val transferStarted = System.nanoTime()
             transferStartedNs = transferStarted
             // The socket inactivity timeout was configured before responseCode.
-            // This monotonic deadline bounds the total body duration between reads.
+            // The total deadline is checked between reads; a blocked read is bounded
+            // by the socket inactivity timeout and can overrun the deadline by at most that interval.
             connection.inputStream.use { input ->
                 val buffer = ByteArray(16 * 1024)
                 val transferDeadlineNs = transferStarted + TimeUnit.MILLISECONDS.toNanos(MAX_TARGET_TRANSFER_MS)
@@ -902,8 +903,6 @@ class ProbeTestRunner(
                     if (remainingMs <= 0L) {
                         throw java.net.SocketTimeoutException("total target transfer deadline elapsed")
                     }
-                    connection.readTimeout = minOf(TRANSFER_TIMEOUT_MS.toLong(), remainingMs)
-                        .coerceAtLeast(1L).toInt()
                     val count = input.read(
                         buffer, 0, minOf(buffer.size.toLong(), targetBytes - bytes).toInt()
                     )
