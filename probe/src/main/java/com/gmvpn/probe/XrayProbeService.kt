@@ -36,7 +36,8 @@ class XrayProbeService : Service() {
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "GMVPN-Xray-Worker").apply { isDaemon = true } }
     private lateinit var handlerThread: HandlerThread
     private lateinit var messenger: Messenger
-    private var activePort: Int? = null
+    @Volatile private var activePort: Int? = null
+    @Volatile private var startAttempted: Boolean = false
     private var boundNetwork: Network? = null
 
     override fun onCreate() {
@@ -142,6 +143,7 @@ class XrayProbeService : Service() {
                 .put("inbounds", JSONArray().put(inbound))
                 .put("outbounds", outbounds)
             ProbeCrashLog.mark(applicationContext, "XRAY_START_BEGIN port=$port count=${outbounds.length()} cellularBound=true")
+            startAttempted = true
             invoke("runXray", JSONObject().put("xrayJson", config.toString()))
             activePort = port
             ProbeCrashLog.mark(applicationContext, "XRAY_START_RETURNED port=$port")
@@ -157,6 +159,7 @@ class XrayProbeService : Service() {
         return try {
             invoke("stopXray")
             activePort = null
+            startAttempted = false
             val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             connectivity.bindProcessToNetwork(null)
             boundNetwork = null
@@ -169,7 +172,7 @@ class XrayProbeService : Service() {
     }
 
     override fun onDestroy() {
-        if (activePort != null) runCatching { stopXray() }
+        if (startAttempted || activePort != null) runCatching { stopXray() }
         worker.shutdownNow()
         handlerThread.quitSafely()
         super.onDestroy()
