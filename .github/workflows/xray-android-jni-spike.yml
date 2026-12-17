@@ -18,6 +18,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
+      - name: Checkout GoatVPN JNI shim sources
+        uses: actions/checkout@v4
+
       - name: Checkout pinned libXray source
         uses: actions/checkout@v4
         with:
