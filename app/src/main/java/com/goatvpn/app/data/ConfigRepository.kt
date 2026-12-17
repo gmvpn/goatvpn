@@ -904,6 +904,7 @@ class ConfigRepository(context: Context) {
 
             if (
                 !result.isPassed &&
+                !result.isInconclusive &&
                 proxyBelowAcceptanceFloor &&
                 directBelowFailureFloor
             ) {
@@ -938,6 +939,8 @@ class ConfigRepository(context: Context) {
             // ------------------------------------------
 
             if (result.isInconclusive) {
+                val engineTestUnavailable =
+                    result.reason?.startsWith("SING_BOX_TEST_ENGINE_REQUIRED") == true
 
                 Log.d(
                     TAG,
@@ -949,7 +952,7 @@ class ConfigRepository(context: Context) {
                 if (isGeneralTest) {
                     // INCONCLUSIVE is evidence against the config only when
                     // the direct path was independently confirmed healthy.
-                    if (result.directHealthy == true) {
+                    if (result.directHealthy == true || engineTestUnavailable) {
                         dao.updateGeneralTestStatus(
                             id = configId,
                             status = "INCONCLUSIVE"
@@ -985,9 +988,10 @@ class ConfigRepository(context: Context) {
                     )
 
                 } else {
-                    if (result.directHealthy == true) {
+                    if (result.directHealthy == true || engineTestUnavailable) {
                         // A proxy inconclusive result with working direct
-                        // internet belongs below SLOW in candidate ranking.
+                        // internet, or a result that requires the not-yet-wired
+                        // sing-box test engine, belongs below SLOW in ranking.
                         saveLocalTestOutcome(
                             configId = configId,
                             status = "INCONCLUSIVE",
@@ -996,7 +1000,7 @@ class ConfigRepository(context: Context) {
                         Log.d(
                             TAG,
                             "LOCAL_INCONCLUSIVE_CONFIG_SUSPECT id=$configId " +
-                                "validStatusPreserved=true"
+                                "validStatusPreserved=true engineTestUnavailable=$engineTestUnavailable"
                         )
                     } else {
                         // Direct connectivity is not established. Do not add an
@@ -1018,8 +1022,9 @@ class ConfigRepository(context: Context) {
                         "configId" to configId,
                         "general" to isGeneralTest,
                         "directHealthy" to result.directHealthy,
-                        "failureCounterChanged" to (isGeneralTest && result.directHealthy == true),
-                        "outcomeStored" to (!isGeneralTest && result.directHealthy == true)
+                        "failureCounterChanged" to (isGeneralTest && result.directHealthy == true && !engineTestUnavailable),
+                        "outcomeStored" to (!isGeneralTest && (result.directHealthy == true || engineTestUnavailable)),
+                        "engineTestUnavailable" to engineTestUnavailable
                     )
                 )
                 if (isGeneralTest) {
