@@ -13,6 +13,6 @@ Probe executes the pinned Android binding:
 - Upstream: https://github.com/singbox-android/libbox
 - Runtime API: `Libbox.setup`, `Libbox.newCommandServer`, and `CommandServer`
 
-Probe no longer depends on or packages libXray. Legacy VMess Base64(JSON) is decoded locally; VLESS, modern VMess, Trojan, Shadowsocks, and Hysteria2 URI links are parsed by the independent GM Engine parser. The resulting canonical descriptor is validated by the embedded sing-box build before runtime startup.
+Probe packages the pinned libXray AAR as an auxiliary runtime, but loads it only in the isolated `:xray_engine` Android process. The primary Probe process loads libbox only. This process separation is required because libbox and libXray each embed an independent Go runtime and must not be loaded into the same process. Legacy VMess Base64(JSON) is decoded locally; the GM Engine parser/renderer remains the preferred path, while links not representable by its current descriptor are offered to libXray's share-link converter and Xray runtime in the isolated process.
 
 The Probe runtime is SOCKS-only and intentionally does not create a TUN device. Cellular network binding remains owned by Probe's existing network controller.
