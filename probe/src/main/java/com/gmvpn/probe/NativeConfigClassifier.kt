@@ -48,7 +48,13 @@ internal object NativeConfigClassifier {
                     }
                 } else if (value.optString("type").isNotBlank()) {
                     Classified(Kind.SING_BOX, JSONObject().put("outbounds", JSONArray().put(value)))
-                } else null
+                } else {
+                    val endpoints = value.optJSONArray("endpoints")
+                    val hasTypedEndpoint = endpoints?.let { array ->
+                        (0 until array.length()).any { array.optJSONObject(it)?.optString("type").orEmpty().isNotBlank() }
+                    } ?: false
+                    if (hasTypedEndpoint) Classified(Kind.SING_BOX, value) else null
+                }
             }
             else -> null
         }
