@@ -11,9 +11,7 @@ import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.CommandClientHandler
 import io.nekohasekai.libbox.CommandClientOptions
-import io.nekohasekai.libbox.CommandStatus
 import io.nekohasekai.libbox.StatusMessage
-import io.nekohasekai.libbox.newCommandClient
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.NetworkInterfaceIterator
@@ -188,9 +186,10 @@ class SingBoxRuntimeService : Service() {
         } as CommandClientHandler
         val options = CommandClientOptions().apply {
             statusInterval = 1_000_000_000L
-            addCommand(CommandStatus)
+            // libbox v1.14.x command enum: CommandLog=0, CommandStatus=1.
+            addCommand(1)
         }
-        val client = newCommandClient(handler, options)
+        val client = Libbox.newCommandClient(handler, options)
             ?: throw IllegalStateException("Unable to create sing-box status client")
         statusClient = client
         Thread({
