@@ -127,11 +127,12 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 target2TtfbMs = secondary?.ttfbMs,
                 reason = "engine=sing-box version=$version; directHealthy=unknown; " +
                     "health=PASS; bestTarget=${if (selected === primary) "Cloudflare" else "CacheFly"}; " +
-                    "elapsedMs=${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began)}"
+                    "elapsedMs=${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began)}",
+                engine = "sing-box"
             )
         } catch (interrupted: InterruptedException) {
             Thread.currentThread().interrupt()
-            return XrayTestResult(status = "CANCELLED", reason = "sing-box test cancelled")
+            return XrayTestResult(status = "CANCELLED", reason = "sing-box test cancelled", engine = "sing-box")
         } catch (error: Throwable) {
             Log.e(TAG, "SINGBOX_AUTO_TEST_ERROR", error)
             return inconclusive("sing-box test setup/runtime error: ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
@@ -217,7 +218,8 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
 
     private fun inconclusive(reason: String) = XrayTestResult(
         status = "INCONCLUSIVE",
-        reason = "engine=sing-box; $reason"
+        reason = "engine=sing-box; $reason",
+        engine = "sing-box"
     )
 
     private fun hostBinder(): ISingBoxVpnHost = object : ISingBoxVpnHost.Stub() {
