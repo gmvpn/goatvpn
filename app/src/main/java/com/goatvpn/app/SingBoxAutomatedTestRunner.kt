@@ -10,6 +10,7 @@ import com.goatvpn.app.engine.ISingBoxVpnHost
 import com.goatvpn.app.engine.SingBoxTestEngineClient
 import com.gmvpn.engine.ShareLinkParser
 import com.gmvpn.engine.SingBoxRenderer
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -92,21 +93,67 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             )
             root.put("inbounds", inbounds)
             val route = root.optJSONObject("route") ?: JSONObject().also { root.put("route", it) }
-            if (route.optString("final").isBlank()) {
-                val outbounds = root.optJSONArray("outbounds")
-                val candidates = (0 until (outbounds?.length() ?: 0)).mapNotNull { index ->
-                    outbounds?.optJSONObject(index)
-                }.filter { it.optString("type") !in setOf("direct", "block", "dns") }
-                val selected = candidates.firstOrNull()
-                val selectedTag = selected?.optString("tag")?.takeIf { it.isNotBlank() }
-                val endpoint = root.optJSONArray("endpoints")?.optJSONObject(0)
-                val endpointTag = endpoint?.optString("tag")?.takeIf { it.isNotBlank() }
-                when {
-                    selectedTag != null -> route.put("final", selectedTag)
-                    endpointTag != null -> route.put("final", endpointTag)
-                    else -> throw IllegalArgumentException("sing-box config has no selectable proxy outbound or endpoint")
+            val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
+            val candidates = (0 until outbounds.length()).mapNotNull { index ->
+                outbounds.optJSONObject(index)?.takeIf {
+                    it.optString("type").lowercase() !in setOf("direct", "block", "dns")
+                }?.also { outbound ->
+                    if (outbound.optString("tag").isBlank()) {
+                        outbound.put("tag", "gm-test-outbound-$index")
+                    }
                 }
             }
+            val currentFinal = route.optString("final")
+            val selected = candidates.firstOrNull { it.optString("tag") == currentFinal }
+                ?: candidates.firstOrNull()
+            val endpointArray = root.optJSONArray("endpoints")
+            val endpoint = if (selected == null && endpointArray != null && endpointArray.length() > 0) {
+                endpointArray.optJSONObject(0)?.also {
+                    if (it.optString("tag").isBlank()) it.put("tag", "gm-test-endpoint-0")
+                }
+            } else null
+            val selectedTag = selected?.optString("tag")?.takeIf { it.isNotBlank() }
+                ?: endpoint?.optString("tag")?.takeIf { it.isNotBlank() }
+                ?: throw IllegalArgumentException("sing-box config has no selectable proxy outbound or endpoint")
+            root.put("outbounds", outbounds)
+
+            // This isolated runtime has no TUN and deliberately returns an
+            // empty interface inventory. Disable interface autodetection so
+            // outbound sockets use Android's normal physical default route.
+            route.put("final", selectedTag)
+            route.put("auto_detect_interface", false)
+            // A config's user routing rules can send the test URL to direct or
+            // block. A node health test must measure the selected proxy itself.
+            route.put("rules", JSONArray())
+
+            // Upgrade old HTTPS DNS server objects before Libbox.checkConfig().
+            val dnsServers = root.optJSONObject("dns")?.optJSONArray("servers")
+            if (dnsServers != null) {
+                for (index in 0 until dnsServers.length()) {
+                    val server = dnsServers.optJSONObject(index) ?: continue
+                    val legacyAddress = server.optString("address")
+                    if (!legacyAddress.startsWith("https://", ignoreCase = true)) continue
+                    val uri = runCatching { java.net.URI(legacyAddress) }.getOrNull() ?: continue
+                    val host = uri.host ?: continue
+                    val tls = server.optJSONObject("tls") ?: JSONObject()
+                    tls.put("enabled", true)
+                    if (tls.optString("server_name").isBlank()) {
+                        val serverName = when (host.lowercase()) {
+                            "1.1.1.1", "1.0.0.1" -> "cloudflare-dns.com"
+                            "8.8.8.8", "8.8.4.4" -> "dns.google"
+                            else -> if (host.any { it.isLetter() }) host else ""
+                        }
+                        if (serverName.isNotBlank()) tls.put("server_name", serverName)
+                    }
+                    server.remove("address")
+                    server.put("type", "https")
+                    server.put("server", host)
+                    server.put("server_port", uri.port.takeIf { it in 1..65535 } ?: 443)
+                    server.put("path", uri.rawPath?.takeIf { it.isNotBlank() } ?: "/dns-query")
+                    server.put("tls", tls)
+                }
+            }
+            Log.i(TAG, "SINGBOX_TEST_ROUTE final=$selectedTag autoDetectInterface=false rules=cleared")
             root.toString()
         }
     }
