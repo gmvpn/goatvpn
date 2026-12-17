@@ -24,7 +24,10 @@ Status is based on the implementation in this branch (not on live-device results
 | Hysteria2 / hy2 URI | Supported | sing-box primary; libXray fallback available | Userpass/auth, TLS, SNI/fingerprint/ALPN, Salamander and Gecko obfuscation fields, bandwidth hints, certificate pins, ECH, fragmentation and port hopping where accepted by the selected runtime. |
 | SOCKS URI (`socks://`) | libXray share-link converter | Xray 26.10.31 auxiliary | Optional username/password; converted to Xray SOCKS outbound. |
 | Xray share-link transport variants | libXray share-link converter | Xray 26.10.31 auxiliary | Xray converter supports RAW/TCP, mKCP, WebSocket, gRPC, HTTPUpgrade and XHTTP/SplitHTTP fields accepted by the pinned Xray core; exact options are validated by the converter and Core. |
-| Full sing-box JSON config | Native JSON adapter | sing-box 1.14.9 primary | Preserves the supplied outbounds (including sing-box-only outbound types and options), replaces inbound with a local SOCKS listener, and routes the test through one selected proxy outbound after `Libbox.checkConfig`. |
+| Full sing-box JSON config, single outbound JSON, outbound JSON array | Native JSON adapter | sing-box 1.14.9 primary | Preserves supplied DNS, endpoints, rule sets and route options; replaces inbound with local SOCKS, prepends a Probe-only route rule, and validates with `Libbox.checkConfig`. |
+| Full Xray JSON config | Native JSON adapter | Xray 26.10.31 auxiliary | Preserves Xray config sections and outbounds; replaces inbound with local SOCKS and prepends an inbound-specific route rule to the first proxy outbound. |
+| TUIC, AnyTLS, ShadowTLS, Hysteria v1 | Extended URI adapter | sing-box 1.14.9 primary | Maps credentials, TLS, ALPN, SNI, fingerprint, congestion control, relay mode, obfuscation and supported protocol options; final schema validation is performed by libbox. |
+| SOCKS4/5, HTTP(S), SSH, NaiveProxy | Extended URI adapter | sing-box 1.14.9 primary | Parses URI credentials and protocol-specific options; NaiveProxy availability depends on the Android libbox build including its optional feature. |
 | Full Xray JSON config | libXray share converter | Xray 26.10.31 auxiliary | Accepts Xray JSON containing `outbounds`, projects buildable outbounds through the pinned Xray config builder, and uses the first resulting outbound as the default test route. |
 
 ## Transport and feature coverage
@@ -41,9 +44,9 @@ Status is based on the implementation in this branch (not on live-device results
 | Reality | VLESS only | VMess/Trojan Reality is not advertised as supported. |
 | Multiplex | Selected sing-box modes/options | Conflicting limits and unsupported combinations are rejected. |
 | Hysteria2 port hopping / obfuscation | Selected fields supported | Exact options are validated by renderer and embedded libbox. |
-| XHTTP / SplitHTTP | Not supported by GM descriptor renderer | Routed to Xray auxiliary when the Xray share-link converter accepts the link; also available through full sing-box JSON. |
+| XHTTP / SplitHTTP | Not supported by GM descriptor renderer | Routed to Xray auxiliary when the Xray share-link converter accepts the link; also available through full Xray JSON. |
 | ShadowsocksR (SSR) | Not supported | Not supported by either current share-link adapter; never converted to ordinary Shadowsocks. |
-| TUIC, WireGuard, AnyTLS, ShadowTLS, SSH, Tor and other sing-box-only outbound types | Full sing-box JSON only | URI adapters are not implemented yet; a complete sing-box JSON outbound can be passed to the primary libbox runtime and validated. |
+| WireGuard endpoints, Snell, Tor, Tailcat and other remaining sing-box outbound/endpoint types | Full sing-box JSON only | Their native JSON configurations can be passed to libbox; dedicated URI adapters are not yet implemented. |
 
 ## Parser behavior
 
@@ -57,7 +60,7 @@ Status is based on the implementation in this branch (not on live-device results
 
 The Probe module packages the same `app/libs/libXray.aar` artifact used by GoatVPN. `XrayProbeCore` communicates with `XrayProbeService` in the isolated `:xray_engine` process over Messenger IPC. Only that process loads libXray; the primary Probe process loads libbox. This separation is mandatory because the pinned libXray build documents that independently built Go runtimes must not be loaded into one process. The selected cellular `Network` is passed to the isolated service and bound there before Xray starts. The Xray converter/runtime remains authoritative for which Xray links and options it accepts; a successful conversion is not proof that a remote endpoint is reachable.
 
-**URI coverage is not yet complete for every sing-box-only protocol.** TUIC, AnyTLS, ShadowTLS, WireGuard, SSH and other sing-box-only outbounds can be tested through a complete sing-box JSON config today, but their individual share-URI parsers/adapters are still outstanding. SSR is not supported by either engine integration.
+**URI coverage is not yet complete for every sing-box/Xray protocol.** The current adapters cover the common VLESS, VMess, Trojan, Shadowsocks, Hysteria/Hysteria2, TUIC, AnyTLS, ShadowTLS, SOCKS, HTTP(S), SSH and NaiveProxy forms. WireGuard endpoints, Snell, Tor, Tailcat and some Xray-specific extensions still require native JSON or a dedicated adapter. SSR is not supported by the current engine integration. Clash YAML and subscription metadata parsing are also not yet implemented in Probe.
 
 ## Validation status
 
