@@ -20,7 +20,10 @@ internal object NativeConfigClassifier {
             is JSONArray -> {
                 val outbounds = value
                 if (outbounds.length() == 0) return null
-                val first = outbounds.optJSONObject(0) ?: return null
+                val first = (0 until outbounds.length())
+                    .mapNotNull { outbounds.optJSONObject(it) }
+                    .firstOrNull { it.optString("type").isNotBlank() || it.optString("protocol").isNotBlank() }
+                    ?: return null
                 when {
                     first.optString("type").isNotBlank() ->
                         Classified(Kind.SING_BOX, JSONObject().put("outbounds", outbounds))
