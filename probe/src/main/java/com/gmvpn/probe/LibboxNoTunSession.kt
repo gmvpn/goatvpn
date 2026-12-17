@@ -2,6 +2,8 @@ package com.gmvpn.probe
 
 import android.content.Context
 import android.util.Log
+import dalvik.system.DexClassLoader
+import java.io.File
 import org.json.JSONObject
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
@@ -25,6 +27,51 @@ internal class LibboxNoTunSession private constructor(
         private const val LIBBOX_PACKAGE = "io.nekohasekai.libbox"
         private val setupDone = AtomicBoolean(false)
         private val setupLock = Any()
+        @Volatile private var isolatedLoader: ClassLoader? = null
+
+        private fun classLoader(context: Context): ClassLoader {
+            isolatedLoader?.let { return it }
+            synchronized(setupLock) {
+                isolatedLoader?.let { return it }
+                val runtimeJar = File(context.codeCacheDir, "libbox-runtime/classes.jar")
+                if (!runtimeJar.isFile || runtimeJar.length() == 0L) {
+                    runtimeJar.parentFile?.mkdirs()
+                    context.assets.open("libbox/classes.jar").use { input ->
+                        runtimeJar.outputStream().use { output -> input.copyTo(output) }
+                    }
+                }
+                val optimized = File(context.codeCacheDir, "libbox-dex").apply { mkdirs() }
+                val loader = IsolatedLibboxClassLoader(
+                    runtimeJar.absolutePath,
+                    optimized.absolutePath,
+                    context.applicationInfo.nativeLibraryDir,
+                    context.classLoader
+                )
+                isolatedLoader = loader
+                return loader
+            }
+        }
+
+        /** Child-first only for gomobile/libbox packages; Android/JDK classes stay shared. */
+        private class IsolatedLibboxClassLoader(
+            dexPath: String,
+            optimizedDirectory: String,
+            librarySearchPath: String,
+            parent: ClassLoader
+        ) : DexClassLoader(dexPath, optimizedDirectory, librarySearchPath, parent) {
+            override fun loadClass(name: String, resolve: Boolean): Class<*> {
+                synchronized(getClassLoadingLock(name)) {
+                    var loaded = findLoadedClass(name)
+                    if (loaded == null && (name.startsWith("go.") ||
+                            name.startsWith("io.nekohasekai.libbox."))) {
+                        loaded = runCatching { findClass(name) }.getOrNull()
+                    }
+                    if (loaded == null) loaded = super.loadClass(name, false)
+                    if (resolve) resolveClass(loaded)
+                    return loaded
+                }
+            }
+        }
 
         fun start(context: Context, descriptor: Map<String, Any?>, socksPort: Int): LibboxNoTunSession {
             require(socksPort in 1..65535)
@@ -33,7 +80,8 @@ internal class LibboxNoTunSession private constructor(
             config.getJSONObject("route").put("auto_detect_interface", false)
             val configJson = config.toString()
 
-            val libbox = Class.forName("$LIBBOX_PACKAGE.Libbox")
+            val loader = classLoader(context)
+            val libbox = loader.loadClass("$LIBBOX_PACKAGE.Libbox")
             libbox.getMethod("touch").invoke(null)
             libbox.getMethod("checkConfig", String::class.java).invoke(null, configJson)
             val hasTun = libbox.getMethod("hasTunInbound", String::class.java)
@@ -43,7 +91,7 @@ internal class LibboxNoTunSession private constructor(
             synchronized(setupLock) {
                 if (setupDone.compareAndSet(false, true)) {
                     try {
-                        val optionsClass = Class.forName("$LIBBOX_PACKAGE.SetupOptions")
+                        val optionsClass = loader.loadClass("$LIBBOX_PACKAGE.SetupOptions")
                         val options = optionsClass.getConstructor().newInstance()
                         optionsClass.getMethod("setBasePath", String::class.java)
                             .invoke(options, context.filesDir.absolutePath)
@@ -73,8 +121,8 @@ internal class LibboxNoTunSession private constructor(
                 }
             }
 
-            val handlerClass = Class.forName("$LIBBOX_PACKAGE.CommandServerHandler")
-            val platformClass = Class.forName("$LIBBOX_PACKAGE.PlatformInterface")
+            val handlerClass = loader.loadClass("$LIBBOX_PACKAGE.CommandServerHandler")
+            val platformClass = loader.loadClass("$LIBBOX_PACKAGE.PlatformInterface")
             val handler = Proxy.newProxyInstance(
                 handlerClass.classLoader, arrayOf(handlerClass),
                 InvocationHandler { proxy, method, args ->
@@ -119,7 +167,7 @@ internal class LibboxNoTunSession private constructor(
                 .invoke(null, handler, platform)
             try {
                 server.javaClass.getMethod("start").invoke(server)
-                val overrideClass = Class.forName("$LIBBOX_PACKAGE.OverrideOptions")
+                val overrideClass = loader.loadClass("$LIBBOX_PACKAGE.OverrideOptions")
                 val overrides = overrideClass.getConstructor().newInstance()
                 server.javaClass.getMethod(
                     "startOrReloadService", String::class.java, overrideClass
