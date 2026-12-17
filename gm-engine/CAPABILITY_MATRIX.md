@@ -1,63 +1,65 @@
 # Probe and GoatVPN engine capability matrix
 
-This document describes Probe's current protocol adapters and the planned GoatVPN dual-engine route. It is not a claim that GoatVPN's production VPN path already runs sing-box.
+This matrix distinguishes adapter support from native validation and real connectivity. A successful parse/render is not a runtime PASS.
 
-## Runtime versions and app boundaries
+## Runtime and process boundary
 
-- Primary target runtime: sing-box Android binding **1.14.9**.
-- Auxiliary target runtime: Xray Core **26.10.31**, source commit `05e464c33d252ee50d4259a4f909ea6c56dbabbb`.
-- GoatVPN packages `libbox.so`, `libXray.so` and `libxray_jni.so` for arm64-v8a.
-- Xray is accessed through JNI. sing-box and Xray Go runtimes must be initialized in separate Android processes.
-- Probe's sing-box implementation runs a local SOCKS inbound and does not establish a production VPN TUN.
-- GoatVPN's production active VPN path remains Xray-only until its isolated sing-box runtime, TUN bridge and engine-aware switch/rollback lifecycle are completed.
+- Primary: sing-box Android binding **1.14.9**.
+- Auxiliary: Xray Core **26.10.31**, pinned libXray source `05e464c33d252ee50d4259a4f909ea6c56dbabbb`.
+- GoatVPN APK packages `libbox.so`, `libXray.so` and `libxray_jni.so` for arm64-v8a.
+- Xray JNI runs in the GoatVpnService process. sing-box Go runtime runs in `:singbox_engine`; AIDL passes the host-owned TUN FD and socket-protection calls.
+- GoatVPN Active routing and engine-aware rollback are now wired to `EngineRoutePlanner`.
+- The Active/Reserve/General test scheduler is still Xray-based; sing-box-only protocol promotion is gated until engine-aware tests are added.
+- The Xray-specific IP-family selector is intentionally paused while sing-box is Active; sing-box-aware IPv4/IPv6 switching remains open.
 
-## Routing model
+## Share-link and subscription adapters
 
-| Layer | Current state |
-|---|---|
-| Shared app route planner | Added in `gm-engine/EngineRoutePlanner.kt`; pure Kotlin, no native runtime load. |
-| sing-box primary adapter | `ShareLinkParser` + `SingBoxRenderer` in shared `gm-engine`; currently common VLESS, VMess URI, Trojan, Shadowsocks and Hysteria2. |
-| Xray auxiliary candidate | Unsupported sing-box share links become candidates for the pinned libXray converter. Converter/Core remain authoritative and may reject them. |
-| Native JSON routing | sing-box `type` outbound schema routes to sing-box; Xray `protocol` schema routes to Xray; mixed schema is rejected. |
-| Production VPN integration | Not yet wired into `GoatVpnService.switchActiveConfig`; current production connection remains Xray. |
-| Runtime fallback | Only capability/format fallback is intended. Native startup or network failures must not be hidden by silently retrying another engine. |
-
-## Protocols implemented in Probe adapters
-
-The following entries describe Probe parser/renderer coverage and remain subject to exact config validation by the pinned runtime.
-
-| Protocol / input | Probe adapter | Runtime target | Caveat |
+| Input / protocol | Adapter | Target engine | Current status / caveat |
 |---|---|---|---|
-| VLESS URI | Supported | sing-box primary | Reality, Vision, transport and TLS fields require valid combinations. |
-| VMess URI | Supported | sing-box primary | Legacy Base64(JSON) is routed to the Xray converter by the current shared GoatVPN planner. |
-| Trojan URI | Supported | sing-box primary | TLS is required by the adapter. |
-| Shadowsocks SIP002 / legacy URI | Supported | sing-box primary | Plugin support depends on the compiled libbox feature set. |
-| Hysteria2 / hy2 URI | Supported | sing-box primary; Xray candidate on conversion gap | Exact obfuscation, TLS and port-hop options are runtime-validated. |
-| TUIC, AnyTLS, ShadowTLS, Hysteria v1 | Extended Probe URI adapter | sing-box | These Probe adapters have not yet been moved into the shared app engine module. |
-| SOCKS4/5, HTTP(S), SSH, NaiveProxy | Extended Probe URI adapter | sing-box | NaiveProxy depends on build feature availability. |
-| WireGuard URI / wg-quick | Extended Probe adapter | sing-box endpoint | Not yet exposed through GoatVPN's production route planner. |
-| MASQUE URI | Extended Xray adapter | Xray | Pinned Xray converter and Core must both accept the generated configuration. |
-| Xray XHTTP/SplitHTTP links | libXray converter | Xray | Exact options depend on converter/Core support. |
-| Native sing-box JSON | Probe native config classifier | sing-box | Full config is the lossless path for advanced outbound/endpoint types. |
-| Native Xray JSON | Probe native config classifier | Xray | Native Xray schema only; not interchangeable with sing-box JSON. |
-| Clash / Clash.Meta YAML | Safe YAML adapter | sing-box | Common proxy subset; unsupported types fail explicitly. |
-| ShadowsocksR (SSR) | Unsupported | Neither adapter currently claims support | Never downgrade SSR to ordinary Shadowsocks. |
+| VLESS | `ShareLinkParser` + `SingBoxRenderer` | sing-box primary | Common TLS/Reality/transport combinations; XHTTP/SplitHTTP routes to Xray when renderer rejects it. |
+| VMess URI | shared URI parser | sing-box primary | Legacy Base64(JSON) VMess is routed to Xray converter. |
+| Trojan | shared URI parser | sing-box primary | TLS options validated by libbox. |
+| Shadowsocks | shared URI parser | sing-box primary | Plugin support depends on exact libbox feature/options. |
+| Hysteria2 / hy2 | shared URI parser | sing-box primary | Obfuscation, port hopping and TLS are runtime-validated. |
+| TUIC | extended URI parser | sing-box primary | Invalid/unknown options rejected; not sent to Xray. |
+| AnyTLS | extended URI parser | sing-box primary | Native config validated by libbox. |
+| ShadowTLS | extended URI parser | sing-box primary | Version/password combinations validated by libbox. |
+| Hysteria v1 | extended URI parser | sing-box primary | TLS/obfuscation/rate fields validated by libbox. |
+| SOCKS4/5, HTTP(S) | extended URI parser | sing-box primary | Credentials and TLS settings retained. |
+| SSH | extended URI parser | sing-box primary | Password/private-key and host-key options supported by adapter. |
+| NaiveProxy | extended URI parser | sing-box primary | Native config validated by libbox. |
+| WireGuard URI / wg-quick | extended URI and wg-quick parsers | sing-box endpoint | Endpoint selector and DNS detour are adapted for production TUN. |
+| Clash / Clash.Meta YAML | safe YAML parser | sing-box primary | Common supported proxy subset; unsupported proxy/transport types fail explicitly. |
+| MASQUE URI | extended Xray adapter | Xray auxiliary | Converted to Xray-native JSON; pinned Xray core must accept it. |
+| XHTTP / SplitHTTP share links | Xray converter | Xray auxiliary | Used when sing-box adapter cannot preserve the requested transport. |
+| Base64 subscriptions | shared normalizer | then per-entry routing | Standard and URL-safe Base64; no silent partial extraction. |
+| Mixed common + extended sing-box subscription | shared subscription adapter | sing-box primary | Merges outbound/endpoint nodes under a selector; unsupported entries reject the entire conversion. |
+| ShadowsocksR (SSR) | unsupported | neither | Explicitly rejected; never downgraded to Shadowsocks. |
 
-## Transport / feature policy
+## Native configuration formats
 
-- TCP/raw, WebSocket, gRPC, HTTP, HTTPUpgrade and QUIC are only supported for protocol combinations accepted by the renderer and native runtime.
-- TLS, Reality, ECH, ALPN, multiplexing and Hysteria2 obfuscation are conditional on exact option combinations.
-- XHTTP/SplitHTTP and MASQUE are Xray auxiliary paths when accepted by the pinned Xray build.
-- WireGuard, Snell, Tor, Tailtail and other native sing-box outbounds/endpoints may be represented through full native sing-box JSON if compiled into libbox; dedicated URI adapters are separate work.
-- Unknown parameters or conflicting values must be rejected. Never silently discard credentials, transport, TLS or routing settings.
+| Format | Route | Notes |
+|---|---|---|
+| Native sing-box JSON | sing-box | Outbounds, endpoints, selectors, DNS and route rules preserved; source inbounds replaced by the app-owned TUN inbound. |
+| Native sing-box outbound array / endpoint-only config | sing-box | Endpoint-only WireGuard gets a selector wrapper; libbox validates before start. |
+| Native Xray JSON | Xray | Xray outbound schema retained; TUN inbound, fd and app DNS policy injected. |
+| Mixed sing-box `type` and Xray `protocol` schema | reject | Ambiguous configs are not guessed. |
 
-## Validation status
+## Production lifecycle status
 
-- Shared engine route planner tests are now included in `:gm-engine:testDebugUnitTest`.
-- Probe parser tests run through `:probe:testDebugUnitTest`.
-- Native APK packaging checks confirm the presence of the three libraries, but this alone does not prove runtime initialization or traffic forwarding.
-- No physical Redmi Note 9S / Irancell acceptance result is established by CI.
+| Capability | State |
+|---|---|
+| sing-box process isolation | Implemented; physical validation pending |
+| TUN FD duplication through AIDL | Implemented; physical validation pending |
+| `VpnService.protect()` callback from sing-box process | Implemented; physical validation pending |
+| libbox config check before start | Implemented |
+| Active engine selection and engine-aware rollback | Implemented |
+| sing-box status counters | CommandClient bridge implemented |
+| Redacted sing-box logs in diagnostics | Implemented |
+| Engine-aware automatic/manual config tests | Not yet implemented |
+| sing-box IPv4/IPv6 comparison/switch | Not yet implemented |
+| Physical Redmi Note 9S / Irancell acceptance | Not yet completed |
 
-## Required device acceptance
+## Acceptance requirements
 
-Test at least one known-good config for each advertised protocol family. Record parse, render, native validation, engine selection, native start/stop, TUN FD ownership, socket protection, DNS A/AAAA, IPv4/IPv6, UDP, download bytes/speed, per-app bypass, engine switching, rollback and crash recovery. Attach the exact APK commit and redacted diagnostics.
+For each advertised protocol, keep a fixture and record parse, render, native validation, engine selection, native start/stop, TUN ownership, socket protection, DNS A/AAAA, IPv4/IPv6, UDP, download bytes/speed, per-app bypass, engine switch, rollback and crash recovery. Attach the exact APK commit and redacted diagnostics.
