@@ -175,6 +175,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             connection.setRequestProperty("User-Agent", "GoatVPN-SingBox-Test/1.0")
             val code = connection.responseCode
             val ttfb = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+            val transferStartedNs = System.nanoTime()
             if (expect204) {
                 return if (code == 204 || code in 200..299) Measurement(true, 0, null, ttfb, null)
                 else Measurement(false, 0, null, ttfb, "HTTP $code")
@@ -191,7 +192,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                     if (read > 0) total += read
                 }
             }
-            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs).coerceAtLeast(1L)
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - transferStartedNs).coerceAtLeast(1L)
             val speed = if (total > 0) total.toDouble() / 1024.0 / (elapsedMs / 1000.0) else null
             Measurement(total >= maxBytes, total, speed, ttfb, if (total >= maxBytes) null else "partial transfer")
         } catch (interrupted: InterruptedException) {
