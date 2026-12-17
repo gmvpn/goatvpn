@@ -84,9 +84,10 @@ internal class LibboxNoTunSession private constructor(
             val libbox = loader.loadClass("$LIBBOX_PACKAGE.Libbox")
             libbox.getMethod("touch").invoke(null)
             libbox.getMethod("checkConfig", String::class.java).invoke(null, configJson)
-            val hasTun = libbox.getMethod("hasTunInbound", String::class.java)
-                .invoke(null, configJson) as Boolean
-            check(!hasTun) { "Probe sing-box config unexpectedly contains a TUN inbound" }
+            val inbounds = config.getJSONArray("inbounds")
+            check((0 until inbounds.length()).all {
+                inbounds.getJSONObject(it).optString("type") != "tun"
+            }) { "Probe sing-box config unexpectedly contains a TUN inbound" }
 
             synchronized(setupLock) {
                 if (setupDone.compareAndSet(false, true)) {
