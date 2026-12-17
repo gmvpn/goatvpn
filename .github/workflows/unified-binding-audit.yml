@@ -1,0 +1,39 @@
+name: Unified Gomobile Binding Audit
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "app/libs/libXray.aar"
+      - ".github/workflows/unified-binding-audit.yml"
+      - "tools/unified-binding-audit.py"
+      - "docs/UNIFIED_ENGINE_SPIKE.md"
+
+permissions:
+  contents: read
+
+jobs:
+  aar-collision-audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Download pinned sing-box Android binding
+        run: |
+          curl --fail --location --retry 3 \
+            https://github.com/singbox-android/libbox/releases/download/1.14.9/libbox.aar \
+            --output /tmp/libbox-1.14.9.aar
+      - name: Audit Java and native runtime collisions
+        run: |
+          python tools/unified-binding-audit.py \
+            app/libs/libXray.aar \
+            /tmp/libbox-1.14.9.aar \
+            --json-output unified-binding-audit.json
+      - name: Upload audit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unified-binding-audit
+          path: unified-binding-audit.json
