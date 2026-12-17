@@ -12,6 +12,7 @@ import com.gmvpn.engine.ClashYamlParser
 import com.gmvpn.engine.WireGuardConfigParser
 import com.gmvpn.engine.ExtendedSingBoxUriParser
 import com.gmvpn.engine.ExtendedXrayUriParser
+import com.gmvpn.engine.SingBoxSubscriptionAdapter
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -1614,7 +1615,8 @@ class GoatVpnService : VpnService() {
 
     private fun buildNativeSingBoxVpnConfig(rawConfig: String): String {
         val normalized = SubscriptionTextNormalizer.decode(rawConfig)
-        val adapted = runCatching { ClashYamlParser.parse(normalized) }.getOrNull()
+        val adapted = runCatching { SingBoxSubscriptionAdapter.parse(normalized) }.getOrNull()
+            ?: runCatching { ClashYamlParser.parse(normalized) }.getOrNull()
             ?: runCatching { WireGuardConfigParser.parse(normalized) }.getOrNull()
             ?: runCatching { ExtendedSingBoxUriParser.parse(normalized) }.getOrNull()
         val trimmed = (adapted ?: normalized).trim()
