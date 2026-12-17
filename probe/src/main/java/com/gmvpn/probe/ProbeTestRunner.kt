@@ -594,6 +594,19 @@ class ProbeTestRunner(
         }
 
         if (descriptor != null && audit?.status == "RENDERED") {
+            try {
+                singBoxCore.validateDescriptor(descriptor)
+            } catch (error: Exception) {
+                singBoxCapabilityFailure = "LIBBOX_CONFIG_REJECTED:" + error.javaClass.simpleName
+                ProbeCrashLog.mark(
+                    appContext,
+                    "ENGINE_CAPABILITY_CHECK engine=sing-box status=CONFIG_REJECTED errorType=${error.javaClass.simpleName}"
+                )
+                descriptor = null
+            }
+        }
+
+        if (descriptor != null && audit?.status == "RENDERED") {
             val d = descriptor
             val realityKey = d["publicKey"]?.toString()
             val realityKeyFingerprint = if (realityKey.isNullOrBlank()) "none" else
