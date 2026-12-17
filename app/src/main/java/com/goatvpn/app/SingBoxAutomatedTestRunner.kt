@@ -100,7 +100,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             }
 
             val primary = request(DOWNLOAD_PRIMARY, proxy, MAX_BYTES, deadline)
-            val secondary = if (!primary.ok || primary.bytes < MAX_BYTES) {
+            val secondary = if (System.nanoTime() < deadline) {
                 request(DOWNLOAD_SECONDARY, proxy, MAX_BYTES, deadline)
             } else null
             val selected = listOfNotNull(primary, secondary).filter { it.ok && it.speedKbps != null }
@@ -116,6 +116,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             val status = if (speed < thresholdKbps) "SLOW" else "PASS"
             return XrayTestResult(
                 status = status,
+                pingMs = health.ttfbMs,
                 downloadSpeedKbps = speed,
                 target1SpeedKbps = primary.speedKbps,
                 target2SpeedKbps = secondary?.speedKbps,
