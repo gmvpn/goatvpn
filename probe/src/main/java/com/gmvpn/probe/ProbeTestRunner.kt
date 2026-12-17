@@ -533,7 +533,18 @@ class ProbeTestRunner(
     private fun startSingBox(descriptor: Map<String, Any?>): CoreSession {
         requireCellularReady()
         val port = java.net.ServerSocket(0).use { it.localPort }
-        val libboxSession = LibboxNoTunSession.start(appContext, descriptor, port)
+        val libboxSession = try {
+            LibboxNoTunSession.start(appContext, descriptor, port)
+        } catch (error: Exception) {
+            if (isSocksReady(port)) {
+                PROCESS_CORE_POISONED.set(true)
+                throw IllegalStateException(
+                    "libbox startup failed while the local SOCKS listener remained active; core state is poisoned",
+                    error
+                )
+            }
+            throw error
+        }
         val session = CoreSession(port, CoreEngine.SING_BOX, libboxSession)
         try {
             ProbeCrashLog.mark(appContext, "SINGBOX_START_REQUEST port=$port protocol=${descriptor["protocol"]} noTun=true")
