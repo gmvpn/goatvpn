@@ -3534,7 +3534,7 @@ class XrayTestService : VpnService() {
             startXrayForDownload(
                 outbounds = outbounds,
                 port = port,
-                nativeRouting = XrayConfigConverter.nativeXrayRouting(shareLink)
+                nativeConfig = XrayConfigConverter.nativeXrayConfig(shareLink)
             )
 
             ensureTestNotCancelled()
