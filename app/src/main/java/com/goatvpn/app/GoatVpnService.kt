@@ -537,16 +537,8 @@ class GoatVpnService : VpnService() {
         )
     }
 
-    private fun isSupportedConfig(config: String): Boolean {
-        val normalized = config.trim().lowercase()
-
-        return normalized.startsWith("vless://") ||
-            normalized.startsWith("vmess://") ||
-            normalized.startsWith("trojan://") ||
-            normalized.startsWith("ss://") ||
-            normalized.startsWith("hysteria2://") ||
-            normalized.startsWith("hy2://")
-    }
+    private fun isSupportedConfig(config: String): Boolean =
+        runCatching { EngineRoutePlanner.plan(config) }.isSuccess
 
     private suspend fun logDatabaseConfigReport() {
         val configs = configDao.getAllConfigs()
@@ -1562,6 +1554,151 @@ class GoatVpnService : VpnService() {
             fd = fd,
             outbounds = outbounds
         )
+    }
+
+
+    private data class PreparedCoreConfig(
+        val engine: CoreEngine,
+        val json: String,
+        val protocol: String
+    )
+
+    private fun prepareCoreConfig(
+        fd: Int,
+        rawConfig: String,
+        ipFamily: String
+    ): PreparedCoreConfig {
+        val plan = EngineRoutePlanner.plan(rawConfig)
+        return when (plan.engine) {
+            EngineRoutePlanner.Engine.SING_BOX -> {
+                val json = when (plan.format) {
+                    EngineRoutePlanner.InputFormat.SHARE_LINK -> {
+                        val descriptors = ShareLinkParser.parseSubscriptionDescriptors(rawConfig)
+                        JSONObject(SingBoxRenderer.renderVpnConfig(descriptors)).toString()
+                    }
+                    EngineRoutePlanner.InputFormat.SING_BOX_JSON,
+                    EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY -> buildNativeSingBoxVpnConfig(rawConfig)
+                    EngineRoutePlanner.InputFormat.XRAY_JSON ->
+                        throw IllegalArgumentException("Xray JSON cannot be started by sing-box")
+                }
+                PreparedCoreConfig(CoreEngine.SING_BOX, json, plan.protocol)
+            }
+            EngineRoutePlanner.Engine.XRAY -> {
+                val json = when (plan.format) {
+                    EngineRoutePlanner.InputFormat.SHARE_LINK -> buildXrayConfig(fd, rawConfig, ipFamily)
+                    EngineRoutePlanner.InputFormat.XRAY_JSON,
+                    EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY -> buildNativeXrayVpnConfig(fd, rawConfig, ipFamily)
+                    EngineRoutePlanner.InputFormat.SING_BOX_JSON ->
+                        throw IllegalArgumentException("sing-box JSON cannot be started by Xray")
+                }
+                PreparedCoreConfig(CoreEngine.XRAY, json, plan.protocol)
+            }
+        }
+    }
+
+    private fun buildNativeSingBoxVpnConfig(rawConfig: String): String {
+        val trimmed = rawConfig.trim()
+        val root = when {
+            trimmed.startsWith("[") -> JSONObject().put("outbounds", JSONArray(trimmed))
+            trimmed.startsWith("{") -> JSONObject(trimmed)
+            else -> throw IllegalArgumentException("Invalid sing-box JSON")
+        }
+        if (root.optString("type").isNotBlank()) {
+            val outbound = JSONObject(root.toString())
+            root.put("outbounds", JSONArray().put(outbound))
+            root.remove("type")
+        }
+        val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
+        if (outbounds.length() > 0) {
+            val first = outbounds.optJSONObject(0)
+                ?: throw IllegalArgumentException("Invalid first sing-box outbound")
+            if (first.optString("tag").isBlank()) first.put("tag", "gm-native-primary")
+        }
+        val tunInbound = JSONObject()
+            .put("type", "tun")
+            .put("tag", "tun-in")
+            .put("address", JSONArray().put("10.0.0.1/30").put("fd00:676f:6174::1/126"))
+            .put("mtu", 1300)
+            .put("auto_route", false)
+            .put("strict_route", false)
+            .put("stack", "system")
+        root.put("inbounds", JSONArray().put(tunInbound))
+
+        val route = root.optJSONObject("route") ?: JSONObject()
+        if (route.optString("final").isBlank()) {
+            val firstTag = outbounds.optJSONObject(0)?.optString("tag").orEmpty()
+            route.put("final", firstTag.ifBlank { "direct" })
+        }
+        route.put("auto_detect_interface", false)
+        val rules = route.optJSONArray("rules") ?: JSONArray()
+        if ((0 until rules.length()).none { rules.optJSONObject(it)?.optString("action") == "hijack-dns" }) {
+            rules.put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
+        }
+        route.put("rules", rules)
+        root.put("route", route)
+        if (!root.has("dns")) {
+            root.put("dns", JSONObject()
+                .put("servers", JSONArray().put(
+                    JSONObject()
+                        .put("tag", "goat-remote-dns")
+                        .put("address", "https://1.1.1.1/dns-query")
+                        .put("detour", route.optString("final", "direct"))
+                ))
+                .put("final", "goat-remote-dns"))
+        }
+        return root.toString()
+    }
+
+    private fun buildNativeXrayVpnConfig(
+        fd: Int,
+        rawConfig: String,
+        ipFamily: String
+    ): String {
+        val trimmed = rawConfig.trim()
+        val root = when {
+            trimmed.startsWith("[") -> JSONObject().put("outbounds", JSONArray(trimmed))
+            trimmed.startsWith("{") -> JSONObject(trimmed)
+            else -> throw IllegalArgumentException("Invalid Xray JSON")
+        }
+        if (root.optString("protocol").isNotBlank()) {
+            val outbound = JSONObject(root.toString())
+            root.put("outbounds", JSONArray().put(outbound))
+            root.remove("protocol")
+            root.remove("settings")
+            root.remove("streamSettings")
+        }
+        val outbounds = root.optJSONArray("outbounds")
+            ?: throw IllegalArgumentException("Xray JSON has no outbounds")
+        XrayIpFamilyPolicy.apply(outbounds, ipFamily)
+        val env = root.optJSONObject("env") ?: JSONObject()
+        env.put("xray.tun.fd", fd.toString())
+        root.put("env", env)
+        val tunInbound = JSONObject()
+            .put("tag", "tun-in")
+            .put("port", 0)
+            .put("protocol", "tun")
+            .put("settings", JSONObject().put("name", "goatvpn").put("mtu", 1300))
+        root.put("inbounds", JSONArray().put(tunInbound))
+        if (!root.has("log")) {
+            root.put("log", JSONObject()
+                .put("loglevel", "info")
+                .put("error", mainCoreLogFile().absolutePath)
+                .put("access", mainCoreAccessLogFile().absolutePath)
+                .put("dnsLog", true))
+        }
+        if (!root.has("stats")) root.put("stats", JSONObject())
+        if (!root.has("policy")) {
+            root.put("policy", JSONObject().put("system", JSONObject()
+                .put("statsInboundUplink", true)
+                .put("statsInboundDownlink", true)
+                .put("statsOutboundUplink", true)
+                .put("statsOutboundDownlink", true)))
+        }
+        XrayDnsPolicy.apply(root)
+        ensureXrayMetricsPort()?.let { port ->
+            root.put("metrics", JSONObject().put("listen", "127.0.0.1:" + port))
+        }
+        return root.toString()
     }
 
     // ---------------------------------------------------------
