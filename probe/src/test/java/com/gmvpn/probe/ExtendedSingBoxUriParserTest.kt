@@ -66,7 +66,24 @@ class ExtendedSingBoxUriParserTest {
     }
 
     @Test
-    fun unknownSchemesAreLeftForTheXrayAdapter() {
-        assertEquals(null, ExtendedSingBoxUriParser.parse("vless://uuid@example.com:443?type=tcp"))
+    fun parsesStandardShareLinksThroughTheSharedDescriptor() {
+        val node = outbound("vless://11111111-1111-1111-1111-111111111111@example.com:443?encryption=none&security=tls&sni=example.com")
+        assertEquals("vless", node.getString("type"))
+    }
+
+    @Test
+    fun combinesStandardAndExtendedProtocolsInOneSubscription() {
+        val raw = ExtendedSingBoxUriParser.parse(
+            "vless://11111111-1111-1111-1111-111111111111@example.com:443?encryption=none\n" +
+                "tuic://22222222-2222-2222-2222-222222222222:secret@example.net:443\n" +
+                "hysteria2://secret@example.org:443"
+        )
+        assertNotNull(raw)
+        val config = JSONObject(raw!!)
+        val outbounds = config.getJSONArray("outbounds")
+        assertEquals("selector", outbounds.getJSONObject(0).getString("type"))
+        val types = (1 until outbounds.length()).map { outbounds.getJSONObject(it).getString("type") }
+        assertEquals(listOf("vless", "tuic", "hysteria2"), types)
+        assertEquals("gm-probe-subscription-selector", config.getJSONObject("route").getString("final"))
     }
 }
