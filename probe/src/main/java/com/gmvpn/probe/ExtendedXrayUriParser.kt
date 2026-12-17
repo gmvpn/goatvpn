@@ -26,7 +26,7 @@ internal object ExtendedXrayUriParser {
             require(old == null || old == value) { "Conflicting MASQUE parameter '$key'" }
         }
         val allowed = setOf("publickey", "address", "dns", "alpn", "host", "path", "headers",
-            "sni", "privatekey", "private_key", "key", "transport", "insecure", "mtu", "keepalive")
+            "sni", "privatekey", "private_key", "key", "transport", "insecure")
         val unknown = query.keys.firstOrNull { it !in allowed }
         require(unknown == null) { "Unsupported MASQUE parameter '$unknown'" }
 
@@ -82,9 +82,6 @@ internal object ExtendedXrayUriParser {
                 .put("security", "tls")
                 .put("masqueSettings", masqueSettings)
                 .put("tlsSettings", tls))
-        query["mtu"]?.toIntOrNull()?.let { outbound.getJSONObject("streamSettings").put("mtu", it) }
-        query["keepalive"]?.toIntOrNull()?.let { outbound.getJSONObject("streamSettings").put("keepalive", it) }
-
         return JSONObject()
             .put("log", JSONObject().put("loglevel", "warning"))
             .put("outbounds", JSONArray().put(outbound))
