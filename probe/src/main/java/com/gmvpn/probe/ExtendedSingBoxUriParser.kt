@@ -189,8 +189,8 @@ internal object ExtendedSingBoxUriParser {
         }
         fun boolean(vararg names: String): Boolean? = value(*names)?.let {
             when (it.lowercase()) {
-                "1", "true", "yes", "on" -> true
-                "0", "false", "no", "off" -> false
+                "1", "true", "yes", "on", "tls" -> true
+                "0", "false", "no", "off", "none" -> false
                 else -> throw IllegalArgumentException("Invalid boolean query parameter")
             }
         }
