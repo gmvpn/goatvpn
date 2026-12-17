@@ -3,6 +3,8 @@ package com.gmvpn.probe
 import com.gmvpn.engine.ShareLinkParser
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
 import android.util.Log
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -597,7 +599,10 @@ class ProbeTestRunner(
             "ENGINE_FALLBACK_REQUEST from=sing-box to=xray reason=${singBoxCapabilityFailure ?: "descriptor-not-renderable"}"
         )
         requireCellularReady()
-        val xraySession = xrayProbeCore.start(shareLink)
+        val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val cellularNetwork = connectivity.boundNetworkForProcess
+            ?: throw IllegalStateException("Probe has no process-bound cellular Network for Xray fallback")
+        val xraySession = xrayProbeCore.start(shareLink, cellularNetwork)
         val session = CoreSession(xraySession.port, "xray")
         try {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
