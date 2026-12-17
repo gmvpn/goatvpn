@@ -33,7 +33,8 @@ android {
 }
 
 dependencies {
-    // Xray is packaged as a JNI C-shared runtime; sing-box remains an independent Go runtime.
+    // Xray and sing-box native runtimes must remain in separate Android processes.
+    implementation(project(":gm-engine"))
     implementation("com.github.singbox-android:libbox:1.14.9")
     implementation("androidx.compose.material:material-icons-extended")
     implementation(platform("androidx.compose:compose-bom:2025.10.00"))
@@ -44,7 +45,7 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     implementation("androidx.security:security-crypto:1.0.0")
     implementation("androidx.room:room-runtime:2.8.3")
-implementation("androidx.room:room-ktx:2.8.3")
+    implementation("androidx.room:room-ktx:2.8.3")
     implementation("androidx.work:work-runtime-ktx:2.12.0")
-ksp("androidx.room:room-compiler:2.8.3")
+    ksp("androidx.room:room-compiler:2.8.3")
 }
