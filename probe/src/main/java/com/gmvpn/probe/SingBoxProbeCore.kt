@@ -386,7 +386,12 @@ internal class SingBoxProbeCore(context: Context) {
      */
     fun startRawConfig(rawConfig: String): Session {
         ensureSetup()
-        val config = JSONObject(rawConfig)
+        val classified = NativeConfigClassifier.classify(rawConfig)
+            ?: throw IllegalArgumentException("Input is not a supported sing-box JSON document")
+        require(classified.kind == NativeConfigClassifier.Kind.SING_BOX) {
+            "Input is an Xray JSON document, not a sing-box config"
+        }
+        val config = classified.config
         val outbounds = config.optJSONArray("outbounds")
             ?: throw IllegalArgumentException("sing-box JSON has no outbounds array")
         require(outbounds.length() > 0) { "sing-box JSON contains no outbounds" }
