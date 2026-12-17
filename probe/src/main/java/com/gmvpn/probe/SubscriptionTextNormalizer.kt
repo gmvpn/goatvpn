@@ -1,7 +1,7 @@
 package com.gmvpn.probe
 
 import java.nio.charset.StandardCharsets
-import java.util.Base64
+import java.io.ByteArrayOutputStream
 
 /** Decodes standard and URL-safe base64 subscription bodies without altering plain links/configs. */
 internal object SubscriptionTextNormalizer {
@@ -26,15 +26,43 @@ internal object SubscriptionTextNormalizer {
         }.joinToString("").filterNot(Char::isWhitespace)
         if (body.isEmpty()) return text
 
-        val normalized = body.replace('-', '+').replace('_', '/')
-        val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
-        val decoded = sequenceOf(
-            { Base64.getDecoder().decode(padded) },
-            { Base64.getUrlDecoder().decode(body) },
-            { Base64.getMimeDecoder().decode(body) }
-        ).mapNotNull { decoder -> runCatching { String(decoder(), StandardCharsets.UTF_8) }.getOrNull() }
-            .firstOrNull { candidate -> looksLikeConfig(candidate) }
+        val decoded = decodeBase64(body)?.takeIf { looksLikeConfig(it) }
         return decoded?.trim() ?: text
+    }
+
+    // Android's java.util.Base64 is unavailable on API 24-25. This small
+    // strict decoder accepts standard and URL-safe alphabets without raising
+    // the Probe minSdk or silently skipping invalid bytes.
+    private fun decodeBase64(value: String): String? {
+        val output = ByteArrayOutputStream()
+        var accumulator = 0
+        var bitCount = 0
+        var paddingStarted = false
+        for (character in value) {
+            if (character.isWhitespace()) continue
+            if (character == '=') {
+                paddingStarted = true
+                continue
+            }
+            if (paddingStarted) return null
+            val digit = when (character) {
+                in 'A'..'Z' -> character - 'A'
+                in 'a'..'z' -> character - 'a' + 26
+                in '0'..'9' -> character - '0' + 52
+                '+', '-' -> 62
+                '/', '_' -> 63
+                else -> return null
+            }
+            accumulator = (accumulator shl 6) or digit
+            bitCount += 6
+            if (bitCount >= 8) {
+                bitCount -= 8
+                output.write((accumulator shr bitCount) and 0xff)
+                accumulator = accumulator and ((1 shl bitCount) - 1)
+            }
+        }
+        if (bitCount == 6) return null
+        return String(output.toByteArray(), StandardCharsets.UTF_8)
     }
 
     private fun looksLikeConfig(value: String): Boolean {
