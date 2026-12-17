@@ -425,6 +425,10 @@ internal class SingBoxProbeCore(context: Context) {
             if (endpointTags.length() > 0) {
                 val endpointTag = endpointTags.getString(0)
                 val selectorTag = "gm-probe-endpoint-selector"
+                val hasDirect = (0 until outbounds.length()).any {
+                    outbounds.optJSONObject(it)?.optString("type")?.equals("direct", true) == true
+                }
+                if (!hasDirect) outbounds.put(JSONObject().put("type", "direct").put("tag", "gm-probe-direct"))
                 outbounds.put(JSONObject()
                     .put("type", "selector")
                     .put("tag", selectorTag)
