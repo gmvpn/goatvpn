@@ -1629,11 +1629,51 @@ class GoatVpnService : VpnService() {
             root.remove("type")
         }
         val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
-        if (outbounds.length() > 0) {
-            val first = outbounds.optJSONObject(0)
-                ?: throw IllegalArgumentException("Invalid first sing-box outbound")
-            if (first.optString("tag").isBlank()) first.put("tag", "gm-native-primary")
+        val endpoints = root.optJSONArray("endpoints") ?: JSONArray()
+        var selectedTag: String? = null
+        for (index in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(index)
+                ?: throw IllegalArgumentException("Invalid sing-box outbound at index " + index)
+            val type = outbound.optString("type").lowercase()
+            if (type.isBlank()) throw IllegalArgumentException("Sing-box outbound has no type at index " + index)
+            if (type !in setOf("direct", "block", "dns")) {
+                val tag = outbound.optString("tag").ifBlank { "gm-native-outbound-" + index }
+                outbound.put("tag", tag)
+                selectedTag = tag
+                break
+            }
         }
+        if (selectedTag == null && endpoints.length() > 0) {
+            val endpointTags = JSONArray()
+            for (index in 0 until endpoints.length()) {
+                val endpoint = endpoints.optJSONObject(index)
+                    ?: throw IllegalArgumentException("Invalid sing-box endpoint at index " + index)
+                if (endpoint.optString("type").isBlank()) {
+                    throw IllegalArgumentException("Sing-box endpoint has no type at index " + index)
+                }
+                val tag = endpoint.optString("tag").ifBlank { "gm-native-endpoint-" + index }
+                endpoint.put("tag", tag)
+                endpointTags.put(tag)
+            }
+            if (endpointTags.length() > 0) {
+                val hasDirect = (0 until outbounds.length()).any {
+                    outbounds.optJSONObject(it)?.optString("type")?.equals("direct", true) == true
+                }
+                if (!hasDirect) outbounds.put(JSONObject().put("type", "direct").put("tag", "gm-native-direct"))
+                val selectorTag = "gm-native-endpoint-selector"
+                outbounds.put(JSONObject()
+                    .put("type", "selector")
+                    .put("tag", selectorTag)
+                    .put("outbounds", endpointTags)
+                    .put("default", endpointTags.getString(0)))
+                selectedTag = selectorTag
+            }
+        }
+        if (selectedTag == null) {
+            throw IllegalArgumentException("sing-box config has no usable outbound or endpoint")
+        }
+        root.put("outbounds", outbounds)
+        if (endpoints.length() > 0) root.put("endpoints", endpoints)
         val tunInbound = JSONObject()
             .put("type", "tun")
             .put("tag", "tun-in")
@@ -1645,10 +1685,7 @@ class GoatVpnService : VpnService() {
         root.put("inbounds", JSONArray().put(tunInbound))
 
         val route = root.optJSONObject("route") ?: JSONObject()
-        if (route.optString("final").isBlank()) {
-            val firstTag = outbounds.optJSONObject(0)?.optString("tag").orEmpty()
-            route.put("final", firstTag.ifBlank { "direct" })
-        }
+        if (route.optString("final").isBlank()) route.put("final", selectedTag)
         route.put("auto_detect_interface", false)
         val rules = route.optJSONArray("rules") ?: JSONArray()
         if ((0 until rules.length()).none { rules.optJSONObject(it)?.optString("action") == "hijack-dns" }) {
@@ -1662,7 +1699,7 @@ class GoatVpnService : VpnService() {
                     JSONObject()
                         .put("tag", "goat-remote-dns")
                         .put("address", "https://1.1.1.1/dns-query")
-                        .put("detour", route.optString("final", "direct"))
+                        .put("detour", selectedTag)
                 ))
                 .put("final", "goat-remote-dns"))
         }
