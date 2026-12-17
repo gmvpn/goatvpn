@@ -9,12 +9,16 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
+import org.json.JSONObject
 
 class MainActivity : Activity() {
     private lateinit var status: TextView
+    private lateinit var configInput: EditText
     private var receiverRegistered = false
 
     private val statusReceiver = object : BroadcastReceiver() {
@@ -25,7 +29,14 @@ class MainActivity : Activity() {
             val message = intent?.getStringExtra(
                 ProbeForegroundService.EXTRA_MESSAGE
             ).orEmpty()
-            status.text = if (ready) "READY — $message" else "NOT READY — $message"
+            val resultJson = intent?.getStringExtra(
+                ProbeForegroundService.EXTRA_RESULT
+            )
+            status.text = if (resultJson.isNullOrBlank()) {
+                if (ready) "READY — $message" else "NOT READY — $message"
+            } else {
+                renderResult(resultJson)
+            }
         }
     }
 
@@ -38,51 +49,116 @@ class MainActivity : Activity() {
             setPadding(40, 48, 40, 40)
         }
         val title = TextView(this).apply {
-            text = "GMVPN Probe"
-            textSize = 24f
+            text = "GMVPN Probe — Xray 26.10.31"
+            textSize = 23f
         }
         status = TextView(this).apply {
             text = "Stopped. Start Probe to verify IranCell and bind this app process to its mobile network."
-            textSize = 16f
-            setPadding(0, 28, 0, 28)
+            textSize = 15f
+            setPadding(0, 20, 0, 20)
         }
+        configInput = EditText(this).apply {
+            hint = "Paste a VLESS / VMess / Trojan / Shadowsocks share link"
+            minLines = 3
+            maxLines = 5
+            gravity = android.view.Gravity.TOP
+            inputType = InputType.TYPE_CLASS_TEXT or
+                InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            setPadding(18, 14, 18, 14)
+        }
+
         val start = Button(this).apply {
-            text = "Start Probe"
-            setOnClickListener {
-                if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
-                    requestPermissions(arrayOf(Manifest.permission.READ_PHONE_STATE), REQUEST_PHONE_STATE)
-                    status.text = "Grant Phone permission, then press Start Probe again."
-                    return@setOnClickListener
-                }
-                val intent = Intent(this@MainActivity, ProbeForegroundService::class.java)
-                    .setAction(ProbeForegroundService.ACTION_START)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(intent)
-                } else {
-                    startService(intent)
-                }
-                status.text = "Starting cellular-only service…"
-            }
+            text = "Start Probe — IranCell only"
+            setOnClickListener { startProbeService(ProbeForegroundService.ACTION_START) }
+        }
+        val health = Button(this).apply {
+            text = "Run Health Test (16 KiB)"
+            setOnClickListener { startTest(ProbeForegroundService.ACTION_TEST_HEALTH) }
+        }
+        val speed = Button(this).apply {
+            text = "Run Speed Test (512 KiB)"
+            setOnClickListener { startTest(ProbeForegroundService.ACTION_TEST_SPEED) }
         }
         val stop = Button(this).apply {
             text = "Stop Probe"
             setOnClickListener {
+                startProbeService(ProbeForegroundService.ACTION_STOP)
                 stopService(Intent(this@MainActivity, ProbeForegroundService::class.java))
                 status.text = "Stopped"
             }
         }
         val note = TextView(this).apply {
-            text = "Foundation only: verifies IranCell (PLMN 43235), binds to cellular, and loads libXray. Config tests and GitHub job polling are not implemented yet."
-            textSize = 13f
-            setPadding(0, 24, 0, 0)
+            text = "Tests run through the pinned libXray core over the verified IranCell mobile network. Wi-Fi and the personal VPN are not used as fallback. If cellular binding is lost, the result is INCONCLUSIVE."
+            textSize = 12f
+            setPadding(0, 16, 0, 0)
         }
 
         layout.addView(title)
         layout.addView(status)
+        layout.addView(configInput)
         layout.addView(start)
+        layout.addView(health)
+        layout.addView(speed)
         layout.addView(stop)
         layout.addView(note)
         setContentView(layout)
+    }
+
+    private fun startTest(action: String) {
+        val shareLink = configInput.text?.toString()?.trim().orEmpty()
+        if (shareLink.isBlank()) {
+            status.text = "Paste a proxy share link first."
+            return
+        }
+        startProbeService(action, shareLink)
+    }
+
+    private fun startProbeService(action: String, shareLink: String? = null) {
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(
+                arrayOf(Manifest.permission.READ_PHONE_STATE),
+                REQUEST_PHONE_STATE
+            )
+            status.text = "Grant Phone permission, then press the action again."
+            return
+        }
+        val intent = Intent(this, ProbeForegroundService::class.java)
+            .setAction(action)
+        if (shareLink != null) {
+            intent.putExtra(ProbeForegroundService.EXTRA_CONFIG, shareLink)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(intent)
+        } else {
+            startService(intent)
+        }
+        status.text = when (action) {
+            ProbeForegroundService.ACTION_TEST_HEALTH -> "Starting Xray Health test over IranCell…"
+            ProbeForegroundService.ACTION_TEST_SPEED -> "Starting Xray Speed test over IranCell…"
+            ProbeForegroundService.ACTION_STOP -> "Stopping Probe…"
+            else -> "Starting cellular-only Probe service…"
+        }
+    }
+
+    private fun renderResult(raw: String): String {
+        return runCatching {
+            val json = JSONObject(raw)
+            buildString {
+                append("TEST: ").append(json.optString("type")).append('\n')
+                append("STATUS: ").append(json.optString("status")).append('\n')
+                append("Target: ").append(json.optString("selectedTarget", "—")).append('\n')
+                append("Proxy speed: ").append(json.opt("speedKbps")).append(" KB/s\n")
+                append("Direct speed: ").append(json.opt("directSpeedKbps")).append(" KB/s\n")
+                append("Cloudflare: ").append(json.opt("target1SpeedKbps")).append(" KB/s\n")
+                append("CacheFly: ").append(json.opt("target2SpeedKbps")).append(" KB/s\n")
+                append("Bytes read: ").append(json.optLong("bytesRead")).append('\n')
+                append("TTFB: ").append(json.opt("ttfbMs")).append(" ms\n")
+                append("Reason: ").append(json.optString("reason", "—"))
+            }
+        }.getOrElse { "Invalid Probe result: ${it.message}" }
     }
 
     override fun onStart() {
