@@ -18,8 +18,10 @@ The Xray JNI workflow compiles the pinned libXray cgo_bridge as an Android arm64
 
 That anet version uses //go:linkname to access net.zoneCache. Go 1.23+ rejects that reference by default, producing "invalid reference to net.zoneCache". The spike therefore applies the documented Go linker compatibility switch -checklinkname=0 only to this isolated Xray native build. This is a compatibility workaround, not proof that the dependency is safe: preserve anet's Android interface-enumeration behavior and test IPv4/IPv6, multicast/interface handling, DNS, and actual tunnel traffic on a physical device. Do not apply this flag globally to unrelated app builds.
 
+The repository now also contains an initial JNI bridge source at `app/src/main/cpp/xray_jni.c` and a Kotlin declaration at `app/src/main/java/com/goatvpn/app/engine/NativeXrayBridge.kt`. The JNI bridge converts Java UTF-16 strings to UTF-8, calls the exported `CGoInvoke`, converts the response back to a Java string, and releases the response with `CGoFree`. The workflow compiles this shim against the C-shared library and checks its exported JNI symbol and `DT_NEEDED` dependency. This is only an ABI smoke-test; it is not yet wired into any production service.
+
 This C-shared route is an integration experiment, not the final architecture. Before production wiring, verify:
-1. The C ABI and JNI shim lifecycle, error propagation, thread attachment, and memory ownership.
+1. Complete C ABI/JNI validation, including malformed UTF-8, error propagation, concurrent calls, thread attachment, and memory ownership.
 2. Xray's Go runtime is loaded only in its dedicated Android service process; do not load it into the same process as libbox unless a single-runtime design is proven.
 3. Binder start/stop/restart and crash recovery work without affecting sing-box or the VPN TUN descriptor.
 4. The exact supported configuration formats are parsed and routed to the correct engine without lossy conversion.
@@ -33,7 +35,7 @@ This C-shared route is an integration experiment, not the final architecture. Be
 - Engine switching, stop/restart, crash recovery, DNS, socket protection, IPv4/IPv6 and app lifecycle pass on a physical Android 12 device.
 - Active/Reserve/General/manual tests remain isolated, cancellable, and cannot stop the user's active engine.
 
-## Explicit non-goals for this spike
+## Current implementation status\n- [x] Compile pinned libXray as Android arm64 C-shared and verify CGoInvoke/CGoFree.\n- [x] Add a JNI shim source and Kotlin declaration; compile/link it in CI.\n- [ ] Replace the Gomobile AAR in the APK with the native libraries.\n- [ ] Migrate DNS configuration and socket-protection callbacks without weakening VPN safety.\n- [ ] Add the Xray engine service/Binder contract and migrate callers.\n- [ ] Package sing-box and Xray in one APK and pass DEX/ELF audits.\n- [ ] Run physical-device acceptance tests.\n\n## Explicit non-goals for this spike
 - No production Gradle dependency changes.
 - No removal of Probe or ProbeXrayService.
 - No claim of a successful combined runtime until native build and device tests pass.
