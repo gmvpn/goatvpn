@@ -2076,9 +2076,6 @@ class GoatVpnService : VpnService() {
             try {
                 if (oldConfig != null && oldCoreRunning) {
                     stopCoreStrict(oldEngine)
-                    if (oldEngine == CoreEngine.XRAY && newPreparedCore.engine == CoreEngine.SING_BOX) {
-                        resetXrayDnsResolverSafely()
-                    }
                 } else if (oldConfig != null) {
                     Log.w(
                         "GoatVPN",
@@ -2089,6 +2086,9 @@ class GoatVpnService : VpnService() {
                         "GoatVPN",
                         "INITIAL_BOOTSTRAP_SWITCH_NO_EXISTING_CORE_TO_STOP"
                     )
+                }
+                if (oldEngine == CoreEngine.XRAY && newPreparedCore.engine == CoreEngine.SING_BOX) {
+                    resetXrayDnsResolverSafely()
                 }
 
                 replacementStartAttempted = true
