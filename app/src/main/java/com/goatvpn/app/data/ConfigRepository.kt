@@ -950,8 +950,10 @@ class ConfigRepository(context: Context) {
                 )
 
                 if (isGeneralTest) {
-                    // INCONCLUSIVE is evidence against the config only when
-                    // the direct path was independently confirmed healthy.
+                    // Network INCONCLUSIVE is evidence against a config only
+                    // when direct connectivity is independently confirmed.
+                    // A sing-box test-engine gate is status-only and never
+                    // increments failure counters or deletes the config.
                     if (result.directHealthy == true || engineTestUnavailable) {
                         dao.updateGeneralTestStatus(
                             id = configId,
