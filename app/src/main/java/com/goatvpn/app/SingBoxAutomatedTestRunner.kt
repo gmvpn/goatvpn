@@ -71,7 +71,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         require(shareLink.isNotBlank()) { "empty sing-box share link" }
         return runWithConfig(thresholdKbps, timeoutMs) { port ->
             val descriptor = ShareLinkParser.parseDescriptor(shareLink)
-            SingBoxRenderer.renderConfig(descriptor, port)
+            JSONObject(SingBoxRenderer.renderConfig(descriptor, port)).toString()
         }
     }
 
