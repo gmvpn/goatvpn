@@ -2,6 +2,8 @@ package com.goatvpn.app
 
 import com.goatvpn.app.engine.NativeXrayBridge
 import com.goatvpn.app.engine.NativeXrayProtectCallback
+import com.goatvpn.app.engine.ISingBoxVpnHost
+import com.goatvpn.app.engine.SingBoxEngineClient
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -112,6 +114,52 @@ class GoatVpnService : VpnService() {
 
     private var tunInterface: ParcelFileDescriptor? = null
     private var connectionStarted = false
+
+    // sing-box runs in :singbox_engine; this host binder keeps all VpnService
+    // operations in the process that owns the Android VPN session.
+    private val singBoxHost = object : ISingBoxVpnHost.Stub() {
+        override fun duplicateTunFd(): ParcelFileDescriptor {
+            val fd = tunInterface?.fd
+                ?: throw IllegalStateException("GoatVpnService TUN is not established")
+            return ParcelFileDescriptor.fromFd(fd)
+        }
+
+        override fun protectSocket(socket: ParcelFileDescriptor): Boolean {
+            return try {
+                protect(socket.fd)
+            } finally {
+                runCatching { socket.close() }
+            }
+        }
+    }
+
+    private val singBoxEngineClient by lazy {
+        SingBoxEngineClient(applicationContext)
+    }
+
+    private fun startSingBoxCore(configJson: String): String {
+        val version = singBoxEngineClient.start(configJson, singBoxHost)
+        DiagnosticLogger.record(
+            category = "ENGINE",
+            event = "SINGBOX_CORE_STARTED",
+            module = "GoatVpnService",
+            fields = mapOf("version" to version, "engineProcess" to ":singbox_engine")
+        )
+        return version
+    }
+
+    private fun isSingBoxRunning(): Boolean = singBoxEngineClient.isRunning()
+
+    private fun stopSingBoxSafely(): Boolean {
+        val stopped = singBoxEngineClient.stop()
+        DiagnosticLogger.record(
+            category = "ENGINE",
+            event = if (stopped) "SINGBOX_CORE_STOP_CONFIRMED" else "SINGBOX_CORE_STOP_UNCONFIRMED",
+            level = if (stopped) "INFO" else "ERROR",
+            module = "GoatVpnService"
+        )
+        return stopped
+    }
 
     /*
      * SetDNS is process-wide in LibXray.
