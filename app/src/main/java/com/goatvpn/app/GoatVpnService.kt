@@ -1796,6 +1796,7 @@ class GoatVpnService : VpnService() {
     ): String {
         val normalized = SubscriptionTextNormalizer.decode(rawConfig)
         val adapted = runCatching { ExtendedXrayUriParser.parse(normalized) }.getOrNull()
+            ?: runCatching { ClashYamlParser.parse(normalized) }.getOrNull()
         val trimmed = (adapted ?: normalized).trim()
         val root = when {
             trimmed.startsWith("[") -> JSONObject().put("outbounds", JSONArray(trimmed))
