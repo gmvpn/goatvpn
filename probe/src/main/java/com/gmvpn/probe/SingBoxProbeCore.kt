@@ -3,6 +3,7 @@ package com.gmvpn.probe
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.util.Log
 import com.gmvpn.engine.SingBoxRenderer
@@ -21,6 +22,7 @@ import java.io.File
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
 import java.net.ServerSocket
+import java.net.InetAddress
 import java.net.NetworkInterface as JavaNetworkInterface
 
 /**
@@ -130,7 +132,7 @@ internal class SingBoxProbeCore(context: Context) {
                 "usePlatformShell", "usePlatformBridge" -> false
                 "readWIFIState" -> Libbox.newWIFIState("", "")
                 "localDNSTransport" -> {
-                    ProbeCrashLog.mark(app, "SINGBOX_PLATFORM_CALLBACK name=localDNSTransport result=null")
+                    ProbeCrashLog.mark(app, "SINGBOX_PLATFORM_CALLBACK name=localDNSTransport enabled=false reason=explicit-cellular-dns-configured")
                     null
                 }
                 "tailscaleHostname" -> "GMVPN-Probe"
@@ -151,8 +153,44 @@ internal class SingBoxProbeCore(context: Context) {
     }
 
     private fun boundNetwork(): Network? = runCatching {
-        (app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).boundNetworkForProcess
+        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val bound = connectivity.boundNetworkForProcess
+        val candidate = bound ?: connectivity.activeNetwork
+        val capabilities = candidate?.let { connectivity.getNetworkCapabilities(it) }
+        if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) candidate else null
     }.getOrNull()
+
+    /**
+     * Return DNS resolvers belonging to the selected cellular network only.
+     * Never fall back to Wi-Fi or the system loopback stub: native sing-box
+     * resolves proxy hostnames before a tunnel exists, so it needs a reachable
+     * resolver on the same cellular network.
+     */
+    private fun cellularDnsServers(): List<String> {
+        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = boundNetwork()
+        if (network == null) {
+            ProbeCrashLog.mark(app, "PROBE_CELLULAR_DNS_UNAVAILABLE reason=no-cellular-bound-network")
+            throw IllegalStateException("No verified cellular network is available for sing-box DNS bootstrap")
+        }
+        val linkProperties = runCatching { connectivity.getLinkProperties(network) }.getOrNull()
+        val dnsServers = linkProperties?.dnsServers.orEmpty().mapNotNull { address ->
+            val raw = address.hostAddress?.substringBefore('%')?.trim().orEmpty()
+            if (raw.isBlank()) return@mapNotNull null
+            val parsed = runCatching { InetAddress.getByName(raw) }.getOrNull() ?: return@mapNotNull null
+            if (parsed.isLoopbackAddress || parsed.isAnyLocalAddress || parsed.isMulticastAddress) return@mapNotNull null
+            parsed.hostAddress?.substringBefore('%')
+        }.distinct()
+        ProbeCrashLog.mark(
+            app,
+            "PROBE_CELLULAR_DNS_RESOLVERS network=$network interface=${linkProperties?.interfaceName ?: "unknown"} " +
+                "count=${dnsServers.size} resolvers=${dnsServers.joinToString(",").ifBlank { "none" }}"
+        )
+        if (dnsServers.isEmpty()) {
+            throw IllegalStateException("The selected cellular network did not expose a usable DNS resolver")
+        }
+        return dnsServers
+    }
 
     private fun boundInterfaceName(): String? {
         val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -350,8 +388,9 @@ internal class SingBoxProbeCore(context: Context) {
             ProbeCrashLog.mark(app, "SINGBOX_COMMAND_SERVER_START_BEGIN")
             server.start()
             ProbeCrashLog.mark(app, "SINGBOX_COMMAND_SERVER_STARTED")
-            val config = SingBoxRenderer.renderConfig(descriptor, port)
-            val configJson = JSONObject(config).toString()
+            val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
+            ProbeSingBoxConfigNormalizer.prepare(config, "proxy", port, cellularDnsServers())
+            val configJson = config.toString()
             val summary = safeConfigSummary(JSONObject(configJson), descriptor, port)
             ProbeCrashLog.mark(app, "SINGBOX_CONFIG_RENDERED $summary")
             ProbeCrashLog.mark(app, "SINGBOX_CONFIG_CHECK_BEGIN")
@@ -442,7 +481,7 @@ internal class SingBoxProbeCore(context: Context) {
         if (endpoints.length() > 0) config.put("endpoints", endpoints)
 
         val port = ServerSocket(0).use { it.localPort }
-        ProbeSingBoxConfigNormalizer.prepare(config, finalTag, port)
+        ProbeSingBoxConfigNormalizer.prepare(config, finalTag, port, cellularDnsServers())
         // Preserve supplied log settings while ensuring diagnostics remain
         // available when an imported config omits its log section.
         if (!config.has("log")) {
