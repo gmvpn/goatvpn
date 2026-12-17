@@ -1770,7 +1770,7 @@ class GoatVpnService : VpnService() {
             .put("stack", "system")
         root.put("inbounds", JSONArray().put(tunInbound))
 
-        NativeOutboundRoutingPolicy.setSingBoxFinal(route, selectedTag ?: throw IllegalArgumentException("sing-box proxy outbound was not selected"))
+        NativeOutboundRoutingPolicy.setSingBoxFinal(route, selectedTag ?: throw IllegalArgumentException("sing-box proxy outbound was not selected"), outbounds)
         route.put("auto_detect_interface", false)
         if ((0 until rules.length()).none { rules.optJSONObject(it)?.optString("action") == "hijack-dns" }) {
             rules.put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
