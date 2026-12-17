@@ -1,8 +1,9 @@
 package com.goatvpn.app
 
+import com.goatvpn.app.engine.NativeXrayBridge
+
 import android.util.Base64
 import android.util.Log
-import libXray.LibXray
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
@@ -31,7 +32,7 @@ internal object XrayConfigConverter {
             .put("method", "convertShareLinksToXrayJson")
             .put("payload", payload)
 
-        val responseText = LibXray.invoke(request.toString())
+        val responseText = NativeXrayBridge.invokeNative(request.toString())
         val response = try {
             JSONObject(responseText)
         } catch (error: Exception) {
