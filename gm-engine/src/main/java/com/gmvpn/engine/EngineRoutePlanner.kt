@@ -99,9 +99,18 @@ object EngineRoutePlanner {
             )
         }
         if ("masque" in unique) {
-            throw RouteException(
-                "XRAY_MASQUE_ADAPTER_REJECTED",
-                "The MASQUE URI could not be converted to a valid Xray native config"
+            val masqueLines = lines.filter { it.substringBefore("://").equals("masque", true) }
+            if (masqueLines.isEmpty() || masqueLines.any {
+                runCatching { ExtendedXrayUriParser.parse(it) }.getOrNull() == null
+            }) {
+                throw RouteException(
+                    "XRAY_MASQUE_ADAPTER_REJECTED",
+                    "The MASQUE URI could not be converted to a valid Xray native config"
+                )
+            }
+            return RoutePlan(
+                Engine.XRAY, InputFormat.SHARE_LINK, unique.joinToString(","),
+                "MIXED_MASQUE_XRAY_AUXILIARY", true
             )
         }
 
