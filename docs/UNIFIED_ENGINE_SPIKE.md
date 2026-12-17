@@ -13,14 +13,16 @@ The workflow .github/workflows/unified-binding-audit.yml downloads the exact lib
 
 A no-collision result is necessary but not sufficient: native Go runtime compatibility, gomobile fork compatibility, JNI symbols, and process/global state still need validation.
 
-## Phase 2 — unified Go binding
-Do not simply add both AARs to Gradle. Build a dedicated Go facade package that imports the pinned Xray and sing-box Go APIs and exposes a small stable API to Kotlin. Generate exactly one Android AAR from that facade. Before implementing the facade, resolve and pin:
-1. The exact gomobile toolchain/fork expected by sing-box Android binding and the one used by libXray.
-2. Whether both engines compile in one Go module/toolchain without incompatible gomobile runtime packages or generated symbols.
-3. Whether the generated Java package namespace can be isolated while retaining one native Go runtime and valid JNI registrations.
-4. The minimal exported API for sing-box setup/command server/TUN callbacks and Xray run/stop/config conversion/dialer protection.
+## Phase 2 — Xray native binding spike
+The Xray JNI workflow compiles the pinned libXray cgo_bridge as an Android arm64 C-shared library and verifies the CGoInvoke/CGoFree exports. The pinned libXray go.mod requires Go 1.27.3 and pins github.com/wlynxg/anet v0.0.5.
 
-The facade must own engine lifecycle, serialization, cancellation, and error mapping. Kotlin must not call engine-specific generated classes directly.
+That anet version uses //go:linkname to access net.zoneCache. Go 1.23+ rejects that reference by default, producing "invalid reference to net.zoneCache". The spike therefore applies the documented Go linker compatibility switch -checklinkname=0 only to this isolated Xray native build. This is a compatibility workaround, not proof that the dependency is safe: preserve anet's Android interface-enumeration behavior and test IPv4/IPv6, multicast/interface handling, DNS, and actual tunnel traffic on a physical device. Do not apply this flag globally to unrelated app builds.
+
+This C-shared route is an integration experiment, not the final architecture. Before production wiring, verify:
+1. The C ABI and JNI shim lifecycle, error propagation, thread attachment, and memory ownership.
+2. Xray's Go runtime is loaded only in its dedicated Android service process; do not load it into the same process as libbox unless a single-runtime design is proven.
+3. Binder start/stop/restart and crash recovery work without affecting sing-box or the VPN TUN descriptor.
+4. The exact supported configuration formats are parsed and routed to the correct engine without lossy conversion.
 
 ## Phase 3 — acceptance gates
 - One AAR and one APK; no external Probe APK dependency.
