@@ -63,7 +63,7 @@ Implemented in this spike:
 
 ## Remaining acceptance gates
 
-1. Make the Active/Reserve/General automatic and manual test scheduler engine-aware. It currently still relies on the Xray test path; sing-box-only nodes must be tested with the sing-box probe path before being promoted.
+1. Make the Active/Reserve/General automatic and manual test scheduler engine-aware. Until the sing-box test path is ready, Xray-only candidate and IPv6 tests now return INCONCLUSIVE for sing-box-only/native inputs; these results are not persisted as FAIL and cannot promote or delete those configs. Sing-box-native tests are still required before promotion.
 2. Implement sing-box-aware IPv4/IPv6 comparison and switching. The current Xray-specific selector is intentionally skipped for sing-box.
 3. Validate DNS A/AAAA, UDP, app bypass, traffic counters, process death, stop/restart, switching and rollback on device.
 4. Verify every advertised protocol with fixtures, `Libbox.checkConfig` or Xray native validation, and a real network test. Parsing/rendering PASS is not runtime PASS.
