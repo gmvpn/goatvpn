@@ -80,23 +80,18 @@ jobs:
           TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           CC="$TOOLCHAIN/aarch64-linux-android24-clang"
           SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
-          "$CC" --target=aarch64-linux-android24 -shared -fPIC \\
-            -I"$SYSROOT/usr/include" \\
-            -Idist/arm64-v8a \\
-            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \\
-            -Ldist/arm64-v8a -lXray \\
-            -Wl,-soname,libxray_jni.so \\
-            -Wl,-z,max-page-size=16384 \\
-            -Wl,-rpath,'$ORIGIN' \\
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
             -o dist/arm64-v8a/libxray_jni.so
           test -s dist/arm64-v8a/libxray_jni.so
           "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
-          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative        uses: actions/upload-artifact@v4
-        with:
-          name: xray-android-jni-arm64
-          path: libxray/dist/arm64-v8a/
-          if-no-files-found: error
- /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
           "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
           grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
 
