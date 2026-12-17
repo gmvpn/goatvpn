@@ -35,6 +35,12 @@ object ClashYamlParser {
             return null
         } else return null
         val root = parsed as Map<*, *>
+        if ((root["rules"] as? List<*>)?.isNotEmpty() == true ||
+            root["rule-providers"] != null || root["dns"] != null ||
+            root["tun"] != null || root["listeners"] != null
+        ) {
+            throw IllegalArgumentException("Clash rules, DNS, TUN, listeners or rule-providers require a lossless native config")
+        }
         val proxies = root["proxies"] as? List<*> ?: return null
         require(proxies.isNotEmpty()) { "Clash config contains no proxies" }
 
@@ -52,9 +58,12 @@ object ClashYamlParser {
             nameToTag[name] = tag
         }
 
-        val group = (root["proxy-groups"] as? List<*>)?.asSequence()
+        val groups = (root["proxy-groups"] as? List<*>)
             ?.mapNotNull { it as? Map<*, *> }
-            ?.firstOrNull { (it["proxies"] as? List<*>)?.isNotEmpty() == true }
+            ?.filter { (it["proxies"] as? List<*>)?.isNotEmpty() == true }
+            .orEmpty()
+        require(groups.size <= 1) { "Multiple Clash proxy-groups require lossless native conversion" }
+        val group = groups.firstOrNull()
         val groupType = group?.get("type")?.toString()?.lowercase()
         if (groupType != null && groupType !in setOf("select", "selector")) {
             throw IllegalArgumentException("Unsupported Clash proxy-group type: " + groupType)
