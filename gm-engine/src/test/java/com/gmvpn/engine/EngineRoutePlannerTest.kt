@@ -80,6 +80,16 @@ class EngineRoutePlannerTest {
         assertEquals("XRAY_MASQUE_AUXILIARY", plan.reason)
     }
 
+    @Test fun mixedMasqueAndVlessSubscriptionUsesXrayAuxiliary() {
+        val raw = """
+            vless://11111111-1111-4111-8111-111111111111@example.com:443?encryption=none&security=tls&sni=example.com
+            masque://my-secret-key@masque.example.com:443/?publickey=my-public-key&address=172.16.0.2%2F32&dns=1.1.1.1&alpn=h3
+        """.trimIndent()
+        val plan = EngineRoutePlanner.plan(raw)
+        assertEquals(EngineRoutePlanner.Engine.XRAY, plan.engine)
+        assertEquals("MIXED_MASQUE_XRAY_AUXILIARY", plan.reason)
+    }
+
     @Test fun clashYamlUsesSingBox() {
         val raw = """
             proxies:
