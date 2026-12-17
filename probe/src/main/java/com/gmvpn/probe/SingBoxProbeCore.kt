@@ -178,7 +178,7 @@ internal class SingBoxProbeCore(context: Context) {
             val raw = address.hostAddress?.substringBefore('%')?.trim().orEmpty()
             if (raw.isBlank()) return@mapNotNull null
             val parsed = runCatching { InetAddress.getByName(raw) }.getOrNull() ?: return@mapNotNull null
-            if (parsed.isLoopbackAddress || parsed.isAnyLocalAddress || parsed.isMulticastAddress) return@mapNotNull null
+            if (parsed.isLoopbackAddress || parsed.isAnyLocalAddress || parsed.isMulticastAddress || parsed.isLinkLocalAddress) return@mapNotNull null
             parsed.hostAddress?.substringBefore('%')
         }.distinct()
         ProbeCrashLog.mark(
@@ -481,7 +481,7 @@ internal class SingBoxProbeCore(context: Context) {
         // imported single-outbound configs omit a direct outbound entirely.
         val hasDirectTag = (0 until outbounds.length()).any {
             val item = outbounds.optJSONObject(it)
-            item?.optString("type")?.equals("direct", true) == true &&
+            item != null && item.optString("type").equals("direct", true) &&
                 item.optString("tag") == "direct"
         }
         if (!hasDirectTag) outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
