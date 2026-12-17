@@ -1407,6 +1407,11 @@ class XrayTestClient(
                     status = "INCONCLUSIVE",
                     reason = "sing-box test timed out after ${timeoutMs}ms"
                 )
+            } catch (error: Exception) {
+                XrayTestResult(
+                    status = "INCONCLUSIVE",
+                    reason = "sing-box test runner failed: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+                )
             } finally {
                 if (!completed) runner.cancel()
                 activeSingBoxRunner = null
