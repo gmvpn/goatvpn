@@ -537,7 +537,9 @@ class ProbeTestRunner(
         val normalizedShareText = SubscriptionTextNormalizer.decode(shareLink)
         val yamlOrClashConfig = ClashYamlParser.parse(normalizedShareText)
         val extendedSingBoxConfig = if (yamlOrClashConfig == null) ExtendedSingBoxUriParser.parse(normalizedShareText) else null
-        val nativeConfigText = yamlOrClashConfig ?: extendedSingBoxConfig ?: normalizedShareText
+        val extendedXrayConfig = if (yamlOrClashConfig == null && extendedSingBoxConfig == null)
+            ExtendedXrayUriParser.parse(normalizedShareText) else null
+        val nativeConfigText = yamlOrClashConfig ?: extendedSingBoxConfig ?: extendedXrayConfig ?: normalizedShareText
         val nativeConfig = NativeConfigClassifier.classify(nativeConfigText)
         if (nativeConfig?.kind == NativeConfigClassifier.Kind.SING_BOX) {
             ProbeCrashLog.mark(appContext, "ENGINE_ROUTE selected=sing-box mode=native-json")
