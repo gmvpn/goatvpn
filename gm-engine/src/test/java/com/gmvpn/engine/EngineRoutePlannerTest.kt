@@ -42,7 +42,7 @@ class EngineRoutePlannerTest {
         """.trimIndent()
         val plan = EngineRoutePlanner.plan(raw)
         assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
-        assertEquals("SING_BOX_EXTENDED_URI", plan.reason)
+        assertEquals("SING_BOX_SUBSCRIPTION_ADAPTER", plan.reason)
     }
 
     @Test fun shadowsocksAliasIsNormalizedBeforeEngineSelection() {
