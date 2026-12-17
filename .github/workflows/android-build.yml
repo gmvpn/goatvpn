@@ -34,45 +34,57 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download and pin the GoatVPN libXray RPC AAR
+      - name: Checkout pinned libXray source
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/libXray
+          ref: 05e464c33d252ee50d4259a4f909ea6c56dbabbb
+          path: libxray
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.3"
+          cache: false
+
+      - name: Set up Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r30
+          add-to-path: true
+
+      - name: Build and package Xray JNI runtime (arm64-v8a)
+        working-directory: libxray
+        env:
+          GOOS: android
+          GOARCH: arm64
+          CGO_ENABLED: "1"
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
         run: |
-          set -euo pipefail
-          curl --fail --location --silent --show-error \
-            "https://github.com/gmvpn/libXray/releases/download/goatvpn-speedtest-26.10.31-r1/libXray.aar" \
-            --output app/libs/libXray.aar
-
-          aar_blob="$(git hash-object app/libs/libXray.aar)"
-          aar_sha256="$(sha256sum app/libs/libXray.aar | awk '{print $1}')"
-          cat > toolchain/xray-version.env <<EOF
-          # Shared GMVPN Xray Core version lock.
-          XRAY_CORE_VERSION=26.10.31
-          XRAY_CORE_COMMIT=a4a3dff5b20c2faae567b742c172c7b95e75c083
-          LIBXRAY_TAG=goatvpn-speedtest-26.10.31-r1
-          LIBXRAY_REPOSITORY=https://github.com/gmvpn/libXray
-          LIBXRAY_COMMIT=05e464c33d252ee50d4259a4f909ea6c56dbabbb
-          LIBXRAY_AAR_GIT_BLOB=$aar_blob
-          LIBXRAY_AAR_SHA256=$aar_sha256
-          EOF
-
-          cat > app/libs/libXray.version <<EOF
-          Xray Core version: 26.10.31
-          Xray Core commit: a4a3dff5b20c2faae567b742c172c7b95e75c083
-          libXray tag: goatvpn-speedtest-26.10.31-r1
-          libXray repository: https://github.com/gmvpn/libXray
-          libXray source commit: 05e464c33d252ee50d4259a4f909ea6c56dbabbb
-          AAR Git blob SHA-1: $aar_blob
-          AAR SHA-256: $aar_sha256
-          EOF
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add app/libs/libXray.aar app/libs/libXray.version toolchain/xray-version.env
-          if ! git diff --cached --quiet; then
-            git commit -m "Pin GoatVPN to the rebuilt libXray download RPC AAR"
-            if [ "$GITHUB_EVENT_NAME" = "push" ] && [ "$GITHUB_REF_NAME" = "goatvpn-speedtest-rpc" ]; then
-              git push origin "HEAD:$GITHUB_REF_NAME"
-            fi
-          fi
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          export CXX="$TOOLCHAIN/aarch64-linux-android24-clang++"
+          go mod download
+          cp "$GITHUB_WORKSPACE/tools/libxray-cgo-android/main.go" cgo_bridge/main.go
+          cp "$GITHUB_WORKSPACE/tools/libxray-cgo-android/protect_callback.c" cgo_bridge/protect_callback.c
+          mkdir -p dist/arm64-v8a
+          go build -trimpath -buildvcs=false \
+            -ldflags="-s -w -buildid= -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384" \
+            -buildmode=c-shared -o dist/arm64-v8a/libXray.so ./cgo_bridge
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libXray.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
+          cp dist/arm64-v8a/libXray.so dist/arm64-v8a/libxray_jni.so \
+            "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -83,25 +95,11 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Verify shared Xray pin
+      - name: Verify JNI libraries are staged for APK packaging
         run: |
-          set -eu
-          . toolchain/xray-version.env
-          tag_commit="$(git ls-remote https://github.com/XTLS/Xray-core.git "refs/tags/v${XRAY_CORE_VERSION}^{}" | awk '{print $1}')"
-          if [ -z "$tag_commit" ]; then
-            tag_commit="$(git ls-remote https://github.com/XTLS/Xray-core.git "refs/tags/v${XRAY_CORE_VERSION}" | awk '{print $1}')"
-          fi
-          test "$tag_commit" = "$XRAY_CORE_COMMIT"
-          grep -F "Xray Core version: ${XRAY_CORE_VERSION}" app/libs/libXray.version
-          grep -F "Xray Core commit: ${XRAY_CORE_COMMIT}" app/libs/libXray.version
-          grep -F "libXray tag: ${LIBXRAY_TAG}" app/libs/libXray.version
-          grep -F "libXray source commit: ${LIBXRAY_COMMIT}" app/libs/libXray.version
-          grep -F "AAR Git blob SHA-1: ${LIBXRAY_AAR_GIT_BLOB}" app/libs/libXray.version
-          grep -F "AAR SHA-256: ${LIBXRAY_AAR_SHA256}" app/libs/libXray.version
-          actual_aar_sha256="$(sha256sum app/libs/libXray.aar | awk '{print $1}')"
-          test "$actual_aar_sha256" = "$LIBXRAY_AAR_SHA256"
-          actual_aar_blob="$(git rev-parse HEAD:app/libs/libXray.aar)"
-          test "$actual_aar_blob" = "$LIBXRAY_AAR_GIT_BLOB"
+          set -euo pipefail
+          test -s app/src/main/jniLibs/arm64-v8a/libXray.so
+          test -s app/src/main/jniLibs/arm64-v8a/libxray_jni.so
 
       - name: Assemble GoatVPN and Probe debug APKs
         run: |
