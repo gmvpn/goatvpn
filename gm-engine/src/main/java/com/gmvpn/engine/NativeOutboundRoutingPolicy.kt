@@ -24,6 +24,25 @@ object NativeOutboundRoutingPolicy {
         throw IllegalArgumentException("Xray config has no usable proxy outbound")
     }
 
+    fun remapXrayInboundRules(routing: JSONObject, inboundTag: String) {
+        require(inboundTag.isNotBlank()) { "Xray inbound tag must not be blank" }
+        val rules = routing.optJSONArray("rules") ?: return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            val original = rule.opt("inboundTag") ?: continue
+            when (original) {
+                is String -> rule.put("inboundTag", JSONArray().put(inboundTag))
+                is JSONArray -> {
+                    val mapped = JSONArray()
+                    if (original.length() > 0) mapped.put(inboundTag)
+                    rule.put("inboundTag", mapped)
+                }
+                else -> throw IllegalArgumentException("Invalid Xray inboundTag routing rule")
+            }
+        }
+        routing.put("rules", rules)
+    }
+
     /**
      * Adds a last-match fallback for the supplied inbound. Existing explicit
      * domain/network routing rules retain precedence; unmatched traffic uses
