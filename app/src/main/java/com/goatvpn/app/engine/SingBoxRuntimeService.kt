@@ -22,6 +22,7 @@ import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SetupOptions
 import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
+import io.nekohasekai.libbox.TunOptions
 import org.json.JSONObject
 import java.io.File
 import java.lang.reflect.InvocationHandler
@@ -253,6 +254,10 @@ class SingBoxRuntimeService : Service() {
                     null
                 }
                 "openTun" -> {
+                    val options = args?.firstOrNull() as? TunOptions
+                        ?: throw IllegalStateException("sing-box openTun callback omitted TunOptions")
+                    check(!options.autoRoute) { "sing-box requested auto_route, but GoatVpnService owns Android routes" }
+                    check(options.mtu == 1300) { "sing-box TUN MTU mismatch: " + options.mtu }
                     val tun = host.duplicateTunFd()
                         ?: throw IllegalStateException("GoatVpnService did not provide an established TUN")
                     try {
