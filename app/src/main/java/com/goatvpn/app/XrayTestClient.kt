@@ -1391,6 +1391,8 @@ class XrayTestClient(
             activeSingBoxRunner = runner
             synchronized(stateLock) {
                 activeTestType = testType
+                activeRequestId = requestId
+                activeTestReplyMessenger = null
                 testCallback = { }
             }
             var completed = false
