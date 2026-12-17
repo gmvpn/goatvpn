@@ -25,7 +25,8 @@ class ClashYamlParserTest {
         val configText = ClashYamlParser.parse(raw)
         assertNotNull(configText)
         val config = JSONObject(configText!!)
-        assertEquals("tuic", config.getJSONArray("outbounds").getJSONObject(0).getString("type"))
+        assertEquals("selector", config.getJSONArray("outbounds").getJSONObject(0).getString("type"))
+        assertEquals("tuic", config.getJSONArray("outbounds").getJSONObject(1).getString("type"))
         assertEquals(NativeConfigClassifier.Kind.SING_BOX, NativeConfigClassifier.classify(configText)!!.kind)
     }
 
