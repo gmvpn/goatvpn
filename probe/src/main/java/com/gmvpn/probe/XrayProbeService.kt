@@ -134,7 +134,7 @@ class XrayProbeService : Service() {
             val inbound = JSONObject()
                 .put("tag", "probe-socks-in").put("listen", "127.0.0.1")
                 .put("port", port).put("protocol", "socks")
-                .put("settings", JSONObject().put("auth", "noauth").put("udp", true).put("userLevel", 8))
+                .put("settings", JSONObject().put("auth", "noauth").put("udp", false).put("ip", "127.0.0.1"))
             val logDir = File(filesDir, "xray-probe").apply { mkdirs() }
             val config = JSONObject()
                 .put("log", JSONObject().put("loglevel", "warning")
