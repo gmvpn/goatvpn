@@ -34,6 +34,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         private const val CONNECT_TIMEOUT_MS = 8_000
         private const val READ_TIMEOUT_MS = 12_000
         private const val MAX_BYTES = 512L * 1024L
+        private val PROCESS_POISONED = java.util.concurrent.atomic.AtomicBoolean(false)
     }
 
     private val app = context.applicationContext
@@ -69,6 +70,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         val began = System.nanoTime()
         activeWorker = Thread.currentThread()
         try {
+            check(!PROCESS_POISONED.get()) { "previous sing-box test shutdown was unconfirmed; test process is poisoned" }
             require(shareLink.isNotBlank()) { "empty sing-box share link" }
             require(thresholdKbps.isFinite() && thresholdKbps >= 0.0) { "invalid speed threshold" }
             val descriptor = ShareLinkParser.parseDescriptor(shareLink)
@@ -140,7 +142,9 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 val stopped = engine.stop()
                 Log.i(TAG, "SINGBOX_AUTO_TEST_STOP_CONFIRMED=$stopped")
                 if (!stopped) {
-                    Log.e(TAG, "SINGBOX_AUTO_TEST_CORE_POISONED stopUnconfirmed=true")
+                    PROCESS_POISONED.set(true)
+                    Log.e(TAG, "SINGBOX_AUTO_TEST_CORE_POISONED stopUnconfirmed=true; blocking further tests")
+                    throw IllegalStateException("sing-box native shutdown could not be confirmed; test process poisoned")
                 } else {
                     engine.shutdown()
                 }
