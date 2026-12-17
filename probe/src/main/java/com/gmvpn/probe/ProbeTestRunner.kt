@@ -329,7 +329,7 @@ class ProbeTestRunner(
         try {
             Log.i(TAG, "PROBE_TEST_START type=$normalizedType")
             ProbeCrashLog.mark(appContext, "CORE_TEST_START type=$normalizedType combined=false")
-            core = startXray(shareLink)
+            core = startCore(shareLink)
             requireCellularReady()
             result = if (normalizedType == "HEALTH") {
                 runHealth(core.port)
@@ -357,7 +357,7 @@ class ProbeTestRunner(
             )
         }
 
-        if (core != null && !stopXray(core)) {
+        if (core != null && !stopCore(core)) {
             PROCESS_CORE_POISONED.set(true)
             result = result.copy(
                 status = "INCONCLUSIVE",
@@ -627,7 +627,7 @@ class ProbeTestRunner(
             }
             throw IllegalStateException("Xray did not open a working SOCKS5 listener on port $port")
         } catch (error: Exception) {
-            if (!stopXray(session)) {
+            if (!stopCore(session)) {
                 PROCESS_CORE_POISONED.set(true)
                 throw IllegalStateException(
                     "Xray startup failed and native shutdown is unconfirmed; refusing further starts",
