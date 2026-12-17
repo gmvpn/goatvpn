@@ -1,0 +1,81 @@
+package com.gmvpn.probe
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Test
+
+class ClashYamlParserTest {
+    @Test
+    fun parsesClashMetaTuicSubscription() {
+        val raw = """
+            proxies:
+              - name: node-a
+                type: tuic
+                server: example.com
+                port: 443
+                uuid: 11111111-1111-1111-1111-111111111111
+                password: secret
+                congestion-controller: bbr
+                udp-relay-mode: native
+                sni: example.com
+                alpn:
+                  - h3
+        """.trimIndent()
+        val configText = ClashYamlParser.parse(raw)
+        assertNotNull(configText)
+        val config = JSONObject(configText!!)
+        assertEquals("tuic", config.getJSONArray("outbounds").getJSONObject(0).getString("type"))
+        assertEquals(NativeConfigClassifier.Kind.SING_BOX, NativeConfigClassifier.classify(configText)!!.kind)
+    }
+
+    @Test
+    fun parsesNativeSingBoxYamlWithoutLossyClashMapping() {
+        val raw = """
+            outbounds:
+              - type: anytls
+                tag: node
+                server: example.com
+                server_port: 443
+                password: secret
+                tls:
+                  enabled: true
+                  server_name: example.com
+        """.trimIndent()
+        val configText = ClashYamlParser.parse(raw)
+        assertNotNull(configText)
+        assertEquals("anytls", JSONObject(configText!!).getJSONArray("outbounds").getJSONObject(0).getString("type"))
+    }
+
+    @Test
+    fun parsesClashWireGuardAsEndpoint() {
+        val raw = """
+            proxies:
+              - name: wg
+                type: wireguard
+                server: 198.51.100.1
+                port: 51820
+                private-key: privateKey
+                public-key: publicKey
+                ip: 10.0.0.2/32
+        """.trimIndent()
+        val configText = ClashYamlParser.parse(raw)
+        assertNotNull(configText)
+        val config = JSONObject(configText!!)
+        assertEquals("wireguard", config.getJSONArray("endpoints").getJSONObject(0).getString("type"))
+        assertEquals(NativeConfigClassifier.Kind.SING_BOX, NativeConfigClassifier.classify(configText)!!.kind)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsUnknownClashProxyTypes() {
+        ClashYamlParser.parse(
+            """
+                proxies:
+                  - name: unsupported
+                    type: custom-unknown
+                    server: example.com
+                    port: 443
+            """.trimIndent()
+        )
+    }
+}
