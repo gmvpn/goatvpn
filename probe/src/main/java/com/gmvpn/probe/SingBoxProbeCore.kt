@@ -387,7 +387,7 @@ internal class SingBoxProbeCore(context: Context) {
                 ?: throw IllegalArgumentException("Invalid sing-box outbound at index $index")
             val type = outbound.optString("type").lowercase()
             if (type.isBlank()) throw IllegalArgumentException("sing-box outbound has no type")
-            if (type !in setOf("direct", "block", "dns", "selector", "urltest", "url-test")) {
+            if (type !in setOf("direct", "block", "dns")) {
                 val tag = outbound.optString("tag").ifBlank { "probe-outbound-$index" }
                 outbound.put("tag", tag)
                 selectedTag = tag
