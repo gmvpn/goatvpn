@@ -1777,15 +1777,51 @@ class GoatVpnService : VpnService() {
         }
         route.put("rules", rules)
         root.put("route", route)
-        if (!root.has("dns")) {
+        val dns = root.optJSONObject("dns")
+        if (dns == null) {
             root.put("dns", JSONObject()
                 .put("servers", JSONArray().put(
                     JSONObject()
+                        .put("type", "https")
                         .put("tag", "goat-remote-dns")
-                        .put("address", "https://1.1.1.1/dns-query")
+                        .put("server", "1.1.1.1")
+                        .put("server_port", 443)
+                        .put("path", "/dns-query")
+                        .put("tls", JSONObject()
+                            .put("enabled", true)
+                            .put("server_name", "cloudflare-dns.com"))
                         .put("detour", selectedTag)
                 ))
                 .put("final", "goat-remote-dns"))
+        } else {
+            // Migrate legacy HTTPS DNS entries: sing-box 1.14 removed the
+            // old "address": "https://..." server format.
+            val dnsServers = dns.optJSONArray("servers")
+            if (dnsServers != null) {
+                for (index in 0 until dnsServers.length()) {
+                    val server = dnsServers.optJSONObject(index) ?: continue
+                    val legacyAddress = server.optString("address")
+                    if (!legacyAddress.startsWith("https://", ignoreCase = true)) continue
+                    val uri = runCatching { java.net.URI(legacyAddress) }.getOrNull() ?: continue
+                    val host = uri.host ?: continue
+                    val tls = server.optJSONObject("tls") ?: JSONObject()
+                    tls.put("enabled", true)
+                    if (tls.optString("server_name").isBlank()) {
+                        val serverName = when (host.lowercase()) {
+                            "1.1.1.1", "1.0.0.1" -> "cloudflare-dns.com"
+                            "8.8.8.8", "8.8.4.4" -> "dns.google"
+                            else -> if (host.any { it.isLetter() }) host else ""
+                        }
+                        if (serverName.isNotBlank()) tls.put("server_name", serverName)
+                    }
+                    server.remove("address")
+                    server.put("type", "https")
+                    server.put("server", host)
+                    server.put("server_port", uri.port.takeIf { it in 1..65535 } ?: 443)
+                    server.put("path", uri.rawPath?.takeIf { it.isNotBlank() } ?: "/dns-query")
+                    server.put("tls", tls)
+                }
+            }
         }
         return root.toString()
     }
