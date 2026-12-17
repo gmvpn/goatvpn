@@ -13,6 +13,9 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        // Probe's pinned libbox runtime is currently packaged for the ARM64
+        // Redmi Note 9S target. Xray/libXray remains on its existing ABI set.
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     compileOptions {
@@ -28,9 +31,7 @@ android {
 dependencies {
     // Reuse the exact same libXray AAR as GoatVPN; do not package a second core.
     implementation(files("../app/libs/libXray.aar"))
-    // Optional at local development time; CI downloads and verifies the pinned AAR.
-    val pinnedLibbox = file("libs/libbox.aar")
-    if (pinnedLibbox.exists()) implementation(files(pinnedLibbox))
+    // libbox classes are loaded in an isolated DexClassLoader to avoid gomobile class collisions with libXray.
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }
