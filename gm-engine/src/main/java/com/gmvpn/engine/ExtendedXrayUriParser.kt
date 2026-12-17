@@ -7,7 +7,7 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 
 /** Builds Xray-native MASQUE JSON from the MASQUE URI dialect used by v2rayNG. */
-internal object ExtendedXrayUriParser {
+object ExtendedXrayUriParser {
     fun parse(raw: String): String? {
         val normalized = SubscriptionTextNormalizer.decode(raw)
         val lines = normalized.lineSequence().map { it.trim() }
