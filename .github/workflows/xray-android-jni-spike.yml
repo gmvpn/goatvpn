@@ -56,6 +56,10 @@ jobs:
           go version
           "$CC" --version
           go mod download
+          # Replace the upstream minimal CGo bridge with the pinned, reviewed
+          # Android bridge that exposes DNS and VpnService.protect callbacks.
+          cp "$GITHUB_WORKSPACE/tools/libxray-cgo-android/main.go" cgo_bridge/main.go
+          cp "$GITHUB_WORKSPACE/tools/libxray-cgo-android/protect_callback.c" cgo_bridge/protect_callback.c
           mkdir -p dist/arm64-v8a
           # libXray pins anet v0.0.5, which uses go:linkname against
           # net.zoneCache. Keep this compatibility switch scoped to this build.
@@ -70,7 +74,1045 @@ jobs:
           test -x "$LLVM_READELF"
           "$LLVM_NM" -D --defined-only dist/arm64-v8a/libXray.so | tee /tmp/xray-symbols.txt
           grep -Eq '[[:space:]]CGoInvoke$' /tmp/xray-symbols.txt
-          grep -Eq '[[:space:]]CGoFree$' /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoFree          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoSetProtectCallback          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoRegisterDialerController          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoSetDNS          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoResetDNS          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          "$LLVM_READELF" -h dist/arm64-v8a/libXray.so
+          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_registerProtectCallback          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoSetProtectCallback          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoRegisterDialerController          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoSetDNS          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoResetDNS          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          "$LLVM_READELF" -h dist/arm64-v8a/libXray.so
+          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_clearProtectCallbackNative          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoSetProtectCallback          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoRegisterDialerController          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoSetDNS          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoResetDNS          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          "$LLVM_READELF" -h dist/arm64-v8a/libXray.so
+          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_setDnsNative          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoSetProtectCallback          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoRegisterDialerController          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoSetDNS          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoResetDNS          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          "$LLVM_READELF" -h dist/arm64-v8a/libXray.so
+          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_resetDnsNative          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoSetProtectCallback          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoRegisterDialerController          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoSetDNS          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoResetDNS          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          "$LLVM_READELF" -h dist/arm64-v8a/libXray.so
+          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoSetProtectCallback          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoRegisterDialerController          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoSetDNS          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
+          grep -Eq '[[:space:]]CGoResetDNS          "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
+
+      - name: Build JNI shim against the C-shared ABI
+        working-directory: libxray
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euxo pipefail
+          TOOLCHAIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          CC="$TOOLCHAIN/aarch64-linux-android24-clang"
+          SYSROOT="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          "$CC" --target=aarch64-linux-android24 -shared -fPIC \
+            -I"$SYSROOT/usr/include" \
+            -Idist/arm64-v8a \
+            "$GITHUB_WORKSPACE/app/src/main/cpp/xray_jni.c" \
+            -Ldist/arm64-v8a -lXray \
+            -Wl,-soname,libxray_jni.so \
+            -Wl,-z,max-page-size=16384 \
+            -Wl,-rpath,'$ORIGIN' \
+            -o dist/arm64-v8a/libxray_jni.so
+          test -s dist/arm64-v8a/libxray_jni.so
+          "$TOOLCHAIN/llvm-nm" -D --defined-only dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-symbols.txt
+          grep -Eq 'Java_com_goatvpn_app_engine_NativeXrayBridge_invokeNative$' /tmp/xray-jni-symbols.txt
+          "$TOOLCHAIN/llvm-readelf" -d dist/arm64-v8a/libxray_jni.so | tee /tmp/xray-jni-dynamic.txt
+          grep -F 'libXray.so' /tmp/xray-jni-dynamic.txt
+
+      - name: Upload native libraries and C header
+        uses: actions/upload-artifact@v4
+        with:
+          name: xray-android-jni-arm64
+          path: libxray/dist/arm64-v8a/
+          if-no-files-found: error
+ /tmp/xray-symbols.txt
           "$LLVM_READELF" -h dist/arm64-v8a/libXray.so
           "$LLVM_READELF" -d dist/arm64-v8a/libXray.so
 
