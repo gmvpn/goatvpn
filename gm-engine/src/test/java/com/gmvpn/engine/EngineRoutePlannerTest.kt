@@ -71,7 +71,7 @@ class EngineRoutePlannerTest {
     @Test fun tuicUsesExtendedSingBoxAdapter() {
         val plan = EngineRoutePlanner.plan("tuic://11111111-1111-1111-1111-111111111111:secret@example.com:443?congestion_control=bbr&udp_relay_mode=native&sni=example.com&alpn=h3")
         assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
-        assertEquals("SING_BOX_EXTENDED_URI", plan.reason)
+        assertEquals("SING_BOX_SUBSCRIPTION_ADAPTER", plan.reason)
     }
 
     @Test fun masqueUsesXrayAuxiliaryAdapter() {
