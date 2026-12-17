@@ -2513,6 +2513,7 @@ class GoatVpnService : VpnService() {
                     return@withLock false
                 }
 
+                if (activeEngine == CoreEngine.XRAY) resetXrayDnsResolverSafely()
                 activeConfig = null
                 activeConfigId = null
                 activeEngine = CoreEngine.XRAY
