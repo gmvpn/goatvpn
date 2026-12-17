@@ -1883,16 +1883,16 @@ class GoatVpnService : VpnService() {
         }
 
         val oldConfig = activeConfig
+        val oldEngine = activeEngine
         val oldIpFamily = activeIpFamily
 
-        // Query the old Core state under the same mutex used by traffic stats.
-        // A confirmed stopped Core must not make stopXrayStrict() abort the
-        // replacement before the new Core even gets a chance to start.
+        // Query the actual owning engine before any switch. Unknown state is
+        // never treated as a confirmed stop.
         val oldCoreState: Boolean? = if (oldConfig != null) {
             xrayStatsMutex.withLock {
-                runCatching { isXrayRunning() }
+                runCatching { isCoreRunning(oldEngine) }
                     .onFailure { error ->
-                        Log.e("GoatVPN", "OLD_XRAY_STATE_UNKNOWN id=${oldConfig.id}", error)
+                        Log.e("GoatVPN", "OLD_CORE_STATE_UNKNOWN engine=$oldEngine id=${oldConfig.id}", error)
                     }
                     .getOrNull()
             }
@@ -1924,30 +1924,31 @@ class GoatVpnService : VpnService() {
             return@withLock false
         }
 
-        // Build and validate the replacement config while the current core is
-        // still serving traffic. Only the actual Xray stop/start remains offline.
-        // Every newly promoted Active starts on IPv4. The independent
-        // selector may later move it to IPv6 only after two conclusive
-        // measurements show a repeatable advantage greater than 10%.
-        val newXrayJson = try {
-            buildXrayConfig(
+        // Prepare the selected engine's native config before interrupting the
+        // currently active data plane. sing-box is preferred by EngineRoutePlanner;
+        // Xray is used only for native Xray input or a sing-box adapter gap.
+        val newPreparedCore = try {
+            prepareCoreConfig(
                 fd = fd,
-                shareLink = latestConfig.config,
+                rawConfig = latestConfig.config,
                 ipFamily = XrayIpFamilyPolicy.IPV4
             )
         } catch (error: Exception) {
             Log.e("GoatVPN", "SWITCH_CONFIG_PREPARATION_FAILED id=${latestConfig.id}", error)
+            DiagnosticLogger.error(
+                category = "ENGINE", event = "ENGINE_CONFIG_PREPARATION_FAILED",
+                module = "GoatVpnService", error = error,
+                fields = mapOf("configId" to latestConfig.id)
+            )
             return@withLock false
         }
 
-        // Prepare rollback before stopping the current Core. The previous
-        // config was already working, but rebuilding it after shutdown could
-        // fail and leave the VPN with no Active at all.
-        val rollbackXrayJson = try {
+        // Prepare the previous engine/config rollback before stopping the old core.
+        val rollbackPreparedCore = try {
             oldConfig?.let {
-                buildXrayConfig(
+                prepareCoreConfig(
                     fd = fd,
-                    shareLink = it.config,
+                    rawConfig = it.config,
                     ipFamily = oldIpFamily
                 )
             }
@@ -1962,8 +1963,18 @@ class GoatVpnService : VpnService() {
 
         Log.i(
             "GoatVPN",
-            "SWITCH_START mode=$switchMode " +
+            "SWITCH_START mode=$switchMode oldEngine=$oldEngine newEngine=${newPreparedCore.engine} " +
                 "old=${oldConfig?.id} new=${latestConfig.id}"
+        )
+        DiagnosticLogger.record(
+            category = "ENGINE", event = "ENGINE_ROUTE_SELECTED",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "engine" to newPreparedCore.engine,
+                "protocol" to newPreparedCore.protocol,
+                "configId" to latestConfig.id,
+                "reason" to EngineRoutePlanner.plan(latestConfig.config).reason
+            )
         )
 
         // The selector must not keep probing a Core while Active is being replaced.
@@ -1986,7 +1997,10 @@ class GoatVpnService : VpnService() {
 
             try {
                 if (oldConfig != null && oldCoreRunning) {
-                    stopXrayStrict()
+                    stopCoreStrict(oldEngine)
+                    if (oldEngine == CoreEngine.XRAY && newPreparedCore.engine == CoreEngine.SING_BOX) {
+                        resetXrayDnsResolverSafely()
+                    }
                 } else if (oldConfig != null) {
                     Log.w(
                         "GoatVPN",
@@ -2000,17 +2014,22 @@ class GoatVpnService : VpnService() {
                 }
 
                 replacementStartAttempted = true
-                startXray(newXrayJson)
+                startCore(newPreparedCore.engine, newPreparedCore.json)
 
-                if (!isXrayRunning()) {
+                if (!isCoreRunning(newPreparedCore.engine)) {
                     throw IllegalStateException(
-                        "Replacement Xray is not running"
+                        "Replacement " + newPreparedCore.engine + " engine is not running"
                     )
                 }
 
                 activeConfig = latestConfig
                 activeConfigId = latestConfig.id
-                activeIpFamily = XrayIpFamilyPolicy.IPV4
+                activeEngine = newPreparedCore.engine
+                activeIpFamily = if (activeEngine == CoreEngine.XRAY) {
+                    XrayIpFamilyPolicy.IPV4
+                } else {
+                    XrayIpFamilyPolicy.AUTO
+                }
 
                 /*
                  * Persist the new Active only after Xray has actually started.
@@ -2092,12 +2111,12 @@ class GoatVpnService : VpnService() {
                     )
                 )
 
-                val replacementStopped = stopXraySafely()
+                val replacementStopped = stopCoreSafely(newPreparedCore.engine)
                 if (!replacementStopped) {
                     // Do not launch the old Core while the failed replacement
                     // may still be alive. Keep the runtime pointer aligned with
                     // the Core that is actually reported as running.
-                    val observedCoreRunning = runCatching { isXrayRunning() }.getOrNull()
+                    val observedCoreRunning = runCatching { isCoreRunning(newPreparedCore.engine) }.getOrNull()
                     when (observedCoreRunning) {
                         true -> {
                             val runningConfig = if (replacementStartAttempted) {
@@ -2107,9 +2126,10 @@ class GoatVpnService : VpnService() {
                             }
                             activeConfig = runningConfig
                             activeConfigId = runningConfig?.id
-                            activeIpFamily = if (runningConfig?.id == oldConfig?.id) {
+                            activeEngine = if (replacementStartAttempted) newPreparedCore.engine else oldEngine
+                            activeIpFamily = if (activeEngine == CoreEngine.XRAY && runningConfig?.id == oldConfig?.id) {
                                 oldIpFamily
-                            } else if (runningConfig?.id == latestConfig.id && replacementStartAttempted) {
+                            } else if (activeEngine == CoreEngine.XRAY && runningConfig?.id == latestConfig.id) {
                                 XrayIpFamilyPolicy.IPV4
                             } else {
                                 XrayIpFamilyPolicy.AUTO
@@ -2118,6 +2138,7 @@ class GoatVpnService : VpnService() {
                         false, null -> {
                             activeConfig = null
                             activeConfigId = null
+                            activeEngine = newPreparedCore.engine
                             activeIpFamily = XrayIpFamilyPolicy.AUTO
                         }
                     }
@@ -2137,19 +2158,20 @@ class GoatVpnService : VpnService() {
                             "ROLLBACK_START id=${oldConfig.id}"
                         )
 
-                        val oldXrayJson = rollbackXrayJson
+                        val oldCore = rollbackPreparedCore
                             ?: throw IllegalStateException("Rollback config was not prepared")
 
-                        startXray(oldXrayJson)
+                        startCore(oldCore.engine, oldCore.json)
 
-                        if (!isXrayRunning()) {
+                        if (!isCoreRunning(oldCore.engine)) {
                             throw IllegalStateException(
-                                "Rollback Xray is not running"
+                                "Rollback " + oldCore.engine + " engine is not running"
                             )
                         }
 
                         activeConfig = oldConfig
                         activeConfigId = oldConfig.id
+                        activeEngine = oldCore.engine
 
                         if (persistBootstrapRoles) {
                             try {
@@ -2177,7 +2199,7 @@ class GoatVpnService : VpnService() {
     
                         }
 
-                        activeIpFamily = oldIpFamily
+                        activeIpFamily = if (activeEngine == CoreEngine.XRAY) oldIpFamily else XrayIpFamilyPolicy.AUTO
                         Log.i(
                             "GoatVPN",
                             "ROLLBACK_SUCCESS id=${oldConfig.id}"
