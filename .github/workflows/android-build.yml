@@ -106,6 +106,14 @@ jobs:
           chmod +x ./gradlew
           ./gradlew --no-daemon :probe:testDebugUnitTest :app:assembleDebug :probe:assembleDebug
 
+      - name: Verify all engine native libraries are packaged in GoatVPN APK
+        run: |
+          set -euo pipefail
+          unzip -l app/build/outputs/apk/debug/app-debug.apk | tee /tmp/goatvpn-apk-files.txt
+          grep -F 'lib/arm64-v8a/libXray.so' /tmp/goatvpn-apk-files.txt
+          grep -F 'lib/arm64-v8a/libxray_jni.so' /tmp/goatvpn-apk-files.txt
+          grep -F 'lib/arm64-v8a/libbox.so' /tmp/goatvpn-apk-files.txt
+
       - name: Upload debug APKs
         uses: actions/upload-artifact@v4
         with:
