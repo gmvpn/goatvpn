@@ -48,6 +48,8 @@ internal object NativeConfigClassifier {
                     }
                 } else if (value.optString("type").isNotBlank()) {
                     Classified(Kind.SING_BOX, JSONObject().put("outbounds", JSONArray().put(value)))
+                } else if (value.optString("protocol").isNotBlank()) {
+                    Classified(Kind.XRAY, JSONObject().put("outbounds", JSONArray().put(value)))
                 } else {
                     val endpoints = value.optJSONArray("endpoints")
                     val hasTypedEndpoint = endpoints?.let { array ->
