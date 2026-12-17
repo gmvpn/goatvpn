@@ -24,7 +24,7 @@ object SingBoxSubscriptionAdapter {
         lines.forEachIndexed { lineIndex, line ->
             val configText = runCatching {
                 val descriptor = ShareLinkParser.parseDescriptor(line)
-                JSONObject(SingBoxRenderer.renderConfig(descriptor, 2080).let { JSONObject(it).toString() })
+                JSONObject(SingBoxRenderer.renderConfig(descriptor, 2080))
             }.getOrNull() ?: runCatching {
                 ExtendedSingBoxUriParser.parse(line)?.let(::JSONObject)
             }.getOrNull() ?: return null
