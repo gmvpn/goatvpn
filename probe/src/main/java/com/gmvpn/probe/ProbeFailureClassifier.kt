@@ -1,4 +1,4 @@
-package com.goatvpn.probe
+package com.gmvpn.probe
 
 /** Stable, actionable failure labels for diagnostic logs and user-visible results. */
 internal object ProbeFailureClassifier {
