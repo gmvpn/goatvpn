@@ -34,7 +34,8 @@ internal object NativeConfigClassifier {
                 if (outbounds != null && outbounds.length() > 0) {
                     val first = (0 until outbounds.length())
                         .mapNotNull { outbounds.optJSONObject(it) }
-                        .firstOrNull() ?: return null
+                        .firstOrNull { it.optString("type").isNotBlank() || it.optString("protocol").isNotBlank() }
+                        ?: return null
                     when {
                         first.optString("type").isNotBlank() ->
                             Classified(Kind.SING_BOX, value)
