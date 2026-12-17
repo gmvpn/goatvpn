@@ -2122,7 +2122,9 @@ class BootstrapManager(
         configId: String,
         result: XrayTestResult
     ) {
-        if (result.isInconclusive && result.directHealthy != true) {
+        val singBoxTestUnavailable =
+            result.reason?.startsWith("SING_BOX_TEST_ENGINE_REQUIRED") == true
+        if (result.isInconclusive && result.directHealthy != true && !singBoxTestUnavailable) {
             Log.d(TAG, "NETWORK_INCONCLUSIVE_NOT_PERSISTED id=$configId")
             return
         }
