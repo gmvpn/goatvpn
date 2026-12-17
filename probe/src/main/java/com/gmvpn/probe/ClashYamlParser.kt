@@ -132,8 +132,8 @@ internal object ClashYamlParser {
                     out.put("server_ports", JSONArray(it.split(',').map(String::trim)))
                 }
                 text(proxy, "hop-interval")?.let { out.put("hop_interval", it) }
-                text(proxy, "up")?.let { out.put("up_mbps", it.toIntOrNull() ?: throw IllegalArgumentException("Invalid Hysteria2 up")) }
-                text(proxy, "down")?.let { out.put("down_mbps", it.toIntOrNull() ?: throw IllegalArgumentException("Invalid Hysteria2 down")) }
+                text(proxy, "up")?.let { out.put("up_mbps", parseMbps(it, "up")) }
+                text(proxy, "down")?.let { out.put("down_mbps", parseMbps(it, "down")) }
                 addTls(out, proxy, required = true)
             }
             "tuic" -> {
@@ -173,9 +173,14 @@ internal object ClashYamlParser {
                 number(proxy, "persistent-keepalive", "persistent_keepalive")?.let {
                     peer.put("persistent_keepalive_interval", it)
                 }
-                text(proxy, "reserved")?.let { raw ->
-                    val bytes = raw.split(',').map { it.trim().toIntOrNull()
-                        ?: throw IllegalArgumentException("Invalid WireGuard reserved byte") }
+                val reservedValue = proxy.entries.firstOrNull { it.key?.toString()?.equals("reserved", true) == true }?.value
+                if (reservedValue != null) {
+                    val bytes = when (reservedValue) {
+                        is List<*> -> reservedValue.map { it?.toString()?.toIntOrNull()
+                            ?: throw IllegalArgumentException("Invalid WireGuard reserved byte") }
+                        else -> reservedValue.toString().split(',').map { it.trim().toIntOrNull()
+                            ?: throw IllegalArgumentException("Invalid WireGuard reserved byte") }
+                    }
                     require(bytes.size == 3 && bytes.all { it in 0..255 }) { "WireGuard reserved must contain three bytes" }
                     peer.put("reserved", JSONArray(bytes))
                 }
@@ -200,7 +205,7 @@ internal object ClashYamlParser {
         text(proxy, "servername", "server-name", "sni")?.let { tls.put("server_name", it) }
             ?: out.optString("server").takeIf { it.isNotBlank() }?.let { tls.put("server_name", it) }
         if (bool(proxy, "skip-cert-verify", "allow-insecure") == true) tls.put("insecure", true)
-        text(proxy, "alpn")?.let { tls.put("alpn", JSONArray(it.split(',').map(String::trim))) }
+        stringList(proxy, "alpn")?.let { tls.put("alpn", JSONArray(it)) }
         text(proxy, "client-fingerprint")?.let { tls.put("utls", JSONObject().put("enabled", true).put("fingerprint", it)) }
         if (reality != null) {
             require(allowReality) { "Reality is only mapped for VLESS" }
@@ -258,6 +263,23 @@ internal object ClashYamlParser {
             }
             else -> throw IllegalArgumentException("Unsupported Clash transport '$network'")
         }
+    }
+
+    private fun stringList(map: Map<*, *>, key: String): List<String>? {
+        val value = map.entries.firstOrNull { it.key?.toString()?.equals(key, true) == true }?.value ?: return null
+        val items = when (value) {
+            is List<*> -> value.mapNotNull { it?.toString() }
+            else -> value.toString().split(',')
+        }.map { it.trim() }.filter { it.isNotEmpty() }
+        return items.ifEmpty { null }
+    }
+
+    private fun parseMbps(value: String, field: String): Int {
+        val normalized = value.trim().lowercase()
+            .removeSuffix("mbps").removeSuffix("mbit").removeSuffix("m")
+            .trim()
+        return normalized.toIntOrNull()?.takeIf { it > 0 }
+            ?: throw IllegalArgumentException("Invalid Hysteria $field rate")
     }
 
     private fun safeYaml(): Yaml = Yaml(SafeConstructor(LoaderOptions()))
