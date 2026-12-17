@@ -9,7 +9,7 @@ This matrix distinguishes adapter support from native validation and real connec
 - GoatVPN APK packages `libbox.so`, `libXray.so` and `libxray_jni.so` for arm64-v8a.
 - Xray JNI runs in the GoatVpnService process. sing-box Go runtime runs in `:singbox_engine`; AIDL passes the host-owned TUN FD and socket-protection calls.
 - GoatVPN Active routing and engine-aware rollback are now wired to `EngineRoutePlanner`.
-- The Active/Reserve/General test scheduler is still Xray-based; sing-box-only protocol promotion is gated until engine-aware tests are added.
+- The Active/Reserve/General test scheduler is still Xray-based. Sing-box-only/native inputs are now returned as INCONCLUSIVE by the Xray-only candidate and IPv6 test client; these results are not persisted as FAIL, but those configs cannot be promoted until a sing-box-native test path is added.
 - The Xray-specific IP-family selector is intentionally paused while sing-box is Active; sing-box-aware IPv4/IPv6 switching remains open.
 
 ## Share-link and subscription adapters
