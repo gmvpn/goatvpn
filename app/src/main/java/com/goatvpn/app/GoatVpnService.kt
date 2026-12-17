@@ -1734,7 +1734,7 @@ class GoatVpnService : VpnService() {
         val originalInboundTags = (0 until originalInbounds.length())
             .mapNotNull { originalInbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
             .distinct()
-        val tunTag = originalInboundTags.firstOrNull() ?: "tun-in"
+        val tunTag = "tun-in"
         val route = root.optJSONObject("route") ?: JSONObject()
         val rules = route.optJSONArray("rules") ?: JSONArray()
         for (index in 0 until rules.length()) {
