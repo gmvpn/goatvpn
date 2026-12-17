@@ -10,7 +10,7 @@ import java.nio.charset.StandardCharsets
  * Additional native sing-box URI adapters. The resulting outbound is still
  * validated by the pinned libbox runtime before any network test is run.
  */
-internal object ExtendedSingBoxUriParser {
+object ExtendedSingBoxUriParser {
     fun parse(rawText: String): String? {
         val normalized = SubscriptionTextNormalizer.decode(rawText)
         val lines = normalized.replace("\r\n", "\n").lineSequence()
