@@ -662,8 +662,15 @@ object SingBoxRenderer {
             "dns" to mapOf(
                 "servers" to listOf(
                     mapOf(
+                        "type" to "https",
                         "tag" to "goat-remote-dns",
-                        "address" to "https://1.1.1.1/dns-query",
+                        "server" to "1.1.1.1",
+                        "server_port" to 443,
+                        "path" to "/dns-query",
+                        "tls" to mapOf(
+                            "enabled" to true,
+                            "server_name" to "cloudflare-dns.com"
+                        ),
                         "detour" to "proxy"
                     )
                 ),
@@ -686,7 +693,12 @@ object SingBoxRenderer {
             "inbounds" to listOf(mapOf("type" to "socks", "tag" to "gm-local-socks",
                 "listen" to "127.0.0.1", "listen_port" to listenPort)),
             "outbounds" to listOf(renderOutbound(descriptor), mapOf("type" to "direct", "tag" to "direct")),
-            "route" to mapOf("final" to "proxy")
+            "route" to mapOf(
+                "final" to "proxy",
+                // The isolated test runtime deliberately exposes no interface
+                // inventory; use Android's normal default route instead.
+                "auto_detect_interface" to false
+            )
         )
     }
 }
