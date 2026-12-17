@@ -5,7 +5,7 @@ import org.json.JSONObject
 import java.net.URI
 
 /** Converts standard WireGuard wg-quick configuration text into a sing-box endpoint. */
-internal object WireGuardConfigParser {
+object WireGuardConfigParser {
     fun parse(raw: String): String? {
         val lines = raw.replace("\r\n", "\n").lineSequence().toList()
         if (lines.none { it.trim().equals("[Interface]", true) }) return null
