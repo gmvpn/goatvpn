@@ -4,6 +4,9 @@ import com.goatvpn.app.engine.NativeXrayBridge
 import com.goatvpn.app.engine.NativeXrayProtectCallback
 import com.goatvpn.app.engine.ISingBoxVpnHost
 import com.goatvpn.app.engine.SingBoxEngineClient
+import com.gmvpn.engine.EngineRoutePlanner
+import com.gmvpn.engine.ShareLinkParser
+import com.gmvpn.engine.SingBoxRenderer
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -40,6 +43,10 @@ import java.net.URL
 import java.util.concurrent.atomic.AtomicLong
 
 class GoatVpnService : VpnService() {
+    private enum class CoreEngine { XRAY, SING_BOX }
+
+    @Volatile
+    private var activeEngine: CoreEngine = CoreEngine.XRAY
 
     companion object {
         const val MAIN_CORE_LOG_NAME = "xray-main-error.log"
@@ -149,6 +156,32 @@ class GoatVpnService : VpnService() {
     }
 
     private fun isSingBoxRunning(): Boolean = singBoxEngineClient.isRunning()
+
+    private fun isCoreRunning(engine: CoreEngine): Boolean = when (engine) {
+        CoreEngine.XRAY -> isXrayRunning()
+        CoreEngine.SING_BOX -> isSingBoxRunning()
+    }
+
+    private fun startCore(engine: CoreEngine, configJson: String) {
+        when (engine) {
+            CoreEngine.XRAY -> startXray(configJson)
+            CoreEngine.SING_BOX -> startSingBoxCore(configJson)
+        }
+    }
+
+    private fun stopCoreStrict(engine: CoreEngine) {
+        when (engine) {
+            CoreEngine.XRAY -> stopXrayStrict()
+            CoreEngine.SING_BOX -> check(stopSingBoxSafely()) {
+                "sing-box shutdown could not be confirmed"
+            }
+        }
+    }
+
+    private fun stopCoreSafely(engine: CoreEngine): Boolean = when (engine) {
+        CoreEngine.XRAY -> stopXraySafely()
+        CoreEngine.SING_BOX -> stopSingBoxSafely()
+    }
 
     private fun stopSingBoxSafely(): Boolean {
         val stopped = singBoxEngineClient.stop()
@@ -862,6 +895,31 @@ class GoatVpnService : VpnService() {
         )
     }
 
+    private fun getSingBoxTrafficSnapshot(): XrayTrafficSnapshot {
+        val counters = singBoxEngineClient.trafficStats()
+        if (counters.size < 5 || counters[4] == 0L) {
+            throw IllegalStateException("sing-box traffic status is not available yet")
+        }
+        val upload = counters[2].coerceAtLeast(0L)
+        val download = counters[3].coerceAtLeast(0L)
+        return XrayTrafficSnapshot(
+            downloadBytes = download,
+            uploadBytes = upload,
+            // libbox exposes aggregate data-plane counters, not Xray-style
+            // per-inbound TUN counters.
+            tunDownloadBytes = download,
+            tunUploadBytes = upload,
+            tunDownloadCounterAvailable = true,
+            tunUploadCounterAvailable = true
+        )
+    }
+
+    private fun getActiveCoreTrafficSnapshot(): XrayTrafficSnapshot =
+        when (activeEngine) {
+            CoreEngine.XRAY -> getXrayTrafficSnapshot()
+            CoreEngine.SING_BOX -> getSingBoxTrafficSnapshot()
+        }
+
     private fun isXrayRunning(): Boolean {
         val response = invokeLibXray(
             method = "getXrayState"
@@ -966,9 +1024,9 @@ class GoatVpnService : VpnService() {
             }
 
             val snapshot = runCatching {
-                getXrayTrafficSnapshot()
+                getActiveCoreTrafficSnapshot()
             }.onFailure { error ->
-                Log.w("GoatVPN", "ACTIVE_TUNNEL_METRICS_SNAPSHOT_FAILED", error)
+                Log.w("GoatVPN", "ACTIVE_TUNNEL_METRICS_SNAPSHOT_FAILED engine=$activeEngine", error)
             }.getOrNull() ?: return@withLock null
 
             ActiveTunnelTrafficSnapshot(
@@ -2328,13 +2386,13 @@ class GoatVpnService : VpnService() {
 
                 // A missing metrics port is a monitoring limitation, not a
                 // reason to repeatedly throw from the one-second sampler.
-                if (xrayMetricsPort == null) {
+                if (activeEngine == CoreEngine.XRAY && xrayMetricsPort == null) {
                     continue
                 }
 
                 xrayStatsMutex.withLock {
                     try {
-                        val snapshot = getXrayTrafficSnapshot()
+                        val snapshot = getActiveCoreTrafficSnapshot()
 
                         val previousRx = lastRxBytes
                         val previousTx = lastTxBytes
@@ -2354,7 +2412,7 @@ class GoatVpnService : VpnService() {
                         ) {
                             Log.d(
                                 "GoatVPN",
-                                "XRAY_STATS_BASELINE " +
+                                "CORE_STATS_BASELINE engine=$activeEngine " +
                                     "proxyDownload=${snapshot.downloadBytes}, " +
                                     "proxyUpload=${snapshot.uploadBytes}, " +
                                     "tunDownload=${snapshot.tunDownloadBytes}, " +
@@ -2396,7 +2454,7 @@ class GoatVpnService : VpnService() {
                     } catch (e: Exception) {
                         Log.e(
                             "GoatVPN",
-                            "XRAY_STATS_READ_FAILED",
+                            "CORE_STATS_READ_FAILED engine=$activeEngine",
                             e
                         )
                         // Mark this sample unavailable so a partial window
@@ -2523,9 +2581,9 @@ class GoatVpnService : VpnService() {
             connectionStarted &&
             !activeConfigId.isNullOrBlank()
         ) {
-            runCatching { isXrayRunning() }
+            runCatching { isCoreRunning(activeEngine) }
                 .onFailure { error ->
-                    Log.w("GoatVPN", "REPEATED_START_CORE_STATE_UNKNOWN", error)
+                    Log.w("GoatVPN", "REPEATED_START_CORE_STATE_UNKNOWN engine=$activeEngine", error)
                 }
                 .getOrDefault(currentStatus == STATUS_CORE_RUNNING)
                 .let { running ->
