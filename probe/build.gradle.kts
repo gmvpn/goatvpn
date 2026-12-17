@@ -28,8 +28,6 @@ android {
 dependencies {
     implementation("com.github.singbox-android:libbox:1.14.9")
     implementation("org.yaml:snakeyaml:2.4")
-    // Reuse the repository-pinned libXray runtime as the auxiliary Probe engine.
-    implementation(files("../app/libs/libXray.aar"))
     implementation(project(":gm-engine"))
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
