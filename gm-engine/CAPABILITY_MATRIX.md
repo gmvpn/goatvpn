@@ -30,7 +30,7 @@ This matrix distinguishes adapter support from native validation and real connec
 | NaiveProxy | extended URI parser | sing-box primary | Native config validated by libbox. |
 | WireGuard URI / wg-quick | extended URI and wg-quick parsers | sing-box endpoint | Endpoint selector and DNS detour are adapted for production TUN. |
 | Clash / Clash.Meta YAML | safe YAML parser | sing-box primary | Common supported proxy subset; unsupported proxy/transport types fail explicitly. |
-| MASQUE URI | extended Xray adapter | Xray auxiliary | Converted to Xray-native JSON; pinned Xray core must accept it. |
+| MASQUE URI | extended Xray adapter | Xray auxiliary | Converted to Xray-native JSON; valid mixed MASQUE + Xray-compatible share links are merged; pinned Xray core must accept it. |
 | XHTTP / SplitHTTP share links | Xray converter | Xray auxiliary | Used when sing-box adapter cannot preserve the requested transport. |
 | Base64 subscriptions | shared normalizer | then per-entry routing | Standard and URL-safe Base64; no silent partial extraction. |
 | Mixed common + extended sing-box subscription | shared subscription adapter | sing-box primary | Merges outbound/endpoint nodes under a selector; unsupported entries reject the entire conversion. |
