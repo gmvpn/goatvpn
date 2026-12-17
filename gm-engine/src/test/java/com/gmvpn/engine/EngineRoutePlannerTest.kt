@@ -24,6 +24,22 @@ class EngineRoutePlannerTest {
         assertTrue(plan.singBoxFallbackEligible)
     }
 
+    @Test fun mixedSingBoxSubscriptionRemainsOnSingBox() {
+        val raw = """
+            vless://11111111-1111-4111-8111-111111111111@example.com:443?encryption=none&security=tls&sni=example.com
+            ss://YWVzLTI1Ni1nY206cGFzcw@example.net:8388
+        """.trimIndent()
+        val plan = EngineRoutePlanner.plan(raw)
+        assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
+        assertEquals("vless,ss", plan.protocol)
+    }
+
+    @Test fun singBoxEndpointOnlyJsonUsesSingBox() {
+        val plan = EngineRoutePlanner.plan("""{"endpoints":[{"type":"wireguard","tag":"wg","address":["10.0.0.2/32"]}]}""")
+        assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
+        assertEquals("wireguard", plan.protocol)
+    }
+
     @Test fun xrayNativeJsonUsesXray() {
         val plan = EngineRoutePlanner.plan("""{"outbounds":[{"protocol":"vless","settings":{}}]}""")
         assertEquals(EngineRoutePlanner.Engine.XRAY, plan.engine)
