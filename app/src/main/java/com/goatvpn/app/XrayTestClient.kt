@@ -1287,6 +1287,10 @@ class XrayTestClient(
             plan.reason == "SING_BOX_PRIMARY_ADAPTER_ACCEPTED") {
             return "SING_BOX_TEST_ENGINE_REQUIRED:${plan.protocol}"
         }
+        if (plan.format != EngineRoutePlanner.InputFormat.SHARE_LINK ||
+            plan.reason != "SING_BOX_PRIMARY_ADAPTER_ACCEPTED") {
+            return "SING_BOX_TEST_ENGINE_REQUIRED:${plan.protocol}; adapter-specific test path required"
+        }
 
         if (plan.reason in setOf(
                 "SING_BOX_NATIVE_JSON",
