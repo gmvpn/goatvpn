@@ -83,6 +83,9 @@ class SingBoxEngineClient(context: Context) {
 
     fun isRunning(): Boolean = runCatching { remote?.isRunning() == true }.getOrDefault(false)
 
+    fun trafficStats(): LongArray = runCatching { remote?.trafficStats() ?: LongArray(5) }
+        .getOrDefault(LongArray(5))
+
     fun stop(): Boolean {
         val engine = remote ?: return true
         return runCatching { engine.stop() }
