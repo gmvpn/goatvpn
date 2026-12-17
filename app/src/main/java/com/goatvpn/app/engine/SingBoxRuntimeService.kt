@@ -179,10 +179,10 @@ class SingBoxRuntimeService : Service() {
                 else -> defaultValue(method.returnType)
             }
         } as CommandClientHandler
-        val options = CommandClientOptions(
-            commands = listOf(CommandStatus),
+        val options = CommandClientOptions().apply {
             statusInterval = 1_000_000_000L
-        )
+            addCommand(CommandStatus)
+        }
         val client = newCommandClient(handler, options)
             ?: throw IllegalStateException("Unable to create sing-box status client")
         client.connect()
