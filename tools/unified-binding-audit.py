@@ -64,7 +64,7 @@ def main() -> int:
         "setDnsNative", "resetDnsNative",
     ]
     for method in methods:
-        if not re.search(r"external\\s+fun\\s+" + re.escape(method) + r"\\b", kotlin):
+        if not re.search(r"external\s+fun\s+" + re.escape(method) + r"\b", kotlin):
             errors.append(f"Kotlin JNI declaration missing: {method}")
         if f"Java_com_goatvpn_app_engine_NativeXrayBridge_{method}" not in jni:
             errors.append(f"JNI C implementation missing: {method}")
@@ -95,7 +95,7 @@ def main() -> int:
     legacy: list[str] = []
     for path in (ROOT / "app/src/main").rglob("*.kt"):
         content = path.read_text(encoding="utf-8")
-        if re.search(r"import\\s+libXray\\.|LibXray\\.(?:invoke|setDNS|resetDNS|touch|registerDialerController)\\s*\\(", content):
+        if re.search(r"import\s+libXray\.|LibXray\.(?:invoke|setDNS|resetDNS|touch|registerDialerController)\s*\(", content):
             legacy.append(str(path.relative_to(ROOT)))
     if legacy:
         errors.append("Legacy libXray API references remain: " + ", ".join(legacy))
