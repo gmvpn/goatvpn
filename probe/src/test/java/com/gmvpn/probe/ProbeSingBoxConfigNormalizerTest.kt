@@ -92,9 +92,13 @@ class ProbeSingBoxConfigNormalizerTest {
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456, listOf("10.20.30.1"))
 
         val dns = config.getJSONObject("dns")
-        assertEquals("gm-probe-cellular-dns", dns.getString("final"))
-        assertEquals("broken-local", dns.getJSONArray("servers").getJSONObject(0).getString("tag"))
-        assertEquals(2, dns.getJSONArray("servers").length())
+        assertEquals("broken-local", dns.getString("final"))
+        val rewritten = dns.getJSONArray("servers").getJSONObject(0)
+        assertEquals("broken-local", rewritten.getString("tag"))
+        assertEquals("udp", rewritten.getString("type"))
+        assertEquals("10.20.30.1", rewritten.getString("server"))
+        assertEquals("direct", rewritten.getString("detour"))
+        assertEquals(1, dns.getJSONArray("servers").length())
     }
 
     @Test
