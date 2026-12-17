@@ -55,11 +55,23 @@ object ClashYamlParser {
         val group = (root["proxy-groups"] as? List<*>)?.asSequence()
             ?.mapNotNull { it as? Map<*, *> }
             ?.firstOrNull { (it["proxies"] as? List<*>)?.isNotEmpty() == true }
+        val groupType = group?.get("type")?.toString()?.lowercase()
+        if (groupType != null && groupType !in setOf("select", "selector")) {
+            throw IllegalArgumentException("Unsupported Clash proxy-group type: " + groupType)
+        }
         val groupNames = (group?.get("proxies") as? List<*>)
-            ?.mapNotNull { it?.toString() }
-            ?.mapNotNull { nameToTag[it] }
-            ?.distinct()
+            ?.map { it?.toString() ?: throw IllegalArgumentException("Null Clash proxy-group member") }
+            ?.map { name ->
+                nameToTag[name] ?: when (name.uppercase()) {
+                    "DIRECT" -> "clash-direct"
+                    "REJECT", "REJECT-DROP", "BLOCK" -> "clash-block"
+                    else -> throw IllegalArgumentException("Unsupported or unresolved Clash group member: " + name)
+                }
+            }
+            .distinct()
             .orEmpty()
+        if ("clash-direct" in groupNames) outbounds.put(JSONObject().put("type", "direct").put("tag", "clash-direct"))
+        if ("clash-block" in groupNames) outbounds.put(JSONObject().put("type", "block").put("tag", "clash-block"))
         val members = if (groupNames.isNotEmpty()) groupNames else nameToTag.values.toList()
         require(members.isNotEmpty()) { "Clash config has no supported proxy entries" }
 
