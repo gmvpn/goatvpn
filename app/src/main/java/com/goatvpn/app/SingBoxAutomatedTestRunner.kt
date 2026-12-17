@@ -190,6 +190,8 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs).coerceAtLeast(1L)
             val speed = if (total > 0) total.toDouble() / 1024.0 / (elapsedMs / 1000.0) else null
             Measurement(total >= maxBytes, total, speed, ttfb, if (total >= maxBytes) null else "partial transfer")
+        } catch (interrupted: InterruptedException) {
+            throw interrupted
         } catch (error: Throwable) {
             Measurement(false, 0, null, null, "${error.javaClass.simpleName}: ${error.message.orEmpty()}")
         } finally {
