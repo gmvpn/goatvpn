@@ -8,7 +8,7 @@ internal object SubscriptionTextNormalizer {
     private val knownSchemes = listOf(
         "vless://", "vmess://", "trojan://", "ss://", "ssr://", "hy2://", "hysteria://",
         "hysteria2://", "tuic://", "anytls://", "shadowtls://", "socks://", "socks5://",
-        "socks4://", "http://", "https://", "ssh://", "wg://", "wireguard://", "naive://", "naive+https://"
+        "socks4://", "http://", "https://", "ssh://", "wg://", "wireguard://", "naive://", "naive+https://", "masque://"
     )
 
     fun decode(raw: String): String {
