@@ -86,6 +86,9 @@ object EngineRoutePlanner {
             )
         }
 
+        if ("ssr" in unique) {
+            throw RouteException("UNSUPPORTED_BY_BOTH", "ShadowsocksR is not supported by the pinned sing-box or Xray adapters")
+        }
         val singBoxOnly = unique.firstOrNull {
             it in setOf("tuic", "anytls", "shadowtls", "hysteria", "naive", "naive+https", "wg", "wireguard")
         }
