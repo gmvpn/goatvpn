@@ -12,12 +12,56 @@ import java.nio.charset.StandardCharsets
  */
 internal object ExtendedSingBoxUriParser {
     fun parse(rawText: String): String? {
-        val lines = rawText.replace("\r\n", "\n").lineSequence()
+        val normalized = SubscriptionTextNormalizer.decode(rawText)
+        val lines = normalized.replace("\r\n", "\n").lineSequence()
             .map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("#") }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
             .toList()
-        if (lines.size != 1) return null
-        val uri = runCatching { URI(lines.single()) }.getOrNull() ?: return null
+        if (lines.isEmpty()) return null
+        if (lines.size == 1) return parseSingle(lines.single())
+
+        val outbounds = JSONArray()
+        val endpoints = JSONArray()
+        val members = JSONArray()
+        lines.forEachIndexed { index, line ->
+            val converted = parseSingle(line) ?: return null
+            val config = JSONObject(converted)
+            val convertedOutbounds = config.optJSONArray("outbounds") ?: JSONArray()
+            for (outIndex in 0 until convertedOutbounds.length()) {
+                val outbound = convertedOutbounds.getJSONObject(outIndex)
+                val tag = "gm-probe-sub-$index-$outIndex"
+                outbound.put("tag", tag)
+                outbounds.put(outbound)
+                members.put(tag)
+            }
+            val convertedEndpoints = config.optJSONArray("endpoints") ?: JSONArray()
+            for (endpointIndex in 0 until convertedEndpoints.length()) {
+                val endpoint = convertedEndpoints.getJSONObject(endpointIndex)
+                val tag = "gm-probe-sub-$index-ep-$endpointIndex"
+                endpoint.put("tag", tag)
+                endpoints.put(endpoint)
+                members.put(tag)
+            }
+        }
+        if (members.length() == 0) return null
+        val selectorTag = "gm-probe-subscription-selector"
+        val selector = JSONObject()
+            .put("type", "selector")
+            .put("tag", selectorTag)
+            .put("outbounds", members)
+            .put("default", members.getString(0))
+        val orderedOutbounds = JSONArray().put(selector)
+        for (index in 0 until outbounds.length()) orderedOutbounds.put(outbounds.get(index))
+        val config = JSONObject()
+            .put("log", JSONObject().put("disabled", false).put("level", "warn").put("timestamp", true))
+            .put("outbounds", orderedOutbounds)
+            .put("route", JSONObject().put("final", selectorTag))
+        if (endpoints.length() > 0) config.put("endpoints", endpoints)
+        return config.toString()
+    }
+
+    private fun parseSingle(rawText: String): String? {
+        val uri = runCatching { URI(rawText.trim()) }.getOrNull() ?: return null
         val scheme = uri.scheme?.lowercase() ?: return null
         if (scheme !in setOf(
                 "tuic", "anytls", "shadowtls", "hysteria", "socks", "socks5", "socks4",
