@@ -1,122 +1,86 @@
 package com.gmvpn.probe
 
+import android.content.ComponentName
 import android.content.Context
-import android.util.Log
-import libXray.DialerController
-import libXray.LibXray
-import org.json.JSONArray
-import org.json.JSONObject
-import java.net.ServerSocket
-import java.util.concurrent.atomic.AtomicBoolean
+import android.content.Intent
+import android.content.ServiceConnection
+import android.net.Network
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.os.RemoteException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Auxiliary Xray runtime for links that the current sing-box share-link
- * adapter cannot represent. The Probe process is already bound to the
- * verified cellular Network and is not a VpnService, so socket protection
- * is not required to prevent a VPN routing loop.
- *
- * This adapter deliberately does not retry arbitrary sing-box connection or
- * startup failures: it is selected only after local capability conversion.
+ * IPC client for the isolated Xray process. libXray and libbox must never be
+ * loaded into the same process because each embeds an independent Go runtime.
  */
 internal class XrayProbeCore(private val context: Context) {
     data class Session(val port: Int)
 
-    companion object {
-        private const val TAG = "GMVPNProbeXray"
-        private val initialized = AtomicBoolean(false)
-    }
-
-    private fun ensureInitialized() {
-        if (initialized.compareAndSet(false, true)) {
-            try {
-                LibXray.touch()
-                LibXray.registerDialerController(object : DialerController {
-                    override fun protectFd(fd: Long): Boolean {
-                        // Probe runs without a VPN TUN. Process network binding
-                        // directs native sockets to the selected cellular net.
-                        return true
-                    }
-                })
-                ProbeCrashLog.mark(context, "XRAY_RUNTIME_INITIALIZED")
-            } catch (error: Throwable) {
-                initialized.set(false)
-                ProbeCrashLog.recordException(context, "XRAY_RUNTIME_INITIALIZATION_FAILED", error)
-                throw IllegalStateException("libXray initialization failed", error)
+    private fun request(what: Int, payload: Bundle = Bundle()): Bundle {
+        val connected = CountDownLatch(1)
+        val replied = CountDownLatch(1)
+        val remote = AtomicReference<Messenger?>()
+        val response = AtomicReference<Bundle?>()
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: android.os.IBinder?) {
+                remote.set(Messenger(binder))
+                connected.countDown()
+            }
+            override fun onServiceDisconnected(name: ComponentName?) {
+                remote.set(null)
+                connected.countDown()
             }
         }
-    }
-
-    private fun invoke(method: String, payload: JSONObject? = null): JSONObject {
-        val request = JSONObject()
-            .put("apiVersion", 3)
-            .put("method", method)
-        if (payload != null) request.put("payload", payload)
-        val raw = LibXray.invoke(request.toString())
-        val response = try {
-            JSONObject(raw)
-        } catch (error: Exception) {
-            throw IllegalStateException("libXray returned an invalid response", error)
-        }
-        if (!response.optBoolean("success", false)) {
-            val reason = response.optString("error").ifBlank { "libXray method failed: $method" }
-            throw IllegalStateException(reason.take(300))
-        }
-        return response
-    }
-
-    private fun convert(shareLink: String): JSONArray {
-        val response = invoke(
-            "convertShareLinksToXrayJson",
-            JSONObject().put("text", shareLink)
-        )
-        val outbounds = response.optJSONObject("data")?.optJSONArray("outbounds")
-            ?: throw IllegalArgumentException("Xray did not produce outbound configurations")
-        require(outbounds.length() > 0) { "Xray did not recognize a supported share link" }
-        for (i in 0 until outbounds.length()) {
-            val outbound = outbounds.optJSONObject(i)
-                ?: throw IllegalArgumentException("Xray returned an invalid outbound")
-            require(outbound.optString("protocol").isNotBlank()) {
-                "Xray outbound is missing protocol"
+        val replyMessenger = Messenger(Handler(Looper.getMainLooper()) { message ->
+            response.set(message.data)
+            replied.countDown()
+            true
+        })
+        val intent = Intent(context, XrayProbeService::class.java)
+        val bound = context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        if (!bound) throw IllegalStateException("Unable to bind isolated Xray service")
+        try {
+            if (!connected.await(10, TimeUnit.SECONDS)) {
+                throw IllegalStateException("Timed out binding isolated Xray service")
             }
+            val target = remote.get() ?: throw IllegalStateException("Isolated Xray service disconnected")
+            val message = Message.obtain(null, what).apply {
+                data = payload
+                replyTo = replyMessenger
+            }
+            target.send(message)
+            if (!replied.await(35, TimeUnit.SECONDS)) {
+                throw IllegalStateException("Timed out waiting for isolated Xray engine response")
+            }
+            val result = response.get() ?: throw IllegalStateException("Isolated Xray service returned no response")
+            if (!result.getBoolean("success", false)) {
+                throw IllegalStateException(result.getString("error") ?: "Isolated Xray operation failed")
+            }
+            return result
+        } catch (error: RemoteException) {
+            throw IllegalStateException("Isolated Xray IPC failed", error)
+        } finally {
+            runCatching { context.unbindService(connection) }
         }
-        ProbeCrashLog.mark(context, "XRAY_LINK_CONVERSION_OK outboundCount=${outbounds.length()} protocols=" +
-            (0 until outbounds.length()).mapNotNull { outbounds.optJSONObject(it)?.optString("protocol") }
-                .distinct().joinToString(","))
-        return outbounds
     }
 
-    fun start(shareLink: String): Session {
-        ensureInitialized()
+    fun start(shareLink: String, network: Network): Session {
         require(shareLink.isNotBlank()) { "Share link is empty" }
-        val outbounds = convert(shareLink)
-        val port = ServerSocket(0).use { it.localPort }
-        val inbound = JSONObject()
-            .put("tag", "probe-socks-in")
-            .put("listen", "127.0.0.1")
-            .put("port", port)
-            .put("protocol", "socks")
-            .put("settings", JSONObject().put("auth", "noauth").put("udp", true).put("userLevel", 8))
-        val logDirectory = java.io.File(context.filesDir, "xray-probe").apply { mkdirs() }
-        val config = JSONObject()
-            .put("log", JSONObject().put("loglevel", "warning")
-                .put("error", java.io.File(logDirectory, "error.log").absolutePath)
-                .put("access", java.io.File(logDirectory, "access.log").absolutePath))
-            .put("inbounds", JSONArray().put(inbound))
-            .put("outbounds", outbounds)
-        ProbeCrashLog.mark(context, "XRAY_START_BEGIN port=$port outboundCount=${outbounds.length()}")
-        invoke("runXray", JSONObject().put("xrayJson", config.toString()))
-        Log.i(TAG, "XRAY_START_RETURNED port=$port outboundCount=${outbounds.length()}")
+        val payload = Bundle().apply {
+            putString("shareLink", shareLink)
+            putParcelable("cellularNetwork", network)
+        }
+        val result = request(XrayProbeService.MSG_START, payload)
+        val port = result.getInt("port", -1)
+        require(port in 1..65535) { "Isolated Xray returned an invalid SOCKS port" }
         return Session(port)
     }
 
-    fun stop(): Boolean {
-        return try {
-            invoke("stopXray")
-            ProbeCrashLog.mark(context, "XRAY_STOP_REQUESTED")
-            true
-        } catch (error: Throwable) {
-            ProbeCrashLog.recordException(context, "XRAY_STOP_FAILED", error)
-            false
-        }
-    }
+    fun stop(): Boolean = request(XrayProbeService.MSG_STOP).getBoolean("stopped", false)
 }
