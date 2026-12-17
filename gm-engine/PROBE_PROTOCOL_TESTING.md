@@ -28,7 +28,7 @@ The native core is the final schema validator. Successful parsing or conversion 
 
 ## Protocol and format coverage
 
-The adapters cover common VLESS, VMess (including legacy Base64 JSON), Trojan, Shadowsocks, Hysteria/Hysteria2, TUIC, AnyTLS, ShadowTLS, SOCKS4/5, HTTP(S), SSH, NaiveProxy, WireGuard and MASQUE URI forms. Clash conversion also covers common VLESS, VMess, Trojan, Shadowsocks, SOCKS5, HTTP, Hysteria/Hysteria2, TUIC, SSH and WireGuard nodes.
+The adapters cover common VLESS, VMess (including legacy Base64 JSON), Trojan, Shadowsocks, Hysteria/Hysteria2, TUIC, AnyTLS, ShadowTLS, SOCKS4/5, HTTP(S), SSH, NaiveProxy, WireGuard URI and wg-quick configuration-file forms, and MASQUE URI forms. Clash conversion also covers common VLESS, VMess, Trojan, Shadowsocks, SOCKS5, HTTP, Hysteria/Hysteria2, TUIC, SSH and WireGuard nodes.
 
 Full native sing-box/Xray JSON and sing-box YAML preserve additional protocol-specific fields supported by the pinned runtime. This is the preferred path for uncommon protocols or options that do not have a dedicated URI adapter.
 
