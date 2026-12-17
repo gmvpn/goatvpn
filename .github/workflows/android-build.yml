@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - spike/unified-gomobile-binding
       - feature/bootstrap-manager
       - feature/diagnostic-logs
       - feature/traffic-health-monitor
@@ -101,10 +102,13 @@ jobs:
           test -s app/src/main/jniLibs/arm64-v8a/libXray.so
           test -s app/src/main/jniLibs/arm64-v8a/libxray_jni.so
 
-      - name: Assemble GoatVPN and Probe debug APKs
+      - name: Run engine routing and Probe unit tests
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon :probe:testDebugUnitTest :app:assembleDebug :probe:assembleDebug
+          ./gradlew --no-daemon :gm-engine:testDebugUnitTest :probe:testDebugUnitTest
+
+      - name: Assemble GoatVPN and Probe debug APKs
+        run: ./gradlew --no-daemon :app:assembleDebug :probe:assembleDebug
 
       - name: Verify all engine native libraries are packaged in GoatVPN APK
         run: |
