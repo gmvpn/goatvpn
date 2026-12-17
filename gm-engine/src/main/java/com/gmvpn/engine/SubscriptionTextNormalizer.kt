@@ -4,7 +4,7 @@ import java.nio.charset.StandardCharsets
 import java.io.ByteArrayOutputStream
 
 /** Decodes standard and URL-safe base64 subscription bodies without altering plain links/configs. */
-internal object SubscriptionTextNormalizer {
+object SubscriptionTextNormalizer {
     private val knownSchemes = listOf(
         "vless://", "vmess://", "trojan://", "ss://", "ssr://", "hy2://", "hysteria://",
         "hysteria2://", "tuic://", "anytls://", "shadowtls://", "socks://", "socks5://",
