@@ -1280,38 +1280,30 @@ class XrayTestClient(
     // ---------------------------------------------------------
 
     private fun singBoxTestEngineRequiredReason(shareLink: String): String? {
-        val plan = runCatching { EngineRoutePlanner.plan(shareLink) }.getOrNull() ?: return null
+        val plan = try {
+            EngineRoutePlanner.plan(shareLink)
+        } catch (error: EngineRoutePlanner.RouteException) {
+            return when (error.code) {
+                "SING_BOX_ADAPTER_REJECTED", "UNSUPPORTED_BY_BOTH" ->
+                    "SING_BOX_TEST_ENGINE_REQUIRED:${error.code}; ${error.message}"
+                else -> null
+            }
+        } catch (_: Exception) {
+            return null
+        }
         if (plan.engine != EngineRoutePlanner.Engine.SING_BOX) return null
 
-        // All share links accepted by the pinned sing-box adapter are tested
-        // by sing-box first. Native JSON / YAML / WireGuard require their own
-        // lossless test-config adapter and must not be misrouted through Xray.
-        if (plan.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
-            plan.reason == "SING_BOX_PRIMARY_ADAPTER_ACCEPTED") {
-            return "SING_BOX_TEST_ENGINE_REQUIRED:${plan.protocol}"
-        }
-        if (plan.format != EngineRoutePlanner.InputFormat.SHARE_LINK ||
-            plan.reason != "SING_BOX_PRIMARY_ADAPTER_ACCEPTED") {
-            return "SING_BOX_TEST_ENGINE_REQUIRED:${plan.protocol}; adapter-specific test path required"
-        }
-
-        if (plan.reason in setOf(
-                "SING_BOX_NATIVE_JSON",
-                "CLASH_YAML_TO_SING_BOX",
-                "WIREGUARD_TO_SING_BOX"
-            )
+        // Only standard share links have a lossless descriptor -> SOCKS test
+        // config path today. Other sing-box inputs are deliberately blocked
+        // from falling through to Xray until their adapters are implemented.
+        return if (
+            plan.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
+            plan.reason == "SING_BOX_PRIMARY_ADAPTER_ACCEPTED"
         ) {
-            return "SING_BOX_TEST_ENGINE_REQUIRED:${plan.protocol}"
+            "SING_BOX_TEST_ENGINE_REQUIRED:${plan.protocol}"
+        } else {
+            "SING_BOX_TEST_ENGINE_REQUIRED:${plan.protocol}; adapter-specific test path required"
         }
-
-        val xrayTestUnsupported = setOf(
-            "tuic", "anytls", "shadowtls", "hysteria", "hysteria2",
-            "naive", "naive+https", "wireguard", "ssh"
-        )
-        val unsupported = plan.protocol.split(",")
-            .map { it.trim().lowercase() }
-            .firstOrNull { it in xrayTestUnsupported }
-        return unsupported?.let { "SING_BOX_TEST_ENGINE_REQUIRED:$it" }
     }
 
     suspend fun testConfigDetailedAwait(
