@@ -1,5 +1,8 @@
 package com.goatvpn.app
 
+import com.goatvpn.app.engine.NativeXrayBridge
+import com.goatvpn.app.engine.NativeXrayProtectCallback
+
 import android.content.Context
 import android.content.Intent
 import android.app.Service
@@ -13,7 +16,6 @@ import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
 import android.util.Log
-import libXray.LibXray
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -117,7 +119,7 @@ class XrayHealthService : Service() {
     @Volatile private var libXrayInitialized = false
     private val libXrayInitLock = Any()
 
-    private val dialerController = object : libXray.DialerController {
+    private val dialerController = object : NativeXrayProtectCallback {
         override fun protectFd(fd: Long): Boolean = protectThroughBridge(fd)
     }
 
@@ -667,7 +669,7 @@ class XrayHealthService : Service() {
 
         try {
             reserveDnsConfigured = true
-            LibXray.setDNS(dialerController, dns)
+            NativeXrayBridge.setDns(dns)
 
             val outbounds = convertShareLink(shareLink)
             val port = getFreePort()
@@ -800,7 +802,7 @@ class XrayHealthService : Service() {
         reserveShareLinkHash = null
         if (reserveDnsConfigured) {
             try {
-                LibXray.resetDNS()
+                NativeXrayBridge.resetDns()
                 reserveDnsConfigured = false
             } catch (error: Exception) {
                 Log.e(TAG, "RESERVE_DNS_RESET_FAILED; keepingDnsConfiguredFlag=true", error)
@@ -833,7 +835,7 @@ class XrayHealthService : Service() {
             .put("apiVersion", 3)
             .put("method", method)
             .put("payload", payload)
-        val response = JSONObject(LibXray.invoke(request.toString()))
+        val response = JSONObject(NativeXrayBridge.invokeNative(request.toString()))
         if (!response.optBoolean("success")) {
             throw IllegalStateException(response.optString("error", "$method failed"))
         }
@@ -844,8 +846,7 @@ class XrayHealthService : Service() {
         if (libXrayInitialized) return
         synchronized(libXrayInitLock) {
             if (libXrayInitialized) return
-            LibXray.touch()
-            LibXray.registerDialerController(dialerController)
+            NativeXrayBridge.registerProtectCallback(dialerController)
             libXrayInitialized = true
             Log.i(TAG, "HEALTH_LIBXRAY_INITIALIZED")
         }
