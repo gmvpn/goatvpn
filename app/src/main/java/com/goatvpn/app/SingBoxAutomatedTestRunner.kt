@@ -1,6 +1,9 @@
 package com.goatvpn.app
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.goatvpn.app.engine.ISingBoxVpnHost
@@ -139,30 +142,63 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             }
             if (!ready) return inconclusive("sing-box SOCKS inbound did not become ready within timeout")
 
+            val directNetwork = selectDirectNetwork()
+                ?: return inconclusive("direct physical network control is unavailable; cannot attribute sing-box failure")
+            val directHealth = request(
+                HEALTH_URL, Proxy.NO_PROXY, 8L * 1024L, deadline,
+                expect204 = true, network = directNetwork
+            )
+            if (!directHealth.ok) {
+                return inconclusive("direct health control failed: ${directHealth.reason}; proxy result cannot be attributed")
+            }
+
             val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
             val health = request(HEALTH_URL, proxy, 8L * 1024L, deadline, expect204 = true)
             if (!health.ok) {
-                return inconclusive("sing-box health request failed: ${health.reason}")
+                return XrayTestResult(
+                    status = "FAIL",
+                    directHealthy = true,
+                    directTtfbMs = directHealth.ttfbMs,
+                    pingMs = health.ttfbMs,
+                    reason = "engine=sing-box; directHealth=PASS; proxiedHealth=FAIL; ${health.reason}",
+                    engine = "sing-box"
+                )
             }
 
             val primary = request(DOWNLOAD_PRIMARY, proxy, MAX_BYTES, deadline)
             val secondary = if (System.nanoTime() < deadline) {
                 request(DOWNLOAD_SECONDARY, proxy, MAX_BYTES, deadline)
             } else null
-            val selected = listOfNotNull(primary, secondary).filter { it.ok && it.speedKbps != null }
+            val selected = listOfNotNull(primary, secondary)
+                .filter { it.bytes > 0L && it.speedKbps != null }
                 .maxByOrNull { it.speedKbps ?: 0.0 }
             if (selected == null) {
-                return inconclusive(
-                    "sing-box proxy download did not complete; " +
+                return XrayTestResult(
+                    status = "FAIL",
+                    directHealthy = true,
+                    directTtfbMs = directHealth.ttfbMs,
+                    pingMs = health.ttfbMs,
+                    target1SpeedKbps = primary.speedKbps,
+                    target2SpeedKbps = secondary?.speedKbps,
+                    proxyBytesRead = primary.bytes + (secondary?.bytes ?: 0L),
+                    reason = "engine=sing-box; directHealth=PASS; both proxied download targets failed; " +
                         "Cloudflare=${primary.bytes}B (${primary.reason}), " +
-                        "CacheFly=${secondary?.bytes ?: 0L}B (${secondary?.reason ?: "not attempted"})"
+                        "CacheFly=${secondary?.bytes ?: 0L}B (${secondary?.reason ?: "not attempted"})",
+                    engine = "sing-box"
                 )
             }
             val speed = selected.speedKbps ?: return inconclusive("sing-box produced no valid throughput measurement")
-            val status = if (speed < thresholdKbps) "SLOW" else "PASS"
+            val complete = selected.ok
+            val status = when {
+                !complete -> "FAIL"
+                speed < thresholdKbps -> "SLOW"
+                else -> "PASS"
+            }
             return XrayTestResult(
                 status = status,
                 pingMs = health.ttfbMs,
+                directHealthy = true,
+                directTtfbMs = directHealth.ttfbMs,
                 downloadSpeedKbps = speed,
                 target1SpeedKbps = primary.speedKbps,
                 target2SpeedKbps = secondary?.speedKbps,
@@ -172,8 +208,8 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 slowThresholdKbps = thresholdKbps,
                 target1TtfbMs = primary.ttfbMs,
                 target2TtfbMs = secondary?.ttfbMs,
-                reason = "engine=sing-box version=$version; directHealthy=unknown; " +
-                    "health=PASS; bestTarget=${if (selected === primary) "Cloudflare" else "CacheFly"}; " +
+                reason = "engine=sing-box version=$version; directHealth=PASS; proxiedHealth=PASS; " +
+                    "selectedComplete=$complete; bestTarget=${if (selected === primary) "Cloudflare" else "CacheFly"}; " +
                     "elapsedMs=${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began)}",
                 engine = "sing-box"
             )
@@ -207,7 +243,8 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         proxy: Proxy,
         maxBytes: Long,
         deadlineNs: Long,
-        expect204: Boolean = false
+        expect204: Boolean = false,
+        network: Network? = null
     ): Measurement {
         ensureNotInterrupted()
         val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
@@ -215,7 +252,8 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         var connection: HttpURLConnection? = null
         val startedNs = System.nanoTime()
         return try {
-            connection = URL(target).openConnection(proxy) as HttpURLConnection
+            connection = (if (network != null) network.openConnection(URL(target))
+                else URL(target).openConnection(proxy)) as HttpURLConnection
             activeConnection.set(connection)
             connection.connectTimeout = minOf(CONNECT_TIMEOUT_MS.toLong(), remainingMs).toInt().coerceAtLeast(1)
             connection.readTimeout = minOf(READ_TIMEOUT_MS.toLong(), remainingMs).toInt().coerceAtLeast(1)
@@ -225,7 +263,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             val ttfb = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
             val transferStartedNs = System.nanoTime()
             if (expect204) {
-                return if (code == 204 || code in 200..299) Measurement(true, 0, null, ttfb, null)
+                return if (code == 204) Measurement(true, 0, null, ttfb, null)
                 else Measurement(false, 0, null, ttfb, "HTTP $code")
             }
             if (code !in 200..299) return Measurement(false, 0, null, ttfb, "HTTP $code")
@@ -254,6 +292,27 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             }
         }
     }
+
+    private fun selectDirectNetwork(): Network? = runCatching {
+        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        connectivity.allNetworks
+            .mapNotNull { network ->
+                val capabilities = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
+                if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                    !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                    !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                ) return@mapNotNull null
+                val priority = when {
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 0
+                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 1
+                    else -> 2
+                }
+                network to priority
+            }
+            .minByOrNull { it.second }
+            ?.first
+    }.getOrNull()
 
     private fun isSocksReady(port: Int): Boolean = runCatching {
         Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 250) }
