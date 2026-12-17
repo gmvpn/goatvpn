@@ -144,6 +144,16 @@ class GoatVpnService : VpnService() {
                 runCatching { socket.close() }
             }
         }
+
+        override fun recordEngineLog(level: String, message: String) {
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = "SINGBOX_NATIVE_LOG",
+                level = level,
+                module = "SingBoxRuntimeService",
+                message = message.take(2500)
+            )
+        }
     }
 
     private val singBoxEngineClient by lazy {
