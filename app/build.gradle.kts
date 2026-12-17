@@ -10,6 +10,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
+        ndk { abiFilters += listOf("arm64-v8a") }
         applicationId = "com.goatvpn.app"
         minSdk = 24
         targetSdk = 35
@@ -32,7 +33,8 @@ android {
 }
 
 dependencies {
-    implementation(files("libs/libXray.aar"))
+    // Xray is packaged as a JNI C-shared runtime; sing-box remains an independent Go runtime.
+    implementation("com.github.singbox-android:libbox:1.14.9")
     implementation("androidx.compose.material:material-icons-extended")
     implementation(platform("androidx.compose:compose-bom:2025.10.00"))
     implementation("androidx.activity:activity-compose:1.10.1")
