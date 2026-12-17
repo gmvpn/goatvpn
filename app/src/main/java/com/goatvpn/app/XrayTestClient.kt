@@ -12,6 +12,11 @@ import android.os.Message
 import android.os.Messenger
 import android.util.Log
 import com.gmvpn.engine.EngineRoutePlanner
+import com.gmvpn.engine.SubscriptionTextNormalizer
+import com.gmvpn.engine.SingBoxSubscriptionAdapter
+import com.gmvpn.engine.ClashYamlParser
+import com.gmvpn.engine.WireGuardConfigParser
+import com.gmvpn.engine.ExtendedSingBoxUriParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -20,6 +25,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import org.json.JSONArray
+import org.json.JSONTokener
 import kotlin.coroutines.resume
 
 data class XrayTestResult(
@@ -1293,16 +1300,35 @@ class XrayTestClient(
         }
         if (plan.engine != EngineRoutePlanner.Engine.SING_BOX) return null
 
-        // Only standard share links have a lossless descriptor -> SOCKS test
-        // config path today. Other sing-box inputs are deliberately blocked
-        // from falling through to Xray until their adapters are implemented.
-        return if (
-            plan.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
-            plan.reason == "SING_BOX_PRIMARY_ADAPTER_ACCEPTED"
-        ) {
-            "SING_BOX_TEST_ENGINE_REQUIRED:${plan.protocol}"
-        } else {
-            "SING_BOX_TEST_ENGINE_REQUIRED:${plan.protocol}; adapter-specific test path required"
+        return "SING_BOX_TEST_ENGINE_REQUIRED:${plan.protocol}; format=${plan.format}; adapter=${plan.reason}"
+    }
+
+    private fun buildSingBoxNativeTestConfig(rawInput: String, plan: EngineRoutePlanner.RoutePlan): String {
+        val normalized = SubscriptionTextNormalizer.decode(rawInput).trim()
+        val jsonText = when {
+            normalized.lineSequence().any { it.trim().equals("[Interface]", ignoreCase = true) } ->
+                WireGuardConfigParser.parse(normalized)
+                    ?: throw IllegalArgumentException("WireGuard adapter rejected the configuration")
+            normalized.startsWith("{") || normalized.startsWith("[") -> normalized
+            plan.reason == "SING_BOX_SUBSCRIPTION_ADAPTER" ->
+                SingBoxSubscriptionAdapter.parse(normalized)
+            plan.reason == "CLASH_YAML_TO_SING_BOX" ->
+                ClashYamlParser.parse(normalized)
+            plan.reason == "SING_BOX_EXTENDED_URI" ->
+                ExtendedSingBoxUriParser.parse(normalized)
+            else -> throw IllegalArgumentException("No lossless sing-box test adapter for ${plan.format}/${plan.reason}")
+        }
+        val parsed = JSONTokener(jsonText).nextValue()
+        return when (parsed) {
+            is JSONArray -> JSONObject().put("outbounds", parsed).toString()
+            is JSONObject -> {
+                if (parsed.has("type") && !parsed.has("outbounds") && !parsed.has("endpoints")) {
+                    JSONObject().put("outbounds", JSONArray().put(parsed)).toString()
+                } else {
+                    parsed.toString()
+                }
+            }
+            else -> throw IllegalArgumentException("Sing-box adapter did not produce a JSON object or outbound array")
         }
     }
 
@@ -1384,8 +1410,13 @@ class XrayTestClient(
         }
 
         if (singBoxRequiredReason != null &&
-            singBoxRequiredReason.startsWith("SING_BOX_TEST_ENGINE_REQUIRED:") &&
-            EngineRoutePlanner.plan(shareLink).format == EngineRoutePlanner.InputFormat.SHARE_LINK) {
+            singBoxRequiredReason.startsWith("SING_BOX_TEST_ENGINE_REQUIRED:")) {
+            val routePlan = try {
+                EngineRoutePlanner.plan(shareLink)
+            } catch (error: Exception) {
+                releaseTestSlotIfOwned(requestId)
+                return XrayTestResult(status = "INCONCLUSIVE", reason = "sing-box route planning failed: ${error.message}", engine = "sing-box")
+            }
             val runner = SingBoxAutomatedTestRunner(appContext)
             activeSingBoxRunner = runner
             synchronized(stateLock) {
@@ -1398,7 +1429,12 @@ class XrayTestClient(
             val singBoxResult = try {
                 val measured = withTimeoutOrNull(timeoutMs) {
                     withContext(Dispatchers.IO) {
-                        runner.run(shareLink, slowThresholdKbps, timeoutMs)
+                        if (routePlan.format == EngineRoutePlanner.InputFormat.SHARE_LINK) {
+                            runner.run(shareLink, slowThresholdKbps, timeoutMs)
+                        } else {
+                            val nativeConfig = buildSingBoxNativeTestConfig(shareLink, routePlan)
+                            runner.runNativeConfig(nativeConfig, slowThresholdKbps, timeoutMs)
+                        }
                     }
                 }
                 completed = measured != null
@@ -1440,11 +1476,6 @@ class XrayTestClient(
             return singBoxResult
         }
 
-        if (singBoxRequiredReason != null) {
-            Log.i(TAG, "CONFIG_TEST_SKIPPED reason=" + singBoxRequiredReason)
-            releaseTestSlotIfOwned(requestId)
-            return XrayTestResult(status = "INCONCLUSIVE", reason = singBoxRequiredReason)
-        }
 
         val result = withTimeoutOrNull(timeoutMs) {
 
