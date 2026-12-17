@@ -2,6 +2,9 @@ name: Xray Android JNI Spike
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - spike/unified-gomobile-binding
   pull_request:
     paths:
       - ".github/workflows/xray-android-jni-spike.yml"
