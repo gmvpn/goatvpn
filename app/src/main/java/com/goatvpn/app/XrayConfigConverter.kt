@@ -93,7 +93,20 @@ internal object XrayConfigConverter {
         } catch (error: Exception) {
             throw IllegalArgumentException("Malformed native Xray JSON/YAML", error)
         }
-        if (root.optJSONArray("outbounds") == null && root.optString("protocol").isBlank()) return null
+        if (root.optJSONArray("outbounds") == null) {
+            if (root.optString("protocol").isBlank()) return null
+            val outbound = JSONObject(root.toString())
+            val normalizedRoot = JSONObject()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key !in setOf("protocol", "settings", "streamSettings")) {
+                    normalizedRoot.put(key, root.get(key))
+                }
+            }
+            normalizedRoot.put("outbounds", JSONArray().put(outbound))
+            return normalizedRoot
+        }
         return JSONObject(root.toString())
     }
 
