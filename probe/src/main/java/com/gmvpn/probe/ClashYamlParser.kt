@@ -19,8 +19,17 @@ internal object ClashYamlParser {
                 (parsed["outbounds"] != null || parsed["endpoints"] != null)) {
                 return JSONObject(parsed).toString()
             }
+            if (parsed["proxies"] == null && parsed["type"]?.toString()?.isNotBlank() == true) {
+                return JSONObject().put("outbounds", JSONArray().put(JSONObject(parsed))).toString()
+            }
+            if (parsed["proxies"] == null && parsed["protocol"]?.toString()?.isNotBlank() == true) {
+                return JSONObject().put("outbounds", JSONArray().put(JSONObject(parsed))).toString()
+            }
         } else if (parsed is List<*>) {
             if (parsed.isNotEmpty() && parsed.all { it is Map<*, *> && it["type"]?.toString()?.isNotBlank() == true }) {
+                return JSONObject().put("outbounds", JSONArray(parsed.map { JSONObject(it as Map<*, *>) })).toString()
+            }
+            if (parsed.isNotEmpty() && parsed.all { it is Map<*, *> && it["protocol"]?.toString()?.isNotBlank() == true }) {
                 return JSONObject().put("outbounds", JSONArray(parsed.map { JSONObject(it as Map<*, *>) })).toString()
             }
             return null
