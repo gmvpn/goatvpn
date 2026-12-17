@@ -36,6 +36,16 @@ object EngineRoutePlanner {
         val json = runCatching { JSONTokener(normalized).nextValue() }.getOrNull()
         if (json is JSONObject || json is JSONArray) return planJson(json)
 
+        // wg-quick is an INI-like format, not YAML or a share-link list.
+        // Detect it before generic subscription/YAML adapters so they cannot
+        // misclassify it and throw while interpreting an empty outbound list.
+        if (normalized.lineSequence().any { it.trim().equals("[Interface]", ignoreCase = true) }) {
+            val wireGuardConfig = WireGuardConfigParser.parse(normalized)
+                ?: throw RouteException("INVALID_WIREGUARD_CONFIG", "WireGuard Interface section was detected but could not be parsed")
+            return planJson(JSONTokener(wireGuardConfig).nextValue())
+                .copy(reason = "WIREGUARD_TO_SING_BOX")
+        }
+
         runCatching { SingBoxSubscriptionAdapter.parse(normalized) }.getOrNull()?.let {
             return planJson(JSONTokener(it).nextValue()).copy(reason = "SING_BOX_SUBSCRIPTION_ADAPTER")
         }
@@ -44,9 +54,6 @@ object EngineRoutePlanner {
         // same adapters used by the app's production config renderer.
         runCatching { ClashYamlParser.parse(normalized) }.getOrNull()?.let {
             return planJson(JSONTokener(it).nextValue()).copy(reason = "CLASH_YAML_TO_SING_BOX")
-        }
-        runCatching { WireGuardConfigParser.parse(normalized) }.getOrNull()?.let {
-            return planJson(JSONTokener(it).nextValue()).copy(reason = "WIREGUARD_TO_SING_BOX")
         }
         runCatching { ExtendedXrayUriParser.parse(normalized) }.getOrNull()?.let {
             return planJson(JSONTokener(it).nextValue()).copy(reason = "XRAY_MASQUE_AUXILIARY")
