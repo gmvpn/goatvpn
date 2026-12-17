@@ -1,5 +1,8 @@
 package com.goatvpn.app
 
+import com.goatvpn.app.engine.NativeXrayBridge
+import com.goatvpn.app.engine.NativeXrayProtectCallback
+
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -16,7 +19,6 @@ import android.util.Log
 import com.goatvpn.app.data.DatabaseProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
-import libXray.LibXray
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -161,7 +163,7 @@ class XrayTestService : VpnService() {
         private const val IPV6_TEST_DEFAULT_THRESHOLD = 40.0
     }
 
-    private val dialerController = object : libXray.DialerController {
+    private val dialerController = object : NativeXrayProtectCallback {
         override fun protectFd(fd: Long): Boolean {
             val startedAt = System.nanoTime()
             val protected = try {
@@ -441,11 +443,8 @@ class XrayTestService : VpnService() {
 
         val bound = BridgeConnectionManager.acquire(applicationContext)
         bridgeLeaseAcquired.set(bound)
+        NativeXrayBridge.registerProtectCallback(dialerController)
         Log.d(TAG, "Bridge lease requested: $bound")
-
-        LibXray.touch()
-        LibXray.registerDialerController(dialerController)
-
         messenger = Messenger(IncomingHandler())
 
         Log.i(
@@ -2890,7 +2889,7 @@ class XrayTestService : VpnService() {
             // 3. تنظیم DNS و راه‌اندازی Xray موقت
             // -------------------------------------------------
 
-            LibXray.setDNS(dialerController, dnsServer)
+            NativeXrayBridge.setDns(dnsServer)
             dnsConfigured = true
 
             ensureTestNotCancelled()
@@ -3116,7 +3115,7 @@ class XrayTestService : VpnService() {
 
             if (dnsConfigured && xrayShutdownConfirmed) {
                 try {
-                    LibXray.resetDNS()
+                    NativeXrayBridge.resetDns()
                     Log.i(
                         TAG,
                         "IPV6_TEST[$testId] DNS_RESET_SUCCESS"
@@ -3166,7 +3165,7 @@ class XrayTestService : VpnService() {
             .put("payload", payload)
 
         val response = JSONObject(
-            LibXray.invoke(request.toString())
+            NativeXrayBridge.invokeNative(request.toString())
         )
 
         if (!response.optBoolean("success")) {
@@ -3480,7 +3479,7 @@ class XrayTestService : VpnService() {
 
             stepStart = System.nanoTime()
 
-            LibXray.setDNS(dialerController, dnsServer)
+            NativeXrayBridge.setDns(dnsServer)
 
             dnsConfigured = true
 
@@ -3952,7 +3951,7 @@ class XrayTestService : VpnService() {
 
             if (dnsConfigured && xrayShutdownConfirmed) {
                 try {
-                    LibXray.resetDNS()
+                    NativeXrayBridge.resetDns()
                     Log.i(TAG, "TEST[$testId] DNS_RESET_SUCCESS")
                 } catch (e: Exception) {
                     Log.e(TAG, "TEST[$testId] DNS_RESET_FAILED", e)
