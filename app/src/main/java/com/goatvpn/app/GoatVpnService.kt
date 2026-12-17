@@ -2305,12 +2305,12 @@ class GoatVpnService : VpnService() {
             xrayStatsMutex.withLock {
                 val oldId = activeConfigId
                 try {
-                    if (isXrayRunning()) {
-                        stopXrayStrict()
+                    if (isCoreRunning(activeEngine)) {
+                        stopCoreStrict(activeEngine)
                     }
                 } catch (error: Exception) {
                     Log.e("GoatVPN", "CLEAR_ACTIVE_CORE_STOP_ERROR old=$oldId", error)
-                    if (!stopXraySafely()) {
+                    if (!stopCoreSafely(activeEngine)) {
                         Log.e(
                             "GoatVPN",
                             "CLEAR_ACTIVE_ABORTED coreStopUnconfirmed=true old=$oldId"
@@ -2319,7 +2319,7 @@ class GoatVpnService : VpnService() {
                     }
                 }
 
-                val coreStopped = runCatching { !isXrayRunning() }.getOrDefault(false)
+                val coreStopped = runCatching { !isCoreRunning(activeEngine) }.getOrDefault(false)
                 if (!coreStopped) {
                     Log.e("GoatVPN", "CLEAR_ACTIVE_ABORTED coreStillRunning=true old=$oldId")
                     return@withLock false
@@ -2339,6 +2339,7 @@ class GoatVpnService : VpnService() {
 
                 activeConfig = null
                 activeConfigId = null
+                activeEngine = CoreEngine.XRAY
                 activeIpFamily = XrayIpFamilyPolicy.AUTO
                 lastRxBytes = null
                 lastTxBytes = null
@@ -2951,8 +2952,9 @@ class GoatVpnService : VpnService() {
                         false
                     }
 
+                    val engineAtFailure = activeEngine
                     val coreStopped = if (schedulerStopped) {
-                        stopXraySafely()
+                        stopCoreSafely(engineAtFailure)
                     } else {
                         Log.e(
                             "GoatVPN",
@@ -2965,6 +2967,7 @@ class GoatVpnService : VpnService() {
                         releaseTunInterface()
                         activeConfig = null
                         activeConfigId = null
+                        activeEngine = CoreEngine.XRAY
                         connectionStarted = false
                         stopSelf()
                     } else {
@@ -3034,7 +3037,8 @@ class GoatVpnService : VpnService() {
                     return@launch
                 }
 
-                val coreStopped = stopXraySafely()
+                val engineAtShutdown = activeEngine
+                val coreStopped = stopCoreSafely(engineAtShutdown)
                 if (!coreStopped) {
                     shutdownRequested = false
                     Log.e("GoatVPN", "VPN_SHUTDOWN_ABORTED coreStopUnconfirmed=true; tunAndProtectionPreserved=true")
@@ -3053,6 +3057,7 @@ class GoatVpnService : VpnService() {
                 }
                 activeConfig = null
                 activeConfigId = null
+                activeEngine = CoreEngine.XRAY
                 releaseTunInterface()
                 connectionStarted = false
 
