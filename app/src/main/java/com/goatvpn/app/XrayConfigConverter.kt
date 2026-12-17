@@ -1,6 +1,7 @@
 package com.goatvpn.app
 
 import com.goatvpn.app.engine.NativeXrayBridge
+import com.gmvpn.engine.ClashYamlParser
 import com.gmvpn.engine.ExtendedXrayUriParser
 import com.gmvpn.engine.SubscriptionTextNormalizer
 
@@ -26,6 +27,10 @@ internal object XrayConfigConverter {
         require(normalized.isNotBlank()) { "Config contains no share links" }
 
         parseNativeXrayOutbounds(normalized)?.let { return validateOutbounds(it, logTag) }
+        val yamlAdapted = runCatching { ClashYamlParser.parse(normalized) }.getOrNull()
+        if (yamlAdapted != null) {
+            parseNativeXrayOutbounds(yamlAdapted)?.let { return validateOutbounds(it, logTag) }
+        }
 
         val lines = normalized.replace("\r\n", "\n").lineSequence()
             .map { it.trim() }
@@ -79,10 +84,12 @@ internal object XrayConfigConverter {
     fun nativeXrayRouting(input: String): JSONObject? {
         val normalized = SubscriptionTextNormalizer.decode(input).trim()
         if (!normalized.startsWith("{")) return null
+        val jsonText = if (normalized.startsWith("{")) normalized
+            else runCatching { ClashYamlParser.parse(normalized) }.getOrNull() ?: return null
         val root = try {
-            JSONObject(normalized)
+            JSONObject(jsonText)
         } catch (error: Exception) {
-            throw IllegalArgumentException("Malformed native Xray JSON", error)
+            throw IllegalArgumentException("Malformed native Xray JSON/YAML", error)
         }
         if (root.optJSONArray("outbounds") == null && root.optString("protocol").isBlank()) return null
         return root.optJSONObject("routing")?.let { JSONObject(it.toString()) }
