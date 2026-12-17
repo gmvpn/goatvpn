@@ -122,7 +122,7 @@ class XrayProbeService : Service() {
     }
 
     private fun startXray(link: String, network: Network): Int {
-        check(activePort == null) { "An Xray test is already active in the isolated process" }
+        check(activePort == null && !startAttempted) { "An Xray test is already active or its previous shutdown is unconfirmed" }
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         check(connectivity.bindProcessToNetwork(network)) {
             "Unable to bind isolated Xray process to Probe cellular Network"
