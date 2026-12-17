@@ -83,7 +83,7 @@ internal object ProbeSingBoxConfigNormalizer {
                 server.put("type", "udp")
                 server.put("server", dnsAddress)
                 server.put("server_port", 53)
-                server.put("detour", "direct")
+                server
                 server.remove("tls")
                 server.remove("path")
                 server.remove("headers")
@@ -104,7 +104,7 @@ internal object ProbeSingBoxConfigNormalizer {
             server.put("tag", tag)
             server.put("server", dnsAddress)
             server.put("server_port", 53)
-            server.put("detour", "direct")
+            server
             server.remove("tls")
             server.remove("path")
             server.remove("headers")
