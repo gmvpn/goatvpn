@@ -34,6 +34,22 @@ class EngineRoutePlannerTest {
         assertEquals("vless,shadowsocks", plan.protocol)
     }
 
+    @Test fun mixedStandardAndExtendedSubscriptionUsesSingBox() {
+        val raw = """
+            vless://11111111-1111-4111-8111-111111111111@example.com:443?encryption=none&security=tls&sni=example.com
+            tuic://22222222-2222-2222-2222-222222222222:secret@example.net:443?congestion_control=bbr
+            hysteria2://secret@example.org:443?sni=example.org
+        """.trimIndent()
+        val plan = EngineRoutePlanner.plan(raw)
+        assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
+        assertEquals("SING_BOX_EXTENDED_URI", plan.reason)
+    }
+
+    @Test fun shadowsocksAliasIsNormalizedBeforeEngineSelection() {
+        val plan = EngineRoutePlanner.plan("shadowsocks://YWVzLTI1Ni1nY206cGFzcw==@example.com:8388")
+        assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
+    }
+
     @Test fun singBoxEndpointOnlyJsonUsesSingBox() {
         val plan = EngineRoutePlanner.plan("""{"endpoints":[{"type":"wireguard","tag":"wg","address":["10.0.0.2/32"]}]}""")
         assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
