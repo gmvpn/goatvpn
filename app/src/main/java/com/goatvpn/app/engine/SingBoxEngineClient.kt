@@ -81,13 +81,21 @@ class SingBoxEngineClient(context: Context) {
         return engine.engineVersion()
     }
 
-    fun isRunning(): Boolean = runCatching { remote?.isRunning() == true }.getOrDefault(false)
+    fun isRunning(): Boolean {
+        val engine = remote
+        if (engine == null) {
+            val isBound = synchronized(lock) { bound }
+            if (isBound) throw IllegalStateException("sing-box binder disconnected; runtime state is unknown")
+            return false
+        }
+        return engine.isRunning()
+    }
 
     fun trafficStats(): LongArray = runCatching { remote?.trafficStats() ?: LongArray(5) }
         .getOrDefault(LongArray(5))
 
     fun stop(): Boolean {
-        val engine = remote ?: return true
+        val engine = remote ?: return !synchronized(lock) { bound }
         return runCatching { engine.stop() }
             .onFailure { Log.e(TAG, "SINGBOX_REMOTE_STOP_FAILED", it) }
             .getOrDefault(false)
