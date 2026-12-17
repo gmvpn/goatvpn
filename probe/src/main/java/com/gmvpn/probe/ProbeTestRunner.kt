@@ -529,6 +529,37 @@ class ProbeTestRunner(
      */
     private fun startCore(shareLink: String): CoreSession {
         requireCellularReady()
+
+        // Full sing-box JSON is the lossless adapter for protocols and options
+        // that have no compact share-URI representation in GM Engine yet.
+        val suppliedJson = runCatching { JSONObject(shareLink.trim()) }.getOrNull()
+        val suppliedOutbounds = suppliedJson?.optJSONArray("outbounds")
+        val isSingBoxJson = suppliedOutbounds?.let { array ->
+            array.length() > 0 && array.optJSONObject(0)?.optString("type").orEmpty().isNotBlank()
+        } ?: false
+        if (isSingBoxJson) {
+            ProbeCrashLog.mark(appContext, "ENGINE_ROUTE selected=sing-box mode=raw-json reason=complete-outbound-config")
+            val runtime = singBoxCore.startRawConfig(shareLink)
+            val session = CoreSession(runtime.port, "sing-box", runtime)
+            try {
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+                while (System.nanoTime() < deadline) {
+                    requireCellularReady()
+                    if (isSocksReady(session.port)) {
+                        ProbeCrashLog.mark(appContext, "CORE_READY engine=sing-box mode=raw-json port=${session.port}")
+                        return session
+                    }
+                    Thread.sleep(100L)
+                }
+                throw IllegalStateException("sing-box raw-config SOCKS listener did not become ready")
+            } catch (error: Exception) {
+                if (!stopCore(session)) {
+                    PROCESS_CORE_POISONED.set(true)
+                    throw IllegalStateException("sing-box raw-config startup failed and native shutdown is unconfirmed", error)
+                }
+                throw error
+            }
+        }
         var descriptor: Map<String, Any?>? = null
         var audit: ProbeEngineShadow.Audit? = null
         var singBoxCapabilityFailure: String? = null
