@@ -77,7 +77,7 @@ class ProbeSingBoxConfigNormalizerTest {
         assertEquals("udp", server.getString("type"))
         assertEquals("10.20.30.1", server.getString("server"))
         assertEquals(53, server.getInt("server_port"))
-        assertEquals("direct", server.getString("detour"))
+        assertFalse(server.has("detour"))
     }
 
     @Test
@@ -97,7 +97,7 @@ class ProbeSingBoxConfigNormalizerTest {
         assertEquals("broken-local", rewritten.getString("tag"))
         assertEquals("udp", rewritten.getString("type"))
         assertEquals("10.20.30.1", rewritten.getString("server"))
-        assertEquals("direct", rewritten.getString("detour"))
+        assertFalse(rewritten.has("detour"))
         assertEquals(1, dns.getJSONArray("servers").length())
     }
 
