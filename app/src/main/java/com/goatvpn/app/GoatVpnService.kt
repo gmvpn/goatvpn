@@ -1567,25 +1567,25 @@ class GoatVpnService : VpnService() {
             .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
             .toList()
         require(lines.isNotEmpty()) { "Xray subscription is empty" }
-        val outbounds = JSONArray()
-        lines.forEach { line ->
-            val scheme = line.substringBefore("://").lowercase()
-            if (scheme == "masque") {
-                val native = ExtendedXrayUriParser.parse(line)
-                    ?: throw IllegalArgumentException("MASQUE URI could not be converted")
-                val nativeOutbounds = JSONObject(native).optJSONArray("outbounds")
-                    ?: throw IllegalArgumentException("MASQUE adapter returned no outbounds")
-                for (index in 0 until nativeOutbounds.length()) {
-                    outbounds.put(nativeOutbounds.get(index))
-                }
-            } else {
-                val converted = XrayConfigConverter.convertShareLinksToOutbounds(
-                    links = line,
-                    logTag = "GoatVPN"
-                )
-                for (index in 0 until converted.length()) {
-                    outbounds.put(converted.get(index))
-                }
+        val masqueLines = lines.filter { it.substringBefore("://").equals("masque", true) }
+        val standardXrayLines = lines.filterNot { it.substringBefore("://").equals("masque", true) }
+        val outbounds = if (standardXrayLines.isNotEmpty()) {
+            XrayConfigConverter.convertShareLinksToOutbounds(
+                links = standardXrayLines.joinToString("\n"),
+                logTag = "GoatVPN"
+            )
+        } else {
+            JSONArray()
+        }
+        masqueLines.forEachIndexed { masqueIndex, line ->
+            val native = ExtendedXrayUriParser.parse(line)
+                ?: throw IllegalArgumentException("MASQUE URI could not be converted")
+            val nativeOutbounds = JSONObject(native).optJSONArray("outbounds")
+                ?: throw IllegalArgumentException("MASQUE adapter returned no outbounds")
+            for (index in 0 until nativeOutbounds.length()) {
+                val outbound = JSONObject(nativeOutbounds.getJSONObject(index).toString())
+                outbound.put("tag", "gm-masque-" + masqueIndex + "-" + index)
+                outbounds.put(outbound)
             }
         }
         require(outbounds.length() > 0) { "Xray adapter produced no outbounds" }
