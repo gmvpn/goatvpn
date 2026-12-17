@@ -33,18 +33,17 @@ object EngineRoutePlanner {
         val normalized = SubscriptionTextNormalizer.decode(rawInput).trim()
         if (normalized.isEmpty()) throw RouteException("EMPTY_INPUT", "Configuration is empty")
 
-        val json = runCatching { JSONTokener(normalized).nextValue() }.getOrNull()
-        if (json is JSONObject || json is JSONArray) return planJson(json)
-
-        // wg-quick is an INI-like format, not YAML or a share-link list.
-        // Detect it before generic subscription/YAML adapters so they cannot
-        // misclassify it and throw while interpreting an empty outbound list.
+        // wg-quick begins with "[Interface]", which JSONTokener can mistake
+        // for a JSON array prefix. Detect this format before attempting JSON.
         if (normalized.lineSequence().any { it.trim().equals("[Interface]", ignoreCase = true) }) {
             val wireGuardConfig = WireGuardConfigParser.parse(normalized)
                 ?: throw RouteException("INVALID_WIREGUARD_CONFIG", "WireGuard Interface section was detected but could not be parsed")
             return planJson(JSONTokener(wireGuardConfig).nextValue())
                 .copy(reason = "WIREGUARD_TO_SING_BOX")
         }
+
+        val json = runCatching { JSONTokener(normalized).nextValue() }.getOrNull()
+        if (json is JSONObject || json is JSONArray) return planJson(json)
 
         runCatching { SingBoxSubscriptionAdapter.parse(normalized) }.getOrNull()?.let {
             return planJson(JSONTokener(it).nextValue()).copy(reason = "SING_BOX_SUBSCRIPTION_ADAPTER")
