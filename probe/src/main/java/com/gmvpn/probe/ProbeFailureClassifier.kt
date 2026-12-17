@@ -23,7 +23,7 @@ internal object ProbeFailureClassifier {
             "unexpected end of stream" in value || "eofexception" in value ||
                 "incomplete response" in value || "body transfer" in value -> "BODY_TRANSFER"
             "invalid" in value && ("config" in value || "json" in value || "outbound" in value) -> "CONFIG_INVALID"
-            "startxray" in value || "core startup" in value || "libxray" in value -> "CORE_STARTUP"
+            "startxray" in value || "core startup" in value || "libxray" in value || "libbox" in value || "sing-box" in value -> "CORE_STARTUP"
             "timeout" in value || "timed out" in value || "sockettimeoutexception" in value -> "NETWORK_TIMEOUT"
             else -> "CORE_OR_NETWORK_ERROR"
         }
