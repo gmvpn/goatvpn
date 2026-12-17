@@ -497,7 +497,15 @@ internal class SingBoxProbeCore(context: Context) {
         }
 
         val configJson = config.toString()
-        val summary = "rawSingBoxConfig=true outboundCount=${outbounds.length()} selectedOutbound=$finalTag socksPort=$port"
+        val dns = config.optJSONObject("dns")
+        val dnsServers = dns?.optJSONArray("servers")
+        val dnsFinalTag = dns?.optString("final").orEmpty()
+        val dnsFinalServer = (0 until (dnsServers?.length() ?: 0))
+            .mapNotNull { dnsServers?.optJSONObject(it) }
+            .firstOrNull { it.optString("tag") == dnsFinalTag }
+        val summary = "rawSingBoxConfig=true outboundCount=${outbounds.length()} selectedOutbound=$finalTag " +
+            "dnsFinalTag=${dnsFinalTag.ifBlank { "none" }} dnsServerType=${dnsFinalServer?.optString("type") ?: "none"} " +
+            "dnsServerAddress=${dnsFinalServer?.optString("server") ?: "none"} socksPort=$port"
         ProbeCrashLog.mark(app, "SINGBOX_RAW_CONFIG_CHECK_BEGIN $summary")
         Libbox.checkConfig(configJson)
         ProbeCrashLog.mark(app, "SINGBOX_RAW_CONFIG_CHECK_OK engine=${Libbox.version()} $summary")
@@ -527,6 +535,12 @@ internal class SingBoxProbeCore(context: Context) {
         val outbound = outbounds?.optJSONObject(0)
         val tls = outbound?.optJSONObject("tls")
         val transport = outbound?.optJSONObject("transport")
+        val dns = config.optJSONObject("dns")
+        val dnsServers = dns?.optJSONArray("servers")
+        val dnsFinalTag = dns?.optString("final").orEmpty()
+        val dnsFinalServer = (0 until (dnsServers?.length() ?: 0))
+            .mapNotNull { dnsServers?.optJSONObject(it) }
+            .firstOrNull { it.optString("tag") == dnsFinalTag }
         return "protocol=${descriptor["protocol"]} server=${descriptor["server"] ?: "unknown"} serverPort=${descriptor["port"] ?: -1} " +
             "transport=${descriptor["transport"] ?: "tcp"} security=${descriptor["security"] ?: "none"} " +
             "flow=${descriptor["flow"] ?: "none"} sniPresent=${!descriptor["sni"].toString().isNullOrBlank()} " +
@@ -539,7 +553,9 @@ internal class SingBoxProbeCore(context: Context) {
             "utlsEnabled=${tls?.optJSONObject("utls")?.optBoolean("enabled", false) ?: false} " +
             "utlsFingerprint=${tls?.optJSONObject("utls")?.optString("fingerprint") ?: "none"} " +
             "realityEnabled=${tls?.optJSONObject("reality")?.optBoolean("enabled", false) ?: false} " +
-            "outboundTransportType=${transport?.optString("type") ?: "none"} socksPort=${port}"
+            "outboundTransportType=${transport?.optString("type") ?: "none"} " +
+            "dnsFinalTag=${dnsFinalTag.ifBlank { "none" }} dnsServerType=${dnsFinalServer?.optString("type") ?: "none"} " +
+            "dnsServerAddress=${dnsFinalServer?.optString("server") ?: "none"} socksPort=${port}"
     }
 
     fun stop(session: Session): Boolean {
