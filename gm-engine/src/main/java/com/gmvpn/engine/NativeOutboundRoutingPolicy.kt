@@ -9,7 +9,6 @@ import org.json.JSONObject
  */
 object NativeOutboundRoutingPolicy {
     private val nonProxyXrayProtocols = setOf("freedom", "blackhole", "dns", "loopback")
-    private val nonProxySingBoxTypes = setOf("direct", "block", "dns")
 
     fun selectXrayProxyOutbound(outbounds: JSONArray): String {
         for (index in 0 until outbounds.length()) {
