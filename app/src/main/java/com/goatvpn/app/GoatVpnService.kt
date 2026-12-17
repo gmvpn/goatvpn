@@ -1676,6 +1676,22 @@ class GoatVpnService : VpnService() {
         }
         root.put("outbounds", outbounds)
         if (endpoints.length() > 0) root.put("endpoints", endpoints)
+        if (selectedTag == "gm-native-endpoint-selector") {
+            val dns = root.optJSONObject("dns")
+            val servers = dns?.optJSONArray("servers")
+            if (servers != null) {
+                for (index in 0 until servers.length()) {
+                    val server = servers.optJSONObject(index) ?: continue
+                    if (server.optString("detour") == "gm-probe-endpoint-selector") {
+                        server.put("detour", selectedTag)
+                    }
+                }
+            }
+            val existingRoute = root.optJSONObject("route")
+            if (existingRoute?.optString("final") == "gm-probe-endpoint-selector") {
+                existingRoute.put("final", selectedTag)
+            }
+        }
         val tunInbound = JSONObject()
             .put("type", "tun")
             .put("tag", "tun-in")
