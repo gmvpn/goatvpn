@@ -39,7 +39,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     private val app = context.applicationContext
     private val engine = SingBoxTestEngineClient(app)
     private val activeConnection = AtomicReference<HttpURLConnection?>(null)
-    @Volitile private var activeWorker: Thread? = null
+    @Volatile private var activeWorker: Thread? = null
     @Volatile private var cancelled = false
 
     fun cancel() {
