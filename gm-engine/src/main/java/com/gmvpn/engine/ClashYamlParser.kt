@@ -11,7 +11,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor
  * config. libbox remains the authoritative schema validator and executor.
  * Unsupported proxy types fail explicitly instead of being silently dropped.
  */
-internal object ClashYamlParser {
+object ClashYamlParser {
     fun parse(raw: String): String? {
         val parsed = runCatching { safeYaml().load<Any?>(raw) }.getOrNull() ?: return null
         if (parsed is Map<*, *>) {
