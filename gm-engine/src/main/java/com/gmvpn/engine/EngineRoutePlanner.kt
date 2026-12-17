@@ -86,6 +86,22 @@ object EngineRoutePlanner {
             )
         }
 
+        val singBoxOnly = unique.firstOrNull {
+            it in setOf("tuic", "anytls", "shadowtls", "hysteria", "naive", "naive+https", "wg", "wireguard")
+        }
+        if (singBoxOnly != null) {
+            throw RouteException(
+                "SING_BOX_ADAPTER_REJECTED",
+                "The $singBoxOnly link is sing-box-only but its URI could not be converted losslessly"
+            )
+        }
+        if ("masque" in unique) {
+            throw RouteException(
+                "XRAY_MASQUE_ADAPTER_REJECTED",
+                "The MASQUE URI could not be converted to a valid Xray native config"
+            )
+        }
+
         val protocol = unique.joinToString(",")
         return RoutePlan(
             Engine.XRAY, InputFormat.SHARE_LINK, protocol,
