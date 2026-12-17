@@ -963,7 +963,7 @@ class ConfigRepository(context: Context) {
                     // stale Xray PASS cannot keep the candidate promotable. This
                     // does not increment failure streaks or delete the config.
                     // Network-level inconclusive results remain retry-eligible.
-                    if (result.directHealthy == true || engineTestUnavailable) {
+                    if (result.directHealthy == true) {
                         dao.updateGeneralTestResult(
                             id = configId,
                             testedAt = testedAt,
@@ -971,12 +971,10 @@ class ConfigRepository(context: Context) {
                             inconclusive = true,
                             slowSpeed = measuredLowProxySpeed
                         )
-                        if (result.directHealthy == true) {
-                            deleteAfterLocalGeneralFailureStreak(
-                                configId = configId,
-                                outcome = "INCONCLUSIVE"
-                            )
-                        }
+                        deleteAfterLocalGeneralFailureStreak(
+                            configId = configId,
+                            outcome = "INCONCLUSIVE"
+                        )
                     }
 
                     Log.d(
