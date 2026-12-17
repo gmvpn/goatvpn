@@ -44,6 +44,24 @@ class NativeConfigClassifierTest {
     }
 
     @Test
+    fun classifiesSingBoxEndpointOnlyConfig() {
+        val result = NativeConfigClassifier.classify(
+            """{"endpoints":[{"type":"wireguard","tag":"wg","address":["10.0.0.2/32"],"private_key":"key","peers":[]}]}"""
+        )
+        assertNotNull(result)
+        assertEquals(NativeConfigClassifier.Kind.SING_BOX, result!!.kind)
+    }
+
+    @Test
+    fun outboundArrayCanStartWithDirectOutbound() {
+        val result = NativeConfigClassifier.classify(
+            """[{"type":"direct","tag":"direct"},{"type":"tuic","tag":"proxy","server":"example.com","server_port":443}]"""
+        )
+        assertNotNull(result)
+        assertEquals(NativeConfigClassifier.Kind.SING_BOX, result!!.kind)
+    }
+
+    @Test
     fun rejectsUnrecognizedJson() {
         assertNull(NativeConfigClassifier.classify("""{"hello":"world"}"""))
         assertNull(NativeConfigClassifier.classify("""not json"""))
