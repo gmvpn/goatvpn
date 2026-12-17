@@ -74,6 +74,21 @@ jobs:
             fi
           fi
 
+      - name: Checkout pinned shared GMVPN Engine
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-engine
+          ref: 865fc095b12c935bd0619a922e3e105760e689ec
+          path: engine
+
+      - name: Download and verify pinned libbox 1.14.9 AAR
+        run: |
+          set -euo pipefail
+          source engine/toolchain/artifacts.env
+          mkdir -p probe/libs
+          curl --fail --location --retry 3 "$LIBBOX_AAR_URL" --output probe/libs/libbox.aar
+          echo "$LIBBOX_AAR_SHA256  probe/libs/libbox.aar" | sha256sum --check
+          unzip -t probe/libs/libbox.aar
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
