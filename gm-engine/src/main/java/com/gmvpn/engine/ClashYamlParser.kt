@@ -77,7 +77,7 @@ object ClashYamlParser {
                     else -> throw IllegalArgumentException("Unsupported or unresolved Clash group member: " + name)
                 }
             }
-            .distinct()
+            ?.distinct()
             .orEmpty()
         if ("clash-direct" in groupNames) outbounds.put(JSONObject().put("type", "direct").put("tag", "clash-direct"))
         if ("clash-block" in groupNames) outbounds.put(JSONObject().put("type", "block").put("tag", "clash-block"))
