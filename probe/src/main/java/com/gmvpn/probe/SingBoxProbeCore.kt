@@ -392,9 +392,8 @@ internal class SingBoxProbeCore(context: Context) {
             "Input is an Xray JSON document, not a sing-box config"
         }
         val config = classified.config
-        val outbounds = config.optJSONArray("outbounds")
-            ?: throw IllegalArgumentException("sing-box JSON has no outbounds array")
-        require(outbounds.length() > 0) { "sing-box JSON contains no outbounds" }
+        val outbounds = config.optJSONArray("outbounds") ?: org.json.JSONArray()
+        val endpoints = config.optJSONArray("endpoints") ?: org.json.JSONArray()
 
         var selectedTag: String? = null
         for (index in 0 until outbounds.length()) {
@@ -409,20 +408,34 @@ internal class SingBoxProbeCore(context: Context) {
                 break
             }
         }
-        if (selectedTag == null) {
-            // A selector/urltest group is a valid proxy candidate when it is
-            // the only non-direct route in the supplied config.
-            for (index in 0 until outbounds.length()) {
-                val outbound = outbounds.optJSONObject(index) ?: continue
-                if (outbound.optString("type").lowercase() in setOf("selector", "urltest", "url-test")) {
-                    val tag = outbound.optString("tag").ifBlank { "probe-outbound-$index" }
-                    outbound.put("tag", tag)
-                    selectedTag = tag
-                    break
-                }
+
+        // sing-box 1.14 models WireGuard and other L3 clients as endpoints,
+        // not ordinary outbounds. Hiddify's builder exposes usable endpoints
+        // through a selector; reproduce that small routing wrapper for Probe.
+        if (selectedTag == null && endpoints.length() > 0) {
+            val endpointTags = org.json.JSONArray()
+            for (index in 0 until endpoints.length()) {
+                val endpoint = endpoints.optJSONObject(index) ?: continue
+                val type = endpoint.optString("type").lowercase()
+                if (type.isBlank()) throw IllegalArgumentException("sing-box endpoint[$index] has no type")
+                val tag = endpoint.optString("tag").ifBlank { "probe-endpoint-$index" }
+                endpoint.put("tag", tag)
+                endpointTags.put(tag)
+            }
+            if (endpointTags.length() > 0) {
+                val endpointTag = endpointTags.getString(0)
+                val selectorTag = "gm-probe-endpoint-selector"
+                outbounds.put(JSONObject()
+                    .put("type", "selector")
+                    .put("tag", selectorTag)
+                    .put("outbounds", endpointTags)
+                    .put("default", endpointTag))
+                selectedTag = selectorTag
             }
         }
-        val finalTag = selectedTag ?: throw IllegalArgumentException("sing-box JSON has no proxy outbound")
+        val finalTag = selectedTag ?: throw IllegalArgumentException("sing-box JSON has no usable proxy outbound or endpoint")
+        config.put("outbounds", outbounds)
+        if (endpoints.length() > 0) config.put("endpoints", endpoints)
 
         val port = ServerSocket(0).use { it.localPort }
         config.put("inbounds", org.json.JSONArray().put(JSONObject()
