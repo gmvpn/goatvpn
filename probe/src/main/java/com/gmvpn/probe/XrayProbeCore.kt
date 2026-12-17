@@ -78,7 +78,7 @@ internal class XrayProbeCore(private val context: Context) {
         try {
             val target = remote ?: throw IllegalStateException("Isolated Xray service disconnected")
             target.send(Message.obtain(null, what).apply {
-                data = payload
+                setData(payload)
                 replyTo = replyMessenger
             })
             if (!replied.await(35, TimeUnit.SECONDS)) {
