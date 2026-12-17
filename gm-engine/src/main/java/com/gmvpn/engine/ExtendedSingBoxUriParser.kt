@@ -18,6 +18,18 @@ object ExtendedSingBoxUriParser {
             .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
             .toList()
         if (lines.isEmpty()) return null
+        if (lines.size == 1) {
+            parseSingle(lines.single())?.let { return it }
+            return runCatching {
+                val descriptor = ShareLinkParser.parseDescriptor(lines.single())
+                val outbound = JSONObject(SingBoxRenderer.renderOutbound(descriptor))
+                    .put("tag", "gm-probe-proxy")
+                JSONObject()
+                    .put("outbounds", JSONArray().put(outbound))
+                    .put("route", JSONObject().put("final", "gm-probe-proxy"))
+                    .toString()
+            }.getOrNull()
+        }
 
         // Parse each entry independently so a subscription can mix the
         // extended sing-box schemes with the standard VLESS/VMess/Trojan/SS
