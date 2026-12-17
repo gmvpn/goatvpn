@@ -40,7 +40,8 @@ data class XrayTestResult(
     val directTtfbMs: Long? = null,
     val target1TransferElapsedMs: Long? = null,
     val target2TransferElapsedMs: Long? = null,
-    val directTransferElapsedMs: Long? = null
+    val directTransferElapsedMs: Long? = null,
+    val engine: String? = null
 ) {
 
     val isPassed: Boolean
@@ -279,7 +280,8 @@ class XrayTestClient(
                                 directTransferElapsedMs =
                                     json.optNullableLong(
                                         "directTransferElapsedMs"
-                                    )
+                                    ),
+                                engine = json.optString("engine", "xray")
                             )
 
                         } catch (e: Exception) {
@@ -294,7 +296,8 @@ class XrayTestClient(
                                 status = status,
                                 reason = msg.data.getString(
                                     XrayTestService.EXTRA_ERROR
-                                ) ?: "Invalid test result"
+                                ) ?: "Invalid test result",
+                                engine = "xray"
                             )
                         }
 
@@ -1409,19 +1412,39 @@ class XrayTestClient(
                 completed = measured != null
                 measured ?: XrayTestResult(
                     status = "INCONCLUSIVE",
-                    reason = "sing-box test timed out after ${timeoutMs}ms"
+                    reason = "sing-box test timed out after ${timeoutMs}ms",
+                    engine = "sing-box"
                 )
             } catch (error: Exception) {
                 XrayTestResult(
                     status = "INCONCLUSIVE",
-                    reason = "sing-box test runner failed: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+                    reason = "sing-box test runner failed: ${error.javaClass.simpleName}: ${error.message.orEmpty()}",
+                    engine = "sing-box"
                 )
             } finally {
                 if (!completed) runner.cancel()
                 activeSingBoxRunner = null
                 releaseTestSlotIfOwned(requestId)
             }
-            Log.i(TAG, "SINGBOX_AUTOMATED_TEST_RESULT type=$testType status=${singBoxResult.status} reason=${singBoxResult.reason}")
+            Log.i(TAG, "SINGBOX_AUTOMATED_TEST_RESULT engine=${singBoxResult.engine} type=$testType status=${singBoxResult.status} speed=${singBoxResult.downloadSpeedKbps} reason=${singBoxResult.reason}")
+            DiagnosticLogger.record(
+                category = "TEST",
+                event = "SINGBOX_AUTOMATED_TEST_RESULT",
+                level = if (singBoxResult.status == "PASS") "INFO" else "WARN",
+                module = "XrayTestClient",
+                message = singBoxResult.reason.orEmpty(),
+                fields = mapOf(
+                    "engine" to singBoxResult.engine,
+                    "testType" to testType,
+                    "status" to singBoxResult.status,
+                    "downloadSpeedKbps" to singBoxResult.downloadSpeedKbps,
+                    "target1SpeedKbps" to singBoxResult.target1SpeedKbps,
+                    "target2SpeedKbps" to singBoxResult.target2SpeedKbps,
+                    "proxyBytesRead" to singBoxResult.proxyBytesRead,
+                    "slowThresholdKbps" to singBoxResult.slowThresholdKbps,
+                    "successfulTarget" to singBoxResult.successfulDownloadTarget
+                )
+            )
             return singBoxResult
         }
 
