@@ -148,7 +148,9 @@ object EngineRoutePlanner {
             }
             if (type.isNotEmpty()) {
                 hasSingBox = true
-                if (firstProtocol == "unknown") firstProtocol = type
+                if (firstProtocol == "unknown" && type !in setOf("selector", "urltest")) {
+                    firstProtocol = type
+                }
             } else if (protocol.isNotEmpty()) {
                 hasXray = true
                 if (firstProtocol == "unknown") firstProtocol = protocol
