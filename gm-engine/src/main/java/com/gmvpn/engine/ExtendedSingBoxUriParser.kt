@@ -18,17 +18,24 @@ object ExtendedSingBoxUriParser {
             .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
             .toList()
         if (lines.isEmpty()) return null
-        if (lines.size == 1) return parseSingle(lines.single())
 
+        // Parse each entry independently so a subscription can mix the
+        // extended sing-box schemes with the standard VLESS/VMess/Trojan/SS
+        // and Hysteria2 descriptors without falling back to an incompatible
+        // Xray conversion or silently dropping entries.
         val outbounds = JSONArray()
         val endpoints = JSONArray()
         val members = JSONArray()
         lines.forEachIndexed { index, line ->
-            val converted = parseSingle(line) ?: return null
-            val config = JSONObject(converted)
+            val config = parseSingle(line)?.let(::JSONObject) ?: runCatching {
+                val descriptor = ShareLinkParser.parseDescriptor(line)
+                val outbound = JSONObject(SingBoxRenderer.renderOutbound(descriptor))
+                JSONObject().put("outbounds", JSONArray().put(outbound))
+            }.getOrNull() ?: return null
+
             val convertedOutbounds = config.optJSONArray("outbounds") ?: JSONArray()
             for (outIndex in 0 until convertedOutbounds.length()) {
-                val outbound = convertedOutbounds.getJSONObject(outIndex)
+                val outbound = convertedOutbounds.optJSONObject(outIndex) ?: return null
                 val tag = "gm-probe-sub-$index-$outIndex"
                 outbound.put("tag", tag)
                 outbounds.put(outbound)
@@ -36,7 +43,7 @@ object ExtendedSingBoxUriParser {
             }
             val convertedEndpoints = config.optJSONArray("endpoints") ?: JSONArray()
             for (endpointIndex in 0 until convertedEndpoints.length()) {
-                val endpoint = convertedEndpoints.getJSONObject(endpointIndex)
+                val endpoint = convertedEndpoints.optJSONObject(endpointIndex) ?: return null
                 val tag = "gm-probe-sub-$index-ep-$endpointIndex"
                 endpoint.put("tag", tag)
                 endpoints.put(endpoint)
@@ -59,7 +66,6 @@ object ExtendedSingBoxUriParser {
         if (endpoints.length() > 0) config.put("endpoints", endpoints)
         return config.toString()
     }
-
     private fun parseSingle(rawText: String): String? {
         val uri = runCatching { URI(rawText.trim()) }.getOrNull() ?: return null
         val scheme = uri.scheme?.lowercase() ?: return null
