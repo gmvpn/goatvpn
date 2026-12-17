@@ -60,7 +60,7 @@ internal class LibboxNoTunSession private constructor(
             parent: ClassLoader
         ) : DexClassLoader(dexPath, optimizedDirectory, librarySearchPath, parent) {
             override fun loadClass(name: String, resolve: Boolean): Class<*> {
-                synchronized(getClassLoadingLock(name)) {
+                synchronized(this) {
                     var loaded = findLoadedClass(name)
                     if (loaded == null && (name.startsWith("go.") ||
                             name.startsWith("io.nekohasekai.libbox."))) {
