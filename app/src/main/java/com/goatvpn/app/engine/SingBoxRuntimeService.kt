@@ -134,7 +134,6 @@ class SingBoxRuntimeService : Service() {
                 server.startOrReloadService(configJson, overrides)
                 commandServer = server
                 running = true
-                startStatusClient()
                 Log.i(TAG, "SINGBOX_SERVICE_RUNNING version=" + Libbox.version())
             } catch (error: Throwable) {
                 runCatching { statusClient?.disconnect() }
@@ -147,6 +146,10 @@ class SingBoxRuntimeService : Service() {
                 throw IllegalStateException("sing-box failed to start: " + (error.message ?: error.javaClass.simpleName), error)
             }
         }
+        // CommandClient.connect() performs a blocking local handshake. Run it
+        // off the Binder call while the VPN engine is already live.
+        runCatching { startStatusClient() }
+            .onFailure { Log.e(TAG, "SINGBOX_STATUS_CLIENT_START_FAILED", it) }
     }
 
     private fun startStatusClient() {
@@ -185,9 +188,16 @@ class SingBoxRuntimeService : Service() {
         }
         val client = newCommandClient(handler, options)
             ?: throw IllegalStateException("Unable to create sing-box status client")
-        client.connect()
         statusClient = client
-        Log.i(TAG, "SINGBOX_STATUS_CLIENT_CONNECTED")
+        Thread({
+            try {
+                client.connect()
+                Log.i(TAG, "SINGBOX_STATUS_CLIENT_CONNECTED")
+            } catch (error: Throwable) {
+                if (statusClient === client) statusClient = null
+                Log.e(TAG, "SINGBOX_STATUS_CLIENT_CONNECT_FAILED", error)
+            }
+        }, "GoatVPN-SingBox-Status").start()
     }
 
     private fun stopRuntime(): Boolean = synchronized(lock) {
