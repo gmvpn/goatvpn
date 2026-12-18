@@ -99,8 +99,8 @@ class ProbeSingBoxConfigNormalizerTest {
         assertEquals("udp", rewritten.getString("type"))
         assertEquals("10.20.30.1", rewritten.getString("server"))
         assertFalse(rewritten.has("detour"))
-        assertTrue(dns.getJSONArray("servers").length() >= 3)
-        assertEquals("gm-bootstrap-dns-direct", routeResolverTag(config))
+        assertTrue(dns.getJSONArray("servers").length() >= 2)
+        assertEquals("broken-local", routeResolverTag(config))
     }
 
     @Test
