@@ -232,8 +232,8 @@ class XrayDnsPolicyTest {
 
         val rules = config.getJSONObject("routing").getJSONArray("rules")
         assertEquals(2, rules.length())
-        assertEquals("node-proxy", rules.getJSONObject(1).getString("outboundTag"))
-        assertTrue(!rules.getJSONObject(1).has("balancerTag"))
+        assertEquals("actual-pool", rules.getJSONObject(1).getString("balancerTag"))
+        assertTrue(!rules.getJSONObject(1).has("outboundTag"))
     }
 
     @Test
