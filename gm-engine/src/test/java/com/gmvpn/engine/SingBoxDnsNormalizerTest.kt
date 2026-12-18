@@ -164,6 +164,50 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun physicalBootstrapResolverOverridesConfiguredBootstrapButPreservesDnsFinal() {
+        val config = JSONObject()
+            .put("dns", JSONObject()
+                .put("final", "dns-remote")
+                .put("servers", JSONArray()
+                    .put(JSONObject().put("type", "local").put("tag", "dns-local"))
+                    .put(JSONObject().put("type", "udp").put("tag", "dns-direct")
+                        .put("server", "1.1.1.1").put("server_port", 53))
+                    .put(JSONObject().put("type", "https").put("tag", "dns-remote")
+                        .put("server", "dns.cloudflare.com").put("server_port", 443)
+                        .put("domain_resolver", JSONObject().put("server", "dns-direct")))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")
+                .put("domain_resolver", JSONObject().put("server", "dns-direct"))))
+            .put("route", JSONObject().put("final", "proxy")
+                .put("default_domain_resolver", "dns-direct"))
+
+        SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
+
+        val resolverTag = "gm-bootstrap-dns-direct"
+        assertEquals("dns-remote", config.getJSONObject("dns").getString("final"))
+        assertEquals(resolverTag, config.getJSONObject("route").getString("default_domain_resolver"))
+        assertEquals(
+            resolverTag,
+            config.getJSONArray("outbounds").getJSONObject(0)
+                .getJSONObject("domain_resolver").getString("server")
+        )
+        val remote = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(2)
+        assertEquals(resolverTag, remote.getJSONObject("domain_resolver").getString("server"))
+    }
+
+    @Test
+    fun doesNotTreatBracketedIpv6WireGuardEndpointAsHostname() {
+        val config = JSONObject()
+            .put("endpoints", JSONArray().put(JSONObject()
+                .put("type", "wireguard").put("tag", "wg")
+                .put("peers", JSONArray().put(JSONObject().put("address", "[2001:db8::1]:51820")))))
+
+        SingBoxDnsNormalizer.normalize(config)
+
+        assertFalse(config.getJSONArray("endpoints").getJSONObject(0).has("domain_resolver"))
+    }
+
+    @Test
     fun migratesLegacyRouteAndDnsRulesToExplicitActions() {
         val config = JSONObject()
             .put("dns", JSONObject().put("rules", JSONArray()
