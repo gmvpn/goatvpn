@@ -189,9 +189,13 @@ object SingBoxDnsNormalizer {
                 .mapNotNull { servers.optJSONObject(it) }
                 .firstOrNull {
                     it.optString("tag").startsWith("gm-dns-injection-fallback") &&
-                        it.optString("type") == "https"
+                        it.optString("type") == "https" &&
+                        (it.optString("detour").isBlank() || it.optString("detour") == proxyDnsDetour)
                 }
             if (existingFallback != null) {
+                if (existingFallback.optString("detour").isBlank()) {
+                    existingFallback.put("detour", proxyDnsDetour)
+                }
                 injectionFallbackTag = existingFallback.optString("tag")
             } else {
                 val primaryHost = finalServer?.optString("server").orEmpty()
