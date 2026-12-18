@@ -31,6 +31,7 @@ internal object XrayDnsPolicy {
         ipFamily: String = XrayIpFamilyPolicy.AUTO,
         includeTunDnsRoute: Boolean = true,
         proxyOutboundTag: String? = null,
+        mainInboundTag: String? = null,
         resolveDnsHost: ((String, String) -> List<InetAddress>)? = null
     ) {
         val outbounds = config.optJSONArray("outbounds")
@@ -250,7 +251,7 @@ internal object XrayDnsPolicy {
             rules.put(tunDnsRule)
         }
 
-        val proxyRoute = primaryProxyRoute(config, outbounds, proxyOutboundTag)
+        val proxyRoute = primaryProxyRoute(config, outbounds, proxyOutboundTag, mainInboundTag)
         val outboundProtocols = (0 until outbounds.length()).mapNotNull { index ->
             outbounds.optJSONObject(index)?.let { outbound ->
                 outbound.optString("tag").takeIf(String::isNotBlank)
@@ -505,7 +506,8 @@ internal object XrayDnsPolicy {
     private fun primaryProxyRoute(
         config: JSONObject,
         outbounds: JSONArray,
-        preferredProxyTag: String?
+        preferredProxyTag: String?,
+        mainInboundTag: String?
     ): Pair<String, String>? {
         val protocols = (0 until outbounds.length()).mapNotNull { index ->
             outbounds.optJSONObject(index)?.let { outbound ->
@@ -513,6 +515,43 @@ internal object XrayDnsPolicy {
                     ?.let { it to outbound.optString("protocol").lowercase() }
             }
         }.toMap()
+        // If the profile declares a catch-all route for the actual TUN/SOCKS
+        // inbound, honor its balancer/outbound. This preserves policy groups
+        // instead of sending DNS through an unrelated first outbound.
+        val routingRules = config.optJSONObject("routing")?.optJSONArray("rules") ?: JSONArray()
+        val allowedCatchAllKeys = setOf("type", "inboundTag", "outboundTag", "balancerTag", "ruleTag")
+        for (index in 0 until routingRules.length()) {
+            val rule = routingRules.optJSONObject(index) ?: continue
+            val hasOtherMatchCriteria = rule.keys().asSequence().any { it !in allowedCatchAllKeys }
+            if (hasOtherMatchCriteria) continue
+            val rawInbound = rule.opt("inboundTag")
+            val inboundTags = when (rawInbound) {
+                is JSONArray -> (0 until rawInbound.length()).map { rawInbound.optString(it) }
+                is String -> listOf(rawInbound)
+                else -> emptyList()
+            }
+            if (mainInboundTag.isNullOrBlank()) {
+                if (inboundTags.isNotEmpty()) continue
+            } else if (inboundTags.isNotEmpty() && mainInboundTag !in inboundTags) {
+                continue
+            }
+            val balancerTag = rule.optString("balancerTag")
+            if (balancerTag.isNotBlank()) {
+                val balancer = config.optJSONObject("routing")?.optJSONArray("balancers")
+                    ?.let { balancers ->
+                        (0 until balancers.length()).mapNotNull { balancers.optJSONObject(it) }
+                            .firstOrNull {
+                                it.optString("tag") == balancerTag && isValidProxyBalancer(it, outbounds)
+                            }
+                    }
+                if (balancer != null) return "balancerTag" to balancerTag
+            }
+            val outboundTag = rule.optString("outboundTag")
+            val protocol = protocols[outboundTag]
+            if (protocol != null && protocol !in setOf("freedom", "blackhole", "dns", "loopback")) {
+                return "outboundTag" to outboundTag
+            }
+        }
         if (!preferredProxyTag.isNullOrBlank()) {
             val protocol = protocols[preferredProxyTag]
             if (protocol != null && protocol !in setOf("freedom", "blackhole", "dns", "loopback")) {
