@@ -137,6 +137,24 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun replacesMissingDomainResolverTagsWithValidBootstrapServer() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
+                .put("type", "https").put("tag", "remote").put("server", "dns.google"))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")
+                .put("domain_resolver", "missing-dns-tag")))
+
+        SingBoxDnsNormalizer.normalize(config)
+
+        assertEquals(
+            "gm-bootstrap-dns",
+            config.getJSONArray("outbounds").getJSONObject(0)
+                .getJSONObject("domain_resolver").getString("server")
+        )
+    }
+
+    @Test
     fun migratesLegacyRouteAndDnsRulesToExplicitActions() {
         val config = JSONObject()
             .put("dns", JSONObject().put("rules", JSONArray()
