@@ -166,6 +166,25 @@ internal class SingBoxProbeCore(context: Context) {
      * resolves proxy hostnames before a tunnel exists, so it needs a reachable
      * resolver on the same cellular network.
      */
+    private fun logDnsNormalization(config: JSONObject, stage: String) {
+        val dns = config.optJSONObject("dns") ?: JSONObject()
+        val servers = dns.optJSONArray("servers") ?: JSONArray()
+        val serverSummary = (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
+            .joinToString("|") { server ->
+                "${server.optString("tag")}:${server.optString("type")}:${server.optString("server")}:${server.optString("detour")}:${server.optJSONObject("domain_resolver")?.optString("server").orEmpty()}"
+            }
+        val route = config.optJSONObject("route") ?: JSONObject()
+        val firstRule = route.optJSONArray("rules")?.optJSONObject(0)
+        val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
+        val resolverCount = (0 until outbounds.length()).count {
+            outbounds.optJSONObject(it)?.has("domain_resolver") == true
+        }
+        ProbeCrashLog.mark(
+            app,
+            "SINGBOX_DNS_NORMALIZED stage=$stage final=${dns.optString("final")} defaultResolver=${route.optString("default_domain_resolver")} serverCount=${servers.length()} servers=$serverSummary firstRouteAction=${firstRule?.optString("action").orEmpty()} outboundResolverCount=$resolverCount"
+        )
+    }
+
     private fun cellularDnsServers(): List<String> {
         val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = boundNetwork()
@@ -375,6 +394,7 @@ internal class SingBoxProbeCore(context: Context) {
         val port = ServerSocket(0).use { it.localPort }
         val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", port, cellularDnsServers())
+        logDnsNormalization(config, "capability-validation")
         val configJson = config.toString()
         ProbeCrashLog.mark(app, "SINGBOX_CAPABILITY_VALIDATION_BEGIN protocol=${descriptor["protocol"]}")
         Libbox.checkConfig(configJson)
@@ -392,6 +412,7 @@ internal class SingBoxProbeCore(context: Context) {
             ProbeCrashLog.mark(app, "SINGBOX_COMMAND_SERVER_STARTED")
             val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
             ProbeSingBoxConfigNormalizer.prepare(config, "proxy", port, cellularDnsServers())
+            logDnsNormalization(config, "descriptor-start")
             val configJson = config.toString()
             val summary = safeConfigSummary(JSONObject(configJson), descriptor, port)
             ProbeCrashLog.mark(app, "SINGBOX_CONFIG_RENDERED $summary")
@@ -479,8 +500,9 @@ internal class SingBoxProbeCore(context: Context) {
             }
         }
         val finalTag = selectedTag ?: throw IllegalArgumentException("sing-box JSON has no usable proxy outbound or endpoint")
-        // Probe's DNS bootstrap transport uses an explicit direct detour. Some
-        // imported single-outbound configs omit a direct outbound entirely.
+        // Keep a direct outbound available for imported route rules. DNS
+        // bootstrap itself uses sing-box's implicit direct dialer; DNS servers
+        // must not carry an explicit detour to an empty direct outbound.
         val hasDirectTag = (0 until outbounds.length()).any {
             val item = outbounds.optJSONObject(it)
             item != null && item.optString("type").equals("direct", true) &&
@@ -492,6 +514,7 @@ internal class SingBoxProbeCore(context: Context) {
 
         val port = ServerSocket(0).use { it.localPort }
         ProbeSingBoxConfigNormalizer.prepare(config, finalTag, port, cellularDnsServers())
+        logDnsNormalization(config, "raw-config")
         // Preserve supplied log settings while ensuring diagnostics remain
         // available when an imported config omits its log section.
         if (!config.has("log")) {
