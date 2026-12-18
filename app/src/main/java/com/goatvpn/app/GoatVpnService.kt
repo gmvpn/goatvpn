@@ -1669,7 +1669,7 @@ class GoatVpnService : VpnService() {
         }
         dns.put("hosts", dnsHosts)
         config.put("dns", dns)
-        XrayDnsPolicy.apply(config, ipFamily)
+        XrayDnsPolicy.apply(config, ipFamily, ::resolveProxyHostOnPhysicalNetwork)
         logXrayDnsPolicy(config, ipFamily, "generated")
 
         ensureXrayMetricsPort()?.let { port ->
@@ -2042,7 +2042,7 @@ class GoatVpnService : VpnService() {
                 .put("statsOutboundUplink", true)
                 .put("statsOutboundDownlink", true)))
         }
-        XrayDnsPolicy.apply(root, ipFamily)
+        XrayDnsPolicy.apply(root, ipFamily, ::resolveProxyHostOnPhysicalNetwork)
         logXrayDnsPolicy(root, ipFamily, "native")
         ensureXrayMetricsPort()?.let { port ->
             root.put("metrics", JSONObject().put("listen", "127.0.0.1:" + port))
