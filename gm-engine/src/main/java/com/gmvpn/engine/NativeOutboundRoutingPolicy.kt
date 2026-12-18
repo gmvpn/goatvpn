@@ -140,6 +140,54 @@ object NativeOutboundRoutingPolicy {
         return selectedTag
     }
 
+    fun selectXrayRouteForInbound(
+        root: JSONObject,
+        inboundTag: String,
+        fallbackOutboundTag: String
+    ): Pair<String, String> {
+        require(inboundTag.isNotBlank()) { "Xray inbound tag must not be blank" }
+        require(fallbackOutboundTag.isNotBlank()) { "Xray fallback outbound tag must not be blank" }
+        val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
+        val protocols = (0 until outbounds.length()).mapNotNull { index ->
+            outbounds.optJSONObject(index)?.let { outbound ->
+                outbound.optString("tag").takeIf(String::isNotBlank)
+                    ?.let { it to outbound.optString("protocol").trim().lowercase() }
+            }
+        }.toMap()
+        val routing = root.optJSONObject("routing") ?: JSONObject()
+        val rules = routing.optJSONArray("rules") ?: JSONArray()
+        val balancers = routing.optJSONArray("balancers") ?: JSONArray()
+        val balancerTags = (0 until balancers.length())
+            .mapNotNull { balancers.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
+            .toSet()
+        val acceptedInboundTags = if (inboundTag in setOf("tun", "tun-in")) {
+            setOf(inboundTag, "tun", "tun-in")
+        } else {
+            setOf(inboundTag)
+        }
+        val catchAllKeys = setOf("type", "inboundTag", "outboundTag", "balancerTag", "ruleTag")
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            if (rule.keys().asSequence().any { it !in catchAllKeys }) continue
+            val inboundTags = when (val raw = rule.opt("inboundTag")) {
+                is String -> listOf(raw)
+                is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
+                else -> emptyList()
+            }
+            if (inboundTags.isNotEmpty() && inboundTags.none { it in acceptedInboundTags }) continue
+            val balancerTag = rule.optString("balancerTag")
+            if (balancerTag.isNotBlank() && balancerTag in balancerTags) {
+                return "balancerTag" to balancerTag
+            }
+            val outboundTag = rule.optString("outboundTag")
+            val protocol = protocols[outboundTag]
+            if (protocol != null && protocol !in nonProxyXrayProtocols) {
+                return "outboundTag" to outboundTag
+            }
+        }
+        return "outboundTag" to fallbackOutboundTag
+    }
+
     private fun normalizeXrayBalancers(
         routing: JSONObject,
         protocolByTag: Map<String, String>,
