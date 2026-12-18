@@ -154,6 +154,15 @@ class SingBoxDnsNormalizerTest {
         )
     }
 
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsDuplicateDnsServerTags() {
+        val config = JSONObject().put("dns", JSONObject().put("servers", JSONArray()
+            .put(JSONObject().put("type", "udp").put("tag", "duplicate").put("server", "1.1.1.1"))
+            .put(JSONObject().put("type", "udp").put("tag", "duplicate").put("server", "8.8.8.8"))))
+
+        SingBoxDnsNormalizer.normalize(config)
+    }
+
     @Test
     fun migratesLegacyRouteAndDnsRulesToExplicitActions() {
         val config = JSONObject()
