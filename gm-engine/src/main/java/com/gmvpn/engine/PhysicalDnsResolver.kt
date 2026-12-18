@@ -73,6 +73,8 @@ object PhysicalDnsResolver {
                 .connectTimeout(2, TimeUnit.SECONDS)
                 .readTimeout(3, TimeUnit.SECONDS)
                 .callTimeout(5, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
                 .retryOnConnectionFailure(false)
                 .build()
         }.getOrNull() ?: return emptyList()
@@ -116,7 +118,7 @@ object PhysicalDnsResolver {
         }
     }
 
-    private fun filterUsable(addresses: List<InetAddress>, family: String): List<InetAddress> =
+    internal fun filterUsable(addresses: List<InetAddress>, family: String): List<InetAddress> =
         addresses.distinctBy { it.hostAddress }.filter { address ->
             val correctFamily = when (family) {
                 "IPV4" -> address is Inet4Address
