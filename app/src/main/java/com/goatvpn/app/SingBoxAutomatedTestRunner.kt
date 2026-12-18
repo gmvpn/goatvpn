@@ -111,33 +111,68 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             root.put("inbounds", inbounds)
             val route = root.optJSONObject("route") ?: JSONObject().also { root.put("route", it) }
             val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
-            val candidates = (0 until outbounds.length()).mapNotNull { index ->
-                outbounds.optJSONObject(index)?.takeIf {
-                    it.optString("type").lowercase() !in setOf("direct", "block", "dns")
-                }?.also { outbound ->
-                    if (outbound.optString("tag").isBlank()) {
-                        outbound.put("tag", "gm-test-outbound-$index")
-                    }
+            for (index in 0 until outbounds.length()) {
+                val outbound = outbounds.optJSONObject(index)
+                    ?: throw IllegalArgumentException("Invalid sing-box outbound at index $index")
+                require(outbound.optString("type").isNotBlank()) {
+                    "Sing-box outbound has no type at index $index"
                 }
+                if (outbound.optString("tag").isBlank()) outbound.put("tag", "gm-test-outbound-$index")
             }
-            val currentFinal = route.optString("final")
-            val selected = candidates.firstOrNull { it.optString("tag") == currentFinal }
-                ?: candidates.firstOrNull()
-            val endpointArray = root.optJSONArray("endpoints")
-            val endpoint = if (selected == null && endpointArray != null && endpointArray.length() > 0) {
-                endpointArray.optJSONObject(0)?.also {
-                    if (it.optString("tag").isBlank()) it.put("tag", "gm-test-endpoint-0")
+            val endpointArray = root.optJSONArray("endpoints") ?: JSONArray()
+            val endpointTags = mutableSetOf<String>()
+            for (index in 0 until endpointArray.length()) {
+                val endpoint = endpointArray.optJSONObject(index)
+                    ?: throw IllegalArgumentException("Invalid sing-box endpoint at index $index")
+                require(endpoint.optString("type").isNotBlank()) {
+                    "Sing-box endpoint has no type at index $index"
                 }
-            } else null
-            val selectedTag = selected?.optString("tag")?.takeIf { it.isNotBlank() }
-                ?: endpoint?.optString("tag")?.takeIf { it.isNotBlank() }
-                ?: throw IllegalArgumentException("sing-box config has no selectable proxy outbound or endpoint")
+                val tag = endpoint.optString("tag").ifBlank { "gm-test-endpoint-$index" }
+                endpoint.put("tag", tag)
+                endpointTags.add(tag)
+            }
+            NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTags)
+            var selectedTag = runCatching {
+                NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTags)
+            }.getOrNull()
+            if (selectedTag == null && endpointTags.isNotEmpty()) {
+                val hasDirect = (0 until outbounds.length()).any {
+                    outbounds.optJSONObject(it)?.optString("type")?.equals("direct", true) == true
+                }
+                if (!hasDirect) outbounds.put(JSONObject().put("type", "direct").put("tag", "gm-test-direct"))
+                var selectorTag = "gm-test-endpoint-selector"
+                var suffix = 2
+                while ((0 until outbounds.length()).any {
+                        outbounds.optJSONObject(it)?.optString("tag") == selectorTag
+                    }
+                ) {
+                    selectorTag = "gm-test-endpoint-selector-$suffix"
+                    suffix++
+                }
+                outbounds.put(JSONObject()
+                    .put("type", "selector")
+                    .put("tag", selectorTag)
+                    .put("outbounds", JSONArray().also { tags -> endpointTags.forEach(tags::put) })
+                    .put("default", endpointTags.first()))
+                NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTags)
+                selectedTag = NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTags)
+            }
+            if (selectedTag.isNullOrBlank()) {
+                throw IllegalArgumentException("sing-box config has no selectable proxy outbound or endpoint")
+            }
             root.put("outbounds", outbounds)
+            val currentFinal = route.optString("final")
+            val currentFinalExists = (0 until outbounds.length()).any {
+                outbounds.optJSONObject(it)?.optString("tag") == currentFinal
+            }
+            val effectiveSelectedTag = if (currentFinalExists &&
+                NativeOutboundRoutingPolicy.isSingBoxProxyTag(outbounds, currentFinal, endpointTags)
+            ) currentFinal else selectedTag
 
             // This isolated runtime has no TUN and deliberately returns an
             // empty interface inventory. Disable interface autodetection so
             // outbound sockets use Android's normal physical default route.
-            route.put("final", selectedTag)
+            route.put("final", effectiveSelectedTag)
             route.put("auto_detect_interface", false)
             // A config's user routing rules can send the test URL to direct or
             // block. A node health test must measure the selected proxy itself.
@@ -150,14 +185,14 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             val bootstrapDnsEndpoint = selectBootstrapDnsEndpoint()
             SingBoxDnsNormalizer.normalize(
                 root,
-                remoteDnsDetour = selectedTag,
+                remoteDnsDetour = effectiveSelectedTag,
                 addRemoteDnsWhenMissing = dnsServerCount == 0,
                 bootstrapDnsEndpoint = bootstrapDnsEndpoint,
                 ensureDnsHijack = false
             )
             Log.i(
                 TAG,
-                "SINGBOX_TEST_ROUTE final=$selectedTag autoDetectInterface=false rules=cleared " +
+                "SINGBOX_TEST_ROUTE final=$effectiveSelectedTag autoDetectInterface=false rules=cleared " +
                     "dnsServersBefore=$dnsServerCount bootstrap=${bootstrapDnsEndpoint ?: "local-fallback"}"
             )
             root.toString()
