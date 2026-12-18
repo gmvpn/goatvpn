@@ -306,6 +306,15 @@ object SingBoxRenderer {
         if (port !in 1..65535) throw ConversionException("INVALID_CONFIG", "port")
         val out = linkedMapOf<String, Any?>("type" to protocol, "tag" to "proxy",
             "server" to server, "server_port" to port)
+        // Proxy hostnames must be resolvable before the proxy can carry remote
+        // DNS. Use the independent local bootstrap resolver, never the proxy-
+        // routed DNS server itself.
+        if (!isIpLiteral(server)) {
+            out["domain_resolver"] = mapOf(
+                "server" to "goat-bootstrap-dns",
+                "strategy" to "prefer_ipv4"
+            )
+        }
 
         when (protocol) {
             "vless" -> {
@@ -403,6 +412,15 @@ object SingBoxRenderer {
                 throw ConversionException("UNSUPPORTED_FEATURE", key)
         }
         return out
+    }
+
+    private fun isIpLiteral(value: String): Boolean {
+        val host = value.trim().removePrefix("[").substringBefore("]").substringBefore('%')
+        if (host.contains(':')) return true
+        val parts = host.split('.')
+        return parts.size == 4 && parts.all { part ->
+            part.toIntOrNull()?.let { it in 0..255 } == true
+        }
     }
 
     private fun isValidRealityPublicKey(value: String): Boolean =
@@ -662,8 +680,17 @@ object SingBoxRenderer {
             "dns" to mapOf(
                 "servers" to listOf(
                     mapOf(
+                        "type" to "local",
+                        "tag" to "goat-bootstrap-dns",
+                        "prefer_go" to true
+                    ),
+                    mapOf(
+                        "type" to "https",
                         "tag" to "goat-remote-dns",
-                        "address" to "https://1.1.1.1/dns-query",
+                        "server" to "1.1.1.1",
+                        "server_port" to 443,
+                        "path" to "/dns-query",
+                        "tls" to mapOf("enabled" to true, "server_name" to "cloudflare-dns.com"),
                         "detour" to "proxy"
                     )
                 ),
@@ -674,6 +701,7 @@ object SingBoxRenderer {
             "route" to mapOf(
                 "rules" to listOf(mapOf("protocol" to "dns", "action" to "hijack-dns")),
                 "final" to "proxy",
+                "default_domain_resolver" to "goat-bootstrap-dns",
                 "auto_detect_interface" to false
             )
         )
@@ -683,10 +711,22 @@ object SingBoxRenderer {
         if (listenPort !in 1..65535) throw ConversionException("INVALID_CONFIG", "listenPort")
         return mapOf(
             "log" to mapOf("disabled" to false, "level" to "warn", "timestamp" to true),
+            "dns" to mapOf(
+                "servers" to listOf(
+                    mapOf("type" to "local", "tag" to "goat-bootstrap-dns", "prefer_go" to true),
+                    mapOf(
+                        "type" to "https", "tag" to "goat-remote-dns",
+                        "server" to "1.1.1.1", "server_port" to 443, "path" to "/dns-query",
+                        "tls" to mapOf("enabled" to true, "server_name" to "cloudflare-dns.com"),
+                        "detour" to "proxy"
+                    )
+                ),
+                "final" to "goat-remote-dns"
+            ),
             "inbounds" to listOf(mapOf("type" to "socks", "tag" to "gm-local-socks",
                 "listen" to "127.0.0.1", "listen_port" to listenPort)),
             "outbounds" to listOf(renderOutbound(descriptor), mapOf("type" to "direct", "tag" to "direct")),
-            "route" to mapOf("final" to "proxy")
+            "route" to mapOf("final" to "proxy", "default_domain_resolver" to "goat-bootstrap-dns")
         )
     }
 }
