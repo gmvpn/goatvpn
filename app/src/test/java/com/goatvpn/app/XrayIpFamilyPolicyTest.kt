@@ -1,0 +1,69 @@
+package com.goatvpn.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.InetAddress
+
+class XrayIpFamilyPolicyTest {
+    private fun outbound() = JSONObject()
+        .put("protocol", "vless")
+        .put("settings", JSONObject().put("vnext", JSONArray().put(
+            JSONObject().put("address", "node.example.com").put("port", 443)
+        )))
+
+    private val bothFamilies = listOf(
+        InetAddress.getByName("198.51.100.10"),
+        InetAddress.getByName("2001:db8::10")
+    )
+
+    @Test
+    fun autoKeepsAAndAaaaAndEnablesHappyEyeballsPreferringIpv4() {
+        val outbounds = JSONArray().put(outbound())
+
+        val result = XrayIpFamilyPolicy.apply(outbounds, XrayIpFamilyPolicy.AUTO) { bothFamilies }
+
+        assertEquals(1, result.resolvedHostCount)
+        assertEquals(2, result.selectedAddressCount)
+        val mapped = result.dnsHosts.getJSONArray("node.example.com")
+        assertEquals("198.51.100.10", mapped.getString(0))
+        assertEquals("2001:db8:0:0:0:0:0:10", mapped.getString(1))
+        val sockopt = outbounds.getJSONObject(0).getJSONObject("streamSettings").getJSONObject("sockopt")
+        assertEquals("UseIP", sockopt.getString("domainStrategy"))
+        assertTrue(!sockopt.getJSONObject("happyEyeballs").getBoolean("prioritizeIPv6"))
+        assertEquals(2, sockopt.getJSONObject("happyEyeballs").getInt("interleave"))
+    }
+
+    @Test
+    fun ipv4AndIpv6ModesFilterOutboundServerAddresses() {
+        val ipv4Outbound = JSONArray().put(outbound())
+        val ipv4 = XrayIpFamilyPolicy.apply(ipv4Outbound, XrayIpFamilyPolicy.IPV4) { bothFamilies }
+        assertEquals("198.51.100.10", ipv4.dnsHosts.getString("node.example.com"))
+
+        val ipv6Outbound = JSONArray().put(outbound())
+        val ipv6 = XrayIpFamilyPolicy.apply(ipv6Outbound, XrayIpFamilyPolicy.IPV6) { bothFamilies }
+        assertEquals("2001:db8:0:0:0:0:0:10", ipv6.dnsHosts.getString("node.example.com"))
+        assertTrue(ipv6Outbound.getJSONObject(0).getJSONObject("streamSettings")
+            .getJSONObject("sockopt").getJSONObject("happyEyeballs").getBoolean("prioritizeIPv6"))
+        assertEquals("UseIPv6", XrayIpFamilyPolicy.dnsQueryStrategy(XrayIpFamilyPolicy.IPV6))
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun forcedIpv6FailsClearlyWhenNoAaaaRecordExists() {
+        XrayIpFamilyPolicy.apply(JSONArray().put(outbound()), XrayIpFamilyPolicy.IPV6) {
+            listOf(InetAddress.getByName("198.51.100.10"))
+        }
+    }
+
+    @Test(expected = IllegalStateException::class)
+    fun forcedIpv4RejectsIpv6LiteralServer() {
+        val raw = JSONArray().put(JSONObject()
+            .put("protocol", "vless")
+            .put("settings", JSONObject().put("vnext", JSONArray().put(
+                JSONObject().put("address", "2001:db8::10").put("port", 443)
+            ))))
+        XrayIpFamilyPolicy.apply(raw, XrayIpFamilyPolicy.IPV4) { emptyList() }
+    }
+}
