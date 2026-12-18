@@ -742,9 +742,20 @@ object SingBoxDnsNormalizer {
         require(primaryServerTag.isNotBlank()) { "Sing-box DNS primary server tag is empty" }
         require(fallbackServerTag.isNotBlank()) { "Sing-box DNS fallback server tag is empty" }
         val rules = dns.optJSONArray("rules") ?: JSONArray()
-        val catchAll = findDnsCatchAllRule(rules, inboundTag)
-        if (catchAll != null) return
 
+        // This method can run repeatedly during config normalization. Once the
+        // managed response chain exists, do not append duplicate evaluate/reject
+        // rules even when the primary catch-all has been converted to evaluate.
+        var hasPrimaryResponseCheck = false
+        var hasFallbackResponseCheck = false
+        for (index in 0 until rules.length()) {
+            val responseTag = rules.optJSONObject(index)?.optString("match_response").orEmpty()
+            if (responseTag.startsWith("gm-primary-dns")) hasPrimaryResponseCheck = true
+            if (responseTag.startsWith("gm-fallback-dns")) hasFallbackResponseCheck = true
+        }
+        if (hasPrimaryResponseCheck && hasFallbackResponseCheck) return
+
+        val catchAll = findDnsCatchAllRule(rules, inboundTag)
         val usedTags = buildSet {
             for (index in 0 until rules.length()) {
                 rules.optJSONObject(index)?.optString("tag")
@@ -757,15 +768,39 @@ object SingBoxDnsNormalizer {
             .put("10.10.34.0/24")
             .put("2001:4188:2:600:10:10:34:0/120")
 
-        // Query the configured resolver first. If it returns a carrier-injected
-        // address, retry through a second DoH resolver over the selected proxy.
-        rules.put(
-            JSONObject()
-                .put("inbound", JSONArray().put(inboundTag))
-                .put("action", "evaluate")
-                .put("server", primaryServerTag)
-                .put("tag", primaryResponseTag)
-        )
+        if (catchAll != null && catchAll.optString("action") == "route") {
+            // Preserve the imported catch-all's selected DNS server and match
+            // scope, but turn it into an evaluate rule so carrier-injected
+            // answers can be detected and retried. Move it after split-DNS
+            // rules; otherwise an early catch-all shadows them.
+            val catchAllIndex = (0 until rules.length()).firstOrNull {
+                rules.optJSONObject(it) === catchAll
+            } ?: -1
+            val selectedPrimaryServer = catchAll.optString("server").ifBlank { primaryServerTag }
+            catchAll.remove("strategy")
+            catchAll.put("action", "evaluate")
+            catchAll.put("server", selectedPrimaryServer)
+            catchAll.put("tag", primaryResponseTag)
+            if (catchAllIndex >= 0) {
+                val reordered = JSONArray()
+                for (index in 0 until rules.length()) {
+                    if (index != catchAllIndex) reordered.put(rules.get(index))
+                }
+                reordered.put(catchAll)
+                dns.put("rules", reordered)
+            }
+        } else {
+            // No reusable route catch-all exists. Add one scoped to the
+            // intercepted TUN DNS inbound and use the normalized DNS final.
+            rules.put(
+                JSONObject()
+                    .put("inbound", JSONArray().put(inboundTag))
+                    .put("action", "evaluate")
+                    .put("server", primaryServerTag)
+                    .put("tag", primaryResponseTag)
+            )
+        }
+
         rules.put(
             JSONObject()
                 .put("match_response", primaryResponseTag)
