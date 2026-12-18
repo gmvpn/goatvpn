@@ -55,7 +55,7 @@ object SingBoxDnsNormalizer {
                 server.put("tag", generatedTag)
                 existingTags.add(generatedTag)
             } else {
-                existingTags.add(tag)
+                require(existingTags.add(tag)) { "Duplicate sing-box DNS server tag: $tag" }
             }
         }
         val firstUserServerTag = (0 until servers.length())
