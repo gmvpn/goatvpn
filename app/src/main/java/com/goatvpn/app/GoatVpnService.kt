@@ -472,9 +472,11 @@ class GoatVpnService : VpnService() {
                 updatePreferredPhysicalNetwork(network)
             }
         }
-        val handler = synchronized(physicalNetworkLock) {
+        val handler: Handler = synchronized(physicalNetworkLock) {
             physicalNetworkCallback = callback
-            physicalNetworkHandler
+            physicalNetworkHandler ?: Handler(
+                requireNotNull(physicalNetworkThread) { "Physical network monitor thread is unavailable" }.looper
+            ).also { physicalNetworkHandler = it }
         }
         try {
             val request = NetworkRequest.Builder()
