@@ -196,12 +196,15 @@ object SingBoxDnsNormalizer {
 
             val sniffRule = (0 until originalRules.length())
                 .mapNotNull { originalRules.optJSONObject(it) }
-                .firstOrNull { it.optString("action") == "sniff" }
-                ?: JSONObject().put("action", "sniff")
+                .firstOrNull {
+                    it.optString("action") == "sniff" &&
+                        it.keys().asSequence().all { key -> key == "action" }
+                } ?: JSONObject().put("action", "sniff")
             val hijackRule = (0 until originalRules.length())
                 .mapNotNull { originalRules.optJSONObject(it) }
                 .firstOrNull {
-                    it.optString("protocol") == "dns" && it.optString("action") == "hijack-dns"
+                    it.optString("protocol") == "dns" && it.optString("action") == "hijack-dns" &&
+                        it.keys().asSequence().all { key -> key in setOf("protocol", "action") }
                 } ?: JSONObject().put("protocol", "dns").put("action", "hijack-dns")
 
             val protectedRules = mutableListOf<JSONObject>()
