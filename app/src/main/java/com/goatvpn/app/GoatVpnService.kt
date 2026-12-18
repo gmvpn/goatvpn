@@ -1530,7 +1530,8 @@ class GoatVpnService : VpnService() {
 
         // Keep DNS handling inside the same Xray data plane as application
         // traffic. This prevents raw DNS/UDP packets from depending on remote
-        // proxy UDP support and preserves both A and AAAA answers.
+        // proxy UDP support. XrayDnsPolicy currently limits answers to IPv4
+        // until IPv6 egress has been verified for the active profile.
         XrayDnsPolicy.apply(config)
         DiagnosticLogger.record(
             category = "DNS",
