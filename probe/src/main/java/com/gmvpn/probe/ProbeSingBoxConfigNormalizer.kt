@@ -48,6 +48,7 @@ internal object ProbeSingBoxConfigNormalizer {
             }
             val tag = endpoint.optString("tag").ifBlank { "gm-probe-endpoint-$index" }
             endpoint.put("tag", tag)
+            require(tag !in outboundTags) { "Probe endpoint tag collides with outbound tag: $tag" }
             require(endpointTags.add(tag)) { "Duplicate Probe sing-box endpoint tag: $tag" }
         }
         NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTags)
