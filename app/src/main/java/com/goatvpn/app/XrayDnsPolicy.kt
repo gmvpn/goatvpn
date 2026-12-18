@@ -80,20 +80,21 @@ internal object XrayDnsPolicy {
         // Xray's internal DNS inbound is tagged "dns". Route its DoH
         // transport through the selected proxy outbound; otherwise upstream
         // DNS can silently use the default/direct route and leak queries.
-        val proxyTag = primaryProxyOutboundTag(outbounds)
-        if (!proxyTag.isNullOrBlank()) {
+        val proxyRoute = primaryProxyRoute(config, outbounds)
+        if (proxyRoute != null) {
+            val (routeField, routeTag) = proxyRoute
             val alreadyRouted = (0 until existingRules.length()).any { index ->
                 val rule = existingRules.optJSONObject(index) ?: return@any false
                 val inboundTags = rule.optJSONArray("inboundTag") ?: JSONArray()
                 (0 until inboundTags.length()).any { inboundTags.optString(it) == "dns" } &&
-                    rule.optString("outboundTag") == proxyTag
+                    rule.optString(routeField) == routeTag
             }
             if (!alreadyRouted) {
                 rules.put(
                     JSONObject()
                         .put("type", "field")
                         .put("inboundTag", JSONArray().put("dns"))
-                        .put("outboundTag", proxyTag)
+                        .put(routeField, routeTag)
                 )
             }
         }
@@ -106,7 +107,14 @@ internal object XrayDnsPolicy {
         config.put("routing", routing)
     }
 
-    private fun primaryProxyOutboundTag(outbounds: JSONArray): String? {
+    private fun primaryProxyRoute(config: JSONObject, outbounds: JSONArray): Pair<String, String>? {
+        val balancers = config.optJSONObject("routing")?.optJSONArray("balancers")
+        if (balancers != null) {
+            for (index in 0 until balancers.length()) {
+                val tag = balancers.optJSONObject(index)?.optString("tag").orEmpty()
+                if (tag.isNotBlank()) return "balancerTag" to tag
+            }
+        }
         for (index in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(index) ?: continue
             val tag = outbound.optString("tag")
@@ -114,7 +122,7 @@ internal object XrayDnsPolicy {
             if (tag.isBlank() || tag == OUTBOUND_TAG) continue
             if (protocol in setOf("freedom", "blackhole", "dns")) continue
             if (tag in setOf("direct", "block", "dns-out")) continue
-            return tag
+            return "outboundTag" to tag
         }
         return null
     }
