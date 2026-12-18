@@ -10,6 +10,18 @@ import org.junit.Test
 
 class ProbeSingBoxConfigNormalizerTest {
     @Test
+    fun rawConfigPrefersDeclaredRouteFinalOverFirstProxyOutbound() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("type", "vless").put("tag", "unused-first"))
+                .put(JSONObject().put("type", "urltest").put("tag", "selected-group")
+                    .put("outbounds", JSONArray().put("unused-first").put("second-node"))))
+            .put("route", JSONObject().put("final", "selected-group"))
+
+        assertEquals("selected-group", ProbeSingBoxConfigNormalizer.preferredFinalTag(config))
+    }
+
+    @Test
     fun prependsProbeRuleWithoutReplacingExistingRules() {
         val first = JSONObject().put("domain_suffix", JSONArray().put("example.org"))
             .put("action", "route").put("outbound", "direct")
