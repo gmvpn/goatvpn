@@ -99,6 +99,19 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun appliesIpv6OnlyStrategyToProxyDomainResolutionWhenRequested() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config, ipFamily = "IPV6")
+
+        assertEquals("ipv6_only", config.getJSONArray("outbounds").getJSONObject(0)
+            .getJSONObject("domain_resolver").getString("strategy"))
+    }
+
+    @Test
     fun addsRemoteDohOnlyWhenRequestedAndDnsWasMissing() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
