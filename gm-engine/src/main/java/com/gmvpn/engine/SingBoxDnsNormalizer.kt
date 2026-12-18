@@ -110,10 +110,17 @@ object SingBoxDnsNormalizer {
         val value = address.trim()
         require(value.isNotBlank()) { "Legacy sing-box DNS server has an empty address" }
         val result = original?.let { JSONObject(it.toString()) } ?: JSONObject()
+        val legacyResolver = original?.optString("address_resolver").orEmpty()
+        val legacyStrategy = original?.optString("address_strategy").orEmpty()
         result.remove("address")
         result.remove("address_resolver")
         result.remove("address_strategy")
         result.put("tag", tag)
+        if (legacyResolver.isNotBlank()) {
+            val resolver = JSONObject().put("server", legacyResolver)
+            if (legacyStrategy.isNotBlank()) resolver.put("strategy", legacyStrategy)
+            result.put("domain_resolver", resolver)
+        }
 
         if (value.equals("local", ignoreCase = true)) {
             result.put("type", "local")
