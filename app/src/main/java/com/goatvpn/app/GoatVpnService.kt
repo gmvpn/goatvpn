@@ -1790,7 +1790,7 @@ class GoatVpnService : VpnService() {
         SingBoxDnsNormalizer.normalize(
             root,
             remoteDnsDetour = selectedTag,
-            addRemoteDnsWhenMissing = root.optJSONObject("dns") == null,
+            addRemoteDnsWhenMissing = (root.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0) == 0,
             bootstrapDnsEndpoint = bootstrapDnsEndpoint,
             ipFamily = ipFamily,
             ensureDnsHijack = true
