@@ -105,6 +105,31 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun usesSelectedMainOutboundInsteadOfFirstUnrelatedBalancerForDns() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "main-proxy"))
+                .put(JSONObject().put("protocol", "vmess").put("tag", "other-proxy"))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+            .put("routing", JSONObject()
+                .put("balancers", JSONArray().put(
+                    JSONObject().put("tag", "unrelated-group")
+                        .put("selector", JSONArray().put("^other-proxy$"))
+                        .put("fallbackTag", "other-proxy")
+                ))
+                .put("rules", JSONArray()))
+
+        XrayDnsPolicy.apply(config, proxyOutboundTag = "main-proxy")
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        val dnsRule = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            XrayDnsPolicy.DEFAULT_DNS_TAG in inboundTagValues(it)
+        }
+        assertEquals("main-proxy", dnsRule.getString("outboundTag"))
+        assertFalse(dnsRule.has("balancerTag"))
+    }
+
+    @Test
     fun preservesExplicitNativeDnsInboundRouting() {
         val config = JSONObject()
             .put("outbounds", JSONArray()
