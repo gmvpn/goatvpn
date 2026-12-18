@@ -143,13 +143,13 @@ internal object ProbeSingBoxConfigNormalizer {
         val bootstrapEndpoint = bootstrapHost?.let {
             if (it.contains(":")) "[$it]:53" else "$it:53"
         }
-        val dnsServerCount = config.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0
         SingBoxDnsNormalizer.normalize(
             config,
             remoteDnsDetour = selectedFinalTag,
-            addRemoteDnsWhenMissing = dnsServerCount == 0,
+            addRemoteDnsWhenMissing = true,
             bootstrapDnsEndpoint = bootstrapEndpoint,
-            ensureDnsHijack = false
+            ensureDnsHijack = false,
+            dnsInboundTag = "gm-probe-socks"
         )
     }
 
