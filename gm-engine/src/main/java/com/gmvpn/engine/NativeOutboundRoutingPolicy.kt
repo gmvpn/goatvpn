@@ -60,13 +60,31 @@ object NativeOutboundRoutingPolicy {
         }
         val routing = root.optJSONObject("routing") ?: JSONObject()
         val rules = routing.optJSONArray("rules") ?: JSONArray()
+        val outboundTags = protocolByTag.keys
+        val balancers = routing.optJSONArray("balancers") ?: JSONArray()
+        val balancerTags = (0 until balancers.length())
+            .mapNotNull { balancers.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
+            .toSet()
         for (index in 0 until rules.length()) {
             val rule = rules.optJSONObject(index) ?: continue
             val outboundTag = rule.optString("outboundTag")
+            val balancerTag = rule.optString("balancerTag")
             val hasMatchCriteria = rule.keys().asSequence().any {
                 it !in setOf("type", "inboundTag", "outboundTag", "balancerTag")
             }
-            if (!hasMatchCriteria && protocolByTag[outboundTag]?.let { it in nonProxyXrayProtocols } == true) {
+            val invalidOutbound = outboundTag.isNotBlank() && outboundTag !in outboundTags
+            val invalidBalancer = balancerTag.isNotBlank() && balancerTag !in balancerTags
+            if (hasMatchCriteria && (invalidOutbound || invalidBalancer)) {
+                throw IllegalArgumentException(
+                    "Xray routing rule at index $index references an unknown outbound/balancer"
+                )
+            }
+            if (!hasMatchCriteria && (
+                    invalidOutbound || invalidBalancer ||
+                    protocolByTag[outboundTag]?.let { it in nonProxyXrayProtocols } == true
+                )
+            ) {
+                rule.remove("balancerTag")
                 rule.put("outboundTag", selectedTag)
             }
         }
