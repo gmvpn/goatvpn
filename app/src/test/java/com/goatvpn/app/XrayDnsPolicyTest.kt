@@ -72,6 +72,28 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun resolvesCustomDohHostnameOnPhysicalNetworkBeforeXrayDnsStarts() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("protocol", "vless").put("tag", "node-proxy")
+            ))
+            .put("dns", JSONObject().put("servers", JSONArray().put(
+                "https://resolver.example/dns-query?name=example.org"
+            )))
+        var resolvedHost = ""
+
+        XrayDnsPolicy.apply(config, XrayIpFamilyPolicy.AUTO) { hostname, family ->
+            resolvedHost = hostname
+            assertEquals(XrayIpFamilyPolicy.AUTO, family)
+            listOf(java.net.InetAddress.getByName("203.0.113.53"))
+        }
+
+        assertEquals("resolver.example", resolvedHost)
+        assertEquals("203.0.113.53", config.getJSONObject("dns")
+            .getJSONObject("hosts").getString("resolver.example"))
+    }
+
+    @Test
     fun preservesExplicitDnsRouteWhenInboundTagIsAString() {
         val config = JSONObject()
             .put("outbounds", JSONArray()
