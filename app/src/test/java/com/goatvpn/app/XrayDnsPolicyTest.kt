@@ -149,6 +149,39 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun followsMainInboundCatchAllBalancerForDnsInsteadOfFirstOutbound() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "main-proxy"))
+                .put(JSONObject().put("protocol", "vmess").put("tag", "policy-node"))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+            .put("routing", JSONObject()
+                .put("balancers", JSONArray().put(
+                    JSONObject().put("tag", "main-policy")
+                        .put("selector", JSONArray().put("^policy-node$"))
+                        .put("fallbackTag", "policy-node")
+                ))
+                .put("rules", JSONArray().put(
+                    JSONObject().put("type", "field")
+                        .put("inboundTag", JSONArray().put("tun-in"))
+                        .put("balancerTag", "main-policy")
+                )))
+
+        XrayDnsPolicy.apply(
+            config,
+            proxyOutboundTag = "main-proxy",
+            mainInboundTag = "tun-in"
+        )
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        val dnsRule = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            inboundTagValues(it).contains(XrayDnsPolicy.DEFAULT_DNS_TAG)
+        }
+        assertEquals("main-policy", dnsRule.getString("balancerTag"))
+        assertFalse(dnsRule.has("outboundTag"))
+    }
+
+    @Test
     fun routesCustomSecureDnsEndpointsThroughSelectedProxy() {
         val config = JSONObject()
             .put("outbounds", JSONArray()
