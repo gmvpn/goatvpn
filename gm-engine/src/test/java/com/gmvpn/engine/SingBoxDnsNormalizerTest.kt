@@ -99,6 +99,23 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun ensuresTunDnsHijackRuleIsFirstAndDoesNotDuplicate() {
+        val userRule = JSONObject().put("action", "route").put("outbound", "proxy")
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
+            .put("route", JSONObject().put("rules", JSONArray().put(userRule)))
+
+        SingBoxDnsNormalizer.normalize(config, ensureDnsHijack = true)
+        SingBoxDnsNormalizer.normalize(config, ensureDnsHijack = true)
+
+        val rules = config.getJSONObject("route").getJSONArray("rules")
+        assertEquals(2, rules.length())
+        assertEquals("dns", rules.getJSONObject(0).getString("protocol"))
+        assertEquals("hijack-dns", rules.getJSONObject(0).getString("action"))
+        assertEquals("proxy", rules.getJSONObject(1).getString("outbound"))
+    }
+
+    @Test
     fun appliesIpv6OnlyStrategyToProxyDomainResolutionWhenRequested() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(JSONObject()
