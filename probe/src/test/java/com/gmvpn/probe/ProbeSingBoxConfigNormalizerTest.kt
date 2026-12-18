@@ -48,7 +48,9 @@ class ProbeSingBoxConfigNormalizerTest {
         assertEquals("1.1.1.1", migrated.getString("server"))
         assertEquals(443, migrated.getInt("server_port"))
         assertEquals("/dns-query?name=example.org", migrated.getString("path"))
-        assertEquals("cloudflare-dns.com", migrated.getJSONObject("tls").getString("server_name"))
+        // The legacy URL uses an IP literal, so do not invent a TLS SNI hostname.
+        // A provider-specific server_name must only be preserved when explicitly supplied.
+        assertFalse(migrated.getJSONObject("tls").has("server_name"))
         assertTrue(migrated.getJSONObject("tls").getBoolean("enabled"))
         assertEquals("proxy", migrated.getString("detour"))
     }
