@@ -103,15 +103,19 @@ object NativeOutboundRoutingPolicy {
             val hasMatchCriteria = hasOtherMatchCriteria || (inboundTags.isNotEmpty() && !inboundOnlyTun)
             val invalidOutbound = outboundTag.isNotBlank() && outboundTag !in outboundTags
             val invalidBalancer = balancerTag.isNotBlank() && balancerTag !in balancerTags
-            if (hasMatchCriteria && (invalidOutbound || invalidBalancer)) {
-                throw IllegalArgumentException(
-                    "Xray routing rule at index $index references an unknown outbound/balancer"
-                )
-            }
-            if (!hasMatchCriteria && (
-                    invalidOutbound || invalidBalancer ||
-                    protocolByTag[outboundTag]?.let { it in nonProxyXrayProtocols } == true
-                )
+            val validOutbound = outboundTag.isNotBlank() && outboundTag in outboundTags
+            val validBalancer = balancerTag.isNotBlank() && balancerTag in balancerTags
+            if (invalidOutbound || invalidBalancer) {
+                when {
+                    validBalancer && !validOutbound -> rule.remove("outboundTag")
+                    validOutbound && !validBalancer -> rule.remove("balancerTag")
+                    else -> {
+                        rule.remove("balancerTag")
+                        rule.put("outboundTag", selectedTag)
+                    }
+                }
+            } else if (!hasMatchCriteria &&
+                protocolByTag[outboundTag]?.let { it in nonProxyXrayProtocols } == true
             ) {
                 rule.remove("balancerTag")
                 rule.put("outboundTag", selectedTag)
