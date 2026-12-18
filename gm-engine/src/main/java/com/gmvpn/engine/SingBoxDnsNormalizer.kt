@@ -93,9 +93,17 @@ object SingBoxDnsNormalizer {
                     "direct", "block", "dns", "loopback" -> Unit
                     else -> collectServer(outbound)
                 }
+                // A proxy outbound may itself dial through another outbound.
+                // Pin every hop in that chain before starting the core; otherwise
+                // the first hop is pinned but the detour hostname still needs DNS
+                // before the chain can be established.
+                outbound.optString("detour").takeIf(String::isNotBlank)?.let(::visit)
                 return
             }
-            endpointByTag[tag]?.let(::collectServer)
+            endpointByTag[tag]?.let { endpoint ->
+                collectServer(endpoint)
+                endpoint.optString("detour").takeIf(String::isNotBlank)?.let(::visit)
+            }
         }
 
         visit(selectedTag)
