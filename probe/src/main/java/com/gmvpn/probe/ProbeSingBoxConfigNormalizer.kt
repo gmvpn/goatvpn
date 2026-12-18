@@ -130,24 +130,30 @@ internal object ProbeSingBoxConfigNormalizer {
             }
         }
 
+        var probeInboundTag = "gm-probe-socks"
+        var inboundSuffix = 2
+        while (probeInboundTag in outboundTags || probeInboundTag in endpointTags) {
+            probeInboundTag = "gm-probe-socks-$inboundSuffix"
+            inboundSuffix++
+        }
         config.put("inbounds", JSONArray().put(
             JSONObject()
                 .put("type", "socks")
-                .put("tag", "gm-probe-socks")
+                .put("tag", probeInboundTag)
                 .put("listen", "127.0.0.1")
                 .put("listen_port", socksPort)
         ))
 
         val route = config.optJSONObject("route") ?: JSONObject()
-        remapInboundMatchers(route.optJSONArray("rules"), originalInboundTags, "gm-probe-socks")
+        remapInboundMatchers(route.optJSONArray("rules"), originalInboundTags, probeInboundTag)
         remapInboundMatchers(
             config.optJSONObject("dns")?.optJSONArray("rules"),
             originalInboundTags,
-            "gm-probe-socks"
+            probeInboundTag
         )
         val originalRules = route.optJSONArray("rules") ?: JSONArray()
         val probeRule = JSONObject()
-            .put("inbound", JSONArray().put("gm-probe-socks"))
+            .put("inbound", JSONArray().put(probeInboundTag))
             .put("action", "route")
             .put("outbound", selectedFinalTag)
 
@@ -187,7 +193,7 @@ internal object ProbeSingBoxConfigNormalizer {
             addRemoteDnsWhenMissing = true,
             bootstrapDnsEndpoint = bootstrapEndpoint,
             ensureDnsHijack = false,
-            dnsInboundTag = "gm-probe-socks"
+            dnsInboundTag = probeInboundTag
         )
         return pinResult
     }
