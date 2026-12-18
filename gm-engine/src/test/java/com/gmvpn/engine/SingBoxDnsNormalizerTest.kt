@@ -99,6 +99,27 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun resolvesDnsServerHostnamesAndIsIdempotentForBootstrapEndpoint() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
+                .put("type", "https").put("tag", "remote").put("server", "dns.google")
+                .put("server_port", 443).put("path", "/dns-query"))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
+        SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
+
+        val servers = config.getJSONObject("dns").getJSONArray("servers")
+        assertEquals(3, servers.length())
+        val remote = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .first { it.getString("tag") == "remote" }
+        assertEquals("gm-bootstrap-dns-direct", remote.getJSONObject("domain_resolver").getString("server"))
+        assertEquals("gm-bootstrap-dns-direct", config.getJSONObject("route").getString("default_domain_resolver"))
+    }
+
+    @Test
     fun migratesLegacyRouteAndDnsRulesToExplicitActions() {
         val config = JSONObject()
             .put("dns", JSONObject().put("rules", JSONArray()
