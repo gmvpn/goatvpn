@@ -211,12 +211,15 @@ object SingBoxDnsNormalizer {
             if (host.isNotBlank() && !isIpLiteral(host) && !outbound.has("domain_resolver")) {
                 outbound.put("domain_resolver", resolver(resolverTag, strategy))
             } else if (outbound.has("domain_resolver")) {
-                val existing = outbound.optJSONObject("domain_resolver")
-                if (existing != null) {
-                    if (existing.optString("server") == bootstrapTag && resolverTag != bootstrapTag) {
-                        existing.put("server", resolverTag)
+                val rawResolver = outbound.opt("domain_resolver")
+                when (rawResolver) {
+                    is JSONObject -> {
+                        if (rawResolver.optString("server") == bootstrapTag && resolverTag != bootstrapTag) {
+                            rawResolver.put("server", resolverTag)
+                        }
+                        rawResolver.put("strategy", strategy)
                     }
-                    existing.put("strategy", strategy)
+                    is String -> outbound.put("domain_resolver", resolver(rawResolver, strategy))
                 }
             }
         }
@@ -234,12 +237,15 @@ object SingBoxDnsNormalizer {
             if (hasDomainPeer && !endpoint.has("domain_resolver")) {
                 endpoint.put("domain_resolver", resolver(resolverTag, strategy))
             } else if (endpoint.has("domain_resolver")) {
-                val existing = endpoint.optJSONObject("domain_resolver")
-                if (existing != null) {
-                    if (existing.optString("server") == bootstrapTag && resolverTag != bootstrapTag) {
-                        existing.put("server", resolverTag)
+                val rawResolver = endpoint.opt("domain_resolver")
+                when (rawResolver) {
+                    is JSONObject -> {
+                        if (rawResolver.optString("server") == bootstrapTag && resolverTag != bootstrapTag) {
+                            rawResolver.put("server", resolverTag)
+                        }
+                        rawResolver.put("strategy", strategy)
                     }
-                    existing.put("strategy", strategy)
+                    is String -> endpoint.put("domain_resolver", resolver(rawResolver, strategy))
                 }
             }
         }
