@@ -135,6 +135,41 @@ class NativeOutboundRoutingPolicyTest {
     }
 
     @Test
+    fun xrayBalancerSelectorCannotIncludeDirectOutbound() {
+        val root = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct"))
+                .put(JSONObject().put("protocol", "vless").put("tag", "proxy")))
+            .put("routing", JSONObject()
+                .put("balancers", JSONArray().put(JSONObject()
+                    .put("tag", "auto")
+                    .put("selector", JSONArray().put(".*"))
+                    .put("fallbackTag", "direct")))
+                .put("rules", JSONArray().put(JSONObject().put("type", "field").put("balancerTag", "auto"))))
+
+        NativeOutboundRoutingPolicy.ensureXrayFallback(root, "tun-in")
+
+        val balancer = root.getJSONObject("routing").getJSONArray("balancers").getJSONObject(0)
+        assertEquals("^(proxy)$", balancer.getJSONArray("selector").getString(0))
+        assertEquals("proxy", balancer.getString("fallbackTag"))
+    }
+
+    @Test
+    fun xrayBalancerWithoutMatchingProxyFallsBackToSelectedOutbound() {
+        val root = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject().put("protocol", "vless").put("tag", "proxy")))
+            .put("routing", JSONObject().put("balancers", JSONArray().put(JSONObject()
+                .put("tag", "auto")
+                .put("selector", JSONArray().put("^missing$")))))
+
+        NativeOutboundRoutingPolicy.ensureXrayFallback(root, "tun-in")
+
+        val balancer = root.getJSONObject("routing").getJSONArray("balancers").getJSONObject(0)
+        assertEquals("^(proxy)$", balancer.getJSONArray("selector").getString(0))
+        assertEquals("proxy", balancer.getString("fallbackTag"))
+    }
+
+    @Test
     fun repairsCatchAllRuleWithUnknownOutboundTag() {
         val root = JSONObject()
             .put("outbounds", JSONArray()
