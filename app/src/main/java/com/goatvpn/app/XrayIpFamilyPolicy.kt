@@ -57,7 +57,7 @@ internal object XrayIpFamilyPolicy {
                 }
             }
             if (protocol == "masque" && settings.optString("address").isNotBlank()) {
-                targets += JSONObject().put("address", settings.optString("address"))
+                targets += JSONObject().put("address", extractEndpointHost(settings.optString("address")))
             }
             if (protocol == "wireguard") {
                 settings.optJSONArray("peers")?.let { peers ->
