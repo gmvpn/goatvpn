@@ -426,6 +426,35 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun rejectsMissingDnsServerReferenceInEvaluateRule() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("dns", JSONObject()
+                .put("servers", JSONArray().put(JSONObject()
+                    .put("type", "https").put("tag", "remote")
+                    .put("server", "1.1.1.1").put("server_port", 443)))
+                .put("rules", JSONArray().put(JSONObject()
+                    .put("inbound", JSONArray().put("tun-in"))
+                    .put("action", "evaluate")
+                    .put("server", "missing-dns-server")
+                    .put("tag", "evaluate-rule"))))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        val error = runCatching {
+            SingBoxDnsNormalizer.normalize(
+                config,
+                remoteDnsDetour = "proxy",
+                addRemoteDnsWhenMissing = true,
+                ensureDnsHijack = true
+            )
+        }.exceptionOrNull()
+
+        assertTrue(error is IllegalArgumentException)
+        assertTrue(error?.message.orEmpty().contains("missing-dns-server"))
+    }
+
+    @Test
     fun ipv6ModeUsesIpv6OnlyForAppDns() {
         val config = JSONObject()
             .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
