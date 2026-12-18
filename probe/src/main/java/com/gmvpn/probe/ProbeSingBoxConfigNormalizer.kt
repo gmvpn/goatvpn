@@ -29,6 +29,16 @@ internal object ProbeSingBoxConfigNormalizer {
     ): SingBoxDnsNormalizer.ProxyHostPinResult? {
         require(finalTag.isNotBlank()) { "Probe proxy outbound tag is empty" }
         require(socksPort in 1..65535) { "Invalid Probe SOCKS port" }
+        val originalInbounds = config.optJSONArray("inbounds") ?: JSONArray()
+        require(!config.has("inbounds") || config.optJSONArray("inbounds") != null) {
+            "Probe sing-box inbounds must be an array"
+        }
+        val originalInboundTags = buildSet {
+            for (index in 0 until originalInbounds.length()) {
+                originalInbounds.optJSONObject(index)?.optString("tag")
+                    ?.takeIf(String::isNotBlank)?.let(::add)
+            }
+        }
         val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
         val endpoints = config.optJSONArray("endpoints") ?: JSONArray()
         val outboundTags = mutableSetOf<String>()
@@ -129,6 +139,12 @@ internal object ProbeSingBoxConfigNormalizer {
         ))
 
         val route = config.optJSONObject("route") ?: JSONObject()
+        remapInboundMatchers(route.optJSONArray("rules"), originalInboundTags, "gm-probe-socks")
+        remapInboundMatchers(
+            config.optJSONObject("dns")?.optJSONArray("rules"),
+            originalInboundTags,
+            "gm-probe-socks"
+        )
         val originalRules = route.optJSONArray("rules") ?: JSONArray()
         val probeRule = JSONObject()
             .put("inbound", JSONArray().put("gm-probe-socks"))
@@ -174,6 +190,34 @@ internal object ProbeSingBoxConfigNormalizer {
             dnsInboundTag = "gm-probe-socks"
         )
         return pinResult
+    }
+
+    private fun remapInboundMatchers(
+        rules: JSONArray?,
+        originalInboundTags: Set<String>,
+        replacementTag: String
+    ) {
+        if (rules == null || originalInboundTags.isEmpty()) return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index)
+                ?: throw IllegalArgumentException("Invalid Probe sing-box rule at index $index")
+            when (val raw = rule.opt("inbound")) {
+                is String -> if (raw in originalInboundTags) rule.put("inbound", replacementTag)
+                is JSONArray -> {
+                    val mapped = JSONArray()
+                    for (tagIndex in 0 until raw.length()) {
+                        val tag = raw.optString(tagIndex)
+                        val replacement = if (tag in originalInboundTags) replacementTag else tag
+                        if ((0 until mapped.length()).none { mapped.optString(it) == replacement }) {
+                            mapped.put(replacement)
+                        }
+                    }
+                    rule.put("inbound", mapped)
+                }
+                null, JSONObject.NULL -> Unit
+                else -> throw IllegalArgumentException("Invalid Probe sing-box inbound matcher")
+            }
+        }
     }
 
     /**
