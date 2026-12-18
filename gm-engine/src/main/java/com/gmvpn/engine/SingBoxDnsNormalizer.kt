@@ -320,7 +320,7 @@ object SingBoxDnsNormalizer {
             .mapNotNull { servers.optJSONObject(it) }
             .firstOrNull { it.optString("tag") == finalServerTag }
         if (finalServer != null &&
-            finalServer.optString("type") in remoteDnsTypes &&
+            finalServer.optString("type") in secureRemoteDnsTypes &&
             finalServer.optString("detour").isBlank() &&
             !proxyDnsDetour.isNullOrBlank()
         ) {
@@ -481,12 +481,14 @@ object SingBoxDnsNormalizer {
                 }
             }
             is String -> {
-                if (directEndpoint != null || currentDefaultResolver.isBlank() ||
+                val serverTag = if (
+                    directEndpoint != null || currentDefaultResolver.isBlank() ||
                     currentDefaultResolver !in existingTags ||
                     currentDefaultResolver == bootstrapTag && resolverTag != bootstrapTag
-                ) route.put("default_domain_resolver", resolverTag)
+                ) resolverTag else currentDefaultResolver
+                route.put("default_domain_resolver", resolver(serverTag, domainStrategy))
             }
-            else -> route.put("default_domain_resolver", resolverTag)
+            else -> route.put("default_domain_resolver", resolver(resolverTag, domainStrategy))
         }
         config.put("route", route)
 
