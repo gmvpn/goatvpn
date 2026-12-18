@@ -242,6 +242,9 @@ internal object XrayDnsPolicy {
             val existingRule = existingRules.optJSONObject(index) ?: continue
             if (existingRule === existingTunDnsRule) continue
             val inboundTags = inboundTags(existingRule)
+            if ("tun-in" in inboundTags && existingRule.optString("port") == "53" &&
+                existingRule.optString("outboundTag") == dnsOutboundTag
+            ) continue
             if (dnsInboundTag in inboundTags) {
                 val outboundTag = existingRule.optString("outboundTag")
                 val balancerTag = existingRule.optString("balancerTag")
@@ -303,6 +306,9 @@ internal object XrayDnsPolicy {
             .mapNotNull { existingRules.optJSONObject(it) }
             .firstOrNull { rule ->
                 if (rule.optString(routeField) != routeTag) return@firstOrNull false
+                if (rule.keys().asSequence().any { it !in setOf("type", matchField, routeField) }) {
+                    return@firstOrNull false
+                }
                 val actual = rule.optJSONArray(matchField) ?: return@firstOrNull false
                 values.all { expected ->
                     (0 until actual.length()).any { actual.optString(it) == expected }
