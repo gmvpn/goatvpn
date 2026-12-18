@@ -1992,7 +1992,35 @@ class GoatVpnService : VpnService() {
                 rule.put("inboundTag", mapped)
             }
         }
-        NativeOutboundRoutingPolicy.ensureXrayFallback(root, tunTag)
+        val selectedXrayOutboundTag = NativeOutboundRoutingPolicy.ensureXrayFallback(root, tunTag)
+        val nativeOutbounds = root.optJSONArray("outbounds")
+            ?: throw IllegalStateException("Native Xray config has no outbounds")
+        val familyResult = XrayIpFamilyPolicy.apply(
+            nativeOutbounds,
+            ipFamily,
+            ::resolveProxyHostOnPhysicalNetwork
+        )
+        val nativeDns = root.optJSONObject("dns") ?: JSONObject()
+        val nativeDnsHosts = nativeDns.optJSONObject("hosts") ?: JSONObject()
+        val resolvedHosts = familyResult.dnsHosts
+        val resolvedKeys = resolvedHosts.keys()
+        while (resolvedKeys.hasNext()) {
+            val hostname = resolvedKeys.next()
+            if (!nativeDnsHosts.has(hostname)) nativeDnsHosts.put(hostname, resolvedHosts.get(hostname))
+        }
+        nativeDns.put("hosts", nativeDnsHosts)
+        root.put("dns", nativeDns)
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "XRAY_NATIVE_OUTBOUND_HOSTS_RESOLVED",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "selectedOutbound" to selectedXrayOutboundTag,
+                "ipFamily" to ipFamily,
+                "resolvedHostCount" to familyResult.resolvedHostCount,
+                "selectedAddressCount" to familyResult.selectedAddressCount
+            )
+        )
         val tunInbound = JSONObject()
             .put("tag", tunTag)
             .put("port", 0)
