@@ -1,5 +1,6 @@
 package com.goatvpn.app
 
+import com.gmvpn.engine.PhysicalDnsResolver
 import com.goatvpn.app.engine.NativeXrayBridge
 import com.goatvpn.app.engine.NativeXrayProtectCallback
 
@@ -157,8 +158,8 @@ class ProbeXrayService : Service() {
         config: JSONObject,
         network: Network
     ): ProbeXrayConfigNormalizer.Result {
-        val prepared = ProbeXrayConfigNormalizer.prepare(config) { hostname, _ ->
-            network.getAllByName(hostname).toList()
+        val prepared = ProbeXrayConfigNormalizer.prepare(config) { hostname, family ->
+            PhysicalDnsResolver.resolve(hostname, family, network).addresses
         }
         record("XRAY_PROBE_CONFIG_PREPARED", mapOf(
             "outboundCount" to (config.optJSONArray("outbounds")?.length() ?: 0),
