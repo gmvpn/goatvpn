@@ -10,6 +10,8 @@ import com.goatvpn.app.engine.ISingBoxVpnHost
 import com.goatvpn.app.engine.SingBoxTestEngineClient
 import com.gmvpn.engine.ShareLinkParser
 import com.gmvpn.engine.SingBoxRenderer
+import com.gmvpn.engine.SingBoxDnsNormalizer
+import com.gmvpn.engine.NativeOutboundRoutingPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetSocketAddress
