@@ -1780,7 +1780,8 @@ class GoatVpnService : VpnService() {
                             remoteDnsDetour = "proxy",
                             bootstrapDnsEndpoint = bootstrapDnsEndpoint,
                             ipFamily = ipFamily,
-                            ensureDnsHijack = true
+                            ensureDnsHijack = true,
+                            addRemoteDnsWhenMissing = true
                         )
                         Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
                         logSingBoxDnsSummary(config, "share-link")
@@ -1916,11 +1917,10 @@ class GoatVpnService : VpnService() {
         // native outbounds skipped DNS normalization and TUN DNS hijacking.
         val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
         val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.contains("FALLBACK") }
-        val dnsServerCount = root.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0
         SingBoxDnsNormalizer.normalize(
             root,
             remoteDnsDetour = effectiveSelectedTag,
-            addRemoteDnsWhenMissing = dnsServerCount == 0,
+            addRemoteDnsWhenMissing = true,
             bootstrapDnsEndpoint = bootstrapDnsEndpoint,
             ipFamily = ipFamily,
             ensureDnsHijack = true
