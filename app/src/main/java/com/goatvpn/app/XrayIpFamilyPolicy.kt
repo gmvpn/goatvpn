@@ -59,6 +59,15 @@ internal object XrayIpFamilyPolicy {
             if (protocol == "masque" && settings.optString("address").isNotBlank()) {
                 targets += JSONObject().put("address", settings.optString("address"))
             }
+            if (protocol == "wireguard") {
+                settings.optJSONArray("peers")?.let { peers ->
+                    for (peerIndex in 0 until peers.length()) {
+                        val endpoint = peers.optJSONObject(peerIndex)?.optString("endpoint").orEmpty()
+                        val host = extractEndpointHost(endpoint)
+                        if (host.isNotBlank()) targets += JSONObject().put("address", host)
+                    }
+                }
+            }
 
             var outboundNeedsUseIp = false
             for (target in targets) {
@@ -100,7 +109,7 @@ internal object XrayIpFamilyPolicy {
                 hosts.put(hostname, if (values.size == 1) values.first() else JSONArray(values))
                 resolvedHostCount++
                 selectedAddressCount += values.size
-                outboundNeedsUseIp = true
+                outboundNeedsUseIp = protocol != "wireguard" || outboundNeedsUseIp
             }
 
             if (outboundNeedsUseIp) {
@@ -119,6 +128,18 @@ internal object XrayIpFamilyPolicy {
         }
 
         return Result(hosts, resolvedHostCount, selectedAddressCount)
+    }
+
+    private fun extractEndpointHost(endpoint: String): String {
+        val value = endpoint.trim()
+        if (value.startsWith("[")) {
+            val close = value.indexOf(']')
+            return if (close > 1) value.substring(1, close) else value
+        }
+        if (value.count { it == ':' } == 1 && value.substringAfterLast(':').toIntOrNull() != null) {
+            return value.substringBeforeLast(':')
+        }
+        return value
     }
 
     private fun isUsableResolvedAddress(address: InetAddress): Boolean {
