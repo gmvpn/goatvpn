@@ -61,7 +61,7 @@ class XrayDnsPolicyTest {
             .put("routing", JSONObject().put("rules", JSONArray().put(
                 JSONObject()
                     .put("type", "field")
-                    .put("inboundTag", JSONArray().put("dns"))
+                    .put("inboundTag", JSONArray().put(XrayDnsPolicy.DEFAULT_DNS_TAG))
                     .put("outboundTag", "direct")
             )))
 
