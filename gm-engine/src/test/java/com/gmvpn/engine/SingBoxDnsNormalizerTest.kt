@@ -1,4 +1,5 @@
 package com.gmvpn.engine
+import java.net.InetAddress
 
 import org.json.JSONArray
 import org.json.JSONObject
@@ -9,6 +10,30 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SingBoxDnsNormalizerTest {
+    @Test
+    fun pinsProxyHostnameAndEveryOutboundDetourHop() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("type", "vless").put("tag", "primary")
+                    .put("server", "primary.example").put("detour", "relay"))
+                .put(JSONObject().put("type", "vmess").put("tag", "relay")
+                    .put("server", "relay.example"))
+                .put(JSONObject().put("type", "direct").put("tag", "direct")))
+            .put("route", JSONObject().put("final", "primary"))
+
+        val result = SingBoxDnsNormalizer.pinProxyHostnames(
+            config, "primary", "AUTO"
+        ) { hostname, _ ->
+            listOf(InetAddress.getByName(if (hostname == "primary.example") "203.0.113.10" else "203.0.113.11"))
+        }
+
+        val hosts = config.getJSONObject("dns").getJSONObject("hosts")
+        assertTrue(hosts.has("primary.example"))
+        assertTrue(hosts.has("relay.example"))
+        assertEquals(2, result.resolvedHostCount)
+        assertEquals(2, result.pinnedAddressCount)
+    }
+
     @Test
     fun addsLocalBootstrapAndDefaultResolverForProxyHostnames() {
         val config = JSONObject()
