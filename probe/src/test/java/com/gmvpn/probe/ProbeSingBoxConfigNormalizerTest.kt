@@ -105,6 +105,8 @@ class ProbeSingBoxConfigNormalizerTest {
         val loopback = JSONObject()
             .put("type", "udp").put("tag", "broken-local")
             .put("server", "::1").put("server_port", 53)
+            .put("detour", "proxy")
+            .put("domain_resolver", JSONObject().put("server", "proxy"))
         val config = JSONObject()
             .put("outbounds", JSONArray().put(JSONObject()
                 .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
@@ -121,6 +123,7 @@ class ProbeSingBoxConfigNormalizerTest {
         assertEquals("udp", rewritten.getString("type"))
         assertEquals("10.20.30.1", rewritten.getString("server"))
         assertFalse(rewritten.has("detour"))
+        assertFalse(rewritten.has("domain_resolver"))
         assertTrue(dns.getJSONArray("servers").length() >= 2)
         assertEquals("broken-local", routeResolverTag(config))
     }
