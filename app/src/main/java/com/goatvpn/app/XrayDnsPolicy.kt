@@ -29,6 +29,7 @@ internal object XrayDnsPolicy {
     fun apply(
         config: JSONObject,
         ipFamily: String = XrayIpFamilyPolicy.AUTO,
+        includeTunDnsRoute: Boolean = true,
         resolveDnsHost: ((String, String) -> List<InetAddress>)? = null
     ) {
         val outbounds = config.optJSONArray("outbounds")
@@ -209,21 +210,25 @@ internal object XrayDnsPolicy {
         }
 
         val rules = JSONArray()
-        // Always put TUN DNS interception first. An equivalent rule later in
-        // the table is insufficient if an earlier generic route catches UDP/53.
-        val existingTunDnsRule = (0 until existingRules.length())
-            .mapNotNull { existingRules.optJSONObject(it) }
-            .firstOrNull { rule ->
-                val tags = inboundTags(rule)
-                "tun-in" in tags && rule.optString("port") == "53" &&
-                    rule.optString("outboundTag") == dnsOutboundTag
-            }
-        val tunDnsRule = existingTunDnsRule ?: JSONObject()
-            .put("type", "field")
-            .put("inboundTag", JSONArray().put("tun-in"))
-            .put("port", "53")
-            .put("outboundTag", dnsOutboundTag)
-        rules.put(tunDnsRule)
+        // The Android TUN path must intercept port 53 first. Probe uses a
+        // SOCKS inlet instead, so it deliberately omits this TUN-only rule.
+        val existingTunDnsRule = if (includeTunDnsRoute) {
+            (0 until existingRules.length())
+                .mapNotNull { existingRules.optJSONObject(it) }
+                .firstOrNull { rule ->
+                    val tags = inboundTags(rule)
+                    "tun-in" in tags && rule.optString("port") == "53" &&
+                        rule.optString("outboundTag") == dnsOutboundTag
+                }
+        } else null
+        if (includeTunDnsRoute) {
+            val tunDnsRule = existingTunDnsRule ?: JSONObject()
+                .put("type", "field")
+                .put("inboundTag", JSONArray().put("tun-in"))
+                .put("port", "53")
+                .put("outboundTag", dnsOutboundTag)
+            rules.put(tunDnsRule)
+        }
 
         val proxyRoute = primaryProxyRoute(config, outbounds)
         val outboundProtocols = (0 until outbounds.length()).mapNotNull { index ->
@@ -271,7 +276,8 @@ internal object XrayDnsPolicy {
             val existingRule = existingRules.optJSONObject(index) ?: continue
             if (existingRule === existingTunDnsRule) continue
             val inboundTags = inboundTags(existingRule)
-            if ("tun-in" in inboundTags && existingRule.optString("port") == "53" &&
+            if (includeTunDnsRoute && "tun-in" in inboundTags &&
+                existingRule.optString("port") == "53" &&
                 existingRule.optString("outboundTag") == dnsOutboundTag
             ) continue
             if (dnsInboundTag in inboundTags) {
