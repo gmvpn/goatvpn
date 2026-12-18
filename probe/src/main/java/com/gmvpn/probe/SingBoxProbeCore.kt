@@ -497,7 +497,7 @@ internal class SingBoxProbeCore(context: Context) {
         SingBoxDnsNormalizer.normalize(
             config,
             remoteDnsDetour = finalTag,
-            addRemoteDnsWhenMissing = !config.has("dns"),
+            addRemoteDnsWhenMissing = config.optJSONObject("dns") == null,
             bootstrapDnsEndpoint = bootstrapDns
         )
         ProbeCrashLog.mark(app, "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDns ?: "local-fallback"}")
