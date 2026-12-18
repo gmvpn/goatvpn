@@ -96,7 +96,7 @@ object NativeOutboundRoutingPolicy {
                 else -> emptyList()
             }
             val inboundOnlyTun = inboundTags.isNotEmpty() &&
-                inboundTags.all { it == tunTag || it == "tun-in" || it == "tun" }
+                inboundTags.all { it == inboundTag || it == "tun-in" || it == "tun" }
             val hasOtherMatchCriteria = rule.keys().asSequence().any {
                 it !in setOf("type", "inboundTag", "outboundTag", "balancerTag")
             }
