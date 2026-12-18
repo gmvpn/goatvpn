@@ -34,15 +34,19 @@ internal object XrayDnsPolicy {
         val outbounds = config.optJSONArray("outbounds")
             ?: throw IllegalStateException("Xray config has no outbounds")
 
-        require((0 until outbounds.length()).none { index ->
-            outbounds.optJSONObject(index)?.optString("tag") == OUTBOUND_TAG
-        }) {
-            "Xray config already contains reserved outbound tag $OUTBOUND_TAG"
+        val existingOutboundTags = (0 until outbounds.length())
+            .mapNotNull { outbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
+            .toSet()
+        var dnsOutboundTag = OUTBOUND_TAG
+        var suffix = 2
+        while (dnsOutboundTag in existingOutboundTags) {
+            dnsOutboundTag = "$OUTBOUND_TAG-$suffix"
+            suffix++
         }
 
         outbounds.put(
             JSONObject()
-                .put("tag", OUTBOUND_TAG)
+                .put("tag", dnsOutboundTag)
                 .put("protocol", "dns")
         )
 
@@ -145,7 +149,7 @@ internal object XrayDnsPolicy {
                 .put("type", "field")
                 .put("inboundTag", JSONArray().put("tun-in"))
                 .put("port", "53")
-                .put("outboundTag", OUTBOUND_TAG)
+                .put("outboundTag", dnsOutboundTag)
         )
 
         // Xray's internal DNS inbound is tagged "dns". Route its DoH
