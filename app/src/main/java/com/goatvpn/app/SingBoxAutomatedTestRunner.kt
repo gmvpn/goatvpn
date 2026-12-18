@@ -111,6 +111,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             root.put("inbounds", inbounds)
             val route = root.optJSONObject("route") ?: JSONObject().also { root.put("route", it) }
             val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
+            val outboundTags = mutableSetOf<String>()
             for (index in 0 until outbounds.length()) {
                 val outbound = outbounds.optJSONObject(index)
                     ?: throw IllegalArgumentException("Invalid sing-box outbound at index $index")
@@ -118,6 +119,8 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                     "Sing-box outbound has no type at index $index"
                 }
                 if (outbound.optString("tag").isBlank()) outbound.put("tag", "gm-test-outbound-$index")
+                val tag = outbound.optString("tag")
+                require(outboundTags.add(tag)) { "Duplicate sing-box outbound tag: $tag" }
             }
             val endpointArray = root.optJSONArray("endpoints") ?: JSONArray()
             val endpointTags = mutableSetOf<String>()
@@ -129,7 +132,8 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 }
                 val tag = endpoint.optString("tag").ifBlank { "gm-test-endpoint-$index" }
                 endpoint.put("tag", tag)
-                endpointTags.add(tag)
+                require(tag !in outboundTags) { "Endpoint tag collides with outbound tag: $tag" }
+                require(endpointTags.add(tag)) { "Duplicate sing-box endpoint tag: $tag" }
             }
             NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTags)
             var selectedTag = runCatching {
