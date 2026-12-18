@@ -1,6 +1,8 @@
 package com.gmvpn.probe
 
+import android.net.Network
 import com.gmvpn.engine.SingBoxDnsNormalizer
+import com.gmvpn.engine.PhysicalDnsResolver
 import com.gmvpn.engine.NativeOutboundRoutingPolicy
 
 import org.json.JSONArray
@@ -14,7 +16,13 @@ import java.net.InetAddress
  * trying to discover or bind an interface independently.
  */
 internal object ProbeSingBoxConfigNormalizer {
-    fun prepare(config: JSONObject, finalTag: String, socksPort: Int, cellularDnsServers: List<String> = emptyList()) {
+    fun prepare(
+        config: JSONObject,
+        finalTag: String,
+        socksPort: Int,
+        cellularDnsServers: List<String> = emptyList(),
+        network: Network? = null
+    ): SingBoxDnsNormalizer.ProxyHostPinResult? {
         require(finalTag.isNotBlank()) { "Probe proxy outbound tag is empty" }
         require(socksPort in 1..65535) { "Invalid Probe SOCKS port" }
         val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
@@ -98,6 +106,16 @@ internal object ProbeSingBoxConfigNormalizer {
         config.put("outbounds", outbounds)
         if (endpoints.length() > 0) config.put("endpoints", endpoints)
 
+        val pinResult = network?.let { physicalNetwork ->
+            SingBoxDnsNormalizer.pinProxyHostnames(
+                config,
+                selectedTag = selectedFinalTag,
+                ipFamily = "AUTO"
+            ) { hostname, family ->
+                PhysicalDnsResolver.resolve(hostname, family, physicalNetwork).addresses
+            }
+        }
+
         config.put("inbounds", JSONArray().put(
             JSONObject()
                 .put("type", "socks")
@@ -151,6 +169,7 @@ internal object ProbeSingBoxConfigNormalizer {
             ensureDnsHijack = false,
             dnsInboundTag = "gm-probe-socks"
         )
+        return pinResult
     }
 
     /**
