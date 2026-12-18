@@ -796,13 +796,14 @@ class ProbeTestRunner(
                 .get()
                 .header("Cache-Control", "no-cache")
                 .build()
-            client = httpClient(
+            val createdClient = httpClient(
                 socksPort,
                 HEALTH_CONNECT_TIMEOUT_MS,
                 RESPONSE_TIMEOUT_MS,
                 followRedirects = false
             )
-            client.newCall(request).execute().use { response ->
+            client = createdClient
+            createdClient.newCall(request).execute().use { response ->
                 val responseCode = response.code
                 val elapsed = elapsedMs(started)
                 val passed = responseCode == 204
@@ -885,13 +886,14 @@ class ProbeTestRunner(
             }
 
             val request = requestBuilder.build()
-            client = httpClient(
+            val createdClient = httpClient(
                 socksPort,
                 CONNECT_TIMEOUT_MS,
                 TRANSFER_TIMEOUT_MS,
                 followRedirects = true
             )
-            call = client.newCall(request)
+            client = createdClient
+            call = createdClient.newCall(request)
             activeDownloadCall.set(call)
             requireCellularReady()
             call.execute().use { response ->
