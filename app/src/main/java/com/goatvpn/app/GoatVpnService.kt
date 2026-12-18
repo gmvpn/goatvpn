@@ -377,6 +377,26 @@ class GoatVpnService : VpnService() {
      * correctly. Prefer the validated physical network's resolver, the same
      * choice the test processes make, and fall back to the public one.
      */
+    private fun logSingBoxDnsSummary(config: JSONObject, stage: String) {
+        val dns = config.optJSONObject("dns") ?: JSONObject()
+        val servers = dns.optJSONArray("servers") ?: JSONArray()
+        val serverSummary = (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
+            .joinToString("|") { server ->
+                "${server.optString("tag")}:${server.optString("type")}:${server.optString("server")}:${server.optString("detour")}:${server.optJSONObject("domain_resolver")?.optString("server").orEmpty()}"
+            }
+        val route = config.optJSONObject("route") ?: JSONObject()
+        val rules = route.optJSONArray("rules") ?: JSONArray()
+        val firstRule = rules.optJSONObject(0)
+        val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
+        val resolverCount = (0 until outbounds.length()).count { index ->
+            outbounds.optJSONObject(index)?.has("domain_resolver") == true
+        }
+        Log.i(
+            "GoatVPN",
+            "SINGBOX_DNS_NORMALIZED stage=$stage final=${dns.optString("final")} defaultResolver=${route.optString("default_domain_resolver")} serverCount=${servers.length()} servers=$serverSummary firstRouteAction=${firstRule?.optString("action").orEmpty()} outboundResolverCount=$resolverCount"
+        )
+    }
+
     private fun resolveProxyHostOnPhysicalNetwork(hostname: String): List<InetAddress> {
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
             as android.net.ConnectivityManager
@@ -1690,6 +1710,7 @@ class GoatVpnService : VpnService() {
                             ensureDnsHijack = true
                         )
                         Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
+                        logSingBoxDnsSummary(config, "share-link")
                         config.toString()
                     }
                     EngineRoutePlanner.InputFormat.SING_BOX_JSON,
@@ -1796,6 +1817,7 @@ class GoatVpnService : VpnService() {
             ensureDnsHijack = true
         )
         Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
+        logSingBoxDnsSummary(root, "native")
         return root.toString()
     }
 
