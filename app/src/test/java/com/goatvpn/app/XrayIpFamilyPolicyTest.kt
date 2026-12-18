@@ -23,7 +23,7 @@ class XrayIpFamilyPolicyTest {
     fun autoKeepsAAndAaaaAndEnablesHappyEyeballsPreferringIpv4() {
         val outbounds = JSONArray().put(outbound())
 
-        val result = XrayIpFamilyPolicy.apply(outbounds, XrayIpFamilyPolicy.AUTO) { bothFamilies }
+        val result = XrayIpFamilyPolicy.apply(outbounds, XrayIpFamilyPolicy.AUTO) { _, _ -> bothFamilies }
 
         assertEquals(1, result.resolvedHostCount)
         assertEquals(2, result.selectedAddressCount)
@@ -39,11 +39,11 @@ class XrayIpFamilyPolicyTest {
     @Test
     fun ipv4AndIpv6ModesFilterOutboundServerAddresses() {
         val ipv4Outbound = JSONArray().put(outbound())
-        val ipv4 = XrayIpFamilyPolicy.apply(ipv4Outbound, XrayIpFamilyPolicy.IPV4) { bothFamilies }
+        val ipv4 = XrayIpFamilyPolicy.apply(ipv4Outbound, XrayIpFamilyPolicy.IPV4) { _, _ -> bothFamilies }
         assertEquals("198.51.100.10", ipv4.dnsHosts.getString("node.example.com"))
 
         val ipv6Outbound = JSONArray().put(outbound())
-        val ipv6 = XrayIpFamilyPolicy.apply(ipv6Outbound, XrayIpFamilyPolicy.IPV6) { bothFamilies }
+        val ipv6 = XrayIpFamilyPolicy.apply(ipv6Outbound, XrayIpFamilyPolicy.IPV6) { _, _ -> bothFamilies }
         assertEquals("2001:db8:0:0:0:0:0:10", ipv6.dnsHosts.getString("node.example.com"))
         assertTrue(ipv6Outbound.getJSONObject(0).getJSONObject("streamSettings")
             .getJSONObject("sockopt").getJSONObject("happyEyeballs").getBoolean("prioritizeIPv6"))
@@ -59,7 +59,7 @@ class XrayIpFamilyPolicyTest {
             )))
         val outbounds = JSONArray().put(outbound)
 
-        val result = XrayIpFamilyPolicy.apply(outbounds, XrayIpFamilyPolicy.IPV4) { bothFamilies }
+        val result = XrayIpFamilyPolicy.apply(outbounds, XrayIpFamilyPolicy.IPV4) { _, _ -> bothFamilies }
 
         assertEquals("198.51.100.10", result.dnsHosts.getString("wg.example.com"))
         assertTrue(!outbound.has("streamSettings"))
@@ -108,7 +108,7 @@ class XrayIpFamilyPolicyTest {
             .put("settings", JSONObject().put("vnext", JSONArray().put(
                 JSONObject().put("address", "2001:db8::10").put("port", 443)
             ))))
-        XrayIpFamilyPolicy.apply(raw, XrayIpFamilyPolicy.IPV4, strict = false) { emptyList() }
+        XrayIpFamilyPolicy.apply(raw, XrayIpFamilyPolicy.IPV4, strict = false) { _, _ -> emptyList() }
     }
 
     @Test
@@ -134,6 +134,6 @@ class XrayIpFamilyPolicyTest {
             .put("settings", JSONObject().put("vnext", JSONArray().put(
                 JSONObject().put("address", "2001:db8::10").put("port", 443)
             ))))
-        XrayIpFamilyPolicy.apply(raw, XrayIpFamilyPolicy.IPV4) { emptyList() }
+        XrayIpFamilyPolicy.apply(raw, XrayIpFamilyPolicy.IPV4) { _, _ -> emptyList() }
     }
 }
