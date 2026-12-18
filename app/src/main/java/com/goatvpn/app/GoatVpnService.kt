@@ -1680,14 +1680,15 @@ class GoatVpnService : VpnService() {
                     EngineRoutePlanner.InputFormat.SHARE_LINK -> {
                         val descriptors = ShareLinkParser.parseSubscriptionDescriptors(SubscriptionTextNormalizer.decode(rawConfig))
                         val config = JSONObject(SingBoxRenderer.renderVpnConfig(descriptors))
-                        val (bootstrapDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
+                        val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
+                        val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.startsWith("FALLBACK") }
                         SingBoxDnsNormalizer.normalize(
                             config,
                             remoteDnsDetour = "proxy",
                             bootstrapDnsEndpoint = bootstrapDnsEndpoint,
                             ipFamily = ipFamily
                         )
-                        Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=$bootstrapDnsEndpoint source=$dnsSource")
+                        Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
                         config.toString()
                     }
                     EngineRoutePlanner.InputFormat.SING_BOX_JSON,
@@ -1847,7 +1848,8 @@ class GoatVpnService : VpnService() {
         // sing-box 1.14 removed legacy DNS "address" servers. Normalize
         // imported configs and install an independent bootstrap resolver so
         // proxy hostnames never depend on DNS routed through that same proxy.
-        val (bootstrapDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
+        val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
+        val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.startsWith("FALLBACK") }
         SingBoxDnsNormalizer.normalize(
             root,
             remoteDnsDetour = selectedTag,
@@ -1855,7 +1857,7 @@ class GoatVpnService : VpnService() {
             bootstrapDnsEndpoint = bootstrapDnsEndpoint,
             ipFamily = ipFamily
         )
-        Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=$bootstrapDnsEndpoint source=$dnsSource")
+        Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
         return root.toString()
     }
 
