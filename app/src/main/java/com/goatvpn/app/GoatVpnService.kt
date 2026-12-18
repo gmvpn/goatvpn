@@ -377,6 +377,36 @@ class GoatVpnService : VpnService() {
      * correctly. Prefer the validated physical network's resolver, the same
      * choice the test processes make, and fall back to the public one.
      */
+    private fun resolveProxyHostOnPhysicalNetwork(hostname: String): List<InetAddress> {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
+            as android.net.ConnectivityManager
+        val candidates = manager.allNetworks.mapNotNull { network ->
+            val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) return@mapNotNull null
+            val priority = when {
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 0
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
+                else -> 2
+            }
+            network to priority
+        }.sortedBy { it.second }
+
+        var lastFailure: Throwable? = null
+        for ((network, _) in candidates) {
+            val addresses = runCatching { network.getAllByName(hostname).toList() }
+                .onFailure { lastFailure = it }
+                .getOrDefault(emptyList())
+            if (addresses.isNotEmpty()) return addresses
+        }
+        throw IllegalStateException(
+            "Unable to resolve proxy server hostname on any validated physical network: $hostname",
+            lastFailure
+        )
+    }
+
     private fun selectMainCoreDnsEndpoint(): Pair<String, String> {
         return runCatching {
             val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
@@ -1478,7 +1508,9 @@ class GoatVpnService : VpnService() {
 
     private fun createXrayConfig(
         fd: Int,
-        outbounds: JSONArray
+        outbounds: JSONArray,
+        ipFamily: String,
+        outboundDnsHosts: JSONObject
     ): String {
 
         val tunInbound = JSONObject()
@@ -1532,7 +1564,16 @@ class GoatVpnService : VpnService() {
         // Keep DNS handling inside the same Xray data plane as application
         // traffic. This prevents raw DNS/UDP packets from depending on remote
         // proxy UDP support and preserves both A and AAAA answers.
-        XrayDnsPolicy.apply(config)
+        val dns = config.optJSONObject("dns") ?: JSONObject()
+        val dnsHosts = dns.optJSONObject("hosts") ?: JSONObject()
+        val outboundHostKeys = outboundDnsHosts.keys()
+        while (outboundHostKeys.hasNext()) {
+            val hostname = outboundHostKeys.next()
+            dnsHosts.put(hostname, outboundDnsHosts.get(hostname))
+        }
+        dns.put("hosts", dnsHosts)
+        config.put("dns", dns)
+        XrayDnsPolicy.apply(config, ipFamily)
         DiagnosticLogger.record(
             category = "DNS",
             event = "TUN_DNS_POLICY_CONFIGURED",
@@ -1543,7 +1584,7 @@ class GoatVpnService : VpnService() {
                 "matchedPort" to 53,
                 "upstreamCount" to 2,
                 "transport" to "DoH",
-                "queryStrategy" to XrayDnsPolicy.QUERY_STRATEGY
+                "queryStrategy" to XrayIpFamilyPolicy.dnsQueryStrategy(ipFamily)
             )
         )
 
@@ -1591,11 +1632,27 @@ class GoatVpnService : VpnService() {
             }
         }
         require(outbounds.length() > 0) { "Xray adapter produced no outbounds" }
-        XrayIpFamilyPolicy.apply(outbounds, ipFamily)
+        val familyResult = XrayIpFamilyPolicy.apply(
+            outbounds,
+            ipFamily,
+            ::resolveProxyHostOnPhysicalNetwork
+        )
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "XRAY_OUTBOUND_HOSTS_RESOLVED",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "ipFamily" to ipFamily,
+                "resolvedHostCount" to familyResult.resolvedHostCount,
+                "selectedAddressCount" to familyResult.selectedAddressCount
+            )
+        )
 
         return createXrayConfig(
             fd = fd,
-            outbounds = outbounds
+            outbounds = outbounds,
+            ipFamily = ipFamily,
+            outboundDnsHosts = familyResult.dnsHosts
         )
     }
 
@@ -1765,7 +1822,30 @@ class GoatVpnService : VpnService() {
         }
         val outbounds = root.optJSONArray("outbounds")
             ?: throw IllegalArgumentException("Xray JSON has no outbounds")
-        XrayIpFamilyPolicy.apply(outbounds, ipFamily)
+        val familyResult = XrayIpFamilyPolicy.apply(
+            outbounds,
+            ipFamily,
+            ::resolveProxyHostOnPhysicalNetwork
+        )
+        val existingDns = root.optJSONObject("dns") ?: JSONObject()
+        val existingHosts = existingDns.optJSONObject("hosts") ?: JSONObject()
+        val resolvedKeys = familyResult.dnsHosts.keys()
+        while (resolvedKeys.hasNext()) {
+            val hostname = resolvedKeys.next()
+            existingHosts.put(hostname, familyResult.dnsHosts.get(hostname))
+        }
+        existingDns.put("hosts", existingHosts)
+        root.put("dns", existingDns)
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "XRAY_OUTBOUND_HOSTS_RESOLVED",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "ipFamily" to ipFamily,
+                "resolvedHostCount" to familyResult.resolvedHostCount,
+                "selectedAddressCount" to familyResult.selectedAddressCount
+            )
+        )
         val env = root.optJSONObject("env") ?: JSONObject()
         env.put("xray.tun.fd", fd.toString())
         root.put("env", env)
@@ -1818,7 +1898,7 @@ class GoatVpnService : VpnService() {
                 .put("statsOutboundUplink", true)
                 .put("statsOutboundDownlink", true)))
         }
-        XrayDnsPolicy.apply(root)
+        XrayDnsPolicy.apply(root, ipFamily)
         ensureXrayMetricsPort()?.let { port ->
             root.put("metrics", JSONObject().put("listen", "127.0.0.1:" + port))
         }
