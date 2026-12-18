@@ -84,6 +84,9 @@ internal object ProbeXrayConfigNormalizer {
         config.put("routing", routing)
 
         val selectedTag = NativeOutboundRoutingPolicy.ensureXrayFallback(config, "probe-socks-in")
+        val selectedRoute = NativeOutboundRoutingPolicy.selectXrayRouteForInbound(
+            config, "probe-socks-in", selectedTag
+        )
         val familyResult = XrayIpFamilyPolicy.apply(
             outbounds,
             XrayIpFamilyPolicy.AUTO,
@@ -134,7 +137,7 @@ internal object ProbeXrayConfigNormalizer {
             JSONObject()
                 .put("type", "field")
                 .put("inboundTag", JSONArray().put("probe-socks-in"))
-                .put("outboundTag", selectedTag)
+                .put(selectedRoute.first, selectedRoute.second)
         )
         for (index in 0 until rules.length()) {
             val rule = rules.optJSONObject(index) ?: continue
