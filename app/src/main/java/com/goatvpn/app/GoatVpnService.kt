@@ -1684,13 +1684,14 @@ class GoatVpnService : VpnService() {
                         SingBoxDnsNormalizer.normalize(
                             config,
                             remoteDnsDetour = "proxy",
-                            bootstrapDnsEndpoint = bootstrapDnsEndpoint
+                            bootstrapDnsEndpoint = bootstrapDnsEndpoint,
+                            ipFamily = ipFamily
                         )
                         Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=$bootstrapDnsEndpoint source=$dnsSource")
                         config.toString()
                     }
                     EngineRoutePlanner.InputFormat.SING_BOX_JSON,
-                    EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY -> buildNativeSingBoxVpnConfig(rawConfig)
+                    EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY -> buildNativeSingBoxVpnConfig(rawConfig, ipFamily)
                     EngineRoutePlanner.InputFormat.XRAY_JSON ->
                         throw IllegalArgumentException("Xray JSON cannot be started by sing-box")
                 }
@@ -1718,7 +1719,7 @@ class GoatVpnService : VpnService() {
         }
     }
 
-    private fun buildNativeSingBoxVpnConfig(rawConfig: String): String {
+    private fun buildNativeSingBoxVpnConfig(rawConfig: String, ipFamily: String): String {
         val normalized = SubscriptionTextNormalizer.decode(rawConfig)
         val adapted = runCatching { SingBoxSubscriptionAdapter.parse(normalized) }.getOrNull()
             ?: runCatching { ClashYamlParser.parse(normalized) }.getOrNull()
@@ -1851,7 +1852,8 @@ class GoatVpnService : VpnService() {
             root,
             remoteDnsDetour = selectedTag,
             addRemoteDnsWhenMissing = root.optJSONObject("dns") == null,
-            bootstrapDnsEndpoint = bootstrapDnsEndpoint
+            bootstrapDnsEndpoint = bootstrapDnsEndpoint,
+            ipFamily = ipFamily
         )
         Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=$bootstrapDnsEndpoint source=$dnsSource")
         return root.toString()
