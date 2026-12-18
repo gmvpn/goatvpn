@@ -124,6 +124,26 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun replacesDnsInboundRouteThatWouldLoopIntoDnsOutbound() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "node-proxy"))
+                .put(JSONObject().put("protocol", "dns").put("tag", XrayDnsPolicy.OUTBOUND_TAG)))
+            .put("routing", JSONObject().put("rules", JSONArray().put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("inboundTag", XrayDnsPolicy.DEFAULT_DNS_TAG)
+                    .put("outboundTag", XrayDnsPolicy.OUTBOUND_TAG)
+            )))
+
+        XrayDnsPolicy.apply(config)
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals("node-proxy", rules.getJSONObject(0).getString("outboundTag"))
+        assertEquals(XrayDnsPolicy.DEFAULT_DNS_TAG, rules.getJSONObject(0).getString("inboundTag"))
+    }
+
+    @Test
     fun preservesExplicitDnsRouteWhenInboundTagIsAString() {
         val config = JSONObject()
             .put("outbounds", JSONArray()
