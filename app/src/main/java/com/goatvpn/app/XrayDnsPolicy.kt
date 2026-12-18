@@ -16,6 +16,7 @@ import org.json.JSONObject
  */
 internal object XrayDnsPolicy {
     const val OUTBOUND_TAG = "goat-dns-out"
+    const val DEFAULT_DNS_TAG = "dns-module"
     private val upstreams = listOf(
         "https://cloudflare-dns.com/dns-query",
         "https://dns.google/dns-query"
@@ -42,6 +43,8 @@ internal object XrayDnsPolicy {
         // user-supplied records and split-DNS servers. The active family policy
         // is applied explicitly to each nameserver below.
         val dns = config.optJSONObject("dns")?.let { JSONObject(it.toString()) } ?: JSONObject()
+        val dnsInboundTag = dns.optString("tag").ifBlank { DEFAULT_DNS_TAG }
+        dns.put("tag", dnsInboundTag)
         val servers = dns.optJSONArray("servers") ?: JSONArray()
         val existingServerStrings = mutableSetOf<String>()
         for (index in 0 until servers.length()) {
@@ -107,14 +110,14 @@ internal object XrayDnsPolicy {
             val alreadyRouted = (0 until existingRules.length()).any { index ->
                 val rule = existingRules.optJSONObject(index) ?: return@any false
                 val inboundTags = rule.optJSONArray("inboundTag") ?: JSONArray()
-                (0 until inboundTags.length()).any { inboundTags.optString(it) == "dns" } &&
+                (0 until inboundTags.length()).any { inboundTags.optString(it) == dnsInboundTag } &&
                     (rule.optString("outboundTag").isNotBlank() || rule.optString("balancerTag").isNotBlank())
             }
             if (!alreadyRouted) {
                 rules.put(
                     JSONObject()
                         .put("type", "field")
-                        .put("inboundTag", JSONArray().put("dns"))
+                        .put("inboundTag", JSONArray().put(dnsInboundTag))
                         .put(routeField, routeTag)
                 )
             }
