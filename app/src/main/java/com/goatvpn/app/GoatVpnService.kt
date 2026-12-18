@@ -1868,6 +1868,10 @@ class GoatVpnService : VpnService() {
                 val mapped = JSONArray()
                 for (tagIndex in 0 until values.length()) {
                     val oldTag = values.getString(tagIndex)
+                    if (oldTag == "dns") {
+                        if ((0 until mapped.length()).none { mapped.getString(it) == "dns" }) mapped.put("dns")
+                        continue
+                    }
                     require(oldTag in originalInboundTags) {
                         "Native Xray route references unknown inbound tag: " + oldTag
                     }
