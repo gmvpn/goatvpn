@@ -36,6 +36,9 @@ internal object ProbeXrayConfigNormalizer {
         val originalInboundTags = (0 until (config.optJSONArray("inbounds")?.length() ?: 0))
             .mapNotNull { config.optJSONArray("inbounds")?.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
             .toSet()
+        require(dnsInboundTag !in originalInboundTags) {
+            "Xray DNS inbound tag conflicts with imported Probe inbound: " + dnsInboundTag
+        }
 
         val routing = config.optJSONObject("routing") ?: JSONObject()
         if (routing.has("rules") && routing.optJSONArray("rules") == null) {
