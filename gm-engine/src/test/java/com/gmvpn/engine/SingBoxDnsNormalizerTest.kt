@@ -352,6 +352,38 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun usesProxyRoutedDohAsDefaultWhenOnlyPlainUdpDnsIsConfigured() {
+        val plainDns = JSONObject()
+            .put("type", "udp")
+            .put("tag", "carrier-dns")
+            .put("server", "10.0.0.1")
+            .put("server_port", 53)
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray().put(plainDns)))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = "proxy",
+            addRemoteDnsWhenMissing = true,
+            ensureDnsHijack = true
+        )
+
+        val dns = config.getJSONObject("dns")
+        assertNotEquals("carrier-dns", dns.getString("final"))
+        val primary = (0 until dns.getJSONArray("servers").length())
+            .map { dns.getJSONArray("servers").getJSONObject(it) }
+            .first { it.optString("tag") == dns.getString("final") }
+        assertEquals("https", primary.getString("type"))
+        assertEquals("proxy", primary.getString("detour"))
+        assertTrue((0 until dns.getJSONArray("servers").length()).any {
+            dns.getJSONArray("servers").getJSONObject(it).optString("tag") == "carrier-dns"
+        })
+    }
+
+    @Test
     fun retriesCarrierInjectedDnsAnswersThroughAlternateDohAndFailsClosed() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(JSONObject()
