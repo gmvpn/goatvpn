@@ -1686,7 +1686,8 @@ class GoatVpnService : VpnService() {
                             config,
                             remoteDnsDetour = "proxy",
                             bootstrapDnsEndpoint = bootstrapDnsEndpoint,
-                            ipFamily = ipFamily
+                            ipFamily = ipFamily,
+                            ensureDnsHijack = true
                         )
                         Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
                         config.toString()
@@ -1855,7 +1856,8 @@ class GoatVpnService : VpnService() {
             remoteDnsDetour = selectedTag,
             addRemoteDnsWhenMissing = root.optJSONObject("dns") == null,
             bootstrapDnsEndpoint = bootstrapDnsEndpoint,
-            ipFamily = ipFamily
+            ipFamily = ipFamily,
+            ensureDnsHijack = true
         )
         Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
         return root.toString()
