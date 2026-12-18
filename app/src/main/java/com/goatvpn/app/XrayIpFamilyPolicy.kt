@@ -33,6 +33,12 @@ internal object XrayIpFamilyPolicy {
         outbounds: JSONArray,
         family: String,
         resolveHost: (String) -> List<InetAddress>
+    ): Result = apply(outbounds, family) { hostname, _ -> resolveHost(hostname) }
+
+    fun apply(
+        outbounds: JSONArray,
+        family: String,
+        resolveHost: (String, String) -> List<InetAddress>
     ): Result {
         require(family == AUTO || family == IPV4 || family == IPV6) {
             "Unsupported IP family: $family"
@@ -87,7 +93,7 @@ internal object XrayIpFamilyPolicy {
                     continue
                 }
 
-                val resolved = runCatching { resolveHost(hostname) }.getOrElse { error ->
+                val resolved = runCatching { resolveHost(hostname, family) }.getOrElse { error ->
                     throw IllegalStateException("Failed to resolve proxy server hostname '$hostname'", error)
                 }
                 val selected = resolved.distinctBy { it.hostAddress }
@@ -145,15 +151,12 @@ internal object XrayIpFamilyPolicy {
         return value
     }
 
-    private fun isUsableResolvedAddress(address: InetAddress): Boolean {
-        if (address.isAnyLocalAddress || address.isLoopbackAddress ||
-            address.isLinkLocalAddress || address.isSiteLocalAddress || address.isMulticastAddress
-        ) return false
-        if (address is Inet6Address) {
-            val first = address.address.firstOrNull()?.toInt()?.and(0xff) ?: return false
-            if ((first and 0xfe) == 0xfc) return false // IPv6 unique-local address
-        }
-        return true
+    internal fun isUsableResolvedAddress(address: InetAddress): Boolean {
+        // Private IPv4 and IPv6 ULA endpoints are valid for user-managed
+        // LAN/VPN deployments. Reject only addresses that cannot be used as
+        // a remote peer or would create an obvious local/loopback route.
+        return !address.isAnyLocalAddress && !address.isLoopbackAddress &&
+            !address.isLinkLocalAddress && !address.isMulticastAddress
     }
 
     private fun parseIpLiteral(value: String): InetAddress? {
