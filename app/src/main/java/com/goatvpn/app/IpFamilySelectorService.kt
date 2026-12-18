@@ -672,6 +672,7 @@ class IpFamilySelectorService : Service() {
             mapOf(
                 "resolvedHostCount" to familyResult.resolvedHostCount,
                 "selectedAddressCount" to familyResult.selectedAddressCount,
+                "resolvedHosts" to familyResult.dnsHosts.toString(),
                 "network" to network.toString()
             )
         )
