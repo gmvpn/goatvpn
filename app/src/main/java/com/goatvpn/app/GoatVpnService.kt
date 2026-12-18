@@ -1854,6 +1854,8 @@ class GoatVpnService : VpnService() {
             .mapNotNull { originalInbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
             .distinct()
         val tunTag = "tun-in"
+        val dnsInboundTag = root.optJSONObject("dns")?.optString("tag").orEmpty()
+            .ifBlank { XrayDnsPolicy.DEFAULT_DNS_TAG }
         val routing = root.optJSONObject("routing")
         val routingRules = routing?.optJSONArray("rules")
         if (routingRules != null) {
@@ -1868,8 +1870,8 @@ class GoatVpnService : VpnService() {
                 val mapped = JSONArray()
                 for (tagIndex in 0 until values.length()) {
                     val oldTag = values.getString(tagIndex)
-                    if (oldTag == "dns") {
-                        if ((0 until mapped.length()).none { mapped.getString(it) == "dns" }) mapped.put("dns")
+                    if (oldTag == "dns" || oldTag == "dns-module" || oldTag == dnsInboundTag) {
+                        if ((0 until mapped.length()).none { mapped.getString(it) == oldTag }) mapped.put(oldTag)
                         continue
                     }
                     require(oldTag in originalInboundTags) {
