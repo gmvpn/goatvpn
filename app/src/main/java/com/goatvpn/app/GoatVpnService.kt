@@ -46,6 +46,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigInteger
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URL
 import java.util.concurrent.atomic.AtomicLong
@@ -428,9 +430,10 @@ class GoatVpnService : VpnService() {
         )
     }
 
-    private fun resolveProxyHostOnPhysicalNetwork(hostname: String): List<InetAddress> {
+    private fun resolveProxyHostOnPhysicalNetwork(hostname: String, family: String): List<InetAddress> {
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
             as android.net.ConnectivityManager
+        val activeNetwork = manager.activeNetwork
         val candidates = manager.allNetworks.mapNotNull { network ->
             val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
             if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
@@ -438,6 +441,7 @@ class GoatVpnService : VpnService() {
                 !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             ) return@mapNotNull null
             val priority = when {
+                network == activeNetwork -> -1
                 caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 0
                 caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
                 else -> 2
@@ -447,7 +451,7 @@ class GoatVpnService : VpnService() {
 
         var lastFailure: Throwable? = null
         for ((network, _) in candidates) {
-            val addresses = runCatching { network.getAllByName(hostname).toList() }
+            val answers = runCatching { network.getAllByName(hostname).toList() }
                 .onFailure {
                     lastFailure = it
                     DiagnosticLogger.record(
@@ -458,6 +462,13 @@ class GoatVpnService : VpnService() {
                     )
                 }
                 .getOrDefault(emptyList())
+            val addresses = answers.filter { address ->
+                XrayIpFamilyPolicy.isUsableResolvedAddress(address) && when (family) {
+                    XrayIpFamilyPolicy.IPV4 -> address is Inet4Address
+                    XrayIpFamilyPolicy.IPV6 -> address is Inet6Address
+                    else -> true
+                }
+            }
             if (addresses.isNotEmpty()) {
                 DiagnosticLogger.record(
                     category = "DNS",
@@ -466,14 +477,28 @@ class GoatVpnService : VpnService() {
                     fields = mapOf(
                         "hostname" to hostname,
                         "network" to network.toString(),
+                        "requestedFamily" to family,
                         "answers" to addresses.joinToString(",") { it.hostAddress ?: "" }
                     )
                 )
                 return addresses
             }
+            if (answers.isNotEmpty()) {
+                DiagnosticLogger.record(
+                    category = "DNS",
+                    event = "XRAY_BOOTSTRAP_DNS_FAMILY_MISMATCH",
+                    module = "GoatVpnService",
+                    fields = mapOf(
+                        "hostname" to hostname,
+                        "network" to network.toString(),
+                        "requestedFamily" to family,
+                        "answers" to answers.joinToString(",") { it.hostAddress ?: "" }
+                    )
+                )
+            }
         }
         throw IllegalStateException(
-            "Unable to resolve proxy server hostname on any validated physical network: $hostname",
+            "Unable to resolve proxy server hostname on any validated physical network for $family: $hostname",
             lastFailure
         )
     }
@@ -1644,7 +1669,7 @@ class GoatVpnService : VpnService() {
         }
         dns.put("hosts", dnsHosts)
         config.put("dns", dns)
-        XrayDnsPolicy.apply(config, ipFamily)
+        XrayDnsPolicy.apply(config, ipFamily, ::resolveProxyHostOnPhysicalNetwork)
         logXrayDnsPolicy(config, ipFamily, "generated")
 
         ensureXrayMetricsPort()?.let { port ->
@@ -1694,7 +1719,8 @@ class GoatVpnService : VpnService() {
         val familyResult = XrayIpFamilyPolicy.apply(
             outbounds,
             ipFamily,
-            ::resolveProxyHostOnPhysicalNetwork
+            strict = false,
+            resolveHost = ::resolveProxyHostOnPhysicalNetwork
         )
         DiagnosticLogger.record(
             category = "DNS",
@@ -1703,7 +1729,8 @@ class GoatVpnService : VpnService() {
             fields = mapOf(
                 "ipFamily" to ipFamily,
                 "resolvedHostCount" to familyResult.resolvedHostCount,
-                "selectedAddressCount" to familyResult.selectedAddressCount
+                "selectedAddressCount" to familyResult.selectedAddressCount,
+                "unresolvedHostCount" to familyResult.unresolvedHostCount
             )
         )
 
@@ -1800,64 +1827,100 @@ class GoatVpnService : VpnService() {
         }
         val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
         val endpoints = root.optJSONArray("endpoints") ?: JSONArray()
-        var selectedTag: String? = null
+        val endpointTagSet = mutableSetOf<String>()
+        val outboundTagSet = mutableSetOf<String>()
         for (index in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(index)
                 ?: throw IllegalArgumentException("Invalid sing-box outbound at index " + index)
             val type = outbound.optString("type").lowercase()
             if (type.isBlank()) throw IllegalArgumentException("Sing-box outbound has no type at index " + index)
-            if (type !in setOf("direct", "block", "dns")) {
-                val tag = outbound.optString("tag").ifBlank { "gm-native-outbound-" + index }
-                outbound.put("tag", tag)
-                selectedTag = tag
-                break
-            }
+            if (outbound.optString("tag").isBlank()) outbound.put("tag", "gm-native-outbound-" + index)
+            val tag = outbound.optString("tag")
+            require(outboundTagSet.add(tag)) { "Duplicate sing-box outbound tag: $tag" }
         }
-        if (selectedTag == null && endpoints.length() > 0) {
-            val endpointTags = JSONArray()
-            for (index in 0 until endpoints.length()) {
-                val endpoint = endpoints.optJSONObject(index)
-                    ?: throw IllegalArgumentException("Invalid sing-box endpoint at index " + index)
-                if (endpoint.optString("type").isBlank()) {
-                    throw IllegalArgumentException("Sing-box endpoint has no type at index " + index)
-                }
-                val tag = endpoint.optString("tag").ifBlank { "gm-native-endpoint-" + index }
-                endpoint.put("tag", tag)
-                endpointTags.put(tag)
+        for (index in 0 until endpoints.length()) {
+            val endpoint = endpoints.optJSONObject(index)
+                ?: throw IllegalArgumentException("Invalid sing-box endpoint at index " + index)
+            if (endpoint.optString("type").isBlank()) {
+                throw IllegalArgumentException("Sing-box endpoint has no type at index " + index)
             }
-            if (endpointTags.length() > 0) {
-                val hasDirect = (0 until outbounds.length()).any {
-                    outbounds.optJSONObject(it)?.optString("type")?.equals("direct", true) == true
-                }
-                if (!hasDirect) outbounds.put(JSONObject().put("type", "direct").put("tag", "gm-native-direct"))
-                val selectorTag = "gm-native-endpoint-selector"
-                outbounds.put(JSONObject()
-                    .put("type", "selector")
-                    .put("tag", selectorTag)
-                    .put("outbounds", endpointTags)
-                    .put("default", endpointTags.getString(0)))
-                selectedTag = selectorTag
-            }
+            val tag = endpoint.optString("tag").ifBlank { "gm-native-endpoint-" + index }
+            endpoint.put("tag", tag)
+            require(tag !in outboundTagSet) { "Sing-box endpoint tag collides with outbound tag: $tag" }
+            require(endpointTagSet.add(tag)) { "Duplicate sing-box endpoint tag: $tag" }
         }
-        if (selectedTag == null) {
-            throw IllegalArgumentException("sing-box config has no usable outbound or endpoint")
+
+        NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTagSet)
+        var selectedTag = runCatching {
+            NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTagSet)
+        }.getOrNull()
+        if (selectedTag == null && endpointTagSet.isNotEmpty()) {
+            val hasDirect = (0 until outbounds.length()).any {
+                outbounds.optJSONObject(it)?.optString("type")?.equals("direct", true) == true
+            }
+            if (!hasDirect) {
+                var directTag = "gm-native-direct"
+                var directSuffix = 2
+                while (directTag in outboundTagSet || directTag in endpointTagSet) {
+                    directTag = "gm-native-direct-$directSuffix"
+                    directSuffix++
+                }
+                outbounds.put(JSONObject().put("type", "direct").put("tag", directTag))
+                outboundTagSet.add(directTag)
+            }
+            var selectorTag = "gm-native-endpoint-selector"
+            var suffix = 2
+            while ((0 until outbounds.length()).any {
+                    outbounds.optJSONObject(it)?.optString("tag") == selectorTag
+                }
+            ) {
+                selectorTag = "gm-native-endpoint-selector-$suffix"
+                suffix++
+            }
+            outbounds.put(JSONObject()
+                .put("type", "selector")
+                .put("tag", selectorTag)
+                .put("outbounds", JSONArray().also { tags -> endpointTagSet.forEach { tags.put(it) } })
+                .put("default", endpointTagSet.first()))
+            NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTagSet)
+            selectedTag = NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTagSet)
+        }
+        if (selectedTag.isNullOrBlank()) {
+            throw IllegalArgumentException("sing-box config has no usable proxy outbound or endpoint")
         }
         root.put("outbounds", outbounds)
         if (endpoints.length() > 0) root.put("endpoints", endpoints)
-        if (selectedTag == "gm-native-endpoint-selector") {
-            val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
-            val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.contains("FALLBACK") }
-            SingBoxDnsNormalizer.normalize(
-                root,
-                remoteDnsDetour = selectedTag,
-                addRemoteDnsWhenMissing = (root.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0) == 0,
-                bootstrapDnsEndpoint = bootstrapDnsEndpoint,
-                ipFamily = ipFamily,
-                ensureDnsHijack = true
-            )
-            Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
-            logSingBoxDnsSummary(root, "native")
+        // Preserve an explicitly selected proxy selector/urltest when valid.
+        // Otherwise use the first usable proxy/endpoint chosen above. A native
+        // config must never silently inherit a leading direct outbound.
+        val route = root.optJSONObject("route") ?: JSONObject()
+        val declaredFinal = route.optString("final")
+        val declaredFinalIsOutbound = (0 until outbounds.length()).any { index ->
+            outbounds.optJSONObject(index)?.optString("tag") == declaredFinal
         }
+        val declaredFinalIsProxy = declaredFinalIsOutbound &&
+            NativeOutboundRoutingPolicy.isSingBoxProxyTag(outbounds, declaredFinal, endpointTagSet)
+        val effectiveSelectedTag = if (declaredFinalIsProxy) declaredFinal else selectedTag
+        NativeOutboundRoutingPolicy.setSingBoxFinal(route, effectiveSelectedTag, outbounds)
+        root.put("route", route)
+
+        // Run the same 1.14.x DNS migration/bootstrap path for every native
+        // sing-box config, not only endpoint-based configs. Previously ordinary
+        // native outbounds skipped DNS normalization and TUN DNS hijacking.
+        val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
+        val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.contains("FALLBACK") }
+        val dnsServerCount = root.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0
+        SingBoxDnsNormalizer.normalize(
+            root,
+            remoteDnsDetour = effectiveSelectedTag,
+            addRemoteDnsWhenMissing = dnsServerCount == 0,
+            bootstrapDnsEndpoint = bootstrapDnsEndpoint,
+            ipFamily = ipFamily,
+            ensureDnsHijack = true
+        )
+        Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
+        Log.i("GoatVPN", "SINGBOX_NATIVE_DEFAULT_OUTBOUND=$effectiveSelectedTag originalFinal=${declaredFinal.ifBlank { "unset" }}")
+        logSingBoxDnsSummary(root, "native")
         return root.toString()
     }
 
@@ -1884,30 +1947,6 @@ class GoatVpnService : VpnService() {
         }
         val outbounds = root.optJSONArray("outbounds")
             ?: throw IllegalArgumentException("Xray JSON has no outbounds")
-        val familyResult = XrayIpFamilyPolicy.apply(
-            outbounds,
-            ipFamily,
-            ::resolveProxyHostOnPhysicalNetwork
-        )
-        val existingDns = root.optJSONObject("dns") ?: JSONObject()
-        val existingHosts = existingDns.optJSONObject("hosts") ?: JSONObject()
-        val resolvedKeys = familyResult.dnsHosts.keys()
-        while (resolvedKeys.hasNext()) {
-            val hostname = resolvedKeys.next()
-            existingHosts.put(hostname, familyResult.dnsHosts.get(hostname))
-        }
-        existingDns.put("hosts", existingHosts)
-        root.put("dns", existingDns)
-        DiagnosticLogger.record(
-            category = "DNS",
-            event = "XRAY_OUTBOUND_HOSTS_RESOLVED",
-            module = "GoatVpnService",
-            fields = mapOf(
-                "ipFamily" to ipFamily,
-                "resolvedHostCount" to familyResult.resolvedHostCount,
-                "selectedAddressCount" to familyResult.selectedAddressCount
-            )
-        )
         val env = root.optJSONObject("env") ?: JSONObject()
         env.put("xray.tun.fd", fd.toString())
         root.put("env", env)
@@ -1944,7 +1983,37 @@ class GoatVpnService : VpnService() {
                 rule.put("inboundTag", mapped)
             }
         }
-        NativeOutboundRoutingPolicy.ensureXrayFallback(root, tunTag)
+        val selectedXrayOutboundTag = NativeOutboundRoutingPolicy.ensureXrayFallback(root, tunTag)
+        val nativeOutbounds = root.optJSONArray("outbounds")
+            ?: throw IllegalStateException("Native Xray config has no outbounds")
+        val familyResult = XrayIpFamilyPolicy.apply(
+            nativeOutbounds,
+            ipFamily,
+            strict = false,
+            resolveHost = ::resolveProxyHostOnPhysicalNetwork
+        )
+        val nativeDns = root.optJSONObject("dns") ?: JSONObject()
+        val nativeDnsHosts = nativeDns.optJSONObject("hosts") ?: JSONObject()
+        val resolvedHosts = familyResult.dnsHosts
+        val resolvedKeys = resolvedHosts.keys()
+        while (resolvedKeys.hasNext()) {
+            val hostname = resolvedKeys.next()
+            if (!nativeDnsHosts.has(hostname)) nativeDnsHosts.put(hostname, resolvedHosts.get(hostname))
+        }
+        nativeDns.put("hosts", nativeDnsHosts)
+        root.put("dns", nativeDns)
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "XRAY_NATIVE_OUTBOUND_HOSTS_RESOLVED",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "selectedOutbound" to selectedXrayOutboundTag,
+                "ipFamily" to ipFamily,
+                "resolvedHostCount" to familyResult.resolvedHostCount,
+                "selectedAddressCount" to familyResult.selectedAddressCount,
+                "unresolvedHostCount" to familyResult.unresolvedHostCount
+            )
+        )
         val tunInbound = JSONObject()
             .put("tag", tunTag)
             .put("port", 0)
@@ -1966,7 +2035,7 @@ class GoatVpnService : VpnService() {
                 .put("statsOutboundUplink", true)
                 .put("statsOutboundDownlink", true)))
         }
-        XrayDnsPolicy.apply(root, ipFamily)
+        XrayDnsPolicy.apply(root, ipFamily, ::resolveProxyHostOnPhysicalNetwork)
         logXrayDnsPolicy(root, ipFamily, "native")
         ensureXrayMetricsPort()?.let { port ->
             root.put("metrics", JSONObject().put("listen", "127.0.0.1:" + port))

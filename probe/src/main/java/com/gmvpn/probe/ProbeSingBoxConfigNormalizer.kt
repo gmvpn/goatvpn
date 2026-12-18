@@ -1,9 +1,11 @@
 package com.gmvpn.probe
 
 import com.gmvpn.engine.SingBoxDnsNormalizer
+import com.gmvpn.engine.NativeOutboundRoutingPolicy
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.InetAddress
 
 /**
  * Converts imported sing-box documents into an isolated Probe-only SOCKS path.
@@ -15,6 +17,86 @@ internal object ProbeSingBoxConfigNormalizer {
     fun prepare(config: JSONObject, finalTag: String, socksPort: Int, cellularDnsServers: List<String> = emptyList()) {
         require(finalTag.isNotBlank()) { "Probe proxy outbound tag is empty" }
         require(socksPort in 1..65535) { "Invalid Probe SOCKS port" }
+        val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
+        val endpoints = config.optJSONArray("endpoints") ?: JSONArray()
+        val outboundTags = mutableSetOf<String>()
+        for (index in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(index)
+                ?: throw IllegalArgumentException("Invalid Probe sing-box outbound at index $index")
+            val type = outbound.optString("type").lowercase()
+            require(type.isNotBlank()) { "Probe sing-box outbound has no type at index $index" }
+            var tag = outbound.optString("tag")
+            if (tag.isBlank()) {
+                val preferred = if (type in setOf("direct", "block", "dns")) type
+                else "gm-probe-outbound-$index"
+                tag = preferred
+                var suffix = 2
+                while (tag in outboundTags) {
+                    tag = "$preferred-$suffix"
+                    suffix++
+                }
+                outbound.put("tag", tag)
+            }
+            require(outboundTags.add(tag)) { "Duplicate Probe sing-box outbound tag: $tag" }
+        }
+        val endpointTags = mutableSetOf<String>()
+        for (index in 0 until endpoints.length()) {
+            val endpoint = endpoints.optJSONObject(index)
+                ?: throw IllegalArgumentException("Invalid Probe sing-box endpoint at index $index")
+            require(endpoint.optString("type").isNotBlank()) {
+                "Probe sing-box endpoint has no type at index $index"
+            }
+            val tag = endpoint.optString("tag").ifBlank { "gm-probe-endpoint-$index" }
+            endpoint.put("tag", tag)
+            require(tag !in outboundTags) { "Probe endpoint tag collides with outbound tag: $tag" }
+            require(endpointTags.add(tag)) { "Duplicate Probe sing-box endpoint tag: $tag" }
+        }
+        NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTags)
+        val requestedFinalIsOutbound = (0 until outbounds.length()).any {
+            outbounds.optJSONObject(it)?.optString("tag") == finalTag
+        }
+        val requestedFinalIsProxy = requestedFinalIsOutbound &&
+            NativeOutboundRoutingPolicy.isSingBoxProxyTag(outbounds, finalTag, endpointTags)
+        var effectiveFinalTag = if (requestedFinalIsProxy) finalTag else runCatching {
+            NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTags)
+        }.getOrNull()
+        if (effectiveFinalTag == null && endpointTags.isNotEmpty()) {
+            val hasDirect = (0 until outbounds.length()).any {
+                outbounds.optJSONObject(it)?.optString("type")?.equals("direct", true) == true
+            }
+            if (!hasDirect) {
+                var directTag = "gm-probe-direct"
+                var directSuffix = 2
+                while (directTag in outboundTags || directTag in endpointTags) {
+                    directTag = "gm-probe-direct-$directSuffix"
+                    directSuffix++
+                }
+                outbounds.put(JSONObject().put("type", "direct").put("tag", directTag))
+                outboundTags.add(directTag)
+            }
+            var selectorTag = "gm-probe-endpoint-selector"
+            var suffix = 2
+            while ((0 until outbounds.length()).any {
+                    outbounds.optJSONObject(it)?.optString("tag") == selectorTag
+                }
+            ) {
+                selectorTag = "gm-probe-endpoint-selector-$suffix"
+                suffix++
+            }
+            outbounds.put(JSONObject()
+                .put("type", "selector")
+                .put("tag", selectorTag)
+                .put("outbounds", JSONArray().also { tags -> endpointTags.forEach { tags.put(it) } })
+                .put("default", endpointTags.first()))
+            NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTags)
+            effectiveFinalTag = NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTags)
+        }
+        val selectedFinalTag = effectiveFinalTag?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException(
+                "Probe selected outbound tag does not exist or is not proxy-capable: $finalTag"
+            )
+        config.put("outbounds", outbounds)
+        if (endpoints.length() > 0) config.put("endpoints", endpoints)
 
         config.put("inbounds", JSONArray().put(
             JSONObject()
@@ -29,7 +111,7 @@ internal object ProbeSingBoxConfigNormalizer {
         val probeRule = JSONObject()
             .put("inbound", JSONArray().put("gm-probe-socks"))
             .put("action", "route")
-            .put("outbound", finalTag)
+            .put("outbound", selectedFinalTag)
 
         // JSONArray.put(index, value) replaces an existing element on Android;
         // it does not insert. Build a new array to truly prepend the Probe rule
@@ -40,7 +122,13 @@ internal object ProbeSingBoxConfigNormalizer {
             if (rule != null && rule !== JSONObject.NULL) rules.put(rule)
         }
         route.put("rules", rules)
-        if (route.optString("final").isBlank()) route.put("final", finalTag)
+        val currentFinal = route.optString("final")
+        val currentFinalIsOutbound = (0 until outbounds.length()).any {
+            outbounds.optJSONObject(it)?.optString("tag") == currentFinal
+        }
+        val currentFinalIsProxy = currentFinalIsOutbound &&
+            NativeOutboundRoutingPolicy.isSingBoxProxyTag(outbounds, currentFinal, endpointTags)
+        if (!currentFinalIsProxy) route.put("final", selectedFinalTag)
 
         // Probe's process is already bound to the verified IranCell Network.
         // sing-box interface auto-detection is unnecessary here and can select
@@ -51,14 +139,15 @@ internal object ProbeSingBoxConfigNormalizer {
         SingBoxDnsNormalizer.migrateLegacyDnsServers(config)
         configureCellularDns(config, cellularDnsServers)
 
-        val bootstrapHost = cellularDnsServers.firstOrNull { !it.contains(":") }
-            ?: cellularDnsServers.firstOrNull()
+        val bootstrapHost = selectUsableCellularDnsAddress(cellularDnsServers)
         val bootstrapEndpoint = bootstrapHost?.let {
             if (it.contains(":")) "[$it]:53" else "$it:53"
         }
+        val dnsServerCount = config.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0
         SingBoxDnsNormalizer.normalize(
             config,
-            remoteDnsDetour = finalTag,
+            remoteDnsDetour = selectedFinalTag,
+            addRemoteDnsWhenMissing = dnsServerCount == 0,
             bootstrapDnsEndpoint = bootstrapEndpoint,
             ensureDnsHijack = false
         )
@@ -72,58 +161,68 @@ internal object ProbeSingBoxConfigNormalizer {
      * bootstrap here; an explicit detour to an empty direct outbound is invalid.
      */
     private fun configureCellularDns(config: JSONObject, cellularDnsServers: List<String>) {
-        // Prefer IPv4 where the cellular network advertises both families; it
-        // avoids a dead IPv6-only resolver on IPv4-only mobile APNs.
-        val dnsAddress = cellularDnsServers.firstOrNull { !it.contains(":") }
-            ?: cellularDnsServers.firstOrNull { it.isNotBlank() }
-            ?: return
+        // Never feed loopback, wildcard, multicast or link-local addresses back
+        // into the isolated Go resolver. Some Android ROMs advertise 127.0.0.1
+        // or ::1 in LinkProperties even though no resolver listens in this process.
+        val dnsAddress = selectUsableCellularDnsAddress(cellularDnsServers)
         val dns = config.optJSONObject("dns") ?: JSONObject()
         val servers = dns.optJSONArray("servers") ?: JSONArray()
 
-        fun isLoopback(hostValue: String): Boolean {
-            val host = hostValue.trim().removePrefix("[").removeSuffix("]").lowercase()
-            return host == "localhost" || host == "::1" ||
-                host == "0:0:0:0:0:0:0:1" || host.startsWith("127.") ||
-                host == "0.0.0.0"
-        }
-
-        // Rewrite local/loopback entries in place so any existing DNS rules
-        // that reference their tags continue to work.
         for (index in 0 until servers.length()) {
             val server = servers.optJSONObject(index) ?: continue
-            if (server.optString("type").equals("local", ignoreCase = true) ||
-                isLoopback(server.optString("server"))) {
+            val type = server.optString("type")
+            val host = server.optString("server")
+            val replace = type.equals("local", ignoreCase = true) || isUnusableDnsAddress(host)
+            if (!replace) continue
+
+            if (dnsAddress != null) {
                 server.put("type", "udp")
                 server.put("server", dnsAddress)
                 server.put("server_port", 53)
-                server.remove("tls")
-                server.remove("path")
-                server.remove("headers")
-                server.remove("client_subnet")
+            } else {
+                // Fall back to the Android resolver instead of retaining a
+                // known-dead loopback address when no physical DNS is exposed.
+                server.put("type", "local")
+                server.put("prefer_go", true)
+                server.remove("server")
+                server.remove("server_port")
             }
-        }
-
-        val finalTag = dns.optString("final")
-        val finalServer = (0 until servers.length())
-            .mapNotNull { servers.optJSONObject(it) }
-            .firstOrNull { it.optString("tag") == finalTag }
-        if (finalTag.isBlank() || finalServer == null) {
-            val tag = "gm-probe-cellular-dns"
-            val existing = (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
-                .firstOrNull { it.optString("tag") == tag }
-            val server = existing ?: JSONObject().also { servers.put(it) }
-            server.put("type", "udp")
-            server.put("tag", tag)
-            server.put("server", dnsAddress)
-            server.put("server_port", 53)
             server.remove("tls")
             server.remove("path")
             server.remove("headers")
             server.remove("client_subnet")
-            dns.put("final", tag)
         }
+
+        // Do not create a plain UDP final merely because the profile omitted
+        // DNS servers. The shared normalizer will install the proxy-routed DoH
+        // fallback and use dnsAddress only for bootstrap resolution.
         dns.put("servers", servers)
         config.put("dns", dns)
+    }
+
+    private fun selectUsableCellularDnsAddress(values: List<String>): String? {
+        val usable = values.mapNotNull { raw ->
+            val host = raw.trim().removePrefix("[").substringBefore("]").substringBefore("%")
+            if (host.isBlank()) return@mapNotNull null
+            val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return@mapNotNull null
+            if (address.isAnyLocalAddress || address.isLoopbackAddress ||
+                address.isMulticastAddress || address.isLinkLocalAddress
+            ) return@mapNotNull null
+            address.hostAddress?.substringBefore("%")
+        }.distinct()
+        return usable.firstOrNull { it.contains(".") } ?: usable.firstOrNull()
+    }
+
+    private fun isUnusableDnsAddress(value: String): Boolean {
+        val host = value.trim().removePrefix("[").substringBefore("]").substringBefore("%")
+        if (host.isBlank()) return false
+        if (host.equals("localhost", ignoreCase = true)) return true
+        val ipv4Parts = host.split(".")
+        val looksLikeIpv4 = ipv4Parts.size == 4 && ipv4Parts.all { it.toIntOrNull()?.let { part -> part in 0..255 } == true }
+        if (!looksLikeIpv4 && !host.contains(":")) return false
+        val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
+        return address.isAnyLocalAddress || address.isLoopbackAddress ||
+            address.isMulticastAddress || address.isLinkLocalAddress
     }
 
 }

@@ -3,6 +3,8 @@ package com.gmvpn.engine
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
+import java.net.InetAddress
+import java.net.Inet6Address
 
 /**
  * Normalizes sing-box DNS bootstrap and legacy DNS-server syntax before a
@@ -23,6 +25,7 @@ object SingBoxDnsNormalizer {
         val dns = config.optJSONObject("dns") ?: return
         val servers = dns.optJSONArray("servers") ?: return
         migrateLegacyServers(servers)
+        migrateLegacyFakeIp(dns, servers)
         dns.put("servers", servers)
     }
 
@@ -34,17 +37,38 @@ object SingBoxDnsNormalizer {
         ipFamily: String = "AUTO",
         ensureDnsHijack: Boolean = false
     ): JSONObject {
-        val domainStrategy = when (ipFamily.uppercase()) {
+        val normalizedIpFamily = ipFamily.uppercase()
+        val domainStrategy = when (normalizedIpFamily) {
             "IPV4" -> "ipv4_only"
             "IPV6" -> "ipv6_only"
             "AUTO" -> "prefer_ipv4"
             else -> throw IllegalArgumentException("Unsupported sing-box IP family: $ipFamily")
         }
+        if (config.has("outbounds") && config.optJSONArray("outbounds") == null) {
+            throw IllegalArgumentException("Invalid sing-box outbounds: expected an array")
+        }
+        if (config.has("endpoints") && config.optJSONArray("endpoints") == null) {
+            throw IllegalArgumentException("Invalid sing-box endpoints: expected an array")
+        }
+        if (config.has("dns") && config.optJSONObject("dns") == null) {
+            throw IllegalArgumentException("Invalid sing-box dns: expected an object")
+        }
+        if (config.has("route") && config.optJSONObject("route") == null) {
+            throw IllegalArgumentException("Invalid sing-box route: expected an object")
+        }
         val dns = config.optJSONObject("dns") ?: JSONObject()
+        if (dns.has("servers") && dns.optJSONArray("servers") == null) {
+            throw IllegalArgumentException("Invalid sing-box dns.servers: expected an array")
+        }
+        if (dns.has("rules") && dns.optJSONArray("rules") == null) {
+            throw IllegalArgumentException("Invalid sing-box dns.rules: expected an array")
+        }
         val servers = dns.optJSONArray("servers") ?: JSONArray()
         val hadUserServers = servers.length() > 0
 
         migrateLegacyServers(servers)
+        migrateLegacyFakeIp(dns, servers)
+        migrateLegacyRcodeServers(dns, servers)
 
         val existingTags = mutableSetOf<String>()
         for (i in 0 until servers.length()) {
@@ -112,7 +136,7 @@ object SingBoxDnsNormalizer {
             val remote = JSONObject()
                 .put("type", "https")
                 .put("tag", REMOTE_TAG)
-                .put("server", "1.1.1.1")
+                .put("server", "cloudflare-dns.com")
                 .put("server_port", 443)
                 .put("path", "/dns-query")
                 .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
@@ -122,9 +146,19 @@ object SingBoxDnsNormalizer {
             if (dns.optString("final").isBlank()) dns.put("final", REMOTE_TAG)
         }
 
-        removeDetourToEmptyDirect(servers, config.optJSONArray("outbounds"))
         normalizeDnsRules(dns)
-        attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null)
+        attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null, normalizedIpFamily != "AUTO")
+        val outboundTags = buildSet {
+            val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
+            for (index in 0 until outbounds.length()) {
+                val tag = outbounds.optJSONObject(index)?.optString("tag").orEmpty()
+                if (tag.isNotBlank()) add(tag)
+            }
+        }
+        val forceResolverStrategy = normalizedIpFamily != "AUTO"
+        validateDnsServerReferences(servers, existingTags, outboundTags, resolverTag, domainStrategy, forceResolverStrategy)
+        normalizeDomainResolverReferences(config.optJSONArray("outbounds"), existingTags, resolverTag, domainStrategy, forceResolverStrategy)
+        normalizeDomainResolverReferences(config.optJSONArray("endpoints"), existingTags, resolverTag, domainStrategy, forceResolverStrategy)
         val currentDnsFinal = dns.optString("final")
         if (currentDnsFinal.isBlank() || currentDnsFinal !in existingTags) {
             dns.put(
@@ -132,10 +166,14 @@ object SingBoxDnsNormalizer {
                 firstUserServerTag ?: if (REMOTE_TAG in existingTags) REMOTE_TAG else resolverTag
             )
         }
+        validateDnsRuleServerReferences(dns, existingTags)
         dns.put("servers", servers)
         config.put("dns", dns)
 
         val route = config.optJSONObject("route") ?: JSONObject()
+        if (route.has("rules") && route.optJSONArray("rules") == null) {
+            throw IllegalArgumentException("Invalid sing-box route.rules: expected an array")
+        }
         normalizeRouteRules(route)
         if (ensureDnsHijack) {
             val originalRules = route.optJSONArray("rules") ?: JSONArray()
@@ -155,16 +193,31 @@ object SingBoxDnsNormalizer {
             for (index in 0 until otherRules.length()) rules.put(otherRules.get(index))
             route.put("rules", rules)
         }
-        val currentDefaultResolver = route.optString("default_domain_resolver")
-        if (directEndpoint != null || currentDefaultResolver.isBlank() || currentDefaultResolver !in existingTags ||
-            currentDefaultResolver == bootstrapTag && resolverTag != bootstrapTag
-        ) {
-            route.put("default_domain_resolver", resolverTag)
+        when (val currentDefaultResolver = route.opt("default_domain_resolver")) {
+            is JSONObject -> {
+                val currentServer = currentDefaultResolver.optString("server")
+                if (directEndpoint != null || currentServer.isBlank() || currentServer !in existingTags ||
+                    currentServer == bootstrapTag && resolverTag != bootstrapTag
+                ) {
+                    currentDefaultResolver.put("server", resolverTag)
+                }
+                if (normalizedIpFamily != "AUTO" || !currentDefaultResolver.has("strategy")) {
+                    currentDefaultResolver.put("strategy", domainStrategy)
+                }
+            }
+            is String -> {
+                if (directEndpoint != null || currentDefaultResolver.isBlank() ||
+                    currentDefaultResolver !in existingTags ||
+                    currentDefaultResolver == bootstrapTag && resolverTag != bootstrapTag
+                ) route.put("default_domain_resolver", resolverTag)
+            }
+            else -> route.put("default_domain_resolver", resolverTag)
         }
         config.put("route", route)
 
-        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null)
-        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null)
+        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null, forceResolverStrategy)
+        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null, forceResolverStrategy)
+        validateSingBoxOutboundReferences(config, route, outboundTags)
         return config
     }
 
@@ -179,8 +232,11 @@ object SingBoxDnsNormalizer {
                         require(type.isNotBlank()) { "Sing-box DNS server at index $index has an empty type" }
                         val legacyAddress = value.optString("address")
                         require(
-                            type in setOf("local", "fakeip", "hosts") ||
-                                value.optString("server").isNotBlank() || legacyAddress.isNotBlank()
+                            type in setOf(
+                                "local", "fakeip", "hosts", "dhcp", "mdns",
+                                "tailscale", "openconnect", "openvpn", "ikev2",
+                                "sstp", "resolved"
+                            ) || value.optString("server").isNotBlank() || legacyAddress.isNotBlank()
                         ) { "Sing-box DNS server at index $index is missing its server address" }
                         if (value.optString("server").isBlank() && legacyAddress.isNotBlank()) {
                             val tag = value.optString("tag").ifBlank { "gm-legacy-dns-$index" }
@@ -231,20 +287,43 @@ object SingBoxDnsNormalizer {
             result.put("prefer_go", true)
             return result
         }
+        if (value.equals("fakeip", ignoreCase = true)) {
+            result.put("type", "fakeip")
+            return result
+        }
 
         val uri = runCatching { URI(value) }.getOrNull()
         val scheme = uri?.scheme?.lowercase()
+        if (scheme == "dhcp") {
+            val iface = uri.host?.takeIf { it.isNotBlank() }
+                ?: uri.rawSchemeSpecificPart?.removePrefix("//")?.takeIf { it.isNotBlank() }
+            result.put("type", "dhcp")
+            if (!iface.isNullOrBlank() && !iface.equals("auto", ignoreCase = true)) {
+                result.put("interface", iface)
+            }
+            return result
+        }
+        if (scheme == "rcode") {
+            val rawCode = uri.rawSchemeSpecificPart?.removePrefix("//")?.substringBefore('?').orEmpty()
+            val code = legacyRcode(rawCode)
+            return JSONObject().put("tag", tag).put("_gm_legacy_rcode", code)
+        }
+
+        // A bare IPv6 literal may look like a URI scheme when it starts with
+        // a hexadecimal letter. Detect IP literals before URI parsing.
+        val bareIp = value.removePrefix("[").substringBefore("]").substringBefore('%')
+        val bareIpv6 = bareIp.contains(':') && isIpLiteral(bareIp)
         val type = when (scheme) {
             "udp", "tcp", "tls", "https", "quic", "h3" -> scheme
             null, "" -> "udp"
-            else -> throw IllegalArgumentException("Unsupported legacy sing-box DNS scheme: $scheme")
+            else -> if (bareIpv6) "udp" else throw IllegalArgumentException("Unsupported legacy sing-box DNS scheme: $scheme")
         }
-        val host = if (scheme == null) value else uri?.host
+        val host = if (bareIpv6) bareIp else if (scheme == null) value else uri?.host
         require(!host.isNullOrBlank()) { "Legacy sing-box DNS address has no server host: $value" }
         result.put("type", type)
         result.put("server", host)
         val port = uri?.port?.takeIf { it > 0 } ?: when (type) {
-            "tls" -> 853
+            "tls", "quic" -> 853
             "https", "h3" -> 443
             else -> 53
         }
@@ -268,6 +347,65 @@ object SingBoxDnsNormalizer {
         return result
     }
 
+    private fun legacyRcode(value: String): String = when (value.trim().lowercase()) {
+        "success" -> "NOERROR"
+        "format_error" -> "FORMERR"
+        "server_failure" -> "SERVFAIL"
+        "name_error" -> "NXDOMAIN"
+        "not_implemented" -> "NOTIMP"
+        "refused" -> "REFUSED"
+        else -> throw IllegalArgumentException("Unsupported legacy sing-box DNS rcode: $value")
+    }
+
+    private fun migrateLegacyRcodeServers(dns: JSONObject, servers: JSONArray) {
+        val codes = linkedMapOf<String, String>()
+        var firstCode: String? = null
+        val retained = JSONArray()
+        for (index in 0 until servers.length()) {
+            val server = servers.optJSONObject(index) ?: continue
+            val code = server.optString("_gm_legacy_rcode")
+            if (code.isNotBlank()) {
+                val tag = server.optString("tag")
+                if (tag.isNotBlank()) codes[tag] = code
+                if (index == 0) firstCode = code
+            } else {
+                retained.put(server)
+            }
+        }
+        if (codes.isEmpty()) return
+
+        val originalFinal = dns.optString("final")
+        val defaultCode = codes[originalFinal] ?: if (originalFinal.isBlank()) firstCode else null
+        val rules = dns.optJSONArray("rules") ?: JSONArray()
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            val code = codes[rule.optString("server")] ?: continue
+            rule.remove("server")
+            rule.put("action", "predefined")
+            rule.put("rcode", code)
+        }
+        if (defaultCode != null) {
+            rules.put(JSONObject().put("action", "predefined").put("rcode", defaultCode))
+            dns.put("rules", rules)
+        }
+        if (originalFinal in codes) dns.remove("final")
+        while (servers.length() > 0) servers.remove(servers.length() - 1)
+        for (index in 0 until retained.length()) servers.put(retained.get(index))
+    }
+
+    private fun migrateLegacyFakeIp(dns: JSONObject, servers: JSONArray) {
+        val legacy = dns.optJSONObject("fakeip") ?: return
+        val fakeServer = (0 until servers.length())
+            .mapNotNull { servers.optJSONObject(it) }
+            .firstOrNull { it.optString("type") == "fakeip" }
+        if (fakeServer != null) {
+            listOf("inet4_range", "inet6_range").forEach { key ->
+                if (!fakeServer.has(key) && legacy.has(key)) fakeServer.put(key, legacy.get(key))
+            }
+        }
+        dns.remove("fakeip")
+    }
+
     private fun extractEndpointHost(address: String): String {
         val value = address.trim()
         if (value.startsWith("[") && "]" in value) return value.substring(1, value.indexOf(']'))
@@ -277,20 +415,137 @@ object SingBoxDnsNormalizer {
         return value
     }
 
-    private fun isEmptyDirectOutbound(outbound: JSONObject): Boolean {
-        val keys = outbound.keys()
-        while (keys.hasNext()) {
-            when (val key = keys.next()) {
-                "type", "tag" -> Unit
-                else -> {
-                    val value = outbound.opt(key)
-                    val emptyContainer = (value is JSONObject && value.length() == 0) ||
-                        (value is JSONArray && value.length() == 0)
-                    if (!emptyContainer) return false
-                }
+    private fun normalizeDnsRules(dns: JSONObject) {
+        val rules = dns.optJSONArray("rules") ?: return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            if (rule.has("action")) continue
+            when {
+                rule.has("rcode") -> rule.put("action", "predefined")
+                rule.has("server") -> rule.put("action", "route")
+                rule.has("disable_cache") || rule.has("rewrite_ttl") || rule.has("client_subnet") ->
+                    rule.put("action", "route-options")
+                else -> rule.put("action", "route")
             }
         }
-        return true
+    }
+
+    private fun normalizeRouteRules(route: JSONObject) {
+        val rules = route.optJSONArray("rules") ?: return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            if (rule.has("action")) continue
+            if (rule.has("outbound")) {
+                rule.put("action", "route")
+            }
+        }
+    }
+
+    private fun validateDnsServerReferences(
+        servers: JSONArray,
+        dnsTags: Set<String>,
+        outboundTags: Set<String>,
+        resolverTag: String,
+        strategy: String,
+        forceStrategy: Boolean
+    ) {
+        for (index in 0 until servers.length()) {
+            val server = servers.optJSONObject(index) ?: continue
+            val detour = server.optString("detour")
+            if (detour.isNotBlank() && detour !in outboundTags) {
+                throw IllegalArgumentException(
+                    "Sing-box DNS server at index $index references missing outbound detour '$detour'"
+                )
+            }
+            normalizeOneDomainResolver(server, dnsTags, resolverTag, strategy, forceStrategy)
+        }
+    }
+
+    private fun normalizeDomainResolverReferences(
+        items: JSONArray?,
+        dnsTags: Set<String>,
+        resolverTag: String,
+        strategy: String,
+        forceStrategy: Boolean
+    ) {
+        if (items == null) return
+        for (index in 0 until items.length()) {
+            val item = items.optJSONObject(index) ?: continue
+            normalizeOneDomainResolver(item, dnsTags, resolverTag, strategy, forceStrategy)
+        }
+    }
+
+    private fun normalizeOneDomainResolver(
+        item: JSONObject,
+        dnsTags: Set<String>,
+        resolverTag: String,
+        strategy: String,
+        forceStrategy: Boolean
+    ) {
+        when (val rawResolver = item.opt("domain_resolver")) {
+            is JSONObject -> {
+                val tag = rawResolver.optString("server")
+                if (tag.isBlank() || tag !in dnsTags) rawResolver.put("server", resolverTag)
+                if (forceStrategy || !rawResolver.has("strategy")) rawResolver.put("strategy", strategy)
+            }
+            is String -> {
+                val tag = rawResolver.takeIf { it in dnsTags } ?: resolverTag
+                item.put("domain_resolver", resolver(tag, strategy))
+            }
+        }
+    }
+
+    private fun validateDnsRuleServerReferences(dns: JSONObject, serverTags: Set<String>) {
+        val rules = dns.optJSONArray("rules") ?: return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            if (rule.optString("action") != "route") continue
+            val serverTag = rule.optString("server")
+            if (serverTag.isNotBlank() && serverTag !in serverTags) {
+                throw IllegalArgumentException(
+                    "Sing-box DNS rule at index $index references missing server tag '$serverTag'"
+                )
+            }
+        }
+    }
+
+    private fun validateSingBoxOutboundReferences(
+        config: JSONObject,
+        route: JSONObject,
+        outboundTags: Set<String>
+    ) {
+        val endpointTags = buildSet {
+            val endpoints = config.optJSONArray("endpoints") ?: JSONArray()
+            for (index in 0 until endpoints.length()) {
+                endpoints.optJSONObject(index)?.optString("tag")
+                    ?.takeIf(String::isNotBlank)?.let { add(it) }
+            }
+        }
+        val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
+        for (index in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(index) ?: continue
+            val detour = outbound.optString("detour")
+            if (detour.isNotBlank() && detour !in outboundTags) {
+                throw IllegalArgumentException(
+                    "Sing-box outbound at index $index references missing detour '$detour'"
+                )
+            }
+        }
+        val finalTag = route.optString("final")
+        if (finalTag.isNotBlank() && finalTag !in outboundTags) {
+            throw IllegalArgumentException("Sing-box route.final references missing outbound '$finalTag'")
+        }
+        val rules = route.optJSONArray("rules") ?: return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            if (rule.optString("action") != "route") continue
+            val outboundTag = rule.optString("outbound")
+            if (outboundTag.isNotBlank() && outboundTag !in outboundTags && outboundTag !in endpointTags) {
+                throw IllegalArgumentException(
+                    "Sing-box route rule at index $index references missing outbound '$outboundTag'"
+                )
+            }
+        }
     }
 
     private fun attachDomainResolverToDnsServers(
@@ -299,7 +554,8 @@ object SingBoxDnsNormalizer {
         resolverTag: String,
         strategy: String,
         validTags: Set<String>,
-        forceBootstrap: Boolean
+        forceBootstrap: Boolean,
+        forceStrategy: Boolean
     ) {
         for (index in 0 until servers.length()) {
             val server = servers.optJSONObject(index) ?: continue
@@ -314,50 +570,18 @@ object SingBoxDnsNormalizer {
                         if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
                             (serverTag == bootstrapTag && resolverTag != bootstrapTag)
                         ) rawResolver.put("server", resolverTag)
-                        rawResolver.put("strategy", strategy)
+                        if (forceStrategy || !rawResolver.has("strategy")) rawResolver.put("strategy", strategy)
                     }
                     is String -> {
-                        val tag = if (forceBootstrap || rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
+                        val tag = if (forceBootstrap || rawResolver == bootstrapTag || rawResolver !in validTags) {
+                            resolverTag
+                        } else {
+                            rawResolver
+                        }
                         server.put("domain_resolver", resolver(tag, strategy))
                     }
                 }
             }
-        }
-    }
-
-    private fun normalizeDnsRules(dns: JSONObject) {
-        val rules = dns.optJSONArray("rules") ?: return
-        for (index in 0 until rules.length()) {
-            val rule = rules.optJSONObject(index) ?: continue
-            if (rule.optString("action").isBlank() && rule.optString("server").isNotBlank()) {
-                rule.put("action", "route")
-            }
-        }
-    }
-
-    private fun normalizeRouteRules(route: JSONObject) {
-        val rules = route.optJSONArray("rules") ?: return
-        for (index in 0 until rules.length()) {
-            val rule = rules.optJSONObject(index) ?: continue
-            if (rule.optString("action").isBlank() && rule.optString("outbound").isNotBlank()) {
-                rule.put("action", "route")
-            }
-        }
-    }
-
-    private fun removeDetourToEmptyDirect(servers: JSONArray, outbounds: JSONArray?) {
-        if (outbounds == null) return
-        val emptyDirectTags = mutableSetOf<String>()
-        for (i in 0 until outbounds.length()) {
-            val outbound = outbounds.optJSONObject(i) ?: continue
-            if (outbound.optString("type") == "direct" && isEmptyDirectOutbound(outbound)) {
-                outbound.optString("tag").takeIf { it.isNotBlank() }?.let(emptyDirectTags::add)
-            }
-        }
-        if (emptyDirectTags.isEmpty()) return
-        for (i in 0 until servers.length()) {
-            val server = servers.optJSONObject(i) ?: continue
-            if (server.optString("detour") in emptyDirectTags) server.remove("detour")
         }
     }
 
@@ -367,7 +591,8 @@ object SingBoxDnsNormalizer {
         resolverTag: String,
         strategy: String,
         validTags: Set<String>,
-        forceBootstrap: Boolean
+        forceBootstrap: Boolean,
+        forceStrategy: Boolean
     ) {
         if (outbounds == null) return
         for (i in 0 until outbounds.length()) {
@@ -383,7 +608,7 @@ object SingBoxDnsNormalizer {
                         if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
                             (serverTag == bootstrapTag && resolverTag != bootstrapTag)
                         ) rawResolver.put("server", resolverTag)
-                        rawResolver.put("strategy", strategy)
+                        if (forceStrategy || !rawResolver.has("strategy")) rawResolver.put("strategy", strategy)
                     }
                     is String -> {
                         val tag = if (forceBootstrap || rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
@@ -400,7 +625,8 @@ object SingBoxDnsNormalizer {
         resolverTag: String,
         strategy: String,
         validTags: Set<String>,
-        forceBootstrap: Boolean
+        forceBootstrap: Boolean,
+        forceStrategy: Boolean
     ) {
         if (endpoints == null) return
         for (i in 0 until endpoints.length()) {
@@ -421,7 +647,7 @@ object SingBoxDnsNormalizer {
                         if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
                             (serverTag == bootstrapTag && resolverTag != bootstrapTag)
                         ) rawResolver.put("server", resolverTag)
-                        rawResolver.put("strategy", strategy)
+                        if (forceStrategy || !rawResolver.has("strategy")) rawResolver.put("strategy", strategy)
                     }
                     is String -> {
                         val tag = if (forceBootstrap || rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
@@ -477,7 +703,9 @@ object SingBoxDnsNormalizer {
 
     private fun isIpLiteral(value: String): Boolean {
         val host = value.trim().removePrefix("[").substringBefore("]").substringBefore('%')
-        if (host.contains(':')) return true
+        if (host.contains(':')) {
+            return runCatching { InetAddress.getByName(host) is Inet6Address }.getOrDefault(false)
+        }
         val parts = host.split('.')
         return parts.size == 4 && parts.all { part ->
             part.toIntOrNull()?.let { it in 0..255 } == true

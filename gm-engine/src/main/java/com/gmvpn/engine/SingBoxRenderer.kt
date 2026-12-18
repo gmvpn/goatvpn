@@ -664,7 +664,7 @@ object SingBoxRenderer {
                     mapOf(
                         "type" to "https",
                         "tag" to "goat-remote-dns",
-                        "server" to "1.1.1.1",
+                        "server" to "cloudflare-dns.com",
                         "server_port" to 443,
                         "path" to "/dns-query",
                         "tls" to mapOf(

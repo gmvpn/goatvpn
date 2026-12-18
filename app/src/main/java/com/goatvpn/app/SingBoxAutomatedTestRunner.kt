@@ -10,6 +10,8 @@ import com.goatvpn.app.engine.ISingBoxVpnHost
 import com.goatvpn.app.engine.SingBoxTestEngineClient
 import com.gmvpn.engine.ShareLinkParser
 import com.gmvpn.engine.SingBoxRenderer
+import com.gmvpn.engine.SingBoxDnsNormalizer
+import com.gmvpn.engine.NativeOutboundRoutingPolicy
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetSocketAddress
@@ -44,16 +46,25 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     private val app = context.applicationContext
     private val engine = SingBoxTestEngineClient(app)
     private val activeConnection = AtomicReference<HttpURLConnection?>(null)
+    private val engineStopLock = Any()
+    @Volatile private var engineStopConfirmed = false
     @Volatile private var activeWorker: Thread? = null
     @Volatile private var cancelled = false
+
+    private fun stopEngineSafely(): Boolean = synchronized(engineStopLock) {
+        if (engineStopConfirmed) return@synchronized true
+        val stopped = runCatching { engine.stop() }.getOrDefault(false)
+        if (stopped) engineStopConfirmed = true
+        stopped
+    }
 
     fun cancel() {
         cancelled = true
         activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
         activeWorker?.interrupt()
-        // Stop is idempotent; this also unblocks a native service that is still
-        // waiting for a local SOCKS operation to finish.
-        Thread({ runCatching { engine.stop() } }, "GoatVPN-SingBoxTest-Cancel").start()
+        // Serialize cancellation shutdown with the worker's finally block.
+        // Concurrent native stop calls can race the engine's own teardown.
+        Thread({ runCatching { stopEngineSafely() } }, "GoatVPN-SingBoxTest-Cancel").start()
     }
 
     private data class Measurement(
@@ -72,7 +83,15 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         require(shareLink.isNotBlank()) { "empty sing-box share link" }
         return runWithConfig(thresholdKbps, timeoutMs) { port ->
             val descriptor = ShareLinkParser.parseDescriptor(shareLink)
-            JSONObject(SingBoxRenderer.renderConfig(descriptor, port)).toString()
+            val root = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
+            SingBoxDnsNormalizer.normalize(
+                root,
+                remoteDnsDetour = "proxy",
+                addRemoteDnsWhenMissing = true,
+                bootstrapDnsEndpoint = selectBootstrapDnsEndpoint(),
+                ensureDnsHijack = false
+            )
+            root.toString()
         }
     }
 
@@ -94,66 +113,103 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             root.put("inbounds", inbounds)
             val route = root.optJSONObject("route") ?: JSONObject().also { root.put("route", it) }
             val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
-            val candidates = (0 until outbounds.length()).mapNotNull { index ->
-                outbounds.optJSONObject(index)?.takeIf {
-                    it.optString("type").lowercase() !in setOf("direct", "block", "dns")
-                }?.also { outbound ->
-                    if (outbound.optString("tag").isBlank()) {
-                        outbound.put("tag", "gm-test-outbound-$index")
-                    }
+            val outboundTags = mutableSetOf<String>()
+            for (index in 0 until outbounds.length()) {
+                val outbound = outbounds.optJSONObject(index)
+                    ?: throw IllegalArgumentException("Invalid sing-box outbound at index $index")
+                require(outbound.optString("type").isNotBlank()) {
+                    "Sing-box outbound has no type at index $index"
                 }
+                if (outbound.optString("tag").isBlank()) outbound.put("tag", "gm-test-outbound-$index")
+                val tag = outbound.optString("tag")
+                require(outboundTags.add(tag)) { "Duplicate sing-box outbound tag: $tag" }
             }
-            val currentFinal = route.optString("final")
-            val selected = candidates.firstOrNull { it.optString("tag") == currentFinal }
-                ?: candidates.firstOrNull()
-            val endpointArray = root.optJSONArray("endpoints")
-            val endpoint = if (selected == null && endpointArray != null && endpointArray.length() > 0) {
-                endpointArray.optJSONObject(0)?.also {
-                    if (it.optString("tag").isBlank()) it.put("tag", "gm-test-endpoint-0")
+            val endpointArray = root.optJSONArray("endpoints") ?: JSONArray()
+            val endpointTags = mutableSetOf<String>()
+            for (index in 0 until endpointArray.length()) {
+                val endpoint = endpointArray.optJSONObject(index)
+                    ?: throw IllegalArgumentException("Invalid sing-box endpoint at index $index")
+                require(endpoint.optString("type").isNotBlank()) {
+                    "Sing-box endpoint has no type at index $index"
                 }
-            } else null
-            val selectedTag = selected?.optString("tag")?.takeIf { it.isNotBlank() }
-                ?: endpoint?.optString("tag")?.takeIf { it.isNotBlank() }
-                ?: throw IllegalArgumentException("sing-box config has no selectable proxy outbound or endpoint")
+                val tag = endpoint.optString("tag").ifBlank { "gm-test-endpoint-$index" }
+                endpoint.put("tag", tag)
+                require(tag !in outboundTags) { "Endpoint tag collides with outbound tag: $tag" }
+                require(endpointTags.add(tag)) { "Duplicate sing-box endpoint tag: $tag" }
+            }
+            NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTags)
+            var selectedTag = runCatching {
+                NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTags)
+            }.getOrNull()
+            if (selectedTag == null && endpointTags.isNotEmpty()) {
+                val hasDirect = (0 until outbounds.length()).any {
+                    outbounds.optJSONObject(it)?.optString("type")?.equals("direct", true) == true
+                }
+                if (!hasDirect) {
+                    var directTag = "gm-test-direct"
+                    var directSuffix = 2
+                    while (directTag in outboundTags || directTag in endpointTags) {
+                        directTag = "gm-test-direct-$directSuffix"
+                        directSuffix++
+                    }
+                    outbounds.put(JSONObject().put("type", "direct").put("tag", directTag))
+                    outboundTags.add(directTag)
+                }
+                var selectorTag = "gm-test-endpoint-selector"
+                var suffix = 2
+                while ((0 until outbounds.length()).any {
+                        outbounds.optJSONObject(it)?.optString("tag") == selectorTag
+                    }
+                ) {
+                    selectorTag = "gm-test-endpoint-selector-$suffix"
+                    suffix++
+                }
+                outbounds.put(JSONObject()
+                    .put("type", "selector")
+                    .put("tag", selectorTag)
+                    .put("outbounds", JSONArray().also { tags -> endpointTags.forEach { tags.put(it) } })
+                    .put("default", endpointTags.first()))
+                NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTags)
+                selectedTag = NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTags)
+            }
+            if (selectedTag.isNullOrBlank()) {
+                throw IllegalArgumentException("sing-box config has no selectable proxy outbound or endpoint")
+            }
             root.put("outbounds", outbounds)
+            val currentFinal = route.optString("final")
+            val currentFinalExists = (0 until outbounds.length()).any {
+                outbounds.optJSONObject(it)?.optString("tag") == currentFinal
+            }
+            val effectiveSelectedTag = if (currentFinalExists &&
+                NativeOutboundRoutingPolicy.isSingBoxProxyTag(outbounds, currentFinal, endpointTags)
+            ) currentFinal else selectedTag
 
             // This isolated runtime has no TUN and deliberately returns an
             // empty interface inventory. Disable interface autodetection so
             // outbound sockets use Android's normal physical default route.
-            route.put("final", selectedTag)
+            route.put("final", effectiveSelectedTag)
             route.put("auto_detect_interface", false)
             // A config's user routing rules can send the test URL to direct or
             // block. A node health test must measure the selected proxy itself.
             route.put("rules", JSONArray())
 
-            // Upgrade old HTTPS DNS server objects before Libbox.checkConfig().
-            val dnsServers = root.optJSONObject("dns")?.optJSONArray("servers")
-            if (dnsServers != null) {
-                for (index in 0 until dnsServers.length()) {
-                    val server = dnsServers.optJSONObject(index) ?: continue
-                    val legacyAddress = server.optString("address")
-                    if (!legacyAddress.startsWith("https://", ignoreCase = true)) continue
-                    val uri = runCatching { java.net.URI(legacyAddress) }.getOrNull() ?: continue
-                    val host = uri.host ?: continue
-                    val tls = server.optJSONObject("tls") ?: JSONObject()
-                    tls.put("enabled", true)
-                    if (tls.optString("server_name").isBlank()) {
-                        val serverName = when (host.lowercase()) {
-                            "1.1.1.1", "1.0.0.1" -> "cloudflare-dns.com"
-                            "8.8.8.8", "8.8.4.4" -> "dns.google"
-                            else -> if (host.any { it.isLetter() }) host else ""
-                        }
-                        if (serverName.isNotBlank()) tls.put("server_name", serverName)
-                    }
-                    server.remove("address")
-                    server.put("type", "https")
-                    server.put("server", host)
-                    server.put("server_port", uri.port.takeIf { it in 1..65535 } ?: 443)
-                    server.put("path", uri.rawPath?.takeIf { it.isNotBlank() } ?: "/dns-query")
-                    server.put("tls", tls)
-                }
-            }
-            Log.i(TAG, "SINGBOX_TEST_ROUTE final=$selectedTag autoDetectInterface=false rules=cleared")
+            // Apply the same 1.14.x DNS migration used by the production
+            // runtime. The previous test-only HTTPS patch missed UDP/TLS/QUIC,
+            // DHCP/FakeIP/RCode, object-form resolvers, and DoH query strings.
+            val dnsServerCount = root.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0
+            val bootstrapDnsEndpoint = selectBootstrapDnsEndpoint()
+            SingBoxDnsNormalizer.normalize(
+                root,
+                remoteDnsDetour = effectiveSelectedTag,
+                addRemoteDnsWhenMissing = dnsServerCount == 0,
+                bootstrapDnsEndpoint = bootstrapDnsEndpoint,
+                ensureDnsHijack = false
+            )
+            Log.i(
+                TAG,
+                "SINGBOX_TEST_ROUTE final=$effectiveSelectedTag autoDetectInterface=false rules=cleared " +
+                    "dnsServersBefore=$dnsServerCount bootstrap=${bootstrapDnsEndpoint ?: "local-fallback"}"
+            )
             root.toString()
         }
     }
@@ -170,10 +226,16 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         try {
             check(!PROCESS_POISONED.get()) { "previous sing-box test shutdown was unconfirmed; test process is poisoned" }
             require(thresholdKbps.isFinite() && thresholdKbps >= 0.0) { "invalid speed threshold" }
+            ensureNotInterrupted()
             val portSocket = ServerSocket(0)
             port = try { portSocket.localPort } finally { portSocket.close() }
             val config = configFactory(port)
-            val version = engine.start(config, hostBinder())
+            ensureNotInterrupted()
+            val version = synchronized(engineStopLock) {
+                ensureNotInterrupted()
+                engineStopConfirmed = false
+                engine.start(config, hostBinder())
+            }
             started = true
             Log.i(TAG, "SINGBOX_AUTO_TEST_STARTED engine=sing-box version=$version socksPort=$port")
 
@@ -216,9 +278,14 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             val secondary = if (System.nanoTime() < deadline) {
                 request(DOWNLOAD_SECONDARY, proxy, MAX_BYTES, deadline)
             } else null
-            val selected = listOfNotNull(primary, secondary)
+            val measurements = listOfNotNull(primary, secondary)
                 .filter { it.bytes > 0L && it.speedKbps != null }
+            val bestMeasured = measurements.maxByOrNull { it.speedKbps ?: 0.0 }
+            // A fast partial response must not override a slower complete
+            // download. Prefer a completed target whenever one exists.
+            val selected = measurements.filter { it.ok }
                 .maxByOrNull { it.speedKbps ?: 0.0 }
+                ?: bestMeasured
             if (selected == null) {
                 return XrayTestResult(
                     status = "FAIL",
@@ -249,8 +316,10 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 downloadSpeedKbps = speed,
                 target1SpeedKbps = primary.speedKbps,
                 target2SpeedKbps = secondary?.speedKbps,
-                successfulDownloadTarget = if (selected === primary) "CLOUDFLARE" else "CACHEFLY",
-                bestMeasuredTarget = if ((primary.speedKbps ?: -1.0) >= (secondary?.speedKbps ?: -1.0)) "CLOUDFLARE" else "CACHEFLY",
+                successfulDownloadTarget = if (selected.ok) {
+                    if (selected === primary) "CLOUDFLARE" else "CACHEFLY"
+                } else null,
+                bestMeasuredTarget = if (bestMeasured === primary) "CLOUDFLARE" else "CACHEFLY",
                 proxyBytesRead = primary.bytes + (secondary?.bytes ?: 0L),
                 slowThresholdKbps = thresholdKbps,
                 target1TtfbMs = primary.ttfbMs,
@@ -270,7 +339,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             activeWorker = null
             activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
             if (started) {
-                val stopped = engine.stop()
+                val stopped = stopEngineSafely()
                 Log.i(TAG, "SINGBOX_AUTO_TEST_STOP_CONFIRMED=$stopped")
                 if (!stopped) {
                     PROCESS_POISONED.set(true)
@@ -280,8 +349,15 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                     engine.shutdown()
                 }
             } else {
+                val stopped = stopEngineSafely()
+                if (!stopped) {
+                    PROCESS_POISONED.set(true)
+                    Log.e(TAG, "SINGBOX_AUTO_TEST_CORE_POISONED stopUnconfirmed=true; blocking further tests")
+                    throw IllegalStateException("sing-box native shutdown could not be confirmed; test process poisoned")
+                }
                 engine.shutdown()
             }
+            activeWorker = null
         }
     }
 
@@ -297,6 +373,9 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
         if (remainingMs <= 0L) return Measurement(false, 0, null, null, "overall timeout")
         var connection: HttpURLConnection? = null
+        var total = 0L
+        var ttfb: Long? = null
+        var transferStartedNs = 0L
         val startedNs = System.nanoTime()
         return try {
             connection = (if (network != null) network.openConnection(URL(target))
@@ -307,14 +386,13 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             connection.instanceFollowRedirects = true
             connection.setRequestProperty("User-Agent", "GoatVPN-SingBox-Test/1.0")
             val code = connection.responseCode
-            val ttfb = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
-            val transferStartedNs = System.nanoTime()
+            ttfb = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+            transferStartedNs = System.nanoTime()
             if (expect204) {
                 return if (code == 204) Measurement(true, 0, null, ttfb, null)
                 else Measurement(false, 0, null, ttfb, "HTTP $code")
             }
             if (code !in 200..299) return Measurement(false, 0, null, ttfb, "HTTP $code")
-            var total = 0L
             val buffer = ByteArray(16 * 1024)
             connection.inputStream.use { input ->
                 while (total < maxBytes) {
@@ -331,7 +409,13 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         } catch (interrupted: InterruptedException) {
             throw interrupted
         } catch (error: Throwable) {
-            Measurement(false, 0, null, null, "${error.javaClass.simpleName}: ${error.message.orEmpty()}")
+            val elapsedMs = if (transferStartedNs > 0L) {
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - transferStartedNs).coerceAtLeast(1L)
+            } else 0L
+            val speed = if (total > 0L && elapsedMs > 0L) {
+                total.toDouble() / 1024.0 / (elapsedMs / 1000.0)
+            } else null
+            Measurement(false, total, speed, ttfb, "${error.javaClass.simpleName}: ${error.message.orEmpty()}")
         } finally {
             if (connection != null) {
                 activeConnection.compareAndSet(connection, null)
@@ -339,6 +423,13 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             }
         }
     }
+
+    private fun selectBootstrapDnsEndpoint(): String? = runCatching {
+        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = selectDirectNetwork() ?: return@runCatching null
+        val linkProperties = connectivity.getLinkProperties(network) ?: return@runCatching null
+        DirectDnsResolver.select(linkProperties.dnsServers)?.endpoint
+    }.getOrNull()
 
     private fun selectDirectNetwork(): Network? = runCatching {
         val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager

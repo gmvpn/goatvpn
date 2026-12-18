@@ -72,6 +72,171 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun avoidsCollisionWithImportedOutboundUsingReservedDnsTag() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "node-proxy"))
+                .put(JSONObject().put("protocol", "vless").put("tag", XrayDnsPolicy.OUTBOUND_TAG)))
+
+        XrayDnsPolicy.apply(config)
+
+        val outbounds = config.getJSONArray("outbounds")
+        assertEquals(XrayDnsPolicy.OUTBOUND_TAG, outbounds.getJSONObject(1).getString("tag"))
+        assertEquals(XrayDnsPolicy.OUTBOUND_TAG + "-2", outbounds.getJSONObject(2).getString("tag"))
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals(XrayDnsPolicy.OUTBOUND_TAG + "-2", rules.getJSONObject(0).getString("outboundTag"))
+    }
+
+    @Test
+    fun applyingDnsPolicyTwiceDoesNotDuplicateOutboundsOrRoutes() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("protocol", "vless").put("tag", "node-proxy")
+            ))
+
+        XrayDnsPolicy.apply(config)
+        val outboundCount = config.getJSONArray("outbounds").length()
+        val ruleCount = config.getJSONObject("routing").getJSONArray("rules").length()
+
+        XrayDnsPolicy.apply(config)
+
+        assertEquals(outboundCount, config.getJSONArray("outbounds").length())
+        assertEquals(ruleCount, config.getJSONObject("routing").getJSONArray("rules").length())
+    }
+
+    @Test
+    fun usesIpv6BootstrapAddressesForDohInIpv6Mode() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("protocol", "vless").put("tag", "node-proxy")
+            ))
+
+        XrayDnsPolicy.apply(config, XrayIpFamilyPolicy.IPV6)
+
+        val hosts = config.getJSONObject("dns").getJSONObject("hosts")
+        assertEquals("2606:4700:4700::1111", hosts.getString("cloudflare-dns.com"))
+        assertEquals("2001:4860:4860::8888", hosts.getString("dns.google"))
+    }
+
+    @Test
+    fun resolvesCustomDohHostnameOnPhysicalNetworkBeforeXrayDnsStarts() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("protocol", "vless").put("tag", "node-proxy")
+            ))
+            .put("dns", JSONObject().put("servers", JSONArray().put(
+                "https://resolver.example/dns-query?name=example.org"
+            )))
+        var resolvedHost = ""
+
+        XrayDnsPolicy.apply(config, XrayIpFamilyPolicy.AUTO) { hostname, family ->
+            resolvedHost = hostname
+            assertEquals(XrayIpFamilyPolicy.AUTO, family)
+            listOf(java.net.InetAddress.getByName("203.0.113.53"))
+        }
+
+        assertEquals("resolver.example", resolvedHost)
+        assertEquals("203.0.113.53", config.getJSONObject("dns")
+            .getJSONObject("hosts").getString("resolver.example"))
+    }
+
+    @Test
+    fun replacesDnsInboundRouteThatWouldUseBlackholeOutbound() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "node-proxy"))
+                .put(JSONObject().put("protocol", "blackhole").put("tag", "block")))
+            .put("routing", JSONObject().put("rules", JSONArray().put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("inboundTag", XrayDnsPolicy.DEFAULT_DNS_TAG)
+                    .put("outboundTag", "block")
+            )))
+
+        XrayDnsPolicy.apply(config)
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals("node-proxy", rules.getJSONObject(1).getString("outboundTag"))
+    }
+
+    @Test
+    fun usesProxyOutboundEvenWhenItsTagMatchesReservedDnsName() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("protocol", "vless").put("tag", XrayDnsPolicy.OUTBOUND_TAG)
+            ))
+
+        XrayDnsPolicy.apply(config)
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals(XrayDnsPolicy.OUTBOUND_TAG, rules.getJSONObject(1).getString("outboundTag"))
+    }
+
+    @Test
+    fun replacesDnsInboundRouteThatWouldLoopIntoDnsOutbound() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "node-proxy"))
+                .put(JSONObject().put("protocol", "dns").put("tag", XrayDnsPolicy.OUTBOUND_TAG)))
+            .put("routing", JSONObject().put("rules", JSONArray().put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("inboundTag", XrayDnsPolicy.DEFAULT_DNS_TAG)
+                    .put("outboundTag", XrayDnsPolicy.OUTBOUND_TAG)
+            )))
+
+        XrayDnsPolicy.apply(config)
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals("node-proxy", rules.getJSONObject(1).getString("outboundTag"))
+        assertEquals(XrayDnsPolicy.DEFAULT_DNS_TAG, rules.getJSONObject(1).getJSONArray("inboundTag").getString(0))
+    }
+
+    @Test
+    fun preservesExplicitDnsRouteWhenInboundTagIsAString() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "node-proxy"))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+            .put("routing", JSONObject().put("rules", JSONArray().put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("inboundTag", XrayDnsPolicy.DEFAULT_DNS_TAG)
+                    .put("outboundTag", "direct")
+            )))
+
+        XrayDnsPolicy.apply(config)
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals(2, rules.length())
+        assertEquals("direct", rules.getJSONObject(1).getString("outboundTag"))
+        assertEquals(XrayDnsPolicy.DEFAULT_DNS_TAG, rules.getJSONObject(1).getString("inboundTag"))
+    }
+
+    @Test
+    fun replacesDnsRouteThatReferencesMissingOutboundOrBalancer() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "node-proxy"))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+            .put("routing", JSONObject()
+                .put("balancers", JSONArray().put(JSONObject().put("tag", "actual-pool")))
+                .put("rules", JSONArray().put(
+                    JSONObject()
+                        .put("type", "field")
+                        .put("inboundTag", XrayDnsPolicy.DEFAULT_DNS_TAG)
+                        .put("balancerTag", "missing-pool")
+                )))
+
+        XrayDnsPolicy.apply(config)
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals(2, rules.length())
+        assertEquals("actual-pool", rules.getJSONObject(1).getString("balancerTag"))
+        assertTrue(!rules.getJSONObject(1).has("outboundTag"))
+    }
+
+    @Test
     fun preservesCustomDnsModuleTagAndItsExplicitRoute() {
         val config = JSONObject()
             .put("outbounds", JSONArray()

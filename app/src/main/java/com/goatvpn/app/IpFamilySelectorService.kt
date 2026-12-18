@@ -657,7 +657,7 @@ class IpFamilySelectorService : Service() {
         )
         val network = selectedUnderlyingNetwork
             ?: throw IllegalStateException("No selected physical network for outbound DNS resolution")
-        val familyResult = XrayIpFamilyPolicy.apply(outbounds, family) { hostname ->
+        val familyResult = XrayIpFamilyPolicy.apply(outbounds, family, strict = false) { hostname, _ ->
             network.getAllByName(hostname).toList()
         }
         val selectorOutbounds = JSONArray(outbounds.toString())
@@ -672,6 +672,7 @@ class IpFamilySelectorService : Service() {
             mapOf(
                 "resolvedHostCount" to familyResult.resolvedHostCount,
                 "selectedAddressCount" to familyResult.selectedAddressCount,
+                "unresolvedHostCount" to familyResult.unresolvedHostCount,
                 "resolvedHosts" to familyResult.dnsHosts.toString(),
                 "network" to network.toString()
             )

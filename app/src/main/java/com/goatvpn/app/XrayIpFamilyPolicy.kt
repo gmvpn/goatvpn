@@ -26,13 +26,27 @@ internal object XrayIpFamilyPolicy {
     data class Result(
         val dnsHosts: JSONObject,
         val resolvedHostCount: Int,
-        val selectedAddressCount: Int
+        val selectedAddressCount: Int,
+        val unresolvedHostCount: Int
     )
 
     fun apply(
         outbounds: JSONArray,
         family: String,
         resolveHost: (String) -> List<InetAddress>
+    ): Result = apply(outbounds, family) { hostname, _ -> resolveHost(hostname) }
+
+    fun apply(
+        outbounds: JSONArray,
+        family: String,
+        resolveHost: (String, String) -> List<InetAddress>
+    ): Result = apply(outbounds, family, strict = true, resolveHost = resolveHost)
+
+    fun apply(
+        outbounds: JSONArray,
+        family: String,
+        strict: Boolean,
+        resolveHost: (String, String) -> List<InetAddress>
     ): Result {
         require(family == AUTO || family == IPV4 || family == IPV6) {
             "Unsupported IP family: $family"
@@ -41,6 +55,7 @@ internal object XrayIpFamilyPolicy {
         val hosts = JSONObject()
         var resolvedHostCount = 0
         var selectedAddressCount = 0
+        var unresolvedHostCount = 0
 
         for (index in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(index) ?: continue
@@ -78,19 +93,32 @@ internal object XrayIpFamilyPolicy {
                 if (hostname.isBlank()) continue
                 val literal = parseIpLiteral(hostname)
                 if (literal != null) {
-                    if (family == IPV4 && literal !is Inet4Address) {
-                        throw IllegalStateException("Outbound $index server is IPv6 but active family is IPV4")
-                    }
-                    if (family == IPV6 && literal !is Inet6Address) {
-                        throw IllegalStateException("Outbound $index server is IPv4 but active family is IPV6")
+                    val incompatibleLiteral = (family == IPV4 && literal !is Inet4Address) ||
+                        (family == IPV6 && literal !is Inet6Address)
+                    if (incompatibleLiteral) {
+                        if (strict) {
+                            throw IllegalStateException(
+                                "Outbound $index server literal is incompatible with active family $family"
+                            )
+                        }
+                        unresolvedHostCount++
                     }
                     continue
                 }
 
-                val resolved = runCatching { resolveHost(hostname) }.getOrElse { error ->
-                    throw IllegalStateException("Failed to resolve proxy server hostname '$hostname'", error)
+                outboundNeedsUseIp = protocol != "wireguard" || outboundNeedsUseIp
+                val resolution = runCatching { resolveHost(hostname, family) }
+                if (resolution.isFailure) {
+                    unresolvedHostCount++
+                    if (strict) {
+                        throw IllegalStateException(
+                            "Failed to resolve proxy server hostname '$hostname'",
+                            resolution.exceptionOrNull()
+                        )
+                    }
+                    continue
                 }
-                val selected = resolved.distinctBy { it.hostAddress }
+                val selected = resolution.getOrDefault(emptyList()).distinctBy { it.hostAddress }
                     .filter { address ->
                         val correctFamily = when (family) {
                             IPV4 -> address is Inet4Address
@@ -100,19 +128,26 @@ internal object XrayIpFamilyPolicy {
                         correctFamily && isUsableResolvedAddress(address)
                     }
                 if (selected.isEmpty()) {
-                    throw IllegalStateException(
-                        "No ${family} address available for proxy server hostname '$hostname'"
-                    )
+                    unresolvedHostCount++
+                    if (strict) {
+                        throw IllegalStateException(
+                            "No ${family} address available for proxy server hostname '$hostname'"
+                        )
+                    }
+                    continue
                 }
 
                 val values = selected.mapNotNull { it.hostAddress?.substringBefore('%') }.distinct()
                 if (values.isEmpty()) {
-                    throw IllegalStateException("Resolved proxy server '$hostname' has no usable IP address")
+                    unresolvedHostCount++
+                    if (strict) {
+                        throw IllegalStateException("Resolved proxy server '$hostname' has no usable IP address")
+                    }
+                    continue
                 }
                 hosts.put(hostname, if (values.size == 1) values.first() else JSONArray(values))
                 resolvedHostCount++
                 selectedAddressCount += values.size
-                outboundNeedsUseIp = protocol != "wireguard" || outboundNeedsUseIp
             }
 
             if (outboundNeedsUseIp) {
@@ -130,7 +165,7 @@ internal object XrayIpFamilyPolicy {
             }
         }
 
-        return Result(hosts, resolvedHostCount, selectedAddressCount)
+        return Result(hosts, resolvedHostCount, selectedAddressCount, unresolvedHostCount)
     }
 
     private fun extractEndpointHost(endpoint: String): String {
@@ -145,15 +180,12 @@ internal object XrayIpFamilyPolicy {
         return value
     }
 
-    private fun isUsableResolvedAddress(address: InetAddress): Boolean {
-        if (address.isAnyLocalAddress || address.isLoopbackAddress ||
-            address.isLinkLocalAddress || address.isSiteLocalAddress || address.isMulticastAddress
-        ) return false
-        if (address is Inet6Address) {
-            val first = address.address.firstOrNull()?.toInt()?.and(0xff) ?: return false
-            if ((first and 0xfe) == 0xfc) return false // IPv6 unique-local address
-        }
-        return true
+    internal fun isUsableResolvedAddress(address: InetAddress): Boolean {
+        // Private IPv4 and IPv6 ULA endpoints are valid for user-managed
+        // LAN/VPN deployments. Reject only addresses that cannot be used as
+        // a remote peer or would create an obvious local/loopback route.
+        return !address.isAnyLocalAddress && !address.isLoopbackAddress &&
+            !address.isLinkLocalAddress && !address.isMulticastAddress
     }
 
     private fun parseIpLiteral(value: String): InetAddress? {
