@@ -1,5 +1,7 @@
 package com.gmvpn.probe
 
+import com.gmvpn.engine.SingBoxDnsNormalizer
+
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
@@ -49,6 +51,18 @@ internal object ProbeSingBoxConfigNormalizer {
 
         migrateLegacyHttpsDns(config)
         configureCellularDns(config, cellularDnsServers)
+
+        val bootstrapHost = cellularDnsServers.firstOrNull { !it.contains(":") }
+            ?: cellularDnsServers.firstOrNull()
+        val bootstrapEndpoint = bootstrapHost?.let {
+            if (it.contains(":")) "[$it]:53" else "$it:53"
+        }
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = finalTag,
+            bootstrapDnsEndpoint = bootstrapEndpoint,
+            ensureDnsHijack = false
+        )
     }
 
     /**
