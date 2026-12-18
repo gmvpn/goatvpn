@@ -93,7 +93,12 @@ internal object XrayDnsPolicy {
                     JSONObject().put("address", server).put("queryStrategy", perServerStrategy)
                 )
                 is JSONObject -> {
-                    if (ipFamily != XrayIpFamilyPolicy.AUTO || !server.has("queryStrategy")) {
+                    val currentStrategy = server.optString("queryStrategy")
+                    val validStrategies = setOf("UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6")
+                    if (ipFamily != XrayIpFamilyPolicy.AUTO ||
+                        !server.has("queryStrategy") ||
+                        currentStrategy !in validStrategies
+                    ) {
                         server.put("queryStrategy", perServerStrategy)
                     }
                 }
