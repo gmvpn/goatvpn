@@ -243,7 +243,7 @@ object SingBoxDnsNormalizer {
         require(!host.isNullOrBlank()) { "Legacy sing-box DNS address has no server host: $value" }
         result.put("type", type)
         result.put("server", host)
-        val port = uri?.port ?: when (type) {
+        val port = uri?.port?.takeIf { it > 0 } ?: when (type) {
             "tls" -> 853
             "https", "h3" -> 443
             else -> 53
