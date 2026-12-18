@@ -295,7 +295,7 @@ class SingBoxDnsNormalizerTest {
         assertEquals("hijack-dns", rules.getJSONObject(1).getString("action"))
         assertEquals("10.10.34.0/24", rules.getJSONObject(2).getJSONArray("ip_cidr").getString(0))
         assertEquals("proxy", rules.getJSONObject(2).getString("outbound"))
-        assertEquals("8.8.8.8/32", rules.getJSONObject(3).getJSONArray("ip_cidr").getString(0))
+        assertEquals("1.1.1.1/32", rules.getJSONObject(3).getJSONArray("ip_cidr").getString(0))
         assertEquals("proxy", rules.getJSONObject(3).getString("outbound"))
         assertEquals("proxy", rules.getJSONObject(4).getString("outbound"))
     }
