@@ -60,7 +60,7 @@ class SingBoxDnsNormalizerTest {
                 .put("address", "https://cloudflare-dns.com/dns-query")
                 .put("detour", "direct"))))
             .put("outbounds", JSONArray()
-                .put(JSONObject().put("type", "direct").put("tag", "direct"))
+                .put(JSONObject().put("type", "direct").put("tag", "direct").put("options", JSONObject()))
                 .put(JSONObject().put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
             .put("route", JSONObject().put("final", "proxy"))
 
