@@ -72,7 +72,9 @@ object SingBoxDnsNormalizer {
             val peers = item.optJSONArray("peers") ?: return
             for (index in 0 until peers.length()) {
                 val peer = peers.optJSONObject(index) ?: continue
-                val endpoint = peer.optString("server").ifBlank { peer.optString("endpoint") }
+                val endpoint = peer.optString("server")
+                    .ifBlank { peer.optString("endpoint") }
+                    .ifBlank { peer.optString("address") }
                 if (endpoint.isBlank()) continue
                 val host = extractEndpointHost(endpoint)
                 if (host.isNotBlank() && !isIpLiteral(host)) hostnames.add(host)
