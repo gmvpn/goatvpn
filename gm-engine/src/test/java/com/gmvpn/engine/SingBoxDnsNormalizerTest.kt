@@ -100,6 +100,22 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun migratesLegacyDnsServersWithoutInjectingBootstrapState() {
+        val config = JSONObject().put("dns", JSONObject().put("servers", JSONArray().put(
+            JSONObject().put("tag", "legacy-local").put("address", "udp://127.0.0.1:53")
+        )))
+
+        SingBoxDnsNormalizer.migrateLegacyDnsServers(config)
+
+        val dns = config.getJSONObject("dns")
+        val server = dns.getJSONArray("servers").getJSONObject(0)
+        assertEquals("udp", server.getString("type"))
+        assertEquals("127.0.0.1", server.getString("server"))
+        assertFalse(dns.has("final"))
+        assertEquals(1, dns.getJSONArray("servers").length())
+    }
+
+    @Test
     fun resolvesDnsServerHostnamesAndIsIdempotentForBootstrapEndpoint() {
         val config = JSONObject()
             .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
