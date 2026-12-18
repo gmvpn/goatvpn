@@ -70,7 +70,11 @@ class SingBoxDnsNormalizerTest {
         val remote = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
         assertEquals("https", remote.getString("type"))
         assertEquals("remote", config.getJSONObject("dns").getString("final"))
-        assertEquals("cloudflare-dns.com", remote.getString("server"))
+        assertEquals("1.1.1.1", remote.getString("server"))
+        assertEquals(
+            "cloudflare-dns.com",
+            remote.getJSONObject("tls").getString("server_name")
+        )
         assertEquals("/dns-query", remote.getString("path"))
         assertFalse(remote.has("address"))
         assertEquals("direct", remote.getString("detour"))
@@ -285,13 +289,15 @@ class SingBoxDnsNormalizerTest {
         SingBoxDnsNormalizer.normalize(config, ensureDnsHijack = true)
 
         val rules = config.getJSONObject("route").getJSONArray("rules")
-        assertEquals(4, rules.length())
+        assertEquals(5, rules.length())
         assertEquals("sniff", rules.getJSONObject(0).getString("action"))
         assertEquals("dns", rules.getJSONObject(1).getString("protocol"))
         assertEquals("hijack-dns", rules.getJSONObject(1).getString("action"))
         assertEquals("10.10.34.0/24", rules.getJSONObject(2).getJSONArray("ip_cidr").getString(0))
         assertEquals("proxy", rules.getJSONObject(2).getString("outbound"))
+        assertEquals("8.8.8.8/32", rules.getJSONObject(3).getJSONArray("ip_cidr").getString(0))
         assertEquals("proxy", rules.getJSONObject(3).getString("outbound"))
+        assertEquals("proxy", rules.getJSONObject(4).getString("outbound"))
     }
 
     @Test
@@ -326,8 +332,9 @@ class SingBoxDnsNormalizerTest {
                 rule.optString("match_response").isNotBlank() &&
                 rule.optString("server").startsWith("gm-dns-injection-fallback")
         })
-        assertEquals("prefer_ipv4", config.getJSONObject("route")
-            .getJSONObject("default_domain_resolver").getString("strategy"))
+        val defaultResolver = config.getJSONObject("route").getJSONObject("default_domain_resolver")
+        assertEquals("gm-bootstrap-dns", defaultResolver.getString("server"))
+        assertEquals("prefer_ipv4", defaultResolver.getString("strategy"))
     }
 
     @Test
