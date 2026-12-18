@@ -1,5 +1,6 @@
 package com.gmvpn.probe
 
+import com.gmvpn.engine.SingBoxDnsNormalizer
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
