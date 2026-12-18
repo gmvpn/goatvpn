@@ -50,6 +50,23 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun routesInternalDnsThroughConfiguredProxyBalancerWhenPresent() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "node-a"))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+            .put("routing", JSONObject()
+                .put("balancers", JSONArray().put(JSONObject().put("tag", "proxy-pool")))
+                .put("rules", JSONArray()))
+
+        XrayDnsPolicy.apply(config)
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals("proxy-pool", rules.getJSONObject(1).getString("balancerTag"))
+        assertTrue(!rules.getJSONObject(1).has("outboundTag"))
+    }
+
+    @Test
     fun selectedIpv6ModeUsesIpv6DnsQueryStrategy() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
