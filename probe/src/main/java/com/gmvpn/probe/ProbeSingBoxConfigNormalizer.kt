@@ -142,6 +142,9 @@ internal object ProbeSingBoxConfigNormalizer {
     private fun isUnusableDnsAddress(value: String): Boolean {
         val host = value.trim().removePrefix("[").substringBefore("]").substringBefore("%")
         if (host.isBlank()) return false
+        if (host.equals("localhost", ignoreCase = true)) return true
+        val looksLikeIpv4 = host.matches(Regex("""\\d{1,3}(\\.\\d{1,3}){3}"""))
+        if (!looksLikeIpv4 && !host.contains(":")) return false
         val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
         return address.isAnyLocalAddress || address.isLoopbackAddress ||
             address.isMulticastAddress || address.isLinkLocalAddress
