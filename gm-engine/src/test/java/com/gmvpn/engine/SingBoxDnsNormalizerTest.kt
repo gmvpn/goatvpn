@@ -210,8 +210,11 @@ class SingBoxDnsNormalizerTest {
     @Test
     fun migratesLegacyRouteAndDnsRulesToExplicitActions() {
         val config = JSONObject()
-            .put("dns", JSONObject().put("rules", JSONArray()
-                .put(JSONObject().put("domain_suffix", JSONArray().put("example.com")).put("server", "remote"))))
+            .put("dns", JSONObject()
+                .put("servers", JSONArray().put(JSONObject()
+                    .put("type", "https").put("tag", "remote").put("server", "dns.example.com")))
+                .put("rules", JSONArray()
+                    .put(JSONObject().put("domain_suffix", JSONArray().put("example.com")).put("server", "remote"))))
             .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
             .put("route", JSONObject().put("rules", JSONArray()
                 .put(JSONObject().put("domain", JSONArray().put("example.com")).put("outbound", "proxy"))))
@@ -222,6 +225,17 @@ class SingBoxDnsNormalizerTest {
             .getJSONObject(0).getString("action"))
         assertEquals("route", config.getJSONObject("route").getJSONArray("rules")
             .getJSONObject(0).getString("action"))
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsDnsRuleThatReferencesMissingServerTag() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("rules", JSONArray().put(
+                JSONObject().put("domain_suffix", JSONArray().put("example.com")).put("server", "missing")
+            )))
+            .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
+
+        SingBoxDnsNormalizer.normalize(config)
     }
 
     @Test
