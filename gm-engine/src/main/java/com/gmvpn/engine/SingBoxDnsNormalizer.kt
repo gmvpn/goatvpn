@@ -996,7 +996,7 @@ object SingBoxDnsNormalizer {
         val rules = dns.optJSONArray("rules") ?: return
         for (index in 0 until rules.length()) {
             val rule = rules.optJSONObject(index) ?: continue
-            if (rule.optString("action") != "route") continue
+            if (rule.optString("action") !in setOf("route", "evaluate")) continue
             val serverTag = rule.optString("server")
             if (serverTag.isNotBlank() && serverTag !in serverTags) {
                 throw IllegalArgumentException(
