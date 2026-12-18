@@ -2,6 +2,7 @@ package com.goatvpn.app
 
 import com.goatvpn.app.engine.NativeXrayBridge
 import com.goatvpn.app.engine.NativeXrayProtectCallback
+import com.gmvpn.engine.NativeOutboundRoutingPolicy
 
 import android.app.Service
 import android.content.Context
@@ -142,38 +143,120 @@ class ProbeXrayService : Service() {
         val config = JSONObject()
             .put("log", JSONObject().put("loglevel", "warning"))
             .put("outbounds", convert(link))
-        return launchXrayConfig(config, network, "share-link")
+        val routeTag = prepareProbeXrayConfig(config, network)
+        return launchXrayConfig(config, network, "share-link route=$routeTag")
     }
 
     private fun startXrayJson(rawConfig: String, network: Network): Int {
         require(rawConfig.isNotBlank()) { "Xray JSON config is empty" }
         val config = JSONObject(rawConfig)
-        val outbounds = config.optJSONArray("outbounds")
-            ?: throw IllegalArgumentException("Xray JSON has no outbounds array")
-        require(outbounds.length() > 0) { "Xray JSON has no outbounds" }
+        val routeTag = prepareProbeXrayConfig(config, network)
+        return launchXrayConfig(config, network, "raw-json route=$routeTag")
+    }
 
-        var selectedTag: String? = null
-        for (index in 0 until outbounds.length()) {
-            val outbound = outbounds.optJSONObject(index)
-                ?: throw IllegalArgumentException("Invalid Xray outbound at index $index")
-            val protocol = outbound.optString("protocol").lowercase()
-            require(protocol.isNotBlank()) { "Xray outbound[$index] has no protocol" }
-            val tag = outbound.optString("tag").ifBlank { "probe-xray-out-$index" }
-            outbound.put("tag", tag)
-            if (selectedTag == null && protocol !in setOf("freedom", "blackhole", "dns", "loopback")) {
-                selectedTag = tag
+    /**
+     * Build the same DNS, outbound and IP-family path used by GoatVPN, but
+     * constrain all Probe SOCKS traffic to one validated proxy outbound.
+     * Original DNS inbound routing remains distinct so explicit split-DNS
+     * settings are not accidentally rewritten as application traffic.
+     */
+    private fun prepareProbeXrayConfig(config: JSONObject, network: Network): String {
+        val outbounds = config.optJSONArray("outbounds")
+            ?: throw IllegalArgumentException("Xray config has no outbounds array")
+        require(outbounds.length() > 0) { "Xray config has no outbounds" }
+
+        val dns = config.optJSONObject("dns") ?: JSONObject()
+        if (dns.optString("tag") == "probe-socks-in") {
+            dns.put("tag", "probe-xray-dns-module")
+        }
+        val dnsInboundTag = dns.optString("tag").ifBlank { XrayDnsPolicy.DEFAULT_DNS_TAG }
+        if (config.has("dns")) config.put("dns", dns)
+
+        val routing = config.optJSONObject("routing") ?: JSONObject()
+        if (routing.has("rules") && routing.optJSONArray("rules") == null) {
+            throw IllegalArgumentException("Xray routing.rules must be an array")
+        }
+        val originalRules = routing.optJSONArray("rules") ?: JSONArray()
+        // The helper service replaces imported inbounds with one SOCKS inlet.
+        // Remap their routing references to that inlet, while retaining the
+        // internal DNS inbound tag for DNS-specific/split-DNS rules.
+        for (index in 0 until originalRules.length()) {
+            val rule = originalRules.optJSONObject(index) ?: continue
+            when (val rawTags = rule.opt("inboundTag")) {
+                is String -> if (rawTags != dnsInboundTag) {
+                    rule.put("inboundTag", JSONArray().put("probe-socks-in"))
+                }
+                is JSONArray -> {
+                    val mapped = JSONArray()
+                    for (tagIndex in 0 until rawTags.length()) {
+                        val tag = rawTags.optString(tagIndex)
+                        val replacement = if (tag == dnsInboundTag) tag else "probe-socks-in"
+                        if ((0 until mapped.length()).none { mapped.optString(it) == replacement }) {
+                            mapped.put(replacement)
+                        }
+                    }
+                    rule.put("inboundTag", mapped)
+                }
+                null -> Unit
+                else -> throw IllegalArgumentException("Invalid Xray inboundTag routing rule")
             }
         }
-        val routeTag = selectedTag ?: throw IllegalArgumentException("Xray JSON has no proxy outbound")
-        val routing = config.optJSONObject("routing") ?: JSONObject()
-        val rules = routing.optJSONArray("rules") ?: JSONArray()
-        rules.put(0, JSONObject()
-            .put("type", "field")
-            .put("inboundTag", JSONArray().put("probe-socks-in"))
-            .put("outboundTag", routeTag))
-        routing.put("rules", rules)
+        routing.put("rules", originalRules)
         config.put("routing", routing)
-        return launchXrayConfig(config, network, "raw-json route=$routeTag")
+
+        val selectedTag = NativeOutboundRoutingPolicy.ensureXrayFallback(config, "probe-socks-in")
+        val familyResult = XrayIpFamilyPolicy.apply(
+            outbounds,
+            XrayIpFamilyPolicy.AUTO,
+            strict = false
+        ) { hostname, _ -> network.getAllByName(hostname).toList() }
+        val resolvedDns = config.optJSONObject("dns") ?: JSONObject()
+        val hosts = resolvedDns.optJSONObject("hosts") ?: JSONObject()
+        val resolvedKeys = familyResult.dnsHosts.keys()
+        while (resolvedKeys.hasNext()) {
+            val hostname = resolvedKeys.next()
+            if (!hosts.has(hostname)) hosts.put(hostname, familyResult.dnsHosts.get(hostname))
+        }
+        resolvedDns.put("hosts", hosts)
+        config.put("dns", resolvedDns)
+
+        XrayDnsPolicy.apply(config, XrayIpFamilyPolicy.AUTO) { hostname, _ ->
+            network.getAllByName(hostname).toList()
+        }
+
+        // JSONArray.put(index, value) replaces an existing item on Android.
+        // Construct a fresh array so the forced Probe route never deletes the
+        // user's first rule or any DNS/split-routing rule.
+        val finalRouting = config.optJSONObject("routing") ?: JSONObject()
+        val rules = finalRouting.optJSONArray("rules") ?: JSONArray()
+        val prepended = JSONArray().put(
+            JSONObject()
+                .put("type", "field")
+                .put("inboundTag", JSONArray().put("probe-socks-in"))
+                .put("outboundTag", selectedTag)
+        )
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            val inboundTags = when (val raw = rule.opt("inboundTag")) {
+                is String -> listOf(raw)
+                is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
+                else -> emptyList()
+            }
+            val isDuplicateProbeFallback = rule.optString("outboundTag") == selectedTag &&
+                inboundTags.size == 1 && inboundTags[0] == "probe-socks-in" &&
+                rule.keys().asSequence().all { it in setOf("type", "inboundTag", "outboundTag") }
+            if (!isDuplicateProbeFallback) prepended.put(rule)
+        }
+        finalRouting.put("rules", prepended)
+        config.put("routing", finalRouting)
+        record("XRAY_PROBE_CONFIG_PREPARED", mapOf(
+            "outboundCount" to outbounds.length(),
+            "selectedOutbound" to selectedTag,
+            "dnsServerCount" to (config.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0),
+            "resolvedProxyHostCount" to familyResult.resolvedHostCount,
+            "unresolvedProxyHostCount" to familyResult.unresolvedHostCount
+        ))
+        return selectedTag
     }
 
     private fun launchXrayConfig(config: JSONObject, network: Network, source: String): Int {
