@@ -50,6 +50,21 @@ class XrayIpFamilyPolicyTest {
         assertEquals("UseIPv6", XrayIpFamilyPolicy.dnsQueryStrategy(XrayIpFamilyPolicy.IPV6))
     }
 
+    @Test
+    fun resolvesWireGuardPeerEndpointWithoutAddingStreamSettings() {
+        val outbound = JSONObject()
+            .put("protocol", "wireguard")
+            .put("settings", JSONObject().put("peers", JSONArray().put(
+                JSONObject().put("endpoint", "wg.example.com:51820")
+            )))
+        val outbounds = JSONArray().put(outbound)
+
+        val result = XrayIpFamilyPolicy.apply(outbounds, XrayIpFamilyPolicy.IPV4) { bothFamilies }
+
+        assertEquals("198.51.100.10", result.dnsHosts.getString("wg.example.com"))
+        assertTrue(!outbound.has("streamSettings"))
+    }
+
     @Test(expected = IllegalStateException::class)
     fun forcedIpv6FailsClearlyWhenNoAaaaRecordExists() {
         XrayIpFamilyPolicy.apply(JSONArray().put(outbound()), XrayIpFamilyPolicy.IPV6) {
