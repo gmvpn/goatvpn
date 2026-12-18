@@ -107,11 +107,23 @@ internal object XrayDnsPolicy {
         val proxyRoute = primaryProxyRoute(config, outbounds)
         if (proxyRoute != null) {
             val (routeField, routeTag) = proxyRoute
+            val outboundTags = (0 until outbounds.length())
+                .mapNotNull { outbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
+                .toSet()
+            val balancerTags = (0 until (routing.optJSONArray("balancers")?.length() ?: 0))
+                .mapNotNull { routing.optJSONArray("balancers")?.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
+                .toSet()
             val alreadyRouted = (0 until existingRules.length()).any { index ->
                 val rule = existingRules.optJSONObject(index) ?: return@any false
-                val inboundTags = rule.optJSONArray("inboundTag") ?: JSONArray()
-                (0 until inboundTags.length()).any { inboundTags.optString(it) == dnsInboundTag } &&
-                    (rule.optString("outboundTag").isNotBlank() || rule.optString("balancerTag").isNotBlank())
+                val inboundTags = when (val raw = rule.opt("inboundTag")) {
+                    is String -> listOf(raw)
+                    is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
+                    else -> emptyList()
+                }
+                val outboundTag = rule.optString("outboundTag")
+                val balancerTag = rule.optString("balancerTag")
+                dnsInboundTag in inboundTags &&
+                    (outboundTag in outboundTags || balancerTag in balancerTags)
             }
             if (!alreadyRouted) {
                 rules.put(
