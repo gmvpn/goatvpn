@@ -455,6 +455,40 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun removesLegacyPerRuleDnsStrategyForSingBox114() {
+        val dnsRule = JSONObject()
+            .put("domain_suffix", JSONArray().put("internal.example"))
+            .put("server", "remote")
+            .put("strategy", "ipv4_only")
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+            .put("dns", JSONObject()
+                .put("servers", JSONArray().put(JSONObject()
+                    .put("type", "https").put("tag", "remote")
+                    .put("server", "1.1.1.1").put("server_port", 443)
+                    .put("tls", JSONObject().put("enabled", true))))
+                .put("final", "remote")
+                .put("rules", JSONArray().put(dnsRule)))
+
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = "proxy",
+            addRemoteDnsWhenMissing = true,
+            ensureDnsHijack = true
+        )
+
+        val normalized = config.getJSONObject("dns").getJSONArray("rules")
+        val preserved = (0 until normalized.length()).map { normalized.getJSONObject(it) }
+            .first { it.optString("domain_suffix") == "" &&
+                it.optJSONArray("domain_suffix")?.optString(0) == "internal.example" }
+        assertFalse(preserved.has("strategy"))
+        assertEquals("route", preserved.getString("action"))
+        assertEquals("remote", preserved.getString("server"))
+    }
+
+    @Test
     fun ipv6ModeUsesIpv6OnlyForAppDns() {
         val config = JSONObject()
             .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
