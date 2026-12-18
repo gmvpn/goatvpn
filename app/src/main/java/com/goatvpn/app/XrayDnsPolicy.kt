@@ -87,7 +87,7 @@ internal object XrayDnsPolicy {
                 val rule = existingRules.optJSONObject(index) ?: return@any false
                 val inboundTags = rule.optJSONArray("inboundTag") ?: JSONArray()
                 (0 until inboundTags.length()).any { inboundTags.optString(it) == "dns" } &&
-                    rule.optString(routeField) == routeTag
+                    (rule.optString("outboundTag").isNotBlank() || rule.optString("balancerTag").isNotBlank())
             }
             if (!alreadyRouted) {
                 rules.put(
