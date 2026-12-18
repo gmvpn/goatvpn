@@ -34,6 +34,22 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun routesInternalDnsUpstreamTransportThroughSelectedProxyOutbound() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "node-proxy"))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+            .put("routing", JSONObject().put("rules", JSONArray()))
+
+        XrayDnsPolicy.apply(config)
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        val upstreamRule = rules.getJSONObject(1)
+        assertEquals("dns", upstreamRule.getJSONArray("inboundTag").getString(0))
+        assertEquals("node-proxy", upstreamRule.getString("outboundTag"))
+    }
+
+    @Test
     fun selectedIpv6ModeUsesIpv6DnsQueryStrategy() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
