@@ -93,11 +93,15 @@ internal object XrayIpFamilyPolicy {
                 if (hostname.isBlank()) continue
                 val literal = parseIpLiteral(hostname)
                 if (literal != null) {
-                    if (family == IPV4 && literal !is Inet4Address) {
-                        throw IllegalStateException("Outbound $index server is IPv6 but active family is IPV4")
-                    }
-                    if (family == IPV6 && literal !is Inet6Address) {
-                        throw IllegalStateException("Outbound $index server is IPv4 but active family is IPV6")
+                    val incompatibleLiteral = (family == IPV4 && literal !is Inet4Address) ||
+                        (family == IPV6 && literal !is Inet6Address)
+                    if (incompatibleLiteral) {
+                        if (strict) {
+                            throw IllegalStateException(
+                                "Outbound $index server literal is incompatible with active family $family"
+                            )
+                        }
+                        unresolvedHostCount++
                     }
                     continue
                 }
