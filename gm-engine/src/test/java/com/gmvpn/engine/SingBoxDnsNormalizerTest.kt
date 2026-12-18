@@ -312,10 +312,19 @@ class SingBoxDnsNormalizerTest {
         SingBoxDnsNormalizer.normalize(config, ipFamily = "AUTO", ensureDnsHijack = true)
 
         val dns = config.getJSONObject("dns")
-        val appRule = dns.getJSONArray("rules").getJSONObject(dns.getJSONArray("rules").length() - 1)
-        assertEquals("tun-in", appRule.getJSONArray("inbound").getString(0))
+        val rules = dns.getJSONArray("rules")
+        val appRule = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            it.optString("action") == "evaluate" &&
+                it.optJSONArray("inbound")?.optString(0) == "tun-in"
+        }
         assertEquals("ipv4_only", appRule.getString("strategy"))
         assertEquals("remote", appRule.getString("server"))
+        assertTrue((0 until rules.length()).any {
+            val rule = rules.getJSONObject(it)
+            rule.optString("action") == "evaluate" &&
+                rule.optString("match_response").isNotBlank() &&
+                rule.optString("server").startsWith("gm-dns-injection-fallback")
+        })
         assertEquals("prefer_ipv4", config.getJSONObject("route")
             .getJSONObject("default_domain_resolver").getString("strategy"))
     }
@@ -335,7 +344,64 @@ class SingBoxDnsNormalizerTest {
         SingBoxDnsNormalizer.normalize(config, ipFamily = "IPV6", ensureDnsHijack = true)
 
         val rules = config.getJSONObject("dns").getJSONArray("rules")
-        assertEquals("ipv6_only", rules.getJSONObject(rules.length() - 1).getString("strategy"))
+        val appRule = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            it.optString("action") == "evaluate" &&
+                it.optJSONArray("inbound")?.optString(0) == "tun-in"
+        }
+        assertEquals("ipv6_only", appRule.getString("strategy"))
+    }
+
+    @Test
+    fun retriesCarrierInjectedDnsAnswersThroughAlternateDohAndFailsClosed() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = "proxy",
+            addRemoteDnsWhenMissing = true,
+            ensureDnsHijack = true
+        )
+        val dns = config.getJSONObject("dns")
+        val servers = dns.getJSONArray("servers")
+        val primaryTag = dns.getString("final")
+        val fallback = (0 until servers.length()).map { servers.getJSONObject(it) }.first {
+            it.optString("tag").startsWith("gm-dns-injection-fallback")
+        }
+        assertEquals("proxy", fallback.getString("detour"))
+        assertEquals("https", fallback.getString("type"))
+
+        val rules = dns.getJSONArray("rules")
+        val primaryEval = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            it.optString("action") == "evaluate" &&
+                it.optJSONArray("inbound")?.optString(0) == "tun-in"
+        }
+        assertEquals(primaryTag, primaryEval.getString("server"))
+        assertTrue((0 until rules.length()).any {
+            val rule = rules.getJSONObject(it)
+            rule.optString("action") == "evaluate" &&
+                rule.optString("server") == fallback.getString("tag") &&
+                rule.optString("match_response").isNotBlank() &&
+                rule.optJSONArray("ip_cidr")?.optString(0) == "10.10.34.0/24"
+        })
+        assertTrue((0 until rules.length()).any {
+            val rule = rules.getJSONObject(it)
+            rule.optString("action") == "reject" &&
+                rule.optString("method") == "drop" &&
+                rule.optString("match_response").isNotBlank()
+        })
+        val serverCount = servers.length()
+        val ruleCount = rules.length()
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = "proxy",
+            addRemoteDnsWhenMissing = true,
+            ensureDnsHijack = true
+        )
+        assertEquals(serverCount, dns.getJSONArray("servers").length())
+        assertEquals(ruleCount, dns.getJSONArray("rules").length())
     }
 
     @Test
