@@ -6,9 +6,12 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.content.pm.PackageInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.Handler
+import android.os.HandlerThread
 import android.system.OsConstants
 import android.os.ParcelFileDescriptor
 import android.util.Log
@@ -68,6 +71,9 @@ class SingBoxRuntimeService : Service() {
     @Volatile private var defaultInterfaceListener: InterfaceUpdateListener? = null
     @Volatile private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var defaultInterfaceGeneration = 0
+    private var networkMonitorThread: HandlerThread? = null
+    private var networkMonitorHandler: Handler? = null
+    private var hasReportedDefaultInterface = false
     private var lastDefaultNetwork: Network? = null
     private var lastDefaultInterfaceName: String? = null
     private var lastDefaultInterfaceIndex = -1
@@ -356,49 +362,106 @@ class SingBoxRuntimeService : Service() {
         synchronized(networkMonitorLock) {
             defaultInterfaceListener = listener
             defaultInterfaceGeneration++
+            networkMonitorThread = HandlerThread("GoatVPN-SingBox-Network").apply { start() }
+            networkMonitorHandler = Handler(networkMonitorThread!!.looper)
         }
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                updateDefaultInterface(network, listener)
+                if (isPhysicalNetwork(network)) updateDefaultInterface(network, listener)
             }
 
             override fun onLost(network: Network) {
-                updateDefaultInterface(connectivity.activeNetwork, listener)
+                val isCurrent = synchronized(networkMonitorLock) { lastDefaultNetwork == network }
+                if (isCurrent) updateDefaultInterface(null, listener)
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                if (isPhysicalNetwork(network)) updateDefaultInterface(network, listener)
+                else {
+                    val isCurrent = synchronized(networkMonitorLock) { lastDefaultNetwork == network }
+                    if (isCurrent) updateDefaultInterface(null, listener)
+                }
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
-                updateDefaultInterface(network, listener)
+                if (isPhysicalNetwork(network)) updateDefaultInterface(network, listener)
             }
         }
-        synchronized(networkMonitorLock) {
+        val handler = synchronized(networkMonitorLock) {
             defaultNetworkCallback = callback
+            networkMonitorHandler
         }
         try {
-            connectivity.registerDefaultNetworkCallback(callback)
-            updateDefaultInterface(connectivity.activeNetwork, listener)
-            Log.i(TAG, "SINGBOX_DEFAULT_INTERFACE_MONITOR_STARTED")
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                    connectivity.registerBestMatchingNetworkCallback(request, callback, handler)
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                    // Android 9-11 registerDefaultNetworkCallback can report the VPN
+                    // interface instead of the underlying physical network.
+                    connectivity.requestNetwork(request, callback, handler)
+                }
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> {
+                    connectivity.registerDefaultNetworkCallback(callback, handler)
+                }
+                else -> {
+                    connectivity.registerDefaultNetworkCallback(callback)
+                }
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                connectivity.activeNetwork?.let { updateDefaultInterface(it, listener) }
+            }
+            Log.i(TAG, "SINGBOX_DEFAULT_INTERFACE_MONITOR_STARTED sdk=\${Build.VERSION.SDK_INT}")
         } catch (error: Throwable) {
             synchronized(networkMonitorLock) {
                 if (defaultNetworkCallback === callback) defaultNetworkCallback = null
+                if (defaultInterfaceListener === listener) {
+                    defaultInterfaceListener = null
+                    defaultInterfaceGeneration++
+                }
             }
+            networkMonitorThread?.quitSafely()
+            networkMonitorThread = null
+            networkMonitorHandler = null
             Log.e(TAG, "SINGBOX_DEFAULT_INTERFACE_MONITOR_START_FAILED", error)
         }
     }
 
+    private fun isPhysicalNetwork(network: Network): Boolean {
+        val caps = runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
+            ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    }
+
     private fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
-        val callback = synchronized(networkMonitorLock) {
+        val cleanup = synchronized(networkMonitorLock) {
             if (listener != null && defaultInterfaceListener !== listener) return
             defaultInterfaceListener = null
             defaultInterfaceGeneration++
+            hasReportedDefaultInterface = false
             lastDefaultNetwork = null
             lastDefaultInterfaceName = null
             lastDefaultInterfaceIndex = -1
-            defaultNetworkCallback.also { defaultNetworkCallback = null }
+            val callback = defaultNetworkCallback
+            defaultNetworkCallback = null
+            val thread = networkMonitorThread
+            networkMonitorThread = null
+            networkMonitorHandler = null
+            callback to thread
         }
+        val callback = cleanup.first
         if (callback != null) {
             runCatching { connectivity.unregisterNetworkCallback(callback) }
                 .onFailure { Log.w(TAG, "SINGBOX_DEFAULT_INTERFACE_MONITOR_CLOSE_FAILED", it) }
         }
+        cleanup.second?.quitSafely()
     }
 
     private fun updateDefaultInterface(network: Network?, listener: InterfaceUpdateListener) {
@@ -411,7 +474,9 @@ class SingBoxRuntimeService : Service() {
             val shouldClear = synchronized(networkMonitorLock) {
                 if (defaultInterfaceListener !== listener || generation != defaultInterfaceGeneration) false
                 else {
-                    val changed = lastDefaultNetwork != null || lastDefaultInterfaceName != null
+                    val changed = !hasReportedDefaultInterface ||
+                        lastDefaultNetwork != null || lastDefaultInterfaceName != null
+                    hasReportedDefaultInterface = true
                     lastDefaultNetwork = null
                     lastDefaultInterfaceName = null
                     lastDefaultInterfaceIndex = -1
@@ -441,9 +506,11 @@ class SingBoxRuntimeService : Service() {
                     val shouldUpdate = synchronized(networkMonitorLock) {
                         if (defaultInterfaceListener !== listener || generation != defaultInterfaceGeneration) false
                         else {
-                            val changed = lastDefaultNetwork != network ||
+                            val changed = !hasReportedDefaultInterface ||
+                                lastDefaultNetwork != network ||
                                 lastDefaultInterfaceName != interfaceName ||
                                 lastDefaultInterfaceIndex != index
+                            hasReportedDefaultInterface = true
                             lastDefaultNetwork = network
                             lastDefaultInterfaceName = interfaceName
                             lastDefaultInterfaceIndex = index
