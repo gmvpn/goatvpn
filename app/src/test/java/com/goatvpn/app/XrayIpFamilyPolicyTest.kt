@@ -83,6 +83,24 @@ class XrayIpFamilyPolicyTest {
         assertEquals("192.168.1.10", result.dnsHosts.getString("node.example.com"))
     }
 
+    @Test
+    fun bestEffortModeKeepsXrayFamilyPolicyWhenPhysicalDnsCannotResolveAHost() {
+        val outbound = outbound()
+
+        val result = XrayIpFamilyPolicy.apply(
+            JSONArray().put(outbound),
+            XrayIpFamilyPolicy.IPV4,
+            strict = false
+        ) { _, _ -> throw java.net.UnknownHostException("physical DNS unavailable") }
+
+        assertEquals(1, result.unresolvedHostCount)
+        assertEquals(0, result.resolvedHostCount)
+        assertEquals("UseIP", outbound.getJSONObject("streamSettings")
+            .getJSONObject("sockopt").getString("domainStrategy"))
+        assertEquals(2, outbound.getJSONObject("streamSettings")
+            .getJSONObject("sockopt").getJSONObject("happyEyeballs").getInt("interleave"))
+    }
+
     @Test(expected = IllegalStateException::class)
     fun forcedIpv6FailsClearlyWhenNoAaaaRecordExists() {
         XrayIpFamilyPolicy.apply(JSONArray().put(outbound()), XrayIpFamilyPolicy.IPV6) {
