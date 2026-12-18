@@ -465,6 +465,12 @@ internal object XrayDnsPolicy {
                 host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))
             if (looksLikeIp) {
                 val parsed = runCatching { InetAddress.getByName(host) }.getOrNull() ?: continue
+                val isUniqueLocalIpv6 = parsed is Inet6Address &&
+                    (parsed.address[0].toInt() and 0xfe) == 0xfc
+                if (parsed.isAnyLocalAddress || parsed.isLoopbackAddress ||
+                    parsed.isLinkLocalAddress || parsed.isSiteLocalAddress ||
+                    parsed.isMulticastAddress || isUniqueLocalIpv6
+                ) continue
                 when (parsed) {
                     is Inet4Address -> ips += parsed.hostAddress + "/32"
                     is Inet6Address -> ips += parsed.hostAddress.substringBefore('%') + "/128"
