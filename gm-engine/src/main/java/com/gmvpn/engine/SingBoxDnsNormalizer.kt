@@ -147,8 +147,11 @@ object SingBoxDnsNormalizer {
             }
 
         val remoteDnsTypes = setOf("udp", "tcp", "tls", "https", "quic", "h3")
+        // Plain UDP/TCP DNS is not a protected upstream: carrier DNS injection
+        // can still affect it. Ensure a secure DoH/DoT default exists instead.
+        val secureRemoteDnsTypes = setOf("tls", "https", "quic", "h3")
         val hasRemoteDnsServer = (0 until servers.length()).any { index ->
-            servers.optJSONObject(index)?.optString("type") in remoteDnsTypes
+            servers.optJSONObject(index)?.optString("type") in secureRemoteDnsTypes
         }
         var remoteTag: String? = null
         if (addRemoteDnsWhenMissing && !hasRemoteDnsServer) {
