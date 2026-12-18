@@ -148,7 +148,7 @@ internal object XrayIpFamilyPolicy {
         ) return false
         if (address is Inet6Address) {
             val first = address.address.firstOrNull()?.toInt()?.and(0xff) ?: return false
-            if (first and 0xfe == 0xfc) return false // IPv6 unique-local address
+            if ((first and 0xfe) == 0xfc) return false // IPv6 unique-local address
         }
         return true
     }
