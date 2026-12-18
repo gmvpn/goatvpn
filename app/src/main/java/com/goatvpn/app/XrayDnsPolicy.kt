@@ -262,22 +262,29 @@ internal object XrayDnsPolicy {
             .mapNotNull { it.optString("tag").takeIf(String::isNotBlank) }
             .toSet()
 
+        val managedProtectionRules = mutableListOf<JSONObject>()
         if (proxyRoute != null) {
             val (routeField, routeTag) = proxyRoute
             // Carrier DNS injection ranges must not fall through user direct rules.
-            rules.put(findOrCreateRouteRule(
+            val carrierRule = findOrCreateRouteRule(
                 existingRules, "ip",
                 listOf("10.10.34.0/24", "2001:4188:2:600:10:10:34:0/120"),
                 routeField, routeTag
-            ))
+            )
+            rules.put(carrierRule)
+            managedProtectionRules += carrierRule
+
             // Protect app-level DoH/DoT connections as well as Xray's own DNS
             // module; these rules cover apps opening their own resolver sockets.
-            rules.put(findOrCreateRouteRule(
+            val dohDomainRule = findOrCreateRouteRule(
                 existingRules, "domain",
                 listOf("full:cloudflare-dns.com", "full:dns.google"),
                 routeField, routeTag
-            ))
-            rules.put(findOrCreateRouteRule(
+            )
+            rules.put(dohDomainRule)
+            managedProtectionRules += dohDomainRule
+
+            val dohIpRule = findOrCreateRouteRule(
                 existingRules, "ip",
                 listOf(
                     "1.1.1.1/32", "1.0.0.1/32", "8.8.8.8/32", "8.8.4.4/32",
@@ -285,7 +292,9 @@ internal object XrayDnsPolicy {
                     "2001:4860:4860::8888/128", "2001:4860:4860::8844/128"
                 ),
                 routeField, routeTag
-            ))
+            )
+            rules.put(dohIpRule)
+            managedProtectionRules += dohIpRule
         }
 
         val dnsInboundRules = mutableListOf<JSONObject>()
@@ -299,6 +308,9 @@ internal object XrayDnsPolicy {
                 existingRule.optString("port") == "53" &&
                 existingRule.optString("outboundTag") == dnsOutboundTag
             ) continue
+            if (managedProtectionRules.any { managed ->
+                    managed === existingRule || isSameManagedProtectionRule(existingRule, managed)
+                }) continue
             if (dnsInboundTag in inboundTags) {
                 val outboundTag = existingRule.optString("outboundTag")
                 val balancerTag = existingRule.optString("balancerTag")
@@ -336,6 +348,25 @@ internal object XrayDnsPolicy {
 
         routing.put("rules", rules)
         config.put("routing", routing)
+    }
+
+    private fun isSameManagedProtectionRule(rule: JSONObject, managed: JSONObject): Boolean {
+        val matchField = when {
+            managed.has("ip") -> "ip"
+            managed.has("domain") -> "domain"
+            else -> return false
+        }
+        val routeField = when {
+            managed.has("outboundTag") -> "outboundTag"
+            managed.has("balancerTag") -> "balancerTag"
+            else -> return false
+        }
+        if (rule.optString(routeField) != managed.optString(routeField)) return false
+        if (rule.keys().asSequence().any { it !in setOf("type", matchField, routeField) }) return false
+        val expected = managed.optJSONArray(matchField) ?: return false
+        val actual = rule.optJSONArray(matchField) ?: return false
+        if (expected.length() != actual.length()) return false
+        return (0 until expected.length()).all { expected.optString(it) == actual.optString(it) }
     }
 
     private fun inboundTags(rule: JSONObject): List<String> = when (val raw = rule.opt("inboundTag")) {
