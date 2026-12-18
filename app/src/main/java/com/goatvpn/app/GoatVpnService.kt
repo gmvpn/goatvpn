@@ -1947,32 +1947,6 @@ class GoatVpnService : VpnService() {
         }
         val outbounds = root.optJSONArray("outbounds")
             ?: throw IllegalArgumentException("Xray JSON has no outbounds")
-        val familyResult = XrayIpFamilyPolicy.apply(
-            outbounds,
-            ipFamily,
-            strict = false,
-            resolveHost = ::resolveProxyHostOnPhysicalNetwork
-        )
-        val existingDns = root.optJSONObject("dns") ?: JSONObject()
-        val existingHosts = existingDns.optJSONObject("hosts") ?: JSONObject()
-        val resolvedKeys = familyResult.dnsHosts.keys()
-        while (resolvedKeys.hasNext()) {
-            val hostname = resolvedKeys.next()
-            existingHosts.put(hostname, familyResult.dnsHosts.get(hostname))
-        }
-        existingDns.put("hosts", existingHosts)
-        root.put("dns", existingDns)
-        DiagnosticLogger.record(
-            category = "DNS",
-            event = "XRAY_OUTBOUND_HOSTS_RESOLVED",
-            module = "GoatVpnService",
-            fields = mapOf(
-                "ipFamily" to ipFamily,
-                "resolvedHostCount" to familyResult.resolvedHostCount,
-                "selectedAddressCount" to familyResult.selectedAddressCount,
-                "unresolvedHostCount" to familyResult.unresolvedHostCount
-            )
-        )
         val env = root.optJSONObject("env") ?: JSONObject()
         env.put("xray.tun.fd", fd.toString())
         root.put("env", env)
