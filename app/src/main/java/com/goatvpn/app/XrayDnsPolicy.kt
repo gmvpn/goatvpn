@@ -238,7 +238,38 @@ internal object XrayDnsPolicy {
             }
         }
 
+        // Drop stale DNS-inbound routes. Leaving a rule that references a
+        // missing outbound/balancer (or a non-proxy DNS/blackhole outbound)
+        // after inserting the replacement would still leave the imported
+        // routing table invalid and could shadow the safe route.
+        val knownBalancerTags = (0 until (routing.optJSONArray("balancers")?.length() ?: 0))
+            .mapNotNull { routing.optJSONArray("balancers")?.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
+            .toSet()
+        val knownOutboundProtocols = (0 until outbounds.length()).mapNotNull { index ->
+            outbounds.optJSONObject(index)?.let { outbound ->
+                outbound.optString("tag").takeIf(String::isNotBlank)
+                    ?.let { it to outbound.optString("protocol").lowercase() }
+            }
+        }.toMap()
         for (index in 0 until existingRules.length()) {
+            val existingRule = existingRules.optJSONObject(index)
+            if (existingRule != null) {
+                val inboundTags = when (val raw = existingRule.opt("inboundTag")) {
+                    is String -> listOf(raw)
+                    is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
+                    else -> emptyList()
+                }
+                if (dnsInboundTag in inboundTags) {
+                    val outboundTag = existingRule.optString("outboundTag")
+                    val balancerTag = existingRule.optString("balancerTag")
+                    val validOutbound = outboundTag.isNotBlank() &&
+                        knownOutboundProtocols[outboundTag]?.let {
+                            it !in setOf("dns", "blackhole", "loopback")
+                        } == true
+                    val validBalancer = balancerTag.isNotBlank() && balancerTag in knownBalancerTags
+                    if (!validOutbound && !validBalancer) continue
+                }
+            }
             rules.put(existingRules.get(index))
         }
 
