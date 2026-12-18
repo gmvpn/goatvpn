@@ -265,6 +265,15 @@ object SingBoxDnsNormalizer {
         return result
     }
 
+    private fun extractEndpointHost(address: String): String {
+        val value = address.trim()
+        if (value.startsWith("[") && "]" in value) return value.substring(1, value.indexOf(']'))
+        if (value.count { it == ':' } == 1 && value.substringAfterLast(':').toIntOrNull() != null) {
+            return value.substringBeforeLast(':')
+        }
+        return value
+    }
+
     private fun isEmptyDirectOutbound(outbound: JSONObject): Boolean {
         val keys = outbound.keys()
         while (keys.hasNext()) {
@@ -396,7 +405,8 @@ object SingBoxDnsNormalizer {
             val peers = endpoint.optJSONArray("peers") ?: continue
             val hasDomainPeer = (0 until peers.length()).any { index ->
                 val address = peers.optJSONObject(index)?.optString("address").orEmpty()
-                address.isNotBlank() && !isIpLiteral(address.substringBeforeLast(':', address))
+                val host = extractEndpointHost(address)
+                host.isNotBlank() && !isIpLiteral(host)
             }
             if (hasDomainPeer && !endpoint.has("domain_resolver")) {
                 endpoint.put("domain_resolver", resolver(resolverTag, strategy))
