@@ -381,7 +381,7 @@ class SingBoxDnsNormalizerTest {
         SingBoxDnsNormalizer.normalize(config, ipFamily = "IPV6")
 
         assertEquals(
-            "prefer_ipv6",
+            "ipv6_only",
             config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("strategy")
         )
     }
