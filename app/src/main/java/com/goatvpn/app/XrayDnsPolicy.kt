@@ -30,6 +30,7 @@ internal object XrayDnsPolicy {
         config: JSONObject,
         ipFamily: String = XrayIpFamilyPolicy.AUTO,
         includeTunDnsRoute: Boolean = true,
+        proxyOutboundTag: String? = null,
         resolveDnsHost: ((String, String) -> List<InetAddress>)? = null
     ) {
         val outbounds = config.optJSONArray("outbounds")
@@ -249,7 +250,7 @@ internal object XrayDnsPolicy {
             rules.put(tunDnsRule)
         }
 
-        val proxyRoute = primaryProxyRoute(config, outbounds)
+        val proxyRoute = primaryProxyRoute(config, outbounds, proxyOutboundTag)
         val outboundProtocols = (0 until outbounds.length()).mapNotNull { index ->
             outbounds.optJSONObject(index)?.let { outbound ->
                 outbound.optString("tag").takeIf(String::isNotBlank)
@@ -447,7 +448,29 @@ internal object XrayDnsPolicy {
         return host
     }
 
-    private fun primaryProxyRoute(config: JSONObject, outbounds: JSONArray): Pair<String, String>? {
+    private fun primaryProxyRoute(
+        config: JSONObject,
+        outbounds: JSONArray,
+        preferredProxyTag: String?
+    ): Pair<String, String>? {
+        val protocols = (0 until outbounds.length()).mapNotNull { index ->
+            outbounds.optJSONObject(index)?.let { outbound ->
+                outbound.optString("tag").takeIf(String::isNotBlank)
+                    ?.let { it to outbound.optString("protocol").lowercase() }
+            }
+        }.toMap()
+        if (!preferredProxyTag.isNullOrBlank()) {
+            val protocol = protocols[preferredProxyTag]
+            if (protocol != null && protocol !in setOf("freedom", "blackhole", "dns", "loopback")) {
+                return "outboundTag" to preferredProxyTag
+            }
+            val preferredBalancer = config.optJSONObject("routing")?.optJSONArray("balancers")
+                ?.let { balancers ->
+                    (0 until balancers.length()).mapNotNull { balancers.optJSONObject(it) }
+                        .firstOrNull { it.optString("tag") == preferredProxyTag && isValidProxyBalancer(it, outbounds) }
+                }
+            if (preferredBalancer != null) return "balancerTag" to preferredProxyTag
+        }
         val balancers = config.optJSONObject("routing")?.optJSONArray("balancers")
         if (balancers != null) {
             for (index in 0 until balancers.length()) {
