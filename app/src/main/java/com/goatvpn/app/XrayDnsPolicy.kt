@@ -16,8 +16,6 @@ import org.json.JSONObject
  */
 internal object XrayDnsPolicy {
     const val OUTBOUND_TAG = "goat-dns-out"
-    const val QUERY_STRATEGY = "UseIPv4"
-
     private val upstreams = listOf(
         "https://cloudflare-dns.com/dns-query",
         "https://dns.google/dns-query"
@@ -41,7 +39,8 @@ internal object XrayDnsPolicy {
 
         // Preserve imported DNS hosts, servers, and resolver options. The
         // app's DoH upstreams are appended as fallback rather than replacing
-        // user-supplied records and split-DNS servers.
+        // user-supplied records and split-DNS servers. The active family policy
+        // is applied explicitly to each nameserver below.
         val dns = config.optJSONObject("dns")?.let { JSONObject(it.toString()) } ?: JSONObject()
         val servers = dns.optJSONArray("servers") ?: JSONArray()
         val existingServerStrings = mutableSetOf<String>()
@@ -75,10 +74,10 @@ internal object XrayDnsPolicy {
 
         dns.put("hosts", hosts)
         dns.put("servers", servers)
-        // Keep the conservative IPv4 policy until outbound IPv6 is verified
-        // for the active profile; this is intentionally not an IPv6 guarantee.
+        // Global UseIP preserves dual-stack static host mappings in AUTO;
+        // per-server queryStrategy above keeps normal application DNS filtered.
         dns.put("queryStrategy", XrayIpFamilyPolicy.dnsQueryStrategy(ipFamily))
-        dns.put("enableParallelQuery", true)
+        if (!dns.has("enableParallelQuery")) dns.put("enableParallelQuery", true)
         config.put("dns", dns)
 
         val routing = config.optJSONObject("routing") ?: JSONObject()
