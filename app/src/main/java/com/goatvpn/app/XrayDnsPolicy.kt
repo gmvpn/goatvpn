@@ -178,6 +178,35 @@ internal object XrayDnsPolicy {
         require(dnsInboundTag !in actualInboundTags) {
             "Xray DNS inbound tag '$dnsInboundTag' conflicts with a configured inbound tag"
         }
+        // Older GoatVPN/Xray profiles may carry one of the historical DNS
+        // inbound aliases even when dns.tag now names a custom module. Keep
+        // real imported inbounds intact, but point stale aliases at the
+        // actual internal DNS inbound tag.
+        for (index in 0 until existingRules.length()) {
+            val rule = existingRules.optJSONObject(index) ?: continue
+            when (val raw = rule.opt("inboundTag")) {
+                is String -> if (
+                    raw in setOf("dns", "dns-module") &&
+                    raw != dnsInboundTag && raw !in actualInboundTags
+                ) rule.put("inboundTag", dnsInboundTag)
+                is JSONArray -> {
+                    val mapped = JSONArray()
+                    for (tagIndex in 0 until raw.length()) {
+                        val tag = raw.optString(tagIndex)
+                        val replacement = if (
+                            tag in setOf("dns", "dns-module") &&
+                            tag != dnsInboundTag && tag !in actualInboundTags
+                        ) dnsInboundTag else tag
+                        if ((0 until mapped.length()).none { mapped.optString(it) == replacement }) {
+                            mapped.put(replacement)
+                        }
+                    }
+                    rule.put("inboundTag", mapped)
+                }
+                null -> Unit
+                else -> throw IllegalArgumentException("Invalid Xray inboundTag routing rule")
+            }
+        }
 
         val rules = JSONArray()
         // Always put TUN DNS interception first. An equivalent rule later in
