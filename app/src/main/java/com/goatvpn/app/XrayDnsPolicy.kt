@@ -249,7 +249,7 @@ internal object XrayDnsPolicy {
     private fun extractDnsServerHostname(rawAddress: String): String? {
         val value = rawAddress.trim()
         if (value.isBlank()) return null
-        val host = if (value.contains("://")) {
+        val host = (if (value.contains("://")) {
             runCatching { URI(value).host }.getOrNull()?.removePrefix("[")?.removeSuffix("]")
         } else if (value.count { it == ':' } == 1 &&
             value.substringAfterLast(':').toIntOrNull() != null
@@ -257,7 +257,7 @@ internal object XrayDnsPolicy {
             value.substringBeforeLast(':')
         } else {
             value.removePrefix("[").substringBefore("]").substringBefore('%')
-        } ?: return null
+        }) ?: return null
         if (host.isBlank()) return null
         val ipv4Parts = host.split(".")
         val looksLikeIpv4 = ipv4Parts.size == 4 &&
