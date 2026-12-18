@@ -210,10 +210,14 @@ object SingBoxDnsNormalizer {
             val host = outbound.optString("server")
             if (host.isNotBlank() && !isIpLiteral(host) && !outbound.has("domain_resolver")) {
                 outbound.put("domain_resolver", resolver(resolverTag, strategy))
-            } else if (outbound.has("domain_resolver") &&
-                outbound.optJSONObject("domain_resolver")?.optString("server") == bootstrapTag && resolverTag != bootstrapTag
-            ) {
-                outbound.put("domain_resolver", resolver(resolverTag, strategy))
+            } else if (outbound.has("domain_resolver")) {
+                val existing = outbound.optJSONObject("domain_resolver")
+                if (existing != null) {
+                    if (existing.optString("server") == bootstrapTag && resolverTag != bootstrapTag) {
+                        existing.put("server", resolverTag)
+                    }
+                    existing.put("strategy", strategy)
+                }
             }
         }
     }
@@ -229,10 +233,14 @@ object SingBoxDnsNormalizer {
             }
             if (hasDomainPeer && !endpoint.has("domain_resolver")) {
                 endpoint.put("domain_resolver", resolver(resolverTag, strategy))
-            } else if (endpoint.has("domain_resolver") &&
-                endpoint.optJSONObject("domain_resolver")?.optString("server") == bootstrapTag && resolverTag != bootstrapTag
-            ) {
-                endpoint.put("domain_resolver", resolver(resolverTag, strategy))
+            } else if (endpoint.has("domain_resolver")) {
+                val existing = endpoint.optJSONObject("domain_resolver")
+                if (existing != null) {
+                    if (existing.optString("server") == bootstrapTag && resolverTag != bootstrapTag) {
+                        existing.put("server", resolverTag)
+                    }
+                    existing.put("strategy", strategy)
+                }
             }
         }
     }
