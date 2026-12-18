@@ -496,6 +496,7 @@ class GoatVpnService : VpnService() {
         return runCatching {
             val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
                 as android.net.ConnectivityManager
+            val activeNetwork = manager.activeNetwork
             val candidates = manager.allNetworks.mapNotNull { network ->
                 val caps = manager.getNetworkCapabilities(network)
                     ?: return@mapNotNull null
@@ -504,6 +505,7 @@ class GoatVpnService : VpnService() {
                     !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 ) return@mapNotNull null
                 val priority = when {
+                    network == activeNetwork -> -1
                     caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 0
                     caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
                     else -> 2
