@@ -72,6 +72,22 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun avoidsCollisionWithImportedOutboundUsingReservedDnsTag() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "node-proxy"))
+                .put(JSONObject().put("protocol", "vless").put("tag", XrayDnsPolicy.OUTBOUND_TAG)))
+
+        XrayDnsPolicy.apply(config)
+
+        val outbounds = config.getJSONArray("outbounds")
+        assertEquals(XrayDnsPolicy.OUTBOUND_TAG, outbounds.getJSONObject(1).getString("tag"))
+        assertEquals(XrayDnsPolicy.OUTBOUND_TAG + "-2", outbounds.getJSONObject(2).getString("tag"))
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals(XrayDnsPolicy.OUTBOUND_TAG + "-2", rules.getJSONObject(0).getString("outboundTag"))
+    }
+
+    @Test
     fun usesIpv6BootstrapAddressesForDohInIpv6Mode() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(
