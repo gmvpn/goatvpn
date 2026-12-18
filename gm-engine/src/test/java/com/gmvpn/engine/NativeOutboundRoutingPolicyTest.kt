@@ -74,6 +74,19 @@ class NativeOutboundRoutingPolicyTest {
     }
 
     @Test
+    fun rejectsMissingSingBoxFinalOutboundTag() {
+        val route = JSONObject()
+        val outbounds = JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy"))
+
+        try {
+            NativeOutboundRoutingPolicy.setSingBoxFinal(route, "missing", outbounds)
+            throw AssertionError("Expected missing final outbound to be rejected")
+        } catch (expected: IllegalArgumentException) {
+            assertNotNull(expected.message)
+        }
+    }
+
+    @Test
     fun xrayCatchAllDirectRuleIsReplacedWithProxyFallback() {
         val root = JSONObject()
             .put("outbounds", JSONArray()
