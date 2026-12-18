@@ -127,7 +127,6 @@ object SingBoxDnsNormalizer {
             if (dns.optString("final").isBlank()) dns.put("final", REMOTE_TAG)
         }
 
-        removeDetourToEmptyDirect(servers, config.optJSONArray("outbounds"))
         normalizeDnsRules(dns)
         attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null)
         val outboundTags = buildSet {
@@ -522,22 +521,6 @@ object SingBoxDnsNormalizer {
             if (rule.optString("action").isBlank() && rule.optString("outbound").isNotBlank()) {
                 rule.put("action", "route")
             }
-        }
-    }
-
-    private fun removeDetourToEmptyDirect(servers: JSONArray, outbounds: JSONArray?) {
-        if (outbounds == null) return
-        val emptyDirectTags = mutableSetOf<String>()
-        for (i in 0 until outbounds.length()) {
-            val outbound = outbounds.optJSONObject(i) ?: continue
-            if (outbound.optString("type") == "direct" && isEmptyDirectOutbound(outbound)) {
-                outbound.optString("tag").takeIf { it.isNotBlank() }?.let(emptyDirectTags::add)
-            }
-        }
-        if (emptyDirectTags.isEmpty()) return
-        for (i in 0 until servers.length()) {
-            val server = servers.optJSONObject(i) ?: continue
-            if (server.optString("detour") in emptyDirectTags) server.remove("detour")
         }
     }
 
