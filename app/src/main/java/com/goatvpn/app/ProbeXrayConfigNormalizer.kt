@@ -105,6 +105,7 @@ internal object ProbeXrayConfigNormalizer {
             XrayIpFamilyPolicy.AUTO,
             includeTunDnsRoute = false,
             proxyOutboundTag = selectedTag,
+            mainInboundTag = "probe-socks-in",
             resolveDnsHost = resolveHost
         )
 
