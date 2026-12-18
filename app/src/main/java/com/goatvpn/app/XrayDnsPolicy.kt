@@ -77,11 +77,45 @@ internal object XrayDnsPolicy {
                 .put("outboundTag", OUTBOUND_TAG)
         )
 
+        // Xray's internal DNS inbound is tagged "dns". Route its DoH
+        // transport through the selected proxy outbound; otherwise upstream
+        // DNS can silently use the default/direct route and leak queries.
+        val proxyTag = primaryProxyOutboundTag(outbounds)
+        if (!proxyTag.isNullOrBlank()) {
+            val alreadyRouted = (0 until existingRules.length()).any { index ->
+                val rule = existingRules.optJSONObject(index) ?: return@any false
+                val inboundTags = rule.optJSONArray("inboundTag") ?: JSONArray()
+                (0 until inboundTags.length()).any { inboundTags.optString(it) == "dns" } &&
+                    rule.optString("outboundTag") == proxyTag
+            }
+            if (!alreadyRouted) {
+                rules.put(
+                    JSONObject()
+                        .put("type", "field")
+                        .put("inboundTag", JSONArray().put("dns"))
+                        .put("outboundTag", proxyTag)
+                )
+            }
+        }
+
         for (index in 0 until existingRules.length()) {
             rules.put(existingRules.get(index))
         }
 
         routing.put("rules", rules)
         config.put("routing", routing)
+    }
+
+    private fun primaryProxyOutboundTag(outbounds: JSONArray): String? {
+        for (index in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(index) ?: continue
+            val tag = outbound.optString("tag")
+            val protocol = outbound.optString("protocol").lowercase()
+            if (tag.isBlank() || tag == OUTBOUND_TAG) continue
+            if (protocol in setOf("freedom", "blackhole", "dns")) continue
+            if (tag in setOf("direct", "block", "dns-out")) continue
+            return tag
+        }
+        return null
     }
 }
