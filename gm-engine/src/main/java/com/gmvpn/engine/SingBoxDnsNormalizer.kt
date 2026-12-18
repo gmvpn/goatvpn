@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
 import java.net.InetAddress
+import java.net.Inet4Address
 import java.net.Inet6Address
 
 /**
@@ -177,20 +178,60 @@ object SingBoxDnsNormalizer {
         normalizeRouteRules(route)
         if (ensureDnsHijack) {
             val originalRules = route.optJSONArray("rules") ?: JSONArray()
-            val otherRules = JSONArray()
-            var hijackRule: JSONObject? = null
-            for (index in 0 until originalRules.length()) {
-                val rule = originalRules.optJSONObject(index) ?: continue
-                if (rule.optString("protocol") == "dns" && rule.optString("action") == "hijack-dns") {
-                    if (hijackRule == null) hijackRule = rule
-                } else {
-                    otherRules.put(rule)
+            val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
+            val endpointTags = buildSet {
+                val endpoints = config.optJSONArray("endpoints") ?: JSONArray()
+                for (index in 0 until endpoints.length()) {
+                    endpoints.optJSONObject(index)?.optString("tag")
+                        ?.takeIf(String::isNotBlank)?.let(::add)
                 }
             }
-            val rules = JSONArray().put(
-                hijackRule ?: JSONObject().put("protocol", "dns").put("action", "hijack-dns")
-            )
-            for (index in 0 until otherRules.length()) rules.put(otherRules.get(index))
+            val proxyTag = sequenceOf(
+                remoteDnsDetour?.takeIf(String::isNotBlank),
+                route.optString("final").takeIf(String::isNotBlank)
+            ).filterNotNull().firstOrNull { tag ->
+                runCatching { NativeOutboundRoutingPolicy.isSingBoxProxyTag(outbounds, tag, endpointTags) }
+                    .getOrDefault(false)
+            }
+
+            val sniffRule = (0 until originalRules.length())
+                .mapNotNull { originalRules.optJSONObject(it) }
+                .firstOrNull { it.optString("action") == "sniff" }
+                ?: JSONObject().put("action", "sniff")
+            val hijackRule = (0 until originalRules.length())
+                .mapNotNull { originalRules.optJSONObject(it) }
+                .firstOrNull {
+                    it.optString("protocol") == "dns" && it.optString("action") == "hijack-dns"
+                } ?: JSONObject().put("protocol", "dns").put("action", "hijack-dns")
+
+            val protectedRules = mutableListOf<JSONObject>()
+            if (proxyTag != null) {
+                protectedRules += findOrCreateRouteRule(
+                    originalRules,
+                    "ip_cidr",
+                    listOf("10.10.34.0/24", "2001:4188:2:600:10:10:34:0/120"),
+                    proxyTag
+                )
+                for (index in 0 until servers.length()) {
+                    val server = servers.optJSONObject(index) ?: continue
+                    val routeRule = remoteDnsEndpointRouteRule(server, outbounds, endpointTags)
+                    if (routeRule != null) protectedRules += routeRule
+                }
+            }
+
+            val rules = JSONArray().put(sniffRule).put(hijackRule)
+            protectedRules.forEach { rule ->
+                if ((0 until rules.length()).none { rules.optJSONObject(it)?.toString() == rule.toString() }) {
+                    rules.put(rule)
+                }
+            }
+            for (index in 0 until originalRules.length()) {
+                val rule = originalRules.optJSONObject(index) ?: continue
+                if (rule === sniffRule || rule === hijackRule) continue
+                if (protectedRules.any { it === rule }) continue
+                if (isProtectedRouteDuplicate(rule, protectedRules)) continue
+                rules.put(rule)
+            }
             route.put("rules", rules)
         }
         when (val currentDefaultResolver = route.opt("default_domain_resolver")) {
@@ -427,6 +468,77 @@ object SingBoxDnsNormalizer {
                     rule.put("action", "route-options")
                 else -> rule.put("action", "route")
             }
+        }
+    }
+
+    private fun findOrCreateRouteRule(
+        existingRules: JSONArray,
+        matchField: String,
+        values: List<String>,
+        outboundTag: String
+    ): JSONObject {
+        val existing = (0 until existingRules.length())
+            .mapNotNull { existingRules.optJSONObject(it) }
+            .firstOrNull { rule ->
+                if (rule.optString("action") != "route" || rule.optString("outbound") != outboundTag) {
+                    return@firstOrNull false
+                }
+                if (rule.keys().asSequence().any { it !in setOf(matchField, "action", "outbound") }) {
+                    return@firstOrNull false
+                }
+                val actual = rule.optJSONArray(matchField) ?: return@firstOrNull false
+                values.all { expected ->
+                    (0 until actual.length()).any { actual.optString(it) == expected }
+                }
+            }
+        return existing ?: JSONObject()
+            .put(matchField, JSONArray(values))
+            .put("action", "route")
+            .put("outbound", outboundTag)
+    }
+
+    private fun remoteDnsEndpointRouteRule(
+        server: JSONObject,
+        outbounds: JSONArray,
+        endpointTags: Set<String>
+    ): JSONObject? {
+        val detour = server.optString("detour").trim()
+        if (detour.isBlank() || !runCatching {
+                NativeOutboundRoutingPolicy.isSingBoxProxyTag(outbounds, detour, endpointTags)
+            }.getOrDefault(false)
+        ) return null
+        val host = server.optString("server").trim()
+        if (host.isBlank()) return null
+        return if (isIpLiteral(host)) {
+            val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return null
+            val prefix = if (address is Inet4Address) 32 else 128
+            JSONObject()
+                .put("ip_cidr", JSONArray().put("$host/$prefix"))
+                .put("action", "route")
+                .put("outbound", detour)
+        } else {
+            JSONObject()
+                .put("domain", JSONArray().put("full:$host"))
+                .put("action", "route")
+                .put("outbound", detour)
+        }
+    }
+
+    private fun isProtectedRouteDuplicate(rule: JSONObject, protectedRules: List<JSONObject>): Boolean {
+        return protectedRules.any { protected ->
+            val field = when {
+                protected.has("ip_cidr") -> "ip_cidr"
+                protected.has("domain") -> "domain"
+                else -> return@any false
+            }
+            if (rule.optString("action") != "route" ||
+                rule.optString("outbound") != protected.optString("outbound")
+            ) return@any false
+            val actual = rule.optJSONArray(field) ?: return@any false
+            val expected = protected.optJSONArray(field) ?: return@any false
+            (0 until expected.length()).all { index ->
+                (0 until actual.length()).any { actual.optString(it) == expected.optString(index) }
+            } && rule.keys().asSequence().all { it in setOf(field, "action", "outbound") }
         }
     }
 
