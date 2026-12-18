@@ -201,9 +201,12 @@ object SingBoxDnsNormalizer {
                 }
                 injectionFallbackTag = existingFallback.optString("tag")
             } else {
-                val primaryHost = finalServer?.optString("server").orEmpty()
-                val primarySni = finalServer?.optJSONObject("tls")?.optString("server_name").orEmpty()
-                val useGoogle = primaryHost == "1.1.1.1" || primarySni == "cloudflare-dns.com"
+                val primaryHost = finalServer?.optString("server").orEmpty().lowercase()
+                val primarySni = finalServer?.optJSONObject("tls")?.optString("server_name").orEmpty().lowercase()
+                val useGoogle = primaryHost in setOf("1.1.1.1", "1.0.0.1") ||
+                    primaryHost.contains("cloudflare-dns.com") ||
+                    primaryHost.startsWith("2606:4700:4700:") ||
+                    primarySni == "cloudflare-dns.com"
                 val fallbackHost = if (useGoogle) "8.8.8.8" else "1.1.1.1"
                 val fallbackSni = if (useGoogle) "dns.google" else "cloudflare-dns.com"
                 val tag = uniqueTag("gm-dns-injection-fallback", existingTags)
