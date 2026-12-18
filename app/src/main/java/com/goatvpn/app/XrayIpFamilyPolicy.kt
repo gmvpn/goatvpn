@@ -96,12 +96,13 @@ internal object XrayIpFamilyPolicy {
                     val incompatibleLiteral = (family == IPV4 && literal !is Inet4Address) ||
                         (family == IPV6 && literal !is Inet6Address)
                     if (incompatibleLiteral) {
-                        if (strict) {
-                            throw IllegalStateException(
-                                "Outbound $index server literal is incompatible with active family $family"
-                            )
-                        }
-                        unresolvedHostCount++
+                        // A literal cannot be re-resolved into the requested family. Best-effort
+                        // mode may tolerate an unresolved hostname, but must never silently keep
+                        // an IPv6 literal while the active policy explicitly requires IPv4 (or
+                        // vice versa).
+                        throw IllegalStateException(
+                            "Outbound $index server literal is incompatible with active family $family"
+                        )
                     }
                     continue
                 }
@@ -180,12 +181,30 @@ internal object XrayIpFamilyPolicy {
         return value
     }
 
+    internal fun isCarrierDnsInjectionAddress(address: InetAddress): Boolean {
+        val bytes = address.address
+        if (address is Inet4Address && bytes.size == 4) {
+            // Iranian carrier DNS injection range also documented by Hiddify Core.
+            return bytes[0] == 10.toByte() && bytes[1] == 10.toByte() &&
+                bytes[2] == 34.toByte()
+        }
+        if (address is Inet6Address && bytes.size == 16) {
+            // 2001:4188:2:600:10:10:34:0/120
+            val prefix = byteArrayOf(
+                0x20.toByte(), 0x01.toByte(), 0x41.toByte(), 0x88.toByte(),
+                0x00, 0x02, 0x06, 0x00, 0x00, 0x10, 0x00, 0x10, 0x00, 0x34, 0x00
+            )
+            return bytes.copyOf(prefix.size).contentEquals(prefix)
+        }
+        return false
+    }
+
     internal fun isUsableResolvedAddress(address: InetAddress): Boolean {
-        // Private IPv4 and IPv6 ULA endpoints are valid for user-managed
-        // LAN/VPN deployments. Reject only addresses that cannot be used as
-        // a remote peer or would create an obvious local/loopback route.
+        // Private IPv4 and IPv6 ULA endpoints remain valid for user-managed
+        // LAN/VPN deployments, except the carrier's known DNS-injection ranges.
         return !address.isAnyLocalAddress && !address.isLoopbackAddress &&
-            !address.isLinkLocalAddress && !address.isMulticastAddress
+            !address.isLinkLocalAddress && !address.isMulticastAddress &&
+            !isCarrierDnsInjectionAddress(address)
     }
 
     private fun parseIpLiteral(value: String): InetAddress? {
