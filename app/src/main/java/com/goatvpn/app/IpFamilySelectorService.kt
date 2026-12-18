@@ -627,6 +627,18 @@ class IpFamilySelectorService : Service() {
         return result
     }
 
+    private fun directDnsHost(endpoint: String): String {
+        val value = endpoint.trim()
+        if (value.startsWith("[")) {
+            val close = value.indexOf(']')
+            if (close > 1) return value.substring(1, close)
+        }
+        if (value.count { it == ':' } == 1 && value.substringAfterLast(':').toIntOrNull() != null) {
+            return value.substringBeforeLast(':')
+        }
+        return value
+    }
+
     private fun startCore(session: ActiveSession, family: String) {
         recordTestStage(session, family, "BRIDGE_INITIALIZATION")
         ensureBridgeReady()
@@ -694,7 +706,13 @@ class IpFamilySelectorService : Service() {
             )
             .put("inbounds", JSONArray().put(inbound))
             .put("outbounds", outbounds)
-            .put("dns", JSONObject().put("hosts", familyResult.dnsHosts))
+            .put(
+                "dns",
+                JSONObject()
+                    .put("hosts", familyResult.dnsHosts)
+                    .put("servers", JSONArray().put(directDnsHost(configuredDnsEndpoint ?: DirectDnsResolver.FALLBACK_ENDPOINT)))
+                    .put("queryStrategy", XrayIpFamilyPolicy.dnsQueryStrategy(family))
+            )
 
         // Record cleanup state before native invocation: runXray can partially start.
         coreRunning = true
