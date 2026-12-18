@@ -532,8 +532,13 @@ internal object XrayDnsPolicy {
             }
             if (mainInboundTag.isNullOrBlank()) {
                 if (inboundTags.isNotEmpty()) continue
-            } else if (inboundTags.isNotEmpty() && mainInboundTag !in inboundTags) {
-                continue
+            } else {
+                val expectedInboundTags = if (mainInboundTag in setOf("tun", "tun-in")) {
+                    setOf(mainInboundTag, "tun", "tun-in")
+                } else {
+                    setOf(mainInboundTag)
+                }
+                if (inboundTags.isNotEmpty() && inboundTags.none { it in expectedInboundTags }) continue
             }
             val balancerTag = rule.optString("balancerTag")
             if (balancerTag.isNotBlank()) {
