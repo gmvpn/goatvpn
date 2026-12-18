@@ -112,6 +112,9 @@ object NativeOutboundRoutingPolicy {
                     outbound.put("default", proxyMembers.first())
                 }
             } else {
+                require(proxyMembers.isNotEmpty()) {
+                    "sing-box urltest group $tag has no proxy-capable members"
+                }
                 // URL-test is automatic: a direct member would make the
                 // benchmark choose the physical network and produce a false PASS.
                 outbound.put("outbounds", JSONArray().also { filtered ->
@@ -125,12 +128,17 @@ object NativeOutboundRoutingPolicy {
         for (tag in byTag.keys) isProxyTag(tag, mutableSetOf())
     }
 
-    fun isSingBoxProxyTag(outbounds: JSONArray, tag: String): Boolean {
+    fun isSingBoxProxyTag(
+        outbounds: JSONArray,
+        tag: String,
+        endpointTags: Set<String> = emptySet()
+    ): Boolean {
         if (tag.isBlank()) return false
-        normalizeSingBoxProxyGroups(outbounds)
+        normalizeSingBoxProxyGroups(outbounds, endpointTags)
         val byTag = (0 until outbounds.length()).mapNotNull { outbounds.optJSONObject(it) }
             .associateBy { it.optString("tag") }
         fun isProxy(current: String, visiting: MutableSet<String>): Boolean {
+            if (current in endpointTags) return true
             val outbound = byTag[current] ?: return false
             val type = outbound.optString("type").lowercase()
             if (type in setOf("direct", "block", "dns")) return false
