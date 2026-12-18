@@ -111,9 +111,7 @@ object SingBoxDnsNormalizer {
             dnsServers.optJSONObject(index)?.optString("detour")
                 ?.takeIf(String::isNotBlank)?.let(::visit)
         }
-        require(hostnames.isNotEmpty()) {
-            "No proxy hostname found for selected sing-box outbound: $selectedTag"
-        }
+        if (hostnames.isEmpty()) return ProxyHostPinResult(0, 0)
 
         val dns = config.optJSONObject("dns") ?: JSONObject()
         val hosts = dns.optJSONObject("hosts") ?: JSONObject()
@@ -150,9 +148,11 @@ object SingBoxDnsNormalizer {
         ) return false
         val bytes = address.address
         if (address is Inet4Address && bytes.size == 4) {
-            return !(bytes[0].toInt() and 0xff == 10 &&
-                bytes[1].toInt() and 0xff == 10 &&
-                bytes[2].toInt() and 0xff == 34)
+            return !(
+                (bytes[0].toInt() and 0xff) == 10 &&
+                    (bytes[1].toInt() and 0xff) == 10 &&
+                    (bytes[2].toInt() and 0xff) == 34
+            )
         }
         if (address is Inet6Address && bytes.size == 16) {
             val prefix = byteArrayOf(
