@@ -37,6 +37,26 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun autoModeOverridesImportedIpv6OnlyDnsPreferenceButPreservesServerRules() {
+        val server = JSONObject()
+            .put("address", "https://resolver.example/dns-query")
+            .put("queryStrategy", "UseIPv6")
+            .put("domains", JSONArray().put("internal.example"))
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("protocol", "vless").put("tag", "node-proxy")
+            ))
+            .put("dns", JSONObject().put("servers", JSONArray().put(server)))
+            .put("routing", JSONObject().put("rules", JSONArray()))
+
+        XrayDnsPolicy.apply(config, XrayIpFamilyPolicy.AUTO)
+
+        val normalized = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
+        assertEquals("UseIPv4", normalized.getString("queryStrategy"))
+        assertEquals("internal.example", normalized.getJSONArray("domains").getString(0))
+    }
+
+    @Test
     fun routesInternalDnsUpstreamTransportThroughSelectedProxyOutbound() {
         val config = JSONObject()
             .put("outbounds", JSONArray()
