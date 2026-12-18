@@ -391,9 +391,11 @@ class SingBoxRuntimeService : Service() {
                 if (isPhysicalNetwork(network)) updateDefaultInterface(network, listener)
             }
         }
-        val handler = synchronized(networkMonitorLock) {
+        val handler: Handler = synchronized(networkMonitorLock) {
             defaultNetworkCallback = callback
-            networkMonitorHandler
+            networkMonitorHandler ?: Handler(
+                requireNotNull(networkMonitorThread) { "Sing-box network monitor thread is unavailable" }.looper
+            ).also { networkMonitorHandler = it }
         }
         try {
             val request = NetworkRequest.Builder()
