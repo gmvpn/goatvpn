@@ -180,6 +180,40 @@ class NativeOutboundRoutingPolicyTest {
     }
 
     @Test
+    fun preservesExplicitDnsInboundDirectRoute() {
+        val root = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "proxy"))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+            .put("routing", JSONObject().put("rules", JSONArray().put(JSONObject()
+                .put("type", "field")
+                .put("inboundTag", "dns-module")
+                .put("outboundTag", "direct"))))
+
+        NativeOutboundRoutingPolicy.ensureXrayFallback(root, "tun-in")
+
+        assertEquals("direct", root.getJSONObject("routing").getJSONArray("rules")
+            .getJSONObject(0).getString("outboundTag"))
+    }
+
+    @Test
+    fun rewritesTunOnlyDirectRouteToProxy() {
+        val root = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "proxy"))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+            .put("routing", JSONObject().put("rules", JSONArray().put(JSONObject()
+                .put("type", "field")
+                .put("inboundTag", "tun-in")
+                .put("outboundTag", "direct"))))
+
+        NativeOutboundRoutingPolicy.ensureXrayFallback(root, "tun-in")
+
+        assertEquals("proxy", root.getJSONObject("routing").getJSONArray("rules")
+            .getJSONObject(0).getString("outboundTag"))
+    }
+
+    @Test
     fun repairsCatchAllRuleWithUnknownOutboundTag() {
         val root = JSONObject()
             .put("outbounds", JSONArray()
