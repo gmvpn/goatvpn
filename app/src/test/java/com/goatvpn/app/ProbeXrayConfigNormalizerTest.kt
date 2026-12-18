@@ -52,6 +52,11 @@ class ProbeXrayConfigNormalizerTest {
         val probeRule = rules.getJSONObject(0)
         assertEquals("probe-socks-in", probeRule.getJSONArray("inboundTag").getString(0))
         assertEquals("proxy", probeRule.getString("outboundTag"))
+        assertTrue((0 until rules.length()).none {
+            val rule = rules.optJSONObject(it) ?: return@none false
+            val tags = rule.optJSONArray("inboundTag")
+            tags != null && tags.optString(0) == "tun-in" && rule.optString("port") == "53"
+        })
         assertTrue((0 until rules.length()).any {
             rules.optJSONObject(it)?.optJSONArray("domain")?.optString(0) == "domain:example.org"
         })
