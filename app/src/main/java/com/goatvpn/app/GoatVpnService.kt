@@ -8,6 +8,7 @@ import com.gmvpn.engine.EngineRoutePlanner
 import com.gmvpn.engine.NativeOutboundRoutingPolicy
 import com.gmvpn.engine.ShareLinkParser
 import com.gmvpn.engine.SingBoxRenderer
+import com.gmvpn.engine.SingBoxDnsNormalizer
 import com.gmvpn.engine.SubscriptionTextNormalizer
 import com.gmvpn.engine.ClashYamlParser
 import com.gmvpn.engine.WireGuardConfigParser
@@ -1621,10 +1622,21 @@ class GoatVpnService : VpnService() {
                 val json = when (plan.format) {
                     EngineRoutePlanner.InputFormat.SHARE_LINK -> {
                         val descriptors = ShareLinkParser.parseSubscriptionDescriptors(SubscriptionTextNormalizer.decode(rawConfig))
-                        JSONObject(SingBoxRenderer.renderVpnConfig(descriptors)).toString()
+                        val config = JSONObject(SingBoxRenderer.renderVpnConfig(descriptors))
+                        val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
+                        val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.startsWith("FALLBACK") }
+                        SingBoxDnsNormalizer.normalize(
+                            config,
+                            remoteDnsDetour = "proxy",
+                            bootstrapDnsEndpoint = bootstrapDnsEndpoint,
+                            ipFamily = ipFamily,
+                            ensureDnsHijack = true
+                        )
+                        Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
+                        config.toString()
                     }
                     EngineRoutePlanner.InputFormat.SING_BOX_JSON,
-                    EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY -> buildNativeSingBoxVpnConfig(rawConfig)
+                    EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY -> buildNativeSingBoxVpnConfig(rawConfig, ipFamily)
                     EngineRoutePlanner.InputFormat.XRAY_JSON ->
                         throw IllegalArgumentException("Xray JSON cannot be started by sing-box")
                 }
@@ -1652,7 +1664,7 @@ class GoatVpnService : VpnService() {
         }
     }
 
-    private fun buildNativeSingBoxVpnConfig(rawConfig: String): String {
+    private fun buildNativeSingBoxVpnConfig(rawConfig: String, ipFamily: String): String {
         val normalized = SubscriptionTextNormalizer.decode(rawConfig)
         val adapted = runCatching { SingBoxSubscriptionAdapter.parse(normalized) }.getOrNull()
             ?: runCatching { ClashYamlParser.parse(normalized) }.getOrNull()
