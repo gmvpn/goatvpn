@@ -36,7 +36,8 @@ object SingBoxDnsNormalizer {
         addRemoteDnsWhenMissing: Boolean = false,
         bootstrapDnsEndpoint: String? = null,
         ipFamily: String = "AUTO",
-        ensureDnsHijack: Boolean = false
+        ensureDnsHijack: Boolean = false,
+        dnsInboundTag: String? = null
     ): JSONObject {
         val normalizedIpFamily = ipFamily.uppercase()
         val domainStrategy = when (normalizedIpFamily) {
@@ -65,8 +66,6 @@ object SingBoxDnsNormalizer {
             throw IllegalArgumentException("Invalid sing-box dns.rules: expected an array")
         }
         val servers = dns.optJSONArray("servers") ?: JSONArray()
-        val hadUserServers = servers.length() > 0
-
         migrateLegacyServers(servers)
         migrateLegacyFakeIp(dns, servers)
         migrateLegacyRcodeServers(dns, servers)
@@ -130,21 +129,89 @@ object SingBoxDnsNormalizer {
             bootstrapTag
         }
 
-        if (addRemoteDnsWhenMissing && !hadUserServers) {
-            val detour = remoteDnsDetour?.takeIf { it.isNotBlank() }
-                ?: config.optJSONObject("route")?.optString("final")?.takeIf { it.isNotBlank() }
-                ?: firstProxyTag(config.optJSONArray("outbounds"))
+        val outboundsForDns = config.optJSONArray("outbounds") ?: JSONArray()
+        val endpointTagsForDns = buildSet {
+            val endpoints = config.optJSONArray("endpoints") ?: JSONArray()
+            for (index in 0 until endpoints.length()) {
+                endpoints.optJSONObject(index)?.optString("tag")
+                    ?.takeIf(String::isNotBlank)?.let(::add)
+            }
+        }
+        val routeFinalForDns = config.optJSONObject("route")?.optString("final")
+        val proxyDnsDetour = sequenceOf(remoteDnsDetour, routeFinalForDns, firstProxyTag(outboundsForDns))
+            .filterNotNull()
+            .firstOrNull { tag ->
+                runCatching {
+                    NativeOutboundRoutingPolicy.isSingBoxProxyTag(outboundsForDns, tag, endpointTagsForDns)
+                }.getOrDefault(false)
+            }
+
+        val remoteDnsTypes = setOf("udp", "tcp", "tls", "https", "quic", "h3")
+        val hasRemoteDnsServer = (0 until servers.length()).any { index ->
+            servers.optJSONObject(index)?.optString("type") in remoteDnsTypes
+        }
+        var remoteTag: String? = null
+        if (addRemoteDnsWhenMissing && !hasRemoteDnsServer) {
+            val tag = uniqueTag(REMOTE_TAG, existingTags)
             val remote = JSONObject()
                 .put("type", "https")
-                .put("tag", REMOTE_TAG)
-                .put("server", "cloudflare-dns.com")
+                .put("tag", tag)
+                .put("server", "1.1.1.1")
                 .put("server_port", 443)
                 .put("path", "/dns-query")
                 .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
-            if (!detour.isNullOrBlank()) remote.put("detour", detour)
+            if (!proxyDnsDetour.isNullOrBlank()) remote.put("detour", proxyDnsDetour)
             servers.put(remote)
-            existingTags.add(REMOTE_TAG)
-            if (dns.optString("final").isBlank()) dns.put("final", REMOTE_TAG)
+            existingTags.add(tag)
+            remoteTag = tag
+        }
+
+        val currentDnsFinalBeforeFallback = dns.optString("final")
+        if (currentDnsFinalBeforeFallback.isBlank() || currentDnsFinalBeforeFallback !in existingTags) {
+            dns.put("final", remoteTag ?: firstUserServerTag ?: resolverTag)
+        }
+        val finalServerTag = dns.optString("final")
+        val finalServer = (0 until servers.length())
+            .mapNotNull { servers.optJSONObject(it) }
+            .firstOrNull { it.optString("tag") == finalServerTag }
+        if (finalServer != null &&
+            finalServer.optString("type") in remoteDnsTypes &&
+            finalServer.optString("detour").isBlank() &&
+            !proxyDnsDetour.isNullOrBlank()
+        ) {
+            finalServer.put("detour", proxyDnsDetour)
+        }
+
+        val effectiveDnsInboundTag = dnsInboundTag ?: if (ensureDnsHijack) "tun-in" else null
+        var injectionFallbackTag: String? = null
+        if (effectiveDnsInboundTag != null && !proxyDnsDetour.isNullOrBlank()) {
+            val existingFallback = (0 until servers.length())
+                .mapNotNull { servers.optJSONObject(it) }
+                .firstOrNull {
+                    it.optString("tag").startsWith("gm-dns-injection-fallback") &&
+                        it.optString("type") == "https"
+                }
+            if (existingFallback != null) {
+                injectionFallbackTag = existingFallback.optString("tag")
+            } else {
+                val primaryHost = finalServer?.optString("server").orEmpty()
+                val primarySni = finalServer?.optJSONObject("tls")?.optString("server_name").orEmpty()
+                val useGoogle = primaryHost == "1.1.1.1" || primarySni == "cloudflare-dns.com"
+                val fallbackHost = if (useGoogle) "8.8.8.8" else "1.1.1.1"
+                val fallbackSni = if (useGoogle) "dns.google" else "cloudflare-dns.com"
+                val tag = uniqueTag("gm-dns-injection-fallback", existingTags)
+                val fallback = JSONObject()
+                    .put("type", "https")
+                    .put("tag", tag)
+                    .put("server", fallbackHost)
+                    .put("server_port", 443)
+                    .put("path", "/dns-query")
+                    .put("tls", JSONObject().put("enabled", true).put("server_name", fallbackSni))
+                    .put("detour", proxyDnsDetour)
+                servers.put(fallback)
+                existingTags.add(tag)
+                injectionFallbackTag = tag
+            }
         }
 
         normalizeDnsRules(dns)
@@ -160,17 +227,22 @@ object SingBoxDnsNormalizer {
         validateDnsServerReferences(servers, existingTags, outboundTags, resolverTag, domainStrategy, forceResolverStrategy)
         normalizeDomainResolverReferences(config.optJSONArray("outbounds"), existingTags, resolverTag, domainStrategy, forceResolverStrategy)
         normalizeDomainResolverReferences(config.optJSONArray("endpoints"), existingTags, resolverTag, domainStrategy, forceResolverStrategy)
-        val currentDnsFinal = dns.optString("final")
-        if (currentDnsFinal.isBlank() || currentDnsFinal !in existingTags) {
-            dns.put(
-                "final",
-                firstUserServerTag ?: if (REMOTE_TAG in existingTags) REMOTE_TAG else resolverTag
-            )
-        }
         validateDnsRuleServerReferences(dns, existingTags)
-        if (ensureDnsHijack) {
+        if (effectiveDnsInboundTag != null) {
             val clientDnsStrategy = if (normalizedIpFamily == "IPV6") "ipv6_only" else "ipv4_only"
-            ensureTunDnsStrategyRule(dns, dns.optString("final"), clientDnsStrategy)
+            if (injectionFallbackTag != null) {
+                ensureDnsResponseFallbackChain(
+                    dns,
+                    dns.optString("final"),
+                    injectionFallbackTag!!,
+                    clientDnsStrategy,
+                    effectiveDnsInboundTag
+                )
+            } else {
+                ensureTunDnsStrategyRule(
+                    dns, dns.optString("final"), clientDnsStrategy, effectiveDnsInboundTag
+                )
+            }
             validateDnsRuleServerReferences(dns, existingTags)
         }
         dns.put("servers", servers)
