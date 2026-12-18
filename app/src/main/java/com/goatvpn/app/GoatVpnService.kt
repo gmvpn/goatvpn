@@ -46,6 +46,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.math.BigInteger
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URL
 import java.util.concurrent.atomic.AtomicLong
