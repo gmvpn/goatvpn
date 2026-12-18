@@ -126,34 +126,23 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             // block. A node health test must measure the selected proxy itself.
             route.put("rules", JSONArray())
 
-            // Upgrade old HTTPS DNS server objects before Libbox.checkConfig().
-            val dnsServers = root.optJSONObject("dns")?.optJSONArray("servers")
-            if (dnsServers != null) {
-                for (index in 0 until dnsServers.length()) {
-                    val server = dnsServers.optJSONObject(index) ?: continue
-                    val legacyAddress = server.optString("address")
-                    if (!legacyAddress.startsWith("https://", ignoreCase = true)) continue
-                    val uri = runCatching { java.net.URI(legacyAddress) }.getOrNull() ?: continue
-                    val host = uri.host ?: continue
-                    val tls = server.optJSONObject("tls") ?: JSONObject()
-                    tls.put("enabled", true)
-                    if (tls.optString("server_name").isBlank()) {
-                        val serverName = when (host.lowercase()) {
-                            "1.1.1.1", "1.0.0.1" -> "cloudflare-dns.com"
-                            "8.8.8.8", "8.8.4.4" -> "dns.google"
-                            else -> if (host.any { it.isLetter() }) host else ""
-                        }
-                        if (serverName.isNotBlank()) tls.put("server_name", serverName)
-                    }
-                    server.remove("address")
-                    server.put("type", "https")
-                    server.put("server", host)
-                    server.put("server_port", uri.port.takeIf { it in 1..65535 } ?: 443)
-                    server.put("path", uri.rawPath?.takeIf { it.isNotBlank() } ?: "/dns-query")
-                    server.put("tls", tls)
-                }
-            }
-            Log.i(TAG, "SINGBOX_TEST_ROUTE final=$selectedTag autoDetectInterface=false rules=cleared")
+            // Apply the same 1.14.x DNS migration used by the production
+            // runtime. The previous test-only HTTPS patch missed UDP/TLS/QUIC,
+            // DHCP/FakeIP/RCode, object-form resolvers, and DoH query strings.
+            val dnsServerCount = root.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0
+            val bootstrapDnsEndpoint = selectBootstrapDnsEndpoint()
+            SingBoxDnsNormalizer.normalize(
+                root,
+                remoteDnsDetour = selectedTag,
+                addRemoteDnsWhenMissing = dnsServerCount == 0,
+                bootstrapDnsEndpoint = bootstrapDnsEndpoint,
+                ensureDnsHijack = false
+            )
+            Log.i(
+                TAG,
+                "SINGBOX_TEST_ROUTE final=$selectedTag autoDetectInterface=false rules=cleared " +
+                    "dnsServersBefore=$dnsServerCount bootstrap=${bootstrapDnsEndpoint ?: "local-fallback"}"
+            )
             root.toString()
         }
     }
@@ -339,6 +328,13 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             }
         }
     }
+
+    private fun selectBootstrapDnsEndpoint(): String? = runCatching {
+        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = selectDirectNetwork() ?: return@runCatching null
+        val linkProperties = connectivity.getLinkProperties(network) ?: return@runCatching null
+        DirectDnsResolver.select(linkProperties.dnsServers)?.endpoint
+    }.getOrNull()
 
     private fun selectDirectNetwork(): Network? = runCatching {
         val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
