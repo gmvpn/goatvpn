@@ -68,6 +68,7 @@ class SingBoxDnsNormalizerTest {
 
         val remote = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
         assertEquals("https", remote.getString("type"))
+        assertEquals("remote", config.getJSONObject("dns").getString("final"))
         assertEquals("cloudflare-dns.com", remote.getString("server"))
         assertEquals("/dns-query", remote.getString("path"))
         assertFalse(remote.has("address"))
