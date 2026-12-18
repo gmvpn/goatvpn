@@ -168,7 +168,7 @@ object SingBoxDnsNormalizer {
                 ) {
                     currentDefaultResolver.put("server", resolverTag)
                 }
-                if (!currentDefaultResolver.has("strategy")) {
+                if (ipFamily != "AUTO" || !currentDefaultResolver.has("strategy")) {
                     currentDefaultResolver.put("strategy", domainStrategy)
                 }
             }
