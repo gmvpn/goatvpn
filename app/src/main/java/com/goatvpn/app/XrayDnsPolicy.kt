@@ -148,7 +148,13 @@ internal object XrayDnsPolicy {
         if (!dns.has("enableParallelQuery")) dns.put("enableParallelQuery", true)
         config.put("dns", dns)
 
+        if (config.has("routing") && config.optJSONObject("routing") == null) {
+            throw IllegalArgumentException("Xray routing must be an object")
+        }
         val routing = config.optJSONObject("routing") ?: JSONObject()
+        if (routing.has("rules") && routing.optJSONArray("rules") == null) {
+            throw IllegalArgumentException("Xray routing.rules must be an array")
+        }
         val existingRules = routing.optJSONArray("rules") ?: JSONArray()
         val rules = JSONArray()
 
