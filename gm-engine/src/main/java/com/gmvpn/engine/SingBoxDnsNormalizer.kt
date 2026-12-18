@@ -30,6 +30,140 @@ object SingBoxDnsNormalizer {
         dns.put("servers", servers)
     }
 
+    data class ProxyHostPinResult(
+        val resolvedHostCount: Int,
+        val pinnedAddressCount: Int
+    )
+
+    /**
+     * Pin only proxy outbounds reachable from the selected route/groups and
+     * explicit route rules. This prevents a carrier DNS-injection answer from
+     * being used to reach a proxy server before remote DoH can be established.
+     */
+    fun pinProxyHostnames(
+        config: JSONObject,
+        selectedTag: String,
+        ipFamily: String = "AUTO",
+        resolveHost: (String, String) -> List<InetAddress>
+    ): ProxyHostPinResult {
+        val family = ipFamily.uppercase()
+        require(family in setOf("AUTO", "IPV4", "IPV6")) {
+            "Unsupported sing-box IP family: $ipFamily"
+        }
+        val outbounds = config.optJSONArray("outbounds")
+            ?: throw IllegalArgumentException("Sing-box config has no outbounds")
+        val endpoints = config.optJSONArray("endpoints") ?: JSONArray()
+        val outboundByTag = (0 until outbounds.length()).mapNotNull { outbounds.optJSONObject(it) }
+            .mapNotNull { item -> item.optString("tag").takeIf(String::isNotBlank)?.let { it to item } }
+            .toMap()
+        val endpointByTag = (0 until endpoints.length()).mapNotNull { endpoints.optJSONObject(it) }
+            .mapNotNull { item -> item.optString("tag").takeIf(String::isNotBlank)?.let { it to item } }
+            .toMap()
+        val hostnames = linkedSetOf<String>()
+        val visited = mutableSetOf<String>()
+
+        fun collectServer(item: JSONObject) {
+            val rawServer = item.optString("server").trim()
+            if (rawServer.isNotBlank()) {
+                val host = runCatching { URI(rawServer).host }.getOrNull()
+                    ?.takeIf(String::isNotBlank) ?: extractEndpointHost(rawServer)
+                if (host.isNotBlank() && !isIpLiteral(host)) hostnames.add(host)
+            }
+            val peers = item.optJSONArray("peers") ?: return
+            for (index in 0 until peers.length()) {
+                val peer = peers.optJSONObject(index) ?: continue
+                val endpoint = peer.optString("server").ifBlank { peer.optString("endpoint") }
+                if (endpoint.isBlank()) continue
+                val host = extractEndpointHost(endpoint)
+                if (host.isNotBlank() && !isIpLiteral(host)) hostnames.add(host)
+            }
+        }
+
+        fun visit(tag: String) {
+            if (tag.isBlank() || !visited.add(tag)) return
+            val outbound = outboundByTag[tag]
+            if (outbound != null) {
+                when (outbound.optString("type").lowercase()) {
+                    "selector", "urltest" -> {
+                        val members = outbound.optJSONArray("outbounds") ?: JSONArray()
+                        for (index in 0 until members.length()) visit(members.optString(index))
+                    }
+                    "direct", "block", "dns", "loopback" -> Unit
+                    else -> collectServer(outbound)
+                }
+                return
+            }
+            endpointByTag[tag]?.let(::collectServer)
+        }
+
+        visit(selectedTag)
+        val routeRules = config.optJSONObject("route")?.optJSONArray("rules") ?: JSONArray()
+        for (index in 0 until routeRules.length()) {
+            val rule = routeRules.optJSONObject(index) ?: continue
+            when (val raw = rule.opt("outbound")) {
+                is String -> visit(raw)
+                is JSONArray -> for (memberIndex in 0 until raw.length()) visit(raw.optString(memberIndex))
+            }
+            rule.optString("outboundTag").takeIf(String::isNotBlank)?.let(::visit)
+        }
+        val dnsServers = config.optJSONObject("dns")?.optJSONArray("servers") ?: JSONArray()
+        for (index in 0 until dnsServers.length()) {
+            dnsServers.optJSONObject(index)?.optString("detour")
+                ?.takeIf(String::isNotBlank)?.let(::visit)
+        }
+        require(hostnames.isNotEmpty()) {
+            "No proxy hostname found for selected sing-box outbound: $selectedTag"
+        }
+
+        val dns = config.optJSONObject("dns") ?: JSONObject()
+        val hosts = dns.optJSONObject("hosts") ?: JSONObject()
+        var pinnedAddressCount = 0
+        for (hostname in hostnames) {
+            val resolved = resolveHost(hostname, family)
+            val usable = resolved.distinctBy { it.hostAddress }
+                .filter { address ->
+                    val correctFamily = when (family) {
+                        "IPV4" -> address is Inet4Address
+                        "IPV6" -> address is Inet6Address
+                        else -> address is Inet4Address || address is Inet6Address
+                    }
+                    correctFamily && isUsableProxyAddress(address)
+                }
+            require(usable.isNotEmpty()) {
+                "No usable $family address for sing-box proxy hostname: $hostname"
+            }
+            val values = JSONArray()
+            usable.forEach { address ->
+                values.put(address.hostAddress?.substringBefore('%') ?: address.hostAddress)
+            }
+            hosts.put(hostname, values)
+            pinnedAddressCount += usable.size
+        }
+        dns.put("hosts", hosts)
+        config.put("dns", dns)
+        return ProxyHostPinResult(hostnames.size, pinnedAddressCount)
+    }
+
+    private fun isUsableProxyAddress(address: InetAddress): Boolean {
+        if (address.isAnyLocalAddress || address.isLoopbackAddress ||
+            address.isLinkLocalAddress || address.isMulticastAddress
+        ) return false
+        val bytes = address.address
+        if (address is Inet4Address && bytes.size == 4) {
+            return !(bytes[0].toInt() and 0xff == 10 &&
+                bytes[1].toInt() and 0xff == 10 &&
+                bytes[2].toInt() and 0xff == 34)
+        }
+        if (address is Inet6Address && bytes.size == 16) {
+            val prefix = byteArrayOf(
+                0x20.toByte(), 0x01.toByte(), 0x41.toByte(), 0x88.toByte(),
+                0x00, 0x02, 0x06, 0x00, 0x00, 0x10, 0x00, 0x10, 0x00, 0x34, 0x00
+            )
+            if (bytes.copyOf(prefix.size).contentEquals(prefix)) return false
+        }
+        return true
+    }
+
     fun normalize(
         config: JSONObject,
         remoteDnsDetour: String? = null,
