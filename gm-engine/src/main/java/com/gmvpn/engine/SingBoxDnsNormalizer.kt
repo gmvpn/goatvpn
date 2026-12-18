@@ -704,6 +704,10 @@ object SingBoxDnsNormalizer {
         val rules = dns.optJSONArray("rules") ?: return
         for (index in 0 until rules.length()) {
             val rule = rules.optJSONObject(index) ?: continue
+            // sing-box 1.14 moved DNS address strategy to the top-level DNS
+            // options. Remove the rejected legacy per-rule field even when an
+            // imported rule already has an explicit action.
+            rule.remove("strategy")
             if (rule.has("action")) continue
             when {
                 rule.has("rcode") -> rule.put("action", "predefined")
