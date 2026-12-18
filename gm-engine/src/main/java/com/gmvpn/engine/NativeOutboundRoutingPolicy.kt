@@ -80,6 +80,93 @@ object NativeOutboundRoutingPolicy {
         return selectedTag
     }
 
+    /**
+     * Prevent automatic proxy groups from selecting a direct/block outbound.
+     * Selector groups keep direct members as an explicit manual option, but
+     * their default is moved to the first proxy-capable member. URL-test groups
+     * exclude direct members so a health probe cannot accidentally measure the
+     * physical network and report it as a working proxy.
+     */
+    fun normalizeSingBoxProxyGroups(outbounds: JSONArray, endpointTags: Set<String> = emptySet()) {
+        val byTag = mutableMapOf<String, JSONObject>()
+        for (index in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(index) ?: continue
+            outbound.optString("tag").takeIf(String::isNotBlank)?.let { byTag[it] = outbound }
+        }
+
+        fun isProxyTag(tag: String, visiting: MutableSet<String>): Boolean {
+            if (tag in endpointTags) return true
+            val outbound = byTag[tag] ?: return false
+            val type = outbound.optString("type").lowercase()
+            if (type in setOf("direct", "block", "dns")) return false
+            if (type !in setOf("selector", "urltest")) return true
+            if (!visiting.add(tag)) return false
+
+            val members = outbound.optJSONArray("outbounds") ?: JSONArray()
+            val proxyMembers = (0 until members.length())
+                .map { members.optString(it) }
+                .filter { it.isNotBlank() && isProxyTag(it, visiting) }
+            if (type == "selector") {
+                val currentDefault = outbound.optString("default")
+                if (proxyMembers.isNotEmpty() && currentDefault !in proxyMembers) {
+                    outbound.put("default", proxyMembers.first())
+                }
+            } else {
+                // URL-test is automatic: a direct member would make the
+                // benchmark choose the physical network and produce a false PASS.
+                outbound.put("outbounds", JSONArray().also { filtered ->
+                    proxyMembers.forEach(filtered::put)
+                })
+            }
+            visiting.remove(tag)
+            return proxyMembers.isNotEmpty()
+        }
+
+        for (tag in byTag.keys) isProxyTag(tag, mutableSetOf())
+    }
+
+    fun isSingBoxProxyTag(outbounds: JSONArray, tag: String): Boolean {
+        if (tag.isBlank()) return false
+        normalizeSingBoxProxyGroups(outbounds)
+        val byTag = (0 until outbounds.length()).mapNotNull { outbounds.optJSONObject(it) }
+            .associateBy { it.optString("tag") }
+        fun isProxy(current: String, visiting: MutableSet<String>): Boolean {
+            val outbound = byTag[current] ?: return false
+            val type = outbound.optString("type").lowercase()
+            if (type in setOf("direct", "block", "dns")) return false
+            if (type !in setOf("selector", "urltest")) return true
+            if (!visiting.add(current)) return false
+            val members = outbound.optJSONArray("outbounds") ?: JSONArray()
+            val result = (0 until members.length()).any { isProxy(members.optString(it), visiting) }
+            visiting.remove(current)
+            return result
+        }
+        return isProxy(tag, mutableSetOf())
+    }
+
+    fun selectSingBoxProxyOutbound(outbounds: JSONArray, endpointTags: Set<String> = emptySet()): String {
+        normalizeSingBoxProxyGroups(outbounds, endpointTags)
+        val byTag = (0 until outbounds.length()).mapNotNull { outbounds.optJSONObject(it) }
+            .associateBy { it.optString("tag") }
+        fun isProxy(tag: String, visiting: MutableSet<String>): Boolean {
+            if (tag in endpointTags) return true
+            val outbound = byTag[tag] ?: return false
+            val type = outbound.optString("type").lowercase()
+            if (type in setOf("direct", "block", "dns")) return false
+            if (type !in setOf("selector", "urltest")) return true
+            if (!visiting.add(tag)) return false
+            val members = outbound.optJSONArray("outbounds") ?: JSONArray()
+            val result = (0 until members.length()).any { isProxy(members.optString(it), visiting) }
+            visiting.remove(tag)
+            return result
+        }
+        for (index in 0 until outbounds.length()) {
+            val tag = outbounds.optJSONObject(index)?.optString("tag").orEmpty()
+            if (tag.isNotBlank() && isProxy(tag, mutableSetOf())) return tag
+        }
+        throw IllegalArgumentException("sing-box config has no proxy-capable outbound or endpoint")
+    }
+
     fun setSingBoxFinal(route: JSONObject, selectedTag: String, outbounds: JSONArray) {
         require(selectedTag.isNotBlank()) { "sing-box final outbound tag must not be blank" }
         val selectedExists = (0 until outbounds.length()).any { index ->
