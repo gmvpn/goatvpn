@@ -37,7 +37,8 @@ object SingBoxDnsNormalizer {
         ipFamily: String = "AUTO",
         ensureDnsHijack: Boolean = false
     ): JSONObject {
-        val domainStrategy = when (ipFamily.uppercase()) {
+        val normalizedIpFamily = ipFamily.uppercase()
+        val domainStrategy = when (normalizedIpFamily) {
             "IPV4" -> "ipv4_only"
             "IPV6" -> "ipv6_only"
             "AUTO" -> "prefer_ipv4"
@@ -128,7 +129,7 @@ object SingBoxDnsNormalizer {
         }
 
         normalizeDnsRules(dns)
-        attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null, ipFamily != "AUTO")
+        attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null, normalizedIpFamily != "AUTO")
         val outboundTags = buildSet {
             val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
             for (index in 0 until outbounds.length()) {
@@ -136,7 +137,7 @@ object SingBoxDnsNormalizer {
                 if (tag.isNotBlank()) add(tag)
             }
         }
-        val forceResolverStrategy = ipFamily != "AUTO"
+        val forceResolverStrategy = normalizedIpFamily != "AUTO"
         validateDnsServerReferences(servers, existingTags, outboundTags, resolverTag, domainStrategy, forceResolverStrategy)
         normalizeDomainResolverReferences(config.optJSONArray("outbounds"), existingTags, resolverTag, domainStrategy, forceResolverStrategy)
         normalizeDomainResolverReferences(config.optJSONArray("endpoints"), existingTags, resolverTag, domainStrategy, forceResolverStrategy)
@@ -179,7 +180,7 @@ object SingBoxDnsNormalizer {
                 ) {
                     currentDefaultResolver.put("server", resolverTag)
                 }
-                if (ipFamily != "AUTO" || !currentDefaultResolver.has("strategy")) {
+                if (normalizedIpFamily != "AUTO" || !currentDefaultResolver.has("strategy")) {
                     currentDefaultResolver.put("strategy", domainStrategy)
                 }
             }
