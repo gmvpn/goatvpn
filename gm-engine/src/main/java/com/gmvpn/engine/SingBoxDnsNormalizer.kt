@@ -393,6 +393,29 @@ object SingBoxDnsNormalizer {
         return value
     }
 
+    private fun normalizeDnsRules(dns: JSONObject) {
+        val rules = dns.optJSONArray("rules") ?: return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            if (rule.has("action")) continue
+            when {
+                rule.has("rcode") -> rule.put("action", "predefined")
+                rule.has("server") -> rule.put("action", "route")
+            }
+        }
+    }
+
+    private fun normalizeRouteRules(route: JSONObject) {
+        val rules = route.optJSONArray("rules") ?: return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            if (rule.has("action")) continue
+            if (rule.has("outbound") || rule.has("balancer")) {
+                rule.put("action", "route")
+            }
+        }
+    }
+
     private fun validateDnsServerReferences(
         servers: JSONArray,
         dnsTags: Set<String>,
