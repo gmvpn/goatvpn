@@ -1619,6 +1619,13 @@ class GoatVpnService : VpnService() {
                     .put("name", "goatvpn")
                     .put("mtu", 1300)
             )
+            .put(
+                "sniffing",
+                JSONObject()
+                    .put("enabled", true)
+                    .put("destOverride", JSONArray().put("http").put("tls").put("quic"))
+                    .put("routeOnly", true)
+            )
 
         val config = JSONObject()
             .put(
@@ -2019,6 +2026,13 @@ class GoatVpnService : VpnService() {
             .put("port", 0)
             .put("protocol", "tun")
             .put("settings", JSONObject().put("name", "goatvpn").put("mtu", 1300))
+            .put(
+                "sniffing",
+                JSONObject()
+                    .put("enabled", true)
+                    .put("destOverride", JSONArray().put("http").put("tls").put("quic"))
+                    .put("routeOnly", true)
+            )
         root.put("inbounds", JSONArray().put(tunInbound))
         if (!root.has("log")) {
             root.put("log", JSONObject()
