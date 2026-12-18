@@ -97,14 +97,21 @@ object SingBoxDnsNormalizer {
         val route = config.optJSONObject("route") ?: JSONObject()
         normalizeRouteRules(route)
         if (ensureDnsHijack) {
-            val rules = route.optJSONArray("rules") ?: JSONArray()
-            val alreadyHijacked = (0 until rules.length()).any { index ->
-                val rule = rules.optJSONObject(index) ?: return@any false
-                rule.optString("protocol") == "dns" && rule.optString("action") == "hijack-dns"
+            val originalRules = route.optJSONArray("rules") ?: JSONArray()
+            val otherRules = JSONArray()
+            var hijackRule: JSONObject? = null
+            for (index in 0 until originalRules.length()) {
+                val rule = originalRules.optJSONObject(index) ?: continue
+                if (rule.optString("protocol") == "dns" && rule.optString("action") == "hijack-dns") {
+                    if (hijackRule == null) hijackRule = rule
+                } else {
+                    otherRules.put(rule)
+                }
             }
-            if (!alreadyHijacked) {
-                rules.put(0, JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
-            }
+            val rules = JSONArray().put(
+                hijackRule ?: JSONObject().put("protocol", "dns").put("action", "hijack-dns")
+            )
+            for (index in 0 until otherRules.length()) rules.put(otherRules.get(index))
             route.put("rules", rules)
         }
         val currentDefaultResolver = route.optString("default_domain_resolver")
