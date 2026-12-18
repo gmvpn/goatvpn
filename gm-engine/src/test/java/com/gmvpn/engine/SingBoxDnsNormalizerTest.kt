@@ -330,6 +330,26 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun forcedIpFamilyOverridesObjectDefaultResolverStrategy() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray()
+                .put(JSONObject().put("type", "udp").put("tag", "custom").put("server", "1.1.1.1"))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy")
+                .put("default_domain_resolver", JSONObject()
+                    .put("server", "custom")
+                    .put("strategy", "prefer_ipv4")))
+
+        SingBoxDnsNormalizer.normalize(config, ipFamily = "IPV6")
+
+        assertEquals(
+            "prefer_ipv6",
+            config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("strategy")
+        )
+    }
+
+    @Test
     fun addsRemoteDohOnlyWhenRequestedAndDnsWasMissing() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
