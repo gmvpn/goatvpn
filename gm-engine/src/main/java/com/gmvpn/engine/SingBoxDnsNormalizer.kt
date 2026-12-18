@@ -466,7 +466,7 @@ object SingBoxDnsNormalizer {
             val endpoints = config.optJSONArray("endpoints") ?: JSONArray()
             for (index in 0 until endpoints.length()) {
                 endpoints.optJSONObject(index)?.optString("tag")
-                    ?.takeIf(String::isNotBlank)?.let(::add)
+                    ?.takeIf(String::isNotBlank)?.let { add(it) }
             }
         }
         val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
