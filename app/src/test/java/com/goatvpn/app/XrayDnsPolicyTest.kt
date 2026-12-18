@@ -124,6 +124,25 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun replacesDnsInboundRouteThatWouldUseBlackholeOutbound() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "node-proxy"))
+                .put(JSONObject().put("protocol", "blackhole").put("tag", "block")))
+            .put("routing", JSONObject().put("rules", JSONArray().put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("inboundTag", XrayDnsPolicy.DEFAULT_DNS_TAG)
+                    .put("outboundTag", "block")
+            )))
+
+        XrayDnsPolicy.apply(config)
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals("node-proxy", rules.getJSONObject(1).getString("outboundTag"))
+    }
+
+    @Test
     fun usesProxyOutboundEvenWhenItsTagMatchesReservedDnsName() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(
