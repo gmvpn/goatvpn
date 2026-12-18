@@ -100,7 +100,12 @@ internal object ProbeXrayConfigNormalizer {
         resolvedDns.put("hosts", hosts)
         config.put("dns", resolvedDns)
 
-        XrayDnsPolicy.apply(config, XrayIpFamilyPolicy.AUTO, resolveHost)
+        XrayDnsPolicy.apply(
+            config,
+            XrayIpFamilyPolicy.AUTO,
+            includeTunDnsRoute = false,
+            resolveDnsHost = resolveHost
+        )
 
         // JSONArray.put(index, value) replaces an existing item on Android.
         // Construct a fresh array so the forced Probe route never deletes the
