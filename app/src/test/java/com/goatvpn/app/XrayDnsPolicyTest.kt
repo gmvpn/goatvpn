@@ -130,6 +130,25 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun doesNotForcePrivateCustomSecureDnsEndpointThroughProxy() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "main-proxy")))
+            .put("dns", JSONObject().put("servers", JSONArray()
+                .put("https://192.168.1.1/dns-query")))
+            .put("routing", JSONObject().put("rules", JSONArray()))
+
+        XrayDnsPolicy.apply(config, proxyOutboundTag = "main-proxy")
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertFalse((0 until rules.length()).any { ruleIndex ->
+            val rule = rules.getJSONObject(ruleIndex)
+            val ips = rule.optJSONArray("ip") ?: return@any false
+            (0 until ips.length()).any { ips.optString(it) == "192.168.1.1/32" }
+        })
+    }
+
+    @Test
     fun routesCustomSecureDnsEndpointsThroughSelectedProxy() {
         val config = JSONObject()
             .put("outbounds", JSONArray()
