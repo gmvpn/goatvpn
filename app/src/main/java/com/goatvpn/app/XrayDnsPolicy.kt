@@ -2,6 +2,10 @@ package com.goatvpn.app
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URI
+import java.net.InetAddress
+import java.net.Inet4Address
+import java.net.Inet6Address
 
 /**
  * Routes classic DNS requests from the Android TUN into Xray's built-in DNS
@@ -22,7 +26,11 @@ internal object XrayDnsPolicy {
         "https://dns.google/dns-query"
     )
 
-    fun apply(config: JSONObject, ipFamily: String = XrayIpFamilyPolicy.AUTO) {
+    fun apply(
+        config: JSONObject,
+        ipFamily: String = XrayIpFamilyPolicy.AUTO,
+        resolveDnsHost: ((String, String) -> List<InetAddress>)? = null
+    ) {
         val outbounds = config.optJSONArray("outbounds")
             ?: throw IllegalStateException("Xray config has no outbounds")
 
@@ -78,6 +86,35 @@ internal object XrayDnsPolicy {
         val hosts = dns.optJSONObject("hosts")?.let { JSONObject(it.toString()) } ?: JSONObject()
         if (!hosts.has("cloudflare-dns.com")) hosts.put("cloudflare-dns.com", "1.1.1.1")
         if (!hosts.has("dns.google")) hosts.put("dns.google", "8.8.8.8")
+
+        // Custom DoH/DoT hostnames also need a physical-network bootstrap
+        // mapping. Otherwise the DNS client can recursively ask the same
+        // unresolved upstream to resolve its own hostname.
+        if (resolveDnsHost != null) {
+            for (index in 0 until servers.length()) {
+                val rawAddress = when (val server = servers.opt(index)) {
+                    is String -> server
+                    is JSONObject -> server.optString("address")
+                    else -> ""
+                }
+                val hostname = extractDnsServerHostname(rawAddress) ?: continue
+                if (hosts.has(hostname)) continue
+                val resolved = runCatching { resolveDnsHost(hostname, ipFamily) }.getOrDefault(emptyList())
+                    .distinctBy { it.hostAddress }
+                    .filter { address ->
+                        XrayIpFamilyPolicy.isUsableResolvedAddress(address) && when (ipFamily) {
+                            XrayIpFamilyPolicy.IPV4 -> address is Inet4Address
+                            XrayIpFamilyPolicy.IPV6 -> address is Inet6Address
+                            else -> true
+                        }
+                    }
+                    .mapNotNull { it.hostAddress?.substringBefore('%') }
+                    .distinct()
+                if (resolved.isNotEmpty()) {
+                    hosts.put(hostname, if (resolved.size == 1) resolved.first() else JSONArray(resolved))
+                }
+            }
+        }
 
         dns.put("hosts", hosts)
         dns.put("servers", servers)
@@ -141,6 +178,26 @@ internal object XrayDnsPolicy {
 
         routing.put("rules", rules)
         config.put("routing", routing)
+    }
+
+    private fun extractDnsServerHostname(rawAddress: String): String? {
+        val value = rawAddress.trim()
+        if (value.isBlank()) return null
+        val host = if (value.contains("://")) {
+            runCatching { URI(value).host }.getOrNull()?.removePrefix("[")?.removeSuffix("]")
+        } else if (value.count { it == ':' } == 1 &&
+            value.substringAfterLast(':').toIntOrNull() != null
+        ) {
+            value.substringBeforeLast(':')
+        } else {
+            value.removePrefix("[").substringBefore("]").substringBefore('%')
+        } ?: return null
+        if (host.isBlank()) return null
+        val ipv4Parts = host.split(".")
+        val looksLikeIpv4 = ipv4Parts.size == 4 &&
+            ipv4Parts.all { it.toIntOrNull()?.let { part -> part in 0..255 } == true }
+        if (looksLikeIpv4 || host.contains(":")) return null
+        return host
     }
 
     private fun primaryProxyRoute(config: JSONObject, outbounds: JSONArray): Pair<String, String>? {
