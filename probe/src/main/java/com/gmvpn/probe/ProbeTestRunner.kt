@@ -769,6 +769,9 @@ class ProbeTestRunner(
             builder.proxy(
                 Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
             )
+        } else {
+            // Direct-control measurements must bypass any device-wide proxy.
+            builder.proxy(Proxy.NO_PROXY)
         }
         return builder.build()
     }
