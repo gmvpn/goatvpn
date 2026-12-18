@@ -9,6 +9,7 @@ import com.gmvpn.engine.NativeOutboundRoutingPolicy
 import com.gmvpn.engine.ShareLinkParser
 import com.gmvpn.engine.SingBoxRenderer
 import com.gmvpn.engine.SingBoxDnsNormalizer
+import com.gmvpn.engine.PhysicalDnsResolver
 import com.gmvpn.engine.SubscriptionTextNormalizer
 import com.gmvpn.engine.ClashYamlParser
 import com.gmvpn.engine.WireGuardConfigParser
@@ -449,20 +450,9 @@ class GoatVpnService : VpnService() {
             network to priority
         }.sortedBy { it.second }
 
-        var lastFailure: Throwable? = null
         for ((network, _) in candidates) {
-            val answers = runCatching { network.getAllByName(hostname).toList() }
-                .onFailure {
-                    lastFailure = it
-                    DiagnosticLogger.record(
-                        category = "DNS",
-                        event = "XRAY_BOOTSTRAP_DNS_RESOLVE_FAILED",
-                        module = "GoatVpnService",
-                        fields = mapOf("hostname" to hostname, "network" to network.toString(), "error" to it.javaClass.simpleName)
-                    )
-                }
-                .getOrDefault(emptyList())
-            val addresses = answers.filter { address ->
+            val result = PhysicalDnsResolver.resolve(hostname, family, network)
+            val addresses = result.addresses.filter { address ->
                 XrayIpFamilyPolicy.isUsableResolvedAddress(address) && when (family) {
                     XrayIpFamilyPolicy.IPV4 -> address is Inet4Address
                     XrayIpFamilyPolicy.IPV6 -> address is Inet6Address
@@ -472,34 +462,33 @@ class GoatVpnService : VpnService() {
             if (addresses.isNotEmpty()) {
                 DiagnosticLogger.record(
                     category = "DNS",
-                    event = "XRAY_BOOTSTRAP_DNS_RESOLVED",
+                    event = "PROXY_BOOTSTRAP_DNS_RESOLVED",
                     module = "GoatVpnService",
                     fields = mapOf(
                         "hostname" to hostname,
                         "network" to network.toString(),
                         "requestedFamily" to family,
+                        "source" to result.source,
                         "answers" to addresses.joinToString(",") { it.hostAddress ?: "" }
                     )
                 )
                 return addresses
             }
-            if (answers.isNotEmpty()) {
-                DiagnosticLogger.record(
-                    category = "DNS",
-                    event = "XRAY_BOOTSTRAP_DNS_FAMILY_MISMATCH",
-                    module = "GoatVpnService",
-                    fields = mapOf(
-                        "hostname" to hostname,
-                        "network" to network.toString(),
-                        "requestedFamily" to family,
-                        "answers" to answers.joinToString(",") { it.hostAddress ?: "" }
-                    )
+            DiagnosticLogger.record(
+                category = "DNS",
+                event = "PROXY_BOOTSTRAP_DNS_UNRESOLVED",
+                level = "WARN",
+                module = "GoatVpnService",
+                fields = mapOf(
+                    "hostname" to hostname,
+                    "network" to network.toString(),
+                    "requestedFamily" to family,
+                    "source" to result.source
                 )
-            }
+            )
         }
         throw IllegalStateException(
-            "Unable to resolve proxy server hostname on any validated physical network for $family: $hostname",
-            lastFailure
+            "Unable to resolve proxy server hostname on any validated physical network for $family: $hostname"
         )
     }
 
@@ -1773,6 +1762,22 @@ class GoatVpnService : VpnService() {
                     EngineRoutePlanner.InputFormat.SHARE_LINK -> {
                         val descriptors = ShareLinkParser.parseSubscriptionDescriptors(SubscriptionTextNormalizer.decode(rawConfig))
                         val config = JSONObject(SingBoxRenderer.renderVpnConfig(descriptors))
+                        val pinResult = SingBoxDnsNormalizer.pinProxyHostnames(
+                            config,
+                            selectedTag = "proxy",
+                            ipFamily = ipFamily,
+                            resolveHost = ::resolveProxyHostOnPhysicalNetwork
+                        )
+                        DiagnosticLogger.record(
+                            category = "DNS",
+                            event = "SINGBOX_PROXY_HOSTS_PINNED",
+                            module = "GoatVpnService",
+                            fields = mapOf(
+                                "resolvedHostCount" to pinResult.resolvedHostCount,
+                                "pinnedAddressCount" to pinResult.pinnedAddressCount,
+                                "selectedTag" to "proxy"
+                            )
+                        )
                         val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
                         val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.contains("FALLBACK") }
                         SingBoxDnsNormalizer.normalize(
@@ -1912,6 +1917,22 @@ class GoatVpnService : VpnService() {
         NativeOutboundRoutingPolicy.setSingBoxFinal(route, effectiveSelectedTag, outbounds)
         root.put("route", route)
 
+        val pinResult = SingBoxDnsNormalizer.pinProxyHostnames(
+            root,
+            selectedTag = effectiveSelectedTag,
+            ipFamily = ipFamily,
+            resolveHost = ::resolveProxyHostOnPhysicalNetwork
+        )
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "SINGBOX_PROXY_HOSTS_PINNED",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "resolvedHostCount" to pinResult.resolvedHostCount,
+                "pinnedAddressCount" to pinResult.pinnedAddressCount,
+                "selectedTag" to effectiveSelectedTag
+            )
+        )
         // Run the same 1.14.x DNS migration/bootstrap path for every native
         // sing-box config, not only endpoint-based configs. Previously ordinary
         // native outbounds skipped DNS normalization and TUN DNS hijacking.
