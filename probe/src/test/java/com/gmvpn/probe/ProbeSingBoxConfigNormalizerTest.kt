@@ -70,17 +70,24 @@ class ProbeSingBoxConfigNormalizerTest {
     }
 
     @Test
-    fun injectsCellularDnsWhenConfigWouldUseLoopbackSystemResolver() {
+    fun usesCellularDnsOnlyForBootstrapAndRoutesDefaultDohThroughProxy() {
         val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456, listOf("10.20.30.1"))
 
         val dns = config.getJSONObject("dns")
-        assertEquals("gm-probe-cellular-dns", dns.getString("final"))
-        val server = dns.getJSONArray("servers").getJSONObject(0)
-        assertEquals("udp", server.getString("type"))
-        assertEquals("10.20.30.1", server.getString("server"))
-        assertEquals(53, server.getInt("server_port"))
-        assertFalse(server.has("detour"))
+        assertEquals(SingBoxDnsNormalizer.REMOTE_TAG, dns.getString("final"))
+        val servers = dns.getJSONArray("servers")
+        val remote = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .first { it.getString("tag") == SingBoxDnsNormalizer.REMOTE_TAG }
+        val bootstrap = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .first { it.getString("tag") == "gm-bootstrap-dns-direct" }
+        assertEquals("https", remote.getString("type"))
+        assertEquals("proxy", remote.getString("detour"))
+        assertEquals("10.20.30.1", bootstrap.getString("server"))
+        assertFalse(bootstrap.has("detour"))
     }
 
     @Test
@@ -137,6 +144,55 @@ class ProbeSingBoxConfigNormalizerTest {
         val servers = dns.getJSONArray("servers")
         assertTrue((0 until servers.length()).none { servers.getJSONObject(it).optString("tag") == "gm-probe-cellular-dns" })
         assertTrue((0 until servers.length()).any { servers.getJSONObject(it).optString("tag") == "gm-bootstrap-dns-direct" })
+    }
+
+    @Test
+    fun ignoresLoopbackCellularDnsAndPrefersUsableIpv4() {
+        val local = JSONObject().put("type", "local").put("tag", "local-dns")
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray().put(local)).put("final", "local-dns"))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        ProbeSingBoxConfigNormalizer.prepare(
+            config, "proxy", 23456, listOf("127.0.0.1", "::1", "192.168.1.1", "2001:4860:4860::8888")
+        )
+
+        val server = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
+        assertEquals("udp", server.getString("type"))
+        assertEquals("192.168.1.1", server.getString("server"))
+    }
+
+    @Test
+    fun keepsGoLocalResolverWhenOnlyLoopbackCellularDnsIsAdvertised() {
+        val local = JSONObject().put("type", "local").put("tag", "local-dns")
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray().put(local)).put("final", "local-dns"))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456, listOf("127.0.0.1", "::1"))
+
+        val servers = config.getJSONObject("dns").getJSONArray("servers")
+        assertEquals("local", servers.getJSONObject(0).getString("type"))
+        assertTrue((0 until servers.length()).none {
+            val host = servers.getJSONObject(it).optString("server")
+            host == "127.0.0.1" || host == "::1"
+        })
+    }
+
+    @Test
+    fun replacesMissingOrInvalidProbeRouteFinalWithSelectedOutbound() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "missing"))
+
+        ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456)
+
+        assertEquals("proxy", config.getJSONObject("route").getString("final"))
     }
 
     private fun routeResolverTag(config: JSONObject): String =
