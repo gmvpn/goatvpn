@@ -37,8 +37,19 @@ object SingBoxDnsNormalizer {
 
         val existingTags = mutableSetOf<String>()
         for (i in 0 until servers.length()) {
-            servers.optJSONObject(i)?.optString("tag")?.takeIf { it.isNotBlank() }?.let(existingTags::add)
+            val server = servers.optJSONObject(i) ?: continue
+            val tag = server.optString("tag")
+            if (tag.isBlank()) {
+                val generatedTag = uniqueTag("gm-dns-server-${i + 1}", existingTags)
+                server.put("tag", generatedTag)
+                existingTags.add(generatedTag)
+            } else {
+                existingTags.add(tag)
+            }
         }
+        val firstUserServerTag = (0 until servers.length())
+            .mapNotNull { servers.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
+            .firstOrNull()
 
         val existingLocal = (0 until servers.length())
             .mapNotNull { servers.optJSONObject(it) }
@@ -105,7 +116,10 @@ object SingBoxDnsNormalizer {
         attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy)
         val currentDnsFinal = dns.optString("final")
         if (currentDnsFinal.isBlank() || currentDnsFinal !in existingTags) {
-            dns.put("final", if (REMOTE_TAG in existingTags) REMOTE_TAG else resolverTag)
+            dns.put(
+                "final",
+                firstUserServerTag ?: if (REMOTE_TAG in existingTags) REMOTE_TAG else resolverTag
+            )
         }
         dns.put("servers", servers)
         config.put("dns", dns)
