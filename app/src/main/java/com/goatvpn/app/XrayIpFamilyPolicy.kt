@@ -20,6 +20,9 @@ internal object XrayIpFamilyPolicy {
     const val IPV4 = "IPV4"
     const val IPV6 = "IPV6"
 
+    // The selector enforces a family by retaining only matching A or AAAA records.
+    const val FORCING_SUPPORTED = true
+
     data class Result(
         val dnsHosts: JSONObject,
         val resolvedHostCount: Int,
