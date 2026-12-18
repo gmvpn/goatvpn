@@ -3,6 +3,8 @@ package com.gmvpn.engine
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
+import java.net.InetAddress
+import java.net.Inet6Address
 
 /**
  * Normalizes sing-box DNS bootstrap and legacy DNS-server syntax before a
@@ -23,6 +25,7 @@ object SingBoxDnsNormalizer {
         val dns = config.optJSONObject("dns") ?: return
         val servers = dns.optJSONArray("servers") ?: return
         migrateLegacyServers(servers)
+        migrateLegacyFakeIp(dns, servers)
         dns.put("servers", servers)
     }
 
@@ -45,6 +48,8 @@ object SingBoxDnsNormalizer {
         val hadUserServers = servers.length() > 0
 
         migrateLegacyServers(servers)
+        migrateLegacyFakeIp(dns, servers)
+        val legacyRcodes = migrateLegacyRcodeServers(dns, servers)
 
         val existingTags = mutableSetOf<String>()
         for (i in 0 until servers.length()) {
@@ -155,11 +160,25 @@ object SingBoxDnsNormalizer {
             for (index in 0 until otherRules.length()) rules.put(otherRules.get(index))
             route.put("rules", rules)
         }
-        val currentDefaultResolver = route.optString("default_domain_resolver")
-        if (directEndpoint != null || currentDefaultResolver.isBlank() || currentDefaultResolver !in existingTags ||
-            currentDefaultResolver == bootstrapTag && resolverTag != bootstrapTag
-        ) {
-            route.put("default_domain_resolver", resolverTag)
+        when (val currentDefaultResolver = route.opt("default_domain_resolver")) {
+            is JSONObject -> {
+                val currentServer = currentDefaultResolver.optString("server")
+                if (directEndpoint != null || currentServer.isBlank() || currentServer !in existingTags ||
+                    currentServer == bootstrapTag && resolverTag != bootstrapTag
+                ) {
+                    currentDefaultResolver.put("server", resolverTag)
+                }
+                if (!currentDefaultResolver.has("strategy")) {
+                    currentDefaultResolver.put("strategy", domainStrategy)
+                }
+            }
+            is String -> {
+                if (directEndpoint != null || currentDefaultResolver.isBlank() ||
+                    currentDefaultResolver !in existingTags ||
+                    currentDefaultResolver == bootstrapTag && resolverTag != bootstrapTag
+                ) route.put("default_domain_resolver", resolverTag)
+            }
+            else -> route.put("default_domain_resolver", resolverTag)
         }
         config.put("route", route)
 
@@ -179,8 +198,11 @@ object SingBoxDnsNormalizer {
                         require(type.isNotBlank()) { "Sing-box DNS server at index $index has an empty type" }
                         val legacyAddress = value.optString("address")
                         require(
-                            type in setOf("local", "fakeip", "hosts") ||
-                                value.optString("server").isNotBlank() || legacyAddress.isNotBlank()
+                            type in setOf(
+                                "local", "fakeip", "hosts", "dhcp", "mdns",
+                                "tailscale", "openconnect", "openvpn", "ikev2",
+                                "sstp", "resolved"
+                            ) || value.optString("server").isNotBlank() || legacyAddress.isNotBlank()
                         ) { "Sing-box DNS server at index $index is missing its server address" }
                         if (value.optString("server").isBlank() && legacyAddress.isNotBlank()) {
                             val tag = value.optString("tag").ifBlank { "gm-legacy-dns-$index" }
@@ -231,20 +253,43 @@ object SingBoxDnsNormalizer {
             result.put("prefer_go", true)
             return result
         }
+        if (value.equals("fakeip", ignoreCase = true)) {
+            result.put("type", "fakeip")
+            return result
+        }
 
         val uri = runCatching { URI(value) }.getOrNull()
         val scheme = uri?.scheme?.lowercase()
+        if (scheme == "dhcp") {
+            val iface = uri.host?.takeIf { it.isNotBlank() }
+                ?: uri.rawSchemeSpecificPart?.removePrefix("//")?.takeIf { it.isNotBlank() }
+            result.put("type", "dhcp")
+            if (!iface.isNullOrBlank() && !iface.equals("auto", ignoreCase = true)) {
+                result.put("interface", iface)
+            }
+            return result
+        }
+        if (scheme == "rcode") {
+            val rawCode = uri.rawSchemeSpecificPart?.removePrefix("//")?.substringBefore('?').orEmpty()
+            val code = legacyRcode(rawCode)
+            return JSONObject().put("tag", tag).put("_gm_legacy_rcode", code)
+        }
+
+        // A bare IPv6 literal may look like a URI scheme when it starts with
+        // a hexadecimal letter. Detect IP literals before URI parsing.
+        val bareIp = value.removePrefix("[").substringBefore("]").substringBefore('%')
+        val bareIpv6 = bareIp.contains(':') && isIpLiteral(bareIp)
         val type = when (scheme) {
             "udp", "tcp", "tls", "https", "quic", "h3" -> scheme
             null, "" -> "udp"
-            else -> throw IllegalArgumentException("Unsupported legacy sing-box DNS scheme: $scheme")
+            else -> if (bareIpv6) "udp" else throw IllegalArgumentException("Unsupported legacy sing-box DNS scheme: $scheme")
         }
-        val host = if (scheme == null) value else uri?.host
+        val host = if (bareIpv6) bareIp else if (scheme == null) value else uri?.host
         require(!host.isNullOrBlank()) { "Legacy sing-box DNS address has no server host: $value" }
         result.put("type", type)
         result.put("server", host)
         val port = uri?.port?.takeIf { it > 0 } ?: when (type) {
-            "tls" -> 853
+            "tls", "quic" -> 853
             "https", "h3" -> 443
             else -> 53
         }
@@ -266,6 +311,74 @@ object SingBoxDnsNormalizer {
             result.put("tls", tls)
         }
         return result
+    }
+
+    private fun legacyRcode(value: String): String = when (value.trim().lowercase()) {
+        "success" -> "NOERROR"
+        "format_error" -> "FORMERR"
+        "server_failure" -> "SERVFAIL"
+        "name_error" -> "NXDOMAIN"
+        "not_implemented" -> "NOTIMP"
+        "refused" -> "REFUSED"
+        else -> throw IllegalArgumentException("Unsupported legacy sing-box DNS rcode: $value")
+    }
+
+    private data class LegacyRcodeMigration(
+        val codesByTag: Map<String, String>,
+        val defaultCode: String?
+    )
+
+    private fun migrateLegacyRcodeServers(dns: JSONObject, servers: JSONArray): LegacyRcodeMigration {
+        val codes = linkedMapOf<String, String>()
+        var firstCode: String? = null
+        val retained = JSONArray()
+        for (index in 0 until servers.length()) {
+            val server = servers.optJSONObject(index) ?: continue
+            val code = server.optString("_gm_legacy_rcode")
+            if (code.isNotBlank()) {
+                val tag = server.optString("tag")
+                if (tag.isNotBlank()) codes[tag] = code
+                if (index == 0) firstCode = code
+            } else {
+                retained.put(server)
+            }
+        }
+        if (codes.isEmpty()) return LegacyRcodeMigration(emptyMap(), null)
+
+        val originalFinal = dns.optString("final")
+        val defaultCode = codes[originalFinal] ?: if (originalFinal.isBlank()) firstCode else null
+        val rules = dns.optJSONArray("rules") ?: JSONArray()
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            val code = codes[rule.optString("server")] ?: continue
+            rule.remove("server")
+            rule.put("action", "predefined")
+            rule.put("rcode", code)
+        }
+        if (defaultCode != null) {
+            rules.put(JSONObject().put("action", "predefined").put("rcode", defaultCode))
+            dns.put("rules", rules)
+        }
+        if (originalFinal in codes) dns.remove("final")
+        for (index in 0 until retained.length()) {
+            // Preserve all non-RCode entries and their original order.
+        }
+        while (servers.length() > 0) servers.remove(servers.length() - 1)
+        for (index in 0 until retained.length()) servers.put(retained.get(index))
+        return LegacyRcodeMigration(codes, defaultCode)
+    }
+
+    private fun migrateLegacyFakeIp(dns: JSONObject, servers: JSONArray) {
+        val legacy = dns.optJSONObject("fakeip") ?: return
+        val fakeServer = (0 until servers.length())
+            .mapNotNull { servers.optJSONObject(it) }
+            .firstOrNull { it.optString("type") == "fakeip" }
+        if (fakeServer != null) {
+            listOf("inet4_range", "inet6_range").forEach { key ->
+                if (!fakeServer.has(key) && legacy.has(key)) fakeServer.put(key, legacy.get(key))
+            }
+        }
+        dns.remove("fakeip")
     }
 
     private fun extractEndpointHost(address: String): String {
@@ -477,7 +590,9 @@ object SingBoxDnsNormalizer {
 
     private fun isIpLiteral(value: String): Boolean {
         val host = value.trim().removePrefix("[").substringBefore("]").substringBefore('%')
-        if (host.contains(':')) return true
+        if (host.contains(':')) {
+            return runCatching { InetAddress.getByName(host) is Inet6Address }.getOrDefault(false)
+        }
         val parts = host.split('.')
         return parts.size == 4 && parts.all { part ->
             part.toIntOrNull()?.let { it in 0..255 } == true
