@@ -44,9 +44,13 @@ internal object XrayDnsPolicy {
         // user-supplied records and split-DNS servers.
         val dns = config.optJSONObject("dns")?.let { JSONObject(it.toString()) } ?: JSONObject()
         val servers = dns.optJSONArray("servers") ?: JSONArray()
-        val existingServerStrings = (0 until servers.length()).mapNotNull { index ->
-            servers.optString(index).takeIf { it.isNotBlank() }
-        }.toSet()
+        val existingServerStrings = mutableSetOf<String>()
+        for (index in 0 until servers.length()) {
+            when (val server = servers.opt(index)) {
+                is String -> if (server.isNotBlank()) existingServerStrings += server
+                is JSONObject -> server.optString("address").takeIf { it.isNotBlank() }?.let(existingServerStrings::add)
+            }
+        }
         upstreams.filterNot { it in existingServerStrings }.forEach { servers.put(it) }
 
         // Pin DoH bootstrap names to their documented anycast addresses.
