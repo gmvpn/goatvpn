@@ -62,8 +62,12 @@ class ProbeXrayConfigNormalizerTest {
         })
         assertTrue((0 until rules.length()).any {
             val rule = rules.optJSONObject(it) ?: return@any false
-            rule.optString("inboundTag") == "dns-module" &&
-                rule.optString("outboundTag") == "direct"
+            val inboundTags = when (val raw = rule.opt("inboundTag")) {
+                is String -> listOf(raw)
+                is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
+                else -> emptyList()
+            }
+            "dns-module" in inboundTags && rule.optString("outboundTag") == "direct"
         })
         assertEquals("node.example.com", config.getJSONArray("outbounds")
             .getJSONObject(0).getJSONObject("settings").getJSONArray("vnext")
