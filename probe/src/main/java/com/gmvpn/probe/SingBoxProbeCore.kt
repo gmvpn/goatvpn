@@ -476,17 +476,22 @@ internal class SingBoxProbeCore(context: Context) {
         val outbounds = config.optJSONArray("outbounds") ?: org.json.JSONArray()
         val endpoints = config.optJSONArray("endpoints") ?: org.json.JSONArray()
 
-        var selectedTag: String? = null
-        for (index in 0 until outbounds.length()) {
-            val outbound = outbounds.optJSONObject(index)
-                ?: throw IllegalArgumentException("Invalid sing-box outbound at index $index")
-            val type = outbound.optString("type").lowercase()
-            if (type.isBlank()) throw IllegalArgumentException("sing-box outbound has no type")
-            if (type !in setOf("direct", "block", "dns")) {
-                val tag = outbound.optString("tag").ifBlank { "probe-outbound-$index" }
-                outbound.put("tag", tag)
-                selectedTag = tag
-                break
+        // The profile's route.final is the actual default route. Selecting the first
+        // non-direct outbound instead can silently benchmark an unused node while the
+        // profile routes through a selector/urltest group later in the config.
+        var selectedTag: String? = ProbeSingBoxConfigNormalizer.preferredFinalTag(config)
+        if (selectedTag == null) {
+            for (index in 0 until outbounds.length()) {
+                val outbound = outbounds.optJSONObject(index)
+                    ?: throw IllegalArgumentException("Invalid sing-box outbound at index $index")
+                val type = outbound.optString("type").lowercase()
+                if (type.isBlank()) throw IllegalArgumentException("sing-box outbound has no type")
+                if (type !in setOf("direct", "block", "dns")) {
+                    val tag = outbound.optString("tag").ifBlank { "probe-outbound-$index" }
+                    outbound.put("tag", tag)
+                    selectedTag = tag
+                    break
+                }
             }
         }
 
