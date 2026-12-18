@@ -1621,7 +1621,15 @@ class GoatVpnService : VpnService() {
                 val json = when (plan.format) {
                     EngineRoutePlanner.InputFormat.SHARE_LINK -> {
                         val descriptors = ShareLinkParser.parseSubscriptionDescriptors(SubscriptionTextNormalizer.decode(rawConfig))
-                        JSONObject(SingBoxRenderer.renderVpnConfig(descriptors)).toString()
+                        val config = JSONObject(SingBoxRenderer.renderVpnConfig(descriptors))
+                        val (bootstrapDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
+                        SingBoxDnsNormalizer.normalize(
+                            config,
+                            remoteDnsDetour = "proxy",
+                            bootstrapDnsEndpoint = bootstrapDnsEndpoint
+                        )
+                        Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=$bootstrapDnsEndpoint source=$dnsSource")
+                        config.toString()
                     }
                     EngineRoutePlanner.InputFormat.SING_BOX_JSON,
                     EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY -> buildNativeSingBoxVpnConfig(rawConfig)
@@ -1780,11 +1788,14 @@ class GoatVpnService : VpnService() {
         // sing-box 1.14 removed legacy DNS "address" servers. Normalize
         // imported configs and install an independent bootstrap resolver so
         // proxy hostnames never depend on DNS routed through that same proxy.
+        val (bootstrapDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
         SingBoxDnsNormalizer.normalize(
             root,
             remoteDnsDetour = selectedTag,
-            addRemoteDnsWhenMissing = !root.has("dns")
+            addRemoteDnsWhenMissing = !root.has("dns"),
+            bootstrapDnsEndpoint = bootstrapDnsEndpoint
         )
+        Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=$bootstrapDnsEndpoint source=$dnsSource")
         return root.toString()
     }
 
