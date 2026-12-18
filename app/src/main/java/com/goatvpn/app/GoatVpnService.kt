@@ -23,7 +23,13 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.net.VpnService
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
@@ -132,6 +138,12 @@ class GoatVpnService : VpnService() {
 
     private var tunInterface: ParcelFileDescriptor? = null
     private var connectionStarted = false
+
+    private val physicalNetworkLock = Any()
+    @Volatile private var preferredPhysicalNetwork: Network? = null
+    @Volatile private var physicalNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var physicalNetworkThread: HandlerThread? = null
+    private var physicalNetworkHandler: Handler? = null
 
     // sing-box runs in :singbox_engine; this host binder keeps all VpnService
     // operations in the process that owns the Android VPN session.
@@ -349,6 +361,7 @@ class GoatVpnService : VpnService() {
         )
 
         activeInstance = this
+        startPhysicalNetworkMonitor()
         NativeXrayBridge.registerProtectCallback(dialerController)
         ipFamilySelectorClient = IpFamilySelectorClient(applicationContext)
 
@@ -434,26 +447,145 @@ class GoatVpnService : VpnService() {
         )
     }
 
-    private fun resolveProxyHostOnPhysicalNetwork(hostname: String, family: String): List<InetAddress> {
-        val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
-            as android.net.ConnectivityManager
-        val activeNetwork = manager.activeNetwork
-        val candidates = manager.allNetworks.mapNotNull { network ->
+    private fun startPhysicalNetworkMonitor() {
+        synchronized(physicalNetworkLock) {
+            if (physicalNetworkCallback != null) return
+            physicalNetworkThread = HandlerThread("GoatVPN-Physical-Network").apply { start() }
+            physicalNetworkHandler = Handler(physicalNetworkThread!!.looper)
+        }
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                updatePreferredPhysicalNetwork(network)
+            }
+
+            override fun onLost(network: Network) {
+                if (preferredPhysicalNetwork == network) {
+                    updatePreferredPhysicalNetwork(null)
+                }
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                updatePreferredPhysicalNetwork(network)
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
+                updatePreferredPhysicalNetwork(network)
+            }
+        }
+        val handler = synchronized(physicalNetworkLock) {
+            physicalNetworkCallback = callback
+            physicalNetworkHandler
+        }
+        try {
+            val request = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+                .build()
+            val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                    manager.registerBestMatchingNetworkCallback(request, callback, handler)
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
+                    manager.requestNetwork(request, callback, handler)
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ->
+                    manager.registerDefaultNetworkCallback(callback, handler)
+                else -> manager.registerDefaultNetworkCallback(callback)
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+                manager.activeNetwork?.let { updatePreferredPhysicalNetwork(it) }
+            }
+            Log.i("GoatVPN", "PHYSICAL_NETWORK_MONITOR_STARTED sdk=\${Build.VERSION.SDK_INT}")
+        } catch (error: Throwable) {
+            val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            runCatching { manager.unregisterNetworkCallback(callback) }
+            synchronized(physicalNetworkLock) {
+                if (physicalNetworkCallback === callback) physicalNetworkCallback = null
+                physicalNetworkThread?.quitSafely()
+                physicalNetworkThread = null
+                physicalNetworkHandler = null
+            }
+            Log.e("GoatVPN", "PHYSICAL_NETWORK_MONITOR_START_FAILED", error)
+        }
+    }
+
+    private fun stopPhysicalNetworkMonitor() {
+        val cleanup = synchronized(physicalNetworkLock) {
+            preferredPhysicalNetwork = null
+            val callback = physicalNetworkCallback
+            physicalNetworkCallback = null
+            val thread = physicalNetworkThread
+            physicalNetworkThread = null
+            physicalNetworkHandler = null
+            callback to thread
+        }
+        if (cleanup.first != null) {
+            val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            runCatching { manager.unregisterNetworkCallback(cleanup.first!!) }
+                .onFailure { Log.w("GoatVPN", "PHYSICAL_NETWORK_MONITOR_CLOSE_FAILED", it) }
+        }
+        cleanup.second?.quitSafely()
+    }
+
+    private fun isUsablePhysicalNetwork(network: Network): Boolean {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
+            ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    }
+
+    private fun updatePreferredPhysicalNetwork(network: Network?) {
+        val selected = network?.takeIf(::isUsablePhysicalNetwork)
+        val previous = preferredPhysicalNetwork
+        if (selected == previous) return
+        preferredPhysicalNetwork = selected
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = selected?.let { runCatching { manager.getNetworkCapabilities(it) }.getOrNull() }
+        val transport = when {
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "WIFI"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "CELLULAR"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> "ETHERNET"
+            selected == null -> "NONE"
+            else -> "OTHER"
+        }
+        Log.i("GoatVPN", "PHYSICAL_NETWORK_SELECTED transport=$transport changed=\${previous != selected}")
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "PHYSICAL_NETWORK_SELECTED",
+            module = "GoatVpnService",
+            fields = mapOf("transport" to transport, "networkChanged" to (previous != selected))
+        )
+    }
+
+    private fun physicalNetworkCandidates(manager: ConnectivityManager): List<Network> {
+        val preferred = preferredPhysicalNetwork
+        val active = manager.activeNetwork
+        return manager.allNetworks.mapNotNull { network ->
             val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
-            if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
-                !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
             ) return@mapNotNull null
             val priority = when {
-                network == activeNetwork -> -1
-                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 0
-                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
+                network == preferred -> -2
+                network == active -> -1
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 0
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
                 else -> 2
             }
             network to priority
-        }.sortedBy { it.second }
+        }.sortedBy { it.second }.map { it.first }
+    }
 
-        for ((network, _) in candidates) {
+    private fun resolveProxyHostOnPhysicalNetwork(hostname: String, family: String): List<InetAddress> {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
+            as ConnectivityManager
+        val candidates = physicalNetworkCandidates(manager)
+
+        for (network in candidates) {
             val result = PhysicalDnsResolver.resolve(hostname, family, network)
             val addresses = result.addresses.filter { address ->
                 XrayIpFamilyPolicy.isUsableResolvedAddress(address) && when (family) {
@@ -463,33 +595,30 @@ class GoatVpnService : VpnService() {
                 }
             }
             if (addresses.isNotEmpty()) {
+                Log.i(
+                    "GoatVPN",
+                    "PHYSICAL_DNS_RESOLVED host=$hostname family=$family network=$network source=\${result.source} count=\${addresses.size}"
+                )
                 DiagnosticLogger.record(
                     category = "DNS",
-                    event = "PROXY_BOOTSTRAP_DNS_RESOLVED",
+                    event = "PHYSICAL_DNS_RESOLVED",
                     module = "GoatVpnService",
                     fields = mapOf(
                         "hostname" to hostname,
+                        "family" to family,
                         "network" to network.toString(),
-                        "requestedFamily" to family,
                         "source" to result.source,
-                        "answers" to addresses.joinToString(",") { it.hostAddress ?: "" }
+                        "addressCount" to addresses.size
                     )
                 )
                 return addresses
             }
-            DiagnosticLogger.record(
-                category = "DNS",
-                event = "PROXY_BOOTSTRAP_DNS_UNRESOLVED",
-                level = "WARN",
-                module = "GoatVpnService",
-                fields = mapOf(
-                    "hostname" to hostname,
-                    "network" to network.toString(),
-                    "requestedFamily" to family,
-                    "source" to result.source
-                )
+            Log.w(
+                "GoatVPN",
+                "PHYSICAL_DNS_EMPTY host=$hostname family=$family network=$network source=\${result.source}"
             )
         }
+
         throw IllegalStateException(
             "Unable to resolve proxy server hostname on any validated physical network for $family: $hostname"
         )
@@ -498,25 +627,8 @@ class GoatVpnService : VpnService() {
     private fun selectMainCoreDnsEndpoint(): Pair<String, String> {
         return runCatching {
             val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
-                as android.net.ConnectivityManager
-            val activeNetwork = manager.activeNetwork
-            val candidates = manager.allNetworks.mapNotNull { network ->
-                val caps = manager.getNetworkCapabilities(network)
-                    ?: return@mapNotNull null
-                if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                    !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
-                    !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
-                ) return@mapNotNull null
-                val priority = when {
-                    network == activeNetwork -> -1
-                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 0
-                    caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
-                    else -> 2
-                }
-                network to priority
-            }.sortedBy { it.second }
-
-            for ((network, _) in candidates) {
+                as ConnectivityManager
+            for (network in physicalNetworkCandidates(manager)) {
                 val servers = manager.getLinkProperties(network)?.dnsServers.orEmpty()
                 val selection = DirectDnsResolver.select(servers)
                 if (selection != null) return@runCatching selection.endpoint to selection.source
@@ -3603,6 +3715,7 @@ class GoatVpnService : VpnService() {
 
         ipFamilySelectorClient?.shutdown()
         ipFamilySelectorClient = null
+        stopPhysicalNetworkMonitor()
         super.onDestroy()
     }
 
