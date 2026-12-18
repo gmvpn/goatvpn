@@ -255,6 +255,81 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun migratesLegacyDhcpFakeIpAndRcodeServersForSingBox114() {
+        val config = JSONObject()
+            .put("dns", JSONObject()
+                .put("fakeip", JSONObject()
+                    .put("enabled", true)
+                    .put("inet4_range", "198.18.0.0/15")
+                    .put("inet6_range", "2001:2::/48"))
+                .put("final", "blocked")
+                .put("servers", JSONArray()
+                    .put(JSONObject().put("tag", "dhcp").put("address", "dhcp://en0"))
+                    .put(JSONObject().put("tag", "fake").put("address", "fakeip"))
+                    .put(JSONObject().put("tag", "blocked").put("address", "rcode://refused")))
+                .put("rules", JSONArray()
+                    .put(JSONObject().put("domain_suffix", JSONArray().put("blocked.example")).put("server", "blocked"))
+                    .put(JSONObject().put("domain_suffix", JSONArray().put("fake.example")).put("server", "fake"))))
+            .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
+
+        SingBoxDnsNormalizer.normalize(config)
+
+        val dns = config.getJSONObject("dns")
+        val servers = dns.getJSONArray("servers")
+        val dhcp = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .first { it.getString("tag") == "dhcp" }
+        val fake = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .first { it.getString("tag") == "fake" }
+        assertEquals("dhcp", dhcp.getString("type"))
+        assertEquals("en0", dhcp.getString("interface"))
+        assertEquals("fakeip", fake.getString("type"))
+        assertEquals("198.18.0.0/15", fake.getString("inet4_range"))
+        assertEquals("2001:2::/48", fake.getString("inet6_range"))
+        assertFalse(dns.has("fakeip"))
+        assertTrue((0 until servers.length()).none { servers.getJSONObject(it).has("_gm_legacy_rcode") })
+        val rules = dns.getJSONArray("rules")
+        assertEquals("predefined", rules.getJSONObject(0).getString("action"))
+        assertEquals("REFUSED", rules.getJSONObject(0).getString("rcode"))
+        assertEquals("predefined", rules.getJSONObject(rules.length() - 1).getString("action"))
+        assertEquals("REFUSED", rules.getJSONObject(rules.length() - 1).getString("rcode"))
+        assertEquals("dhcp", dns.getString("final"))
+    }
+
+    @Test
+    fun detectsBareIpv6DnsAddressesBeforeUriSchemeParsing() {
+        val config = JSONObject().put("dns", JSONObject().put("servers", JSONArray().put(
+            JSONObject().put("tag", "ipv6").put("address", "abcd::1")
+        )))
+
+        SingBoxDnsNormalizer.normalize(config)
+
+        val server = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
+        assertEquals("udp", server.getString("type"))
+        assertEquals("abcd::1", server.getString("server"))
+    }
+
+    @Test
+    fun preservesObjectFormDefaultDomainResolverAndItsOptions() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray()
+                .put(JSONObject().put("type", "udp").put("tag", "custom").put("server", "1.1.1.1"))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy")
+                .put("default_domain_resolver", JSONObject()
+                    .put("server", "custom")
+                    .put("rewrite_ttl", 60)
+                    .put("client_subnet", "1.1.1.1")))
+
+        SingBoxDnsNormalizer.normalize(config)
+
+        val resolver = config.getJSONObject("route").getJSONObject("default_domain_resolver")
+        assertEquals("custom", resolver.getString("server"))
+        assertEquals(60, resolver.getInt("rewrite_ttl"))
+        assertEquals("1.1.1.1", resolver.getString("client_subnet"))
+    }
+
+    @Test
     fun addsRemoteDohOnlyWhenRequestedAndDnsWasMissing() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
