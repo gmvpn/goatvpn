@@ -50,6 +50,12 @@ object SingBoxDnsNormalizer {
         if (config.has("endpoints") && config.optJSONArray("endpoints") == null) {
             throw IllegalArgumentException("Invalid sing-box endpoints: expected an array")
         }
+        if (config.has("dns") && config.optJSONObject("dns") == null) {
+            throw IllegalArgumentException("Invalid sing-box dns: expected an object")
+        }
+        if (config.has("route") && config.optJSONObject("route") == null) {
+            throw IllegalArgumentException("Invalid sing-box route: expected an object")
+        }
         val dns = config.optJSONObject("dns") ?: JSONObject()
         if (dns.has("servers") && dns.optJSONArray("servers") == null) {
             throw IllegalArgumentException("Invalid sing-box dns.servers: expected an array")
