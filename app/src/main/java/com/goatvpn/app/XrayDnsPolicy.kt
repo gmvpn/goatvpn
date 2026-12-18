@@ -276,8 +276,8 @@ internal object XrayDnsPolicy {
         }
         for (index in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(index) ?: continue
-            val tag = outbound.optString("tag")
-            val protocol = outbound.optString("protocol").lowercase()
+            val tag = outbound.optString("tag").orEmpty()
+            val protocol = outbound.optString("protocol").orEmpty().lowercase()
             if (tag.isBlank()) continue
             if (protocol in setOf("freedom", "blackhole", "dns", "loopback")) continue
             return "outboundTag" to tag
