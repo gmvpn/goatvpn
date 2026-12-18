@@ -104,6 +104,16 @@ class NativeOutboundRoutingPolicyTest {
         assertEquals("proxy", members.getString(0))
     }
 
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsSelectorWithMissingOutboundMember() {
+        val outbounds = JSONArray()
+            .put(JSONObject().put("type", "selector").put("tag", "auto")
+                .put("outbounds", JSONArray().put("missing")).put("default", "missing"))
+            .put(JSONObject().put("type", "vless").put("tag", "proxy"))
+
+        NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds)
+    }
+
     @Test
     fun endpointBackedSelectorIsConsideredProxyCapable() {
         val outbounds = JSONArray().put(JSONObject()
