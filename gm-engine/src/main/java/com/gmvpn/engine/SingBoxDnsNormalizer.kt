@@ -18,7 +18,8 @@ object SingBoxDnsNormalizer {
     fun normalize(
         config: JSONObject,
         remoteDnsDetour: String? = null,
-        addRemoteDnsWhenMissing: Boolean = false
+        addRemoteDnsWhenMissing: Boolean = false,
+        bootstrapDnsEndpoint: String? = null
     ): JSONObject {
         val dns = config.optJSONObject("dns") ?: JSONObject()
         val servers = dns.optJSONArray("servers") ?: JSONArray()
@@ -47,6 +48,22 @@ object SingBoxDnsNormalizer {
         }
         existingTags.add(bootstrapTag)
 
+        val directEndpoint = parseDnsEndpoint(bootstrapDnsEndpoint)
+        val resolverTag = if (directEndpoint != null) {
+            val directTag = uniqueTag("gm-bootstrap-dns-direct", existingTags)
+            servers.put(
+                JSONObject()
+                    .put("type", "udp")
+                    .put("tag", directTag)
+                    .put("server", directEndpoint.first)
+                    .put("server_port", directEndpoint.second)
+            )
+            existingTags.add(directTag)
+            directTag
+        } else {
+            bootstrapTag
+        }
+
         if (addRemoteDnsWhenMissing && !hadUserServers) {
             val detour = remoteDnsDetour?.takeIf { it.isNotBlank() }
                 ?: config.optJSONObject("route")?.optString("final")?.takeIf { it.isNotBlank() }
@@ -70,13 +87,15 @@ object SingBoxDnsNormalizer {
 
         val route = config.optJSONObject("route") ?: JSONObject()
         val currentDefaultResolver = route.optString("default_domain_resolver")
-        if (currentDefaultResolver.isBlank() || currentDefaultResolver !in existingTags) {
-            route.put("default_domain_resolver", bootstrapTag)
+        if (currentDefaultResolver.isBlank() || currentDefaultResolver !in existingTags ||
+            currentDefaultResolver == bootstrapTag && resolverTag != bootstrapTag
+        ) {
+            route.put("default_domain_resolver", resolverTag)
         }
         config.put("route", route)
 
-        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag)
-        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag)
+        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag)
+        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag)
         return config
     }
 
@@ -177,18 +196,22 @@ object SingBoxDnsNormalizer {
         }
     }
 
-    private fun attachDomainResolverToOutbounds(outbounds: JSONArray?, bootstrapTag: String) {
+    private fun attachDomainResolverToOutbounds(outbounds: JSONArray?, bootstrapTag: String, resolverTag: String) {
         if (outbounds == null) return
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
             val host = outbound.optString("server")
             if (host.isNotBlank() && !isIpLiteral(host) && !outbound.has("domain_resolver")) {
-                outbound.put("domain_resolver", resolver(bootstrapTag))
+                outbound.put("domain_resolver", resolver(resolverTag))
+            } else if (outbound.has("domain_resolver") &&
+                outbound.optJSONObject("domain_resolver")?.optString("server") == bootstrapTag && resolverTag != bootstrapTag
+            ) {
+                outbound.put("domain_resolver", resolver(resolverTag))
             }
         }
     }
 
-    private fun attachDomainResolverToEndpoints(endpoints: JSONArray?, bootstrapTag: String) {
+    private fun attachDomainResolverToEndpoints(endpoints: JSONArray?, bootstrapTag: String, resolverTag: String) {
         if (endpoints == null) return
         for (i in 0 until endpoints.length()) {
             val endpoint = endpoints.optJSONObject(i) ?: continue
@@ -198,9 +221,34 @@ object SingBoxDnsNormalizer {
                 address.isNotBlank() && !isIpLiteral(address.substringBeforeLast(':', address))
             }
             if (hasDomainPeer && !endpoint.has("domain_resolver")) {
-                endpoint.put("domain_resolver", resolver(bootstrapTag))
+                endpoint.put("domain_resolver", resolver(resolverTag))
+            } else if (endpoint.has("domain_resolver") &&
+                endpoint.optJSONObject("domain_resolver")?.optString("server") == bootstrapTag && resolverTag != bootstrapTag
+            ) {
+                endpoint.put("domain_resolver", resolver(resolverTag))
             }
         }
+    }
+
+    private fun parseDnsEndpoint(value: String?): Pair<String, Int>? {
+        val endpoint = value?.trim().orEmpty()
+        if (endpoint.isBlank()) return null
+        val host: String
+        val port: Int
+        if (endpoint.startsWith("[")) {
+            val close = endpoint.indexOf(']')
+            if (close <= 1) return null
+            host = endpoint.substring(1, close)
+            port = endpoint.substring(close + 1).removePrefix(":").toIntOrNull() ?: 53
+        } else if (endpoint.count { it == ':' } == 1 && endpoint.substringAfterLast(':').toIntOrNull() != null) {
+            host = endpoint.substringBeforeLast(':')
+            port = endpoint.substringAfterLast(':').toIntOrNull() ?: 53
+        } else {
+            host = endpoint
+            port = 53
+        }
+        if (!isIpLiteral(host) || port !in 1..65535) return null
+        return host to port
     }
 
     private fun resolver(tag: String) = JSONObject()
