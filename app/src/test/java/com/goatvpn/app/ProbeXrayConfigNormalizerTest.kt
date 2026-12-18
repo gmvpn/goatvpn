@@ -72,10 +72,20 @@ class ProbeXrayConfigNormalizerTest {
         assertEquals("node.example.com", config.getJSONArray("outbounds")
             .getJSONObject(0).getJSONObject("settings").getJSONArray("vnext")
             .getJSONObject(0).getString("address"))
-        assertEquals("203.0.113.53", config.getJSONObject("dns").getJSONObject("hosts")
-            .getString("node.example.com"))
-        assertEquals("203.0.113.53", config.getJSONObject("dns").getJSONObject("hosts")
-            .getString("resolver.example"))
+        val hosts = config.getJSONObject("dns").getJSONObject("hosts")
+        // AUTO intentionally retains both A and AAAA bootstrap records so
+        // Xray can apply Happy Eyeballs to proxy and DNS upstream connections.
+        for (hostname in listOf("node.example.com", "resolver.example")) {
+            val value = hosts.get(hostname)
+            val addresses = when (value) {
+                is JSONArray -> (0 until value.length()).map { value.getString(it) }
+                is String -> listOf(value)
+                else -> emptyList()
+            }
+            assertTrue("$hostname must retain its IPv4 bootstrap address", "203.0.113.53" in addresses)
+            assertTrue("$hostname must retain its IPv6 bootstrap address", "2001:db8:0:0:0:0:0:53" in addresses ||
+                "2001:db8::53" in addresses)
+        }
         assertTrue(result.dnsServerCount >= 3)
     }
 
