@@ -261,6 +261,22 @@ object SingBoxDnsNormalizer {
         return result
     }
 
+    private fun isEmptyDirectOutbound(outbound: JSONObject): Boolean {
+        val keys = outbound.keys()
+        while (keys.hasNext()) {
+            when (val key = keys.next()) {
+                "type", "tag" -> Unit
+                else -> {
+                    val value = outbound.opt(key)
+                    val emptyContainer = (value is JSONObject && value.length() == 0) ||
+                        (value is JSONArray && value.length() == 0)
+                    if (!emptyContainer) return false
+                }
+            }
+        }
+        return true
+    }
+
     private fun attachDomainResolverToDnsServers(
         servers: JSONArray,
         bootstrapTag: String,
@@ -317,7 +333,7 @@ object SingBoxDnsNormalizer {
         val emptyDirectTags = mutableSetOf<String>()
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
-            if (outbound.optString("type") == "direct" && outbound.length() <= 2) {
+            if (outbound.optString("type") == "direct" && isEmptyDirectOutbound(outbound)) {
                 outbound.optString("tag").takeIf { it.isNotBlank() }?.let(emptyDirectTags::add)
             }
         }
