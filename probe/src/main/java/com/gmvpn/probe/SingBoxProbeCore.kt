@@ -6,6 +6,7 @@ import android.net.Network
 import android.os.Build
 import android.util.Log
 import com.gmvpn.engine.SingBoxRenderer
+import com.gmvpn.engine.SingBoxDnsNormalizer
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.OverrideOptions
@@ -462,6 +463,13 @@ internal class SingBoxProbeCore(context: Context) {
             config.put("log", JSONObject().put("disabled", false).put("level", "warn").put("timestamp", true))
         }
 
+        // Normalize legacy DNS server syntax before sing-box 1.14.9 validation.
+        // The bootstrap resolver is independent from the proxy-routed DNS path.
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = finalTag,
+            addRemoteDnsWhenMissing = !config.has("dns")
+        )
         val configJson = config.toString()
         val summary = "rawSingBoxConfig=true outboundCount=${outbounds.length()} selectedOutbound=$finalTag socksPort=$port"
         ProbeCrashLog.mark(app, "SINGBOX_RAW_CONFIG_CHECK_BEGIN $summary")
