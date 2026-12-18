@@ -399,6 +399,31 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun remapsStaleDefaultDnsInboundAliasToCustomDnsTag() {
+        val config = JSONObject()
+            .put("inbounds", JSONArray().put(JSONObject().put("tag", "tun-in")))
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "node-proxy"))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+            .put("dns", JSONObject().put("tag", "custom-dns"))
+            .put("routing", JSONObject().put("rules", JSONArray().put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("inboundTag", "dns-module")
+                    .put("outboundTag", "direct")
+            )))
+
+        XrayDnsPolicy.apply(config)
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertTrue((0 until rules.length()).any {
+            val rule = rules.getJSONObject(it)
+            rule.optString("inboundTag") == "custom-dns" &&
+                rule.optString("outboundTag") == "direct"
+        })
+    }
+
+    @Test
     fun ignoresInvalidFirstBalancerAndUsesAValidatedProxyBalancer() {
         val config = JSONObject()
             .put("outbounds", JSONArray()
