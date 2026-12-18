@@ -99,6 +99,23 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun migratesLegacyRouteAndDnsRulesToExplicitActions() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("rules", JSONArray()
+                .put(JSONObject().put("domain_suffix", JSONArray().put("example.com")).put("server", "remote"))))
+            .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
+            .put("route", JSONObject().put("rules", JSONArray()
+                .put(JSONObject().put("domain", JSONArray().put("example.com")).put("outbound", "proxy"))))
+
+        SingBoxDnsNormalizer.normalize(config)
+
+        assertEquals("route", config.getJSONObject("dns").getJSONArray("rules")
+            .getJSONObject(0).getString("action"))
+        assertEquals("route", config.getJSONObject("route").getJSONArray("rules")
+            .getJSONObject(0).getString("action"))
+    }
+
+    @Test
     fun ensuresTunDnsHijackRuleIsFirstAndDoesNotDuplicate() {
         val userRule = JSONObject().put("action", "route").put("outbound", "proxy")
         val config = JSONObject()
