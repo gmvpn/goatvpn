@@ -62,7 +62,11 @@ internal object XrayDnsPolicy {
                     index,
                     JSONObject().put("address", server).put("queryStrategy", perServerStrategy)
                 )
-                is JSONObject -> server.put("queryStrategy", perServerStrategy)
+                is JSONObject -> {
+                    if (ipFamily != XrayIpFamilyPolicy.AUTO || !server.has("queryStrategy")) {
+                        server.put("queryStrategy", perServerStrategy)
+                    }
+                }
             }
         }
 
