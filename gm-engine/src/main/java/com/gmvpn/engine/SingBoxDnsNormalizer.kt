@@ -124,7 +124,7 @@ object SingBoxDnsNormalizer {
 
         removeDetourToEmptyDirect(servers, config.optJSONArray("outbounds"))
         normalizeDnsRules(dns)
-        attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy)
+        attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy, existingTags)
         val currentDnsFinal = dns.optString("final")
         if (currentDnsFinal.isBlank() || currentDnsFinal !in existingTags) {
             dns.put(
@@ -163,8 +163,8 @@ object SingBoxDnsNormalizer {
         }
         config.put("route", route)
 
-        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy)
-        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy)
+        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags)
+        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy, existingTags)
         return config
     }
 
@@ -265,7 +265,8 @@ object SingBoxDnsNormalizer {
         servers: JSONArray,
         bootstrapTag: String,
         resolverTag: String,
-        strategy: String
+        strategy: String,
+        validTags: Set<String>
     ) {
         for (index in 0 until servers.length()) {
             val server = servers.optJSONObject(index) ?: continue
@@ -276,13 +277,14 @@ object SingBoxDnsNormalizer {
             } else {
                 when (val rawResolver = server.opt("domain_resolver")) {
                     is JSONObject -> {
-                        if (rawResolver.optString("server") == bootstrapTag && resolverTag != bootstrapTag) {
-                            rawResolver.put("server", resolverTag)
-                        }
+                        val serverTag = rawResolver.optString("server")
+                        if (serverTag.isBlank() || serverTag !in validTags ||
+                            (serverTag == bootstrapTag && resolverTag != bootstrapTag)
+                        ) rawResolver.put("server", resolverTag)
                         rawResolver.put("strategy", strategy)
                     }
                     is String -> {
-                        val tag = if (rawResolver == bootstrapTag) resolverTag else rawResolver
+                        val tag = if (rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
                         server.put("domain_resolver", resolver(tag, strategy))
                     }
                 }
@@ -326,7 +328,13 @@ object SingBoxDnsNormalizer {
         }
     }
 
-    private fun attachDomainResolverToOutbounds(outbounds: JSONArray?, bootstrapTag: String, resolverTag: String, strategy: String) {
+    private fun attachDomainResolverToOutbounds(
+        outbounds: JSONArray?,
+        bootstrapTag: String,
+        resolverTag: String,
+        strategy: String,
+        validTags: Set<String>
+    ) {
         if (outbounds == null) return
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
@@ -337,13 +345,14 @@ object SingBoxDnsNormalizer {
                 val rawResolver = outbound.opt("domain_resolver")
                 when (rawResolver) {
                     is JSONObject -> {
-                        if (rawResolver.optString("server") == bootstrapTag && resolverTag != bootstrapTag) {
-                            rawResolver.put("server", resolverTag)
-                        }
+                        val serverTag = rawResolver.optString("server")
+                        if (serverTag.isBlank() || serverTag !in validTags ||
+                            (serverTag == bootstrapTag && resolverTag != bootstrapTag)
+                        ) rawResolver.put("server", resolverTag)
                         rawResolver.put("strategy", strategy)
                     }
                     is String -> {
-                        val tag = if (rawResolver == bootstrapTag) resolverTag else rawResolver
+                        val tag = if (rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
                         outbound.put("domain_resolver", resolver(tag, strategy))
                     }
                 }
@@ -351,7 +360,13 @@ object SingBoxDnsNormalizer {
         }
     }
 
-    private fun attachDomainResolverToEndpoints(endpoints: JSONArray?, bootstrapTag: String, resolverTag: String, strategy: String) {
+    private fun attachDomainResolverToEndpoints(
+        endpoints: JSONArray?,
+        bootstrapTag: String,
+        resolverTag: String,
+        strategy: String,
+        validTags: Set<String>
+    ) {
         if (endpoints == null) return
         for (i in 0 until endpoints.length()) {
             val endpoint = endpoints.optJSONObject(i) ?: continue
@@ -366,13 +381,14 @@ object SingBoxDnsNormalizer {
                 val rawResolver = endpoint.opt("domain_resolver")
                 when (rawResolver) {
                     is JSONObject -> {
-                        if (rawResolver.optString("server") == bootstrapTag && resolverTag != bootstrapTag) {
-                            rawResolver.put("server", resolverTag)
-                        }
+                        val serverTag = rawResolver.optString("server")
+                        if (serverTag.isBlank() || serverTag !in validTags ||
+                            (serverTag == bootstrapTag && resolverTag != bootstrapTag)
+                        ) rawResolver.put("server", resolverTag)
                         rawResolver.put("strategy", strategy)
                     }
                     is String -> {
-                        val tag = if (rawResolver == bootstrapTag) resolverTag else rawResolver
+                        val tag = if (rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
                         endpoint.put("domain_resolver", resolver(tag, strategy))
                     }
                 }
