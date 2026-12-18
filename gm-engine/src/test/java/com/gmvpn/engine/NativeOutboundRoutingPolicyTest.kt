@@ -3,6 +3,7 @@ package com.gmvpn.engine
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 class NativeOutboundRoutingPolicyTest {
