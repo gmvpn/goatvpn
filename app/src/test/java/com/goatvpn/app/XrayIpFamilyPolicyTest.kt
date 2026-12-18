@@ -102,6 +102,25 @@ class XrayIpFamilyPolicyTest {
     }
 
     @Test(expected = IllegalStateException::class)
+    fun bestEffortModeStillRejectsAnIncompatibleIpLiteral() {
+        val raw = JSONArray().put(JSONObject()
+            .put("protocol", "vless")
+            .put("settings", JSONObject().put("vnext", JSONArray().put(
+                JSONObject().put("address", "2001:db8::10").put("port", 443)
+            ))))
+        XrayIpFamilyPolicy.apply(raw, XrayIpFamilyPolicy.IPV4, strict = false) { emptyList() }
+    }
+
+    @Test
+    fun rejectsKnownCarrierDnsInjectionRangesButKeepsPrivateLanAddresses() {
+        assertTrue(!XrayIpFamilyPolicy.isUsableResolvedAddress(InetAddress.getByName("10.10.34.36")))
+        assertTrue(!XrayIpFamilyPolicy.isUsableResolvedAddress(
+            InetAddress.getByName("2001:4188:2:600:10:10:34:36")
+        ))
+        assertTrue(XrayIpFamilyPolicy.isUsableResolvedAddress(InetAddress.getByName("192.168.1.10")))
+    }
+
+    @Test(expected = IllegalStateException::class)
     fun forcedIpv6FailsClearlyWhenNoAaaaRecordExists() {
         XrayIpFamilyPolicy.apply(JSONArray().put(outbound()), XrayIpFamilyPolicy.IPV6) {
             listOf(InetAddress.getByName("198.51.100.10"))
