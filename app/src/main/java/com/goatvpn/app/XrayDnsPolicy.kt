@@ -54,8 +54,18 @@ internal object XrayDnsPolicy {
         // app's DoH upstreams are appended as fallback rather than replacing
         // user-supplied records and split-DNS servers. The active family policy
         // is applied explicitly to each nameserver below.
-        val dns = config.optJSONObject("dns")?.let { JSONObject(it.toString()) } ?: JSONObject()
-        val dnsInboundTag = dns.optString("tag").ifBlank { DEFAULT_DNS_TAG }
+        if (config.has("dns") && config.optJSONObject("dns") == null) {
+            throw IllegalArgumentException("Xray dns must be an object")
+        }
+        val originalDns = config.optJSONObject("dns")
+        if (originalDns?.has("servers") == true && originalDns.optJSONArray("servers") == null) {
+            throw IllegalArgumentException("Xray dns.servers must be an array")
+        }
+        if (originalDns?.has("hosts") == true && originalDns.optJSONObject("hosts") == null) {
+            throw IllegalArgumentException("Xray dns.hosts must be an object")
+        }
+        val dns = originalDns?.let { JSONObject(it.toString()) } ?: JSONObject()
+        val dnsInboundTag = dns.optString("tag").trim().ifBlank { DEFAULT_DNS_TAG }
         dns.put("tag", dnsInboundTag)
         val servers = dns.optJSONArray("servers") ?: JSONArray()
         val existingServerStrings = mutableSetOf<String>()
