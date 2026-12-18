@@ -554,11 +554,108 @@ object SingBoxDnsNormalizer {
     private fun ensureTunDnsStrategyRule(
         dns: JSONObject,
         finalServerTag: String,
-        strategy: String
+        strategy: String,
+        inboundTag: String
     ) {
         require(finalServerTag.isNotBlank()) { "Sing-box DNS final server tag is empty" }
         val rules = dns.optJSONArray("rules") ?: JSONArray()
-        val catchAll = (0 until rules.length())
+        val catchAll = findDnsCatchAllRule(rules, inboundTag)
+        if (catchAll != null) {
+            if (!catchAll.has("strategy")) catchAll.put("strategy", strategy)
+            return
+        }
+        rules.put(
+            JSONObject()
+                .put("inbound", JSONArray().put(inboundTag))
+                .put("action", "route")
+                .put("server", finalServerTag)
+                .put("strategy", strategy)
+        )
+        dns.put("rules", rules)
+    }
+
+    private fun ensureDnsResponseFallbackChain(
+        dns: JSONObject,
+        primaryServerTag: String,
+        fallbackServerTag: String,
+        strategy: String,
+        inboundTag: String
+    ) {
+        require(primaryServerTag.isNotBlank()) { "Sing-box DNS primary server tag is empty" }
+        require(fallbackServerTag.isNotBlank()) { "Sing-box DNS fallback server tag is empty" }
+        val rules = dns.optJSONArray("rules") ?: JSONArray()
+        val catchAll = findDnsCatchAllRule(rules, inboundTag)
+        if (catchAll != null) {
+            if (!catchAll.has("strategy")) catchAll.put("strategy", strategy)
+            return
+        }
+
+        val usedTags = buildSet {
+            for (index in 0 until rules.length()) {
+                rules.optJSONObject(index)?.optString("tag")
+                    ?.takeIf(String::isNotBlank)?.let(::add)
+            }
+        }
+        val primaryResponseTag = uniqueTag("gm-primary-dns", usedTags)
+        val fallbackResponseTag = uniqueTag("gm-fallback-dns", usedTags + primaryResponseTag)
+        val injectionCidrs = JSONArray()
+            .put("10.10.34.0/24")
+            .put("2001:4188:2:600:10:10:34:0/120")
+
+        // Query the configured resolver first. If it returns a carrier-injected
+        // address, retry through a second DoH resolver over the selected proxy.
+        rules.put(
+            JSONObject()
+                .put("inbound", JSONArray().put(inboundTag))
+                .put("action", "evaluate")
+                .put("server", primaryServerTag)
+                .put("tag", primaryResponseTag)
+                .put("strategy", strategy)
+        )
+        rules.put(
+            JSONObject()
+                .put("match_response", primaryResponseTag)
+                .put("ip_cidr", injectionCidrs)
+                .put("action", "evaluate")
+                .put("server", fallbackServerTag)
+                .put("tag", fallbackResponseTag)
+                .put("strategy", strategy)
+        )
+        rules.put(
+            JSONObject()
+                .put("match_response", fallbackResponseTag)
+                .put("ip_cidr", JSONArray(injectionCidrs.toString()))
+                .put("action", "reject")
+                .put("method", "drop")
+        )
+        rules.put(
+            JSONObject()
+                .put("match_response", fallbackResponseTag)
+                .put("action", "respond")
+        )
+        // If the fallback resolver is unreachable, fail closed rather than
+        // returning the injected primary response.
+        rules.put(
+            JSONObject()
+                .put("match_response", primaryResponseTag)
+                .put("ip_cidr", JSONArray(injectionCidrs.toString()))
+                .put("action", "reject")
+                .put("method", "drop")
+        )
+        rules.put(
+            JSONObject()
+                .put("match_response", primaryResponseTag)
+                .put("action", "respond")
+        )
+        dns.put("rules", rules)
+    }
+
+    private fun findDnsCatchAllRule(rules: JSONArray, inboundTag: String): JSONObject? {
+        val matchKeys = setOf(
+            "inbound", "action", "server", "strategy", "tag",
+            "disable_cache", "rewrite_ttl", "client_subnet"
+        )
+        return (0 until rules.length())
             .mapNotNull { rules.optJSONObject(it) }
             .firstOrNull { rule ->
                 val inboundTags = when (val raw = rule.opt("inbound")) {
@@ -566,27 +663,9 @@ object SingBoxDnsNormalizer {
                     is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
                     else -> emptyList()
                 }
-                val matchesTun = !rule.has("inbound") || inboundTags.isEmpty() || "tun-in" in inboundTags
-                val matchKeys = setOf(
-                    "inbound", "action", "server", "strategy",
-                    "disable_cache", "rewrite_ttl", "client_subnet"
-                )
-                matchesTun && rule.keys().asSequence().all { it in matchKeys }
+                val matchesInbound = !rule.has("inbound") || inboundTags.isEmpty() || inboundTag in inboundTags
+                matchesInbound && rule.keys().asSequence().all { it in matchKeys }
             }
-        if (catchAll != null) {
-            // Respect an explicitly configured strategy; otherwise keep the
-            // app-facing DNS policy aligned with the selected IP family.
-            if (!catchAll.has("strategy")) catchAll.put("strategy", strategy)
-            return
-        }
-        rules.put(
-            JSONObject()
-                .put("inbound", JSONArray().put("tun-in"))
-                .put("action", "route")
-                .put("server", finalServerTag)
-                .put("strategy", strategy)
-        )
-        dns.put("rules", rules)
     }
 
     private fun findOrCreateRouteRule(
