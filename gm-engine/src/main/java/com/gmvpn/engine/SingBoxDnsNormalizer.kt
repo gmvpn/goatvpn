@@ -20,7 +20,8 @@ object SingBoxDnsNormalizer {
         remoteDnsDetour: String? = null,
         addRemoteDnsWhenMissing: Boolean = false,
         bootstrapDnsEndpoint: String? = null,
-        ipFamily: String = "AUTO"
+        ipFamily: String = "AUTO",
+        ensureDnsHijack: Boolean = false
     ): JSONObject {
         val domainStrategy = when (ipFamily.uppercase()) {
             "IPV4" -> "ipv4_only"
@@ -93,6 +94,17 @@ object SingBoxDnsNormalizer {
         config.put("dns", dns)
 
         val route = config.optJSONObject("route") ?: JSONObject()
+        if (ensureDnsHijack) {
+            val rules = route.optJSONArray("rules") ?: JSONArray()
+            val alreadyHijacked = (0 until rules.length()).any { index ->
+                val rule = rules.optJSONObject(index) ?: return@any false
+                rule.optString("protocol") == "dns" && rule.optString("action") == "hijack-dns"
+            }
+            if (!alreadyHijacked) {
+                rules.put(0, JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
+            }
+            route.put("rules", rules)
+        }
         val currentDefaultResolver = route.optString("default_domain_resolver")
         if (currentDefaultResolver.isBlank() || currentDefaultResolver !in existingTags ||
             currentDefaultResolver == bootstrapTag && resolverTag != bootstrapTag
