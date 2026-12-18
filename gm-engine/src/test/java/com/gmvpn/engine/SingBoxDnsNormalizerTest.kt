@@ -344,6 +344,29 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun preservesCustomDnsServerResolverStrategyInAutoMode() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray()
+                .put(JSONObject().put("type", "local").put("tag", "bootstrap"))
+                .put(JSONObject().put("type", "https").put("tag", "remote")
+                    .put("server", "dns.example.com")
+                    .put("domain_resolver", JSONObject()
+                        .put("server", "bootstrap")
+                        .put("strategy", "prefer_ipv6")))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config, ipFamily = "AUTO")
+
+        assertEquals(
+            "prefer_ipv6",
+            config.getJSONObject("dns").getJSONArray("servers").getJSONObject(1)
+                .getJSONObject("domain_resolver").getString("strategy")
+        )
+    }
+
+    @Test
     fun forcedIpFamilyOverridesObjectDefaultResolverStrategy() {
         val config = JSONObject()
             .put("dns", JSONObject().put("servers", JSONArray()
