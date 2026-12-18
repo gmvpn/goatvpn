@@ -394,7 +394,16 @@ internal class SingBoxProbeCore(context: Context) {
         ensureSetup()
         val port = ServerSocket(0).use { it.localPort }
         val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
-        ProbeSingBoxConfigNormalizer.prepare(config, "proxy", port, cellularDnsServers())
+        val physicalNetwork = boundNetwork()
+            ?: throw IllegalStateException("No verified cellular network for sing-box bootstrap DNS")
+        val pinResult = ProbeSingBoxConfigNormalizer.prepare(
+            config, "proxy", port, cellularDnsServers(), physicalNetwork
+        )
+        ProbeCrashLog.mark(
+            app,
+            "SINGBOX_PROXY_HOSTS_PINNED resolved=${pinResult?.resolvedHostCount ?: 0} " +
+                "addresses=${pinResult?.pinnedAddressCount ?: 0} stage=capability-validation"
+        )
         logDnsNormalization(config, "capability-validation")
         val configJson = config.toString()
         ProbeCrashLog.mark(app, "SINGBOX_CAPABILITY_VALIDATION_BEGIN protocol=${descriptor["protocol"]}")
@@ -412,7 +421,16 @@ internal class SingBoxProbeCore(context: Context) {
             server.start()
             ProbeCrashLog.mark(app, "SINGBOX_COMMAND_SERVER_STARTED")
             val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
-            ProbeSingBoxConfigNormalizer.prepare(config, "proxy", port, cellularDnsServers())
+            val physicalNetwork = boundNetwork()
+                ?: throw IllegalStateException("No verified cellular network for sing-box bootstrap DNS")
+            val pinResult = ProbeSingBoxConfigNormalizer.prepare(
+                config, "proxy", port, cellularDnsServers(), physicalNetwork
+            )
+            ProbeCrashLog.mark(
+                app,
+                "SINGBOX_PROXY_HOSTS_PINNED resolved=${pinResult?.resolvedHostCount ?: 0} " +
+                    "addresses=${pinResult?.pinnedAddressCount ?: 0} stage=descriptor-start"
+            )
             logDnsNormalization(config, "descriptor-start")
             val configJson = config.toString()
             val summary = safeConfigSummary(JSONObject(configJson), descriptor, port)
@@ -514,7 +532,16 @@ internal class SingBoxProbeCore(context: Context) {
         if (endpoints.length() > 0) config.put("endpoints", endpoints)
 
         val port = ServerSocket(0).use { it.localPort }
-        ProbeSingBoxConfigNormalizer.prepare(config, finalTag, port, cellularDnsServers())
+        val physicalNetwork = boundNetwork()
+            ?: throw IllegalStateException("No verified cellular network for sing-box bootstrap DNS")
+        val pinResult = ProbeSingBoxConfigNormalizer.prepare(
+            config, finalTag, port, cellularDnsServers(), physicalNetwork
+        )
+        ProbeCrashLog.mark(
+            app,
+            "SINGBOX_PROXY_HOSTS_PINNED resolved=${pinResult?.resolvedHostCount ?: 0} " +
+                "addresses=${pinResult?.pinnedAddressCount ?: 0} stage=raw-config"
+        )
         logDnsNormalization(config, "raw-config")
         // Preserve supplied log settings while ensuring diagnostics remain
         // available when an imported config omits its log section.
