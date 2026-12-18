@@ -190,9 +190,13 @@ object NativeOutboundRoutingPolicy {
             if (!visiting.add(tag)) return false
 
             val members = outbound.optJSONArray("outbounds") ?: JSONArray()
-            val proxyMembers = (0 until members.length())
-                .map { members.optString(it) }
-                .filter { it.isNotBlank() && isProxyTag(it, visiting) }
+            val memberTags = (0 until members.length()).map { members.optString(it) }
+            for (memberTag in memberTags) {
+                require(memberTag.isNotBlank() && (memberTag in byTag || memberTag in endpointTags)) {
+                    "sing-box $type group $tag references missing outbound '$memberTag'"
+                }
+            }
+            val proxyMembers = memberTags.filter { isProxyTag(it, visiting) }
             if (type == "selector") {
                 val currentDefault = outbound.optString("default")
                 if (proxyMembers.isNotEmpty() && currentDefault !in proxyMembers) {
