@@ -1826,12 +1826,15 @@ class GoatVpnService : VpnService() {
         val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
         val endpoints = root.optJSONArray("endpoints") ?: JSONArray()
         val endpointTagSet = mutableSetOf<String>()
+        val outboundTagSet = mutableSetOf<String>()
         for (index in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(index)
                 ?: throw IllegalArgumentException("Invalid sing-box outbound at index " + index)
             val type = outbound.optString("type").lowercase()
             if (type.isBlank()) throw IllegalArgumentException("Sing-box outbound has no type at index " + index)
             if (outbound.optString("tag").isBlank()) outbound.put("tag", "gm-native-outbound-" + index)
+            val tag = outbound.optString("tag")
+            require(outboundTagSet.add(tag)) { "Duplicate sing-box outbound tag: $tag" }
         }
         for (index in 0 until endpoints.length()) {
             val endpoint = endpoints.optJSONObject(index)
@@ -1841,7 +1844,8 @@ class GoatVpnService : VpnService() {
             }
             val tag = endpoint.optString("tag").ifBlank { "gm-native-endpoint-" + index }
             endpoint.put("tag", tag)
-            endpointTagSet.add(tag)
+            require(tag !in outboundTagSet) { "Sing-box endpoint tag collides with outbound tag: $tag" }
+            require(endpointTagSet.add(tag)) { "Duplicate sing-box endpoint tag: $tag" }
         }
 
         NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTagSet)
