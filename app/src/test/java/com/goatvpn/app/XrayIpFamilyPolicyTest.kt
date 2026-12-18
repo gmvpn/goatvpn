@@ -122,7 +122,7 @@ class XrayIpFamilyPolicyTest {
 
     @Test(expected = IllegalStateException::class)
     fun forcedIpv6FailsClearlyWhenNoAaaaRecordExists() {
-        XrayIpFamilyPolicy.apply(JSONArray().put(outbound()), XrayIpFamilyPolicy.IPV6) {
+        XrayIpFamilyPolicy.apply(JSONArray().put(outbound()), XrayIpFamilyPolicy.IPV6) { _, _ ->
             listOf(InetAddress.getByName("198.51.100.10"))
         }
     }
