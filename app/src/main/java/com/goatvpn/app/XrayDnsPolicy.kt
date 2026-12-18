@@ -24,7 +24,7 @@ internal object XrayDnsPolicy {
         "https://dns.google/dns-query"
     )
 
-    fun apply(config: JSONObject) {
+    fun apply(config: JSONObject, ipFamily: String = XrayIpFamilyPolicy.AUTO) {
         val outbounds = config.optJSONArray("outbounds")
             ?: throw IllegalStateException("Xray config has no outbounds")
 
@@ -60,7 +60,7 @@ internal object XrayDnsPolicy {
         dns.put("servers", servers)
         // Keep the conservative IPv4 policy until outbound IPv6 is verified
         // for the active profile; this is intentionally not an IPv6 guarantee.
-        dns.put("queryStrategy", QUERY_STRATEGY)
+        dns.put("queryStrategy", XrayIpFamilyPolicy.dnsQueryStrategy(ipFamily))
         dns.put("enableParallelQuery", true)
         config.put("dns", dns)
 
