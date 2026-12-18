@@ -118,7 +118,7 @@ object NativeOutboundRoutingPolicy {
                 // URL-test is automatic: a direct member would make the
                 // benchmark choose the physical network and produce a false PASS.
                 outbound.put("outbounds", JSONArray().also { filtered ->
-                    proxyMembers.forEach(filtered::put)
+                    proxyMembers.forEach { filtered.put(it) }
                 })
             }
             visiting.remove(tag)
