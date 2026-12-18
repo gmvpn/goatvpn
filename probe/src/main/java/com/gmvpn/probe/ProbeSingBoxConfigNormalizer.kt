@@ -143,7 +143,8 @@ internal object ProbeSingBoxConfigNormalizer {
         val host = value.trim().removePrefix("[").substringBefore("]").substringBefore("%")
         if (host.isBlank()) return false
         if (host.equals("localhost", ignoreCase = true)) return true
-        val looksLikeIpv4 = host.matches(Regex("""\\d{1,3}(\\.\\d{1,3}){3}"""))
+        val ipv4Parts = host.split(".")
+        val looksLikeIpv4 = ipv4Parts.size == 4 && ipv4Parts.all { it.toIntOrNull()?.let { part -> part in 0..255 } == true }
         if (!looksLikeIpv4 && !host.contains(":")) return false
         val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
         return address.isAnyLocalAddress || address.isLoopbackAddress ||
