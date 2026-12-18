@@ -84,8 +84,18 @@ internal object XrayDnsPolicy {
         // Pin DoH bootstrap names to their documented anycast addresses.
         // Existing user host overrides take precedence.
         val hosts = dns.optJSONObject("hosts")?.let { JSONObject(it.toString()) } ?: JSONObject()
-        if (!hosts.has("cloudflare-dns.com")) hosts.put("cloudflare-dns.com", "1.1.1.1")
-        if (!hosts.has("dns.google")) hosts.put("dns.google", "8.8.8.8")
+        val cloudflareBootstrap = if (ipFamily == XrayIpFamilyPolicy.IPV6) {
+            "2606:4700:4700::1111"
+        } else {
+            "1.1.1.1"
+        }
+        val googleBootstrap = if (ipFamily == XrayIpFamilyPolicy.IPV6) {
+            "2001:4860:4860::8888"
+        } else {
+            "8.8.8.8"
+        }
+        if (!hosts.has("cloudflare-dns.com")) hosts.put("cloudflare-dns.com", cloudflareBootstrap)
+        if (!hosts.has("dns.google")) hosts.put("dns.google", googleBootstrap)
 
         // Custom DoH/DoT hostnames also need a physical-network bootstrap
         // mapping. Otherwise the DNS client can recursively ask the same
