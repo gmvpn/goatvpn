@@ -1858,7 +1858,16 @@ class GoatVpnService : VpnService() {
             val hasDirect = (0 until outbounds.length()).any {
                 outbounds.optJSONObject(it)?.optString("type")?.equals("direct", true) == true
             }
-            if (!hasDirect) outbounds.put(JSONObject().put("type", "direct").put("tag", "gm-native-direct"))
+            if (!hasDirect) {
+                var directTag = "gm-native-direct"
+                var directSuffix = 2
+                while (directTag in outboundTagSet || directTag in endpointTagSet) {
+                    directTag = "gm-native-direct-$directSuffix"
+                    directSuffix++
+                }
+                outbounds.put(JSONObject().put("type", "direct").put("tag", directTag))
+                outboundTagSet.add(directTag)
+            }
             var selectorTag = "gm-native-endpoint-selector"
             var suffix = 2
             while ((0 until outbounds.length()).any {
