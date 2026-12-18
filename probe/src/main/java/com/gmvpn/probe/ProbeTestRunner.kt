@@ -7,7 +7,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.util.Log
 import org.json.JSONObject
-import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
@@ -20,6 +19,9 @@ import kotlin.concurrent.withLock
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicReference
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 /**
  * Runs real sing-box-backed Health and Speed checks.
@@ -37,7 +39,7 @@ class ProbeTestRunner(
     private val coreExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "GMVPN-Probe-Core").apply { isDaemon = true } }
     private val corePoisoned: Boolean get() = PROCESS_CORE_POISONED.get()
     @Volatile private var healthFailureDetails: String = ""
-    private val activeDownloadConnection = AtomicReference<HttpURLConnection?>(null)
+    private val activeDownloadCall = AtomicReference<Call?>(null)
     private val singBoxCore = SingBoxProbeCore(appContext)
     private val xrayProbeCore = XrayProbeCore(appContext)
 
@@ -748,36 +750,60 @@ class ProbeTestRunner(
      * Returns response-header latency for an HTTP 204, matching the backend's
      * probe_latency_ms metric. Null means the endpoint did not pass.
      */
+    private fun httpClient(
+        socksPort: Int?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        followRedirects: Boolean
+    ): OkHttpClient {
+        val builder = OkHttpClient.Builder()
+            .connectTimeout(connectTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .readTimeout(readTimeoutMs.toLong(), TimeUnit.MILLISECONDS)
+            .followRedirects(followRedirects)
+            .followSslRedirects(followRedirects)
+            .retryOnConnectionFailure(false)
+        if (socksPort != null) {
+            // OkHttp deliberately creates an unresolved destination address for
+            // SOCKS proxies. The hostname is sent in the SOCKS5 request and is
+            // resolved by the proxy core, not by Android's cellular resolver.
+            builder.proxy(
+                Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
+            )
+        }
+        return builder.build()
+    }
+
+    /**
+     * Returns response-header latency for an HTTP 204, matching the backend's
+     * probe_latency_ms metric. SOCKS requests keep the URL hostname unresolved
+     * until it reaches the proxy core.
+     */
     private fun health204Latency(urlString: String, socksPort: Int?): Long? {
         requireCellularReady()
-        var connection: HttpURLConnection? = null
         val started = System.nanoTime()
         val route = if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS"
         ProbeCrashLog.mark(appContext, "HEALTH_HTTP_START route=$route host=${runCatching { URL(urlString).host }.getOrDefault("unknown")} proxyPort=${socksPort ?: 0}")
         return try {
-            val url = URL(urlString)
-            val raw = if (socksPort != null) {
-                url.openConnection(
-                    Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
-                )
-            } else {
-                url.openConnection()
-            }
-            connection = raw as HttpURLConnection
-            connection.connectTimeout = HEALTH_CONNECT_TIMEOUT_MS
-            connection.readTimeout = RESPONSE_TIMEOUT_MS
-            connection.requestMethod = "GET"
-            connection.useCaches = false
-            connection.instanceFollowRedirects = false
-            connection.setRequestProperty("Cache-Control", "no-cache")
-            val responseCode = connection.responseCode
-            val elapsed = elapsedMs(started)
-            val passed = responseCode == HttpURLConnection.HTTP_NO_CONTENT
-            requireCellularReady()
-            ProbeCrashLog.mark(appContext, "HEALTH_HTTP_RESULT route=$route code=$responseCode passed=$passed elapsedMs=$elapsed")
-            if (passed) elapsed else {
-                recordHealthFailure("$route HTTP_$responseCode elapsedMs=$elapsed")
-                null
+            val request = Request.Builder()
+                .url(urlString)
+                .get()
+                .header("Cache-Control", "no-cache")
+                .build()
+            httpClient(
+                socksPort,
+                HEALTH_CONNECT_TIMEOUT_MS,
+                RESPONSE_TIMEOUT_MS,
+                followRedirects = false
+            ).newCall(request).execute().use { response ->
+                val responseCode = response.code
+                val elapsed = elapsedMs(started)
+                val passed = responseCode == 204
+                requireCellularReady()
+                ProbeCrashLog.mark(appContext, "HEALTH_HTTP_RESULT route=$route code=$responseCode passed=$passed elapsedMs=$elapsed")
+                if (passed) elapsed else {
+                    recordHealthFailure("$route HTTP_$responseCode elapsedMs=$elapsed")
+                    null
+                }
             }
         } catch (error: Exception) {
             requireCellularReady()
@@ -787,8 +813,6 @@ class ProbeTestRunner(
             ProbeCrashLog.mark(appContext, "HEALTH_HTTP_FAILURE route=$route stage=$failureStage errorType=${error.javaClass.simpleName} elapsedMs=$elapsed")
             ProbeCrashLog.recordException(appContext, "HEALTH_204_FAILED route=$route stage=$failureStage", error)
             null
-        } finally {
-            runCatching { connection?.disconnect() }
         }
     }
 
@@ -816,11 +840,11 @@ class ProbeTestRunner(
     }
 
 
-    /** Disconnect the active HTTP request on timeout/cancellation. */
+    /** Cancel the active HTTP call on timeout/cancellation. */
     private fun cancelActiveDownload(reason: String) {
-        val connection = activeDownloadConnection.getAndSet(null) ?: return
-        runCatching { connection.disconnect() }
-        ProbeCrashLog.mark(appContext, "DOWNLOAD_CANCEL reason=" + reason + " connectionDisconnected=true")
+        val call = activeDownloadCall.getAndSet(null) ?: return
+        runCatching { call.cancel() }
+        ProbeCrashLog.mark(appContext, "DOWNLOAD_CANCEL reason=" + reason + " callCanceled=true")
     }
 
     private fun download(
@@ -830,64 +854,58 @@ class ProbeTestRunner(
         useRange: Boolean = false
     ): Measurement {
         requireCellularReady()
-        var connection: HttpURLConnection? = null
+        var call: Call? = null
         var bytes = 0L
         var ttfb: Long? = null
-        var transferMs: Long? = null
         var transferStartedNs = 0L
         val started = System.nanoTime()
         try {
-            val url = URL(urlString)
-            val raw = if (socksPort != null) {
-                url.openConnection(
-                    Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
-                )
-            } else {
-                url.openConnection()
-            }
-            connection = raw as HttpURLConnection
-            activeDownloadConnection.set(connection)
-            connection.connectTimeout = CONNECT_TIMEOUT_MS
-            // HttpURLConnection applies SO_TIMEOUT when it creates the underlying
-            // socket. Changing readTimeout after responseCode may not update that
-            // socket on Android; configure the body inactivity timeout up front.
-            connection.readTimeout = TRANSFER_TIMEOUT_MS
-            connection.requestMethod = "GET"
-            connection.useCaches = false
-            connection.instanceFollowRedirects = true
-            connection.setRequestProperty("User-Agent", "GMVPN-Probe/1.0")
-            connection.setRequestProperty("Cache-Control", "no-cache")
-            connection.setRequestProperty("Accept", "*/*")
-            connection.setRequestProperty("Accept-Encoding", "identity")
+            val requestBuilder = Request.Builder()
+                .url(urlString)
+                .get()
+                .header("User-Agent", "GMVPN-Probe/1.0")
+                .header("Cache-Control", "no-cache")
+                .header("Accept", "*/*")
+                .header("Accept-Encoding", "identity")
             // Match backend behavior: Cloudflare uses the exact-size query;
             // CacheFly uses a bounded Range request.
             if (useRange) {
-                connection.setRequestProperty("Range", "bytes=0-${targetBytes - 1}")
+                requestBuilder.header("Range", "bytes=0-${targetBytes - 1}")
             }
 
+            val request = requestBuilder.build()
+            call = httpClient(
+                socksPort,
+                CONNECT_TIMEOUT_MS,
+                TRANSFER_TIMEOUT_MS,
+                followRedirects = true
+            ).newCall(request)
+            activeDownloadCall.set(call)
             requireCellularReady()
-            val response = connection.responseCode
-            ttfb = elapsedMs(started)
-            ProbeCrashLog.mark(
-                appContext,
-                "DOWNLOAD_HTTP_RESULT route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
-                    " host=" + url.host + " status=" + response +
-                    " contentLength=" + connection.contentLengthLong +
-                    " contentRange=" + connection.getHeaderField("Content-Range").orEmpty().take(100) +
-                    " contentEncoding=" + connection.getHeaderField("Content-Encoding").orEmpty().take(40) +
-                    " acceptRanges=" + connection.getHeaderField("Accept-Ranges").orEmpty().take(40) +
-                    " ttfbMs=" + ttfb + " readTimeoutMs=$TRANSFER_TIMEOUT_MS"
-            )
-            if (response !in 200..299) {
-                return Measurement(false, 0, null, ttfb, null, "HTTP $response")
-            }
+            call.execute().use { response ->
+                val responseCode = response.code
+                ttfb = elapsedMs(started)
+                val body = response.body
+                ProbeCrashLog.mark(
+                    appContext,
+                    "DOWNLOAD_HTTP_RESULT route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
+                        " host=" + URL(urlString).host + " status=" + responseCode +
+                        " contentLength=" + (body?.contentLength() ?: -1L) +
+                        " contentRange=" + response.header("Content-Range").orEmpty().take(100) +
+                        " contentEncoding=" + response.header("Content-Encoding").orEmpty().take(40) +
+                        " acceptRanges=" + response.header("Accept-Ranges").orEmpty().take(40) +
+                        " ttfbMs=" + ttfb + " readTimeoutMs=$TRANSFER_TIMEOUT_MS"
+                )
+                if (responseCode !in 200..299) {
+                    return Measurement(false, 0, null, ttfb, null, "HTTP $responseCode")
+                }
+                if (body == null) {
+                    return Measurement(false, 0, null, ttfb, null, "HTTP response has no body")
+                }
 
-            val transferStarted = System.nanoTime()
-            transferStartedNs = transferStarted
-            // The socket inactivity timeout was configured before responseCode.
-            // The total deadline is checked between reads; a blocked read is bounded
-            // by the socket inactivity timeout and can overrun the deadline by at most that interval.
-            connection.inputStream.use { input ->
+                val transferStarted = System.nanoTime()
+                transferStartedNs = transferStarted
+                val input = body.byteStream()
                 val buffer = ByteArray(16 * 1024)
                 val transferDeadlineNs = transferStarted + TimeUnit.MILLISECONDS.toNanos(MAX_TARGET_TRANSFER_MS)
                 var lastProgressLogBytes = 0L
@@ -895,7 +913,7 @@ class ProbeTestRunner(
                 ProbeCrashLog.mark(
                     appContext,
                     "DOWNLOAD_BODY_BEGIN route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
-                        " host=${url.host} target=$targetBytes inactivityTimeoutMs=$TRANSFER_TIMEOUT_MS totalDeadlineMs=$MAX_TARGET_TRANSFER_MS"
+                        " host=${URL(urlString).host} target=$targetBytes inactivityTimeoutMs=$TRANSFER_TIMEOUT_MS totalDeadlineMs=$MAX_TARGET_TRANSFER_MS"
                 )
                 while (bytes < targetBytes) {
                     requireCellularBindingReady()
@@ -922,28 +940,23 @@ class ProbeTestRunner(
                             ProbeCrashLog.mark(
                                 appContext,
                                 "DOWNLOAD_BODY_PROGRESS route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
-                                    " host=" + url.host + " bytes=$bytes target=$targetBytes deltaBytes=$deltaBytes " +
+                                    " host=${URL(urlString).host} bytes=$bytes target=$targetBytes deltaBytes=$deltaBytes " +
                                     "elapsedMs=${elapsedMs(transferStarted)} deltaMs=$deltaMs intervalKbps=$intervalKbps averageKbps=$averageKbps"
                             )
                         }
                     }
                 }
+                val measuredTransferMs =
+                    ((System.nanoTime() - transferStarted) / 1_000_000L).coerceAtLeast(1L)
+                val speed = ProbeSpeedPolicy.throughputKbps(bytes, measuredTransferMs)
+                val complete = ProbeSpeedPolicy.isPass(bytes, targetBytes)
+                val reason = if (complete) null else "Incomplete body: $bytes/$targetBytes bytes"
+                return Measurement(complete, bytes, speed, ttfb, measuredTransferMs, reason)
             }
-            val measuredTransferMs =
-                ((System.nanoTime() - transferStarted) / 1_000_000L).coerceAtLeast(1L)
-            transferMs = measuredTransferMs
-            // Backend reports decimal KB/s (bytes / 1000 / seconds).
-            val speed = ProbeSpeedPolicy.throughputKbps(bytes, measuredTransferMs)
-            val complete = ProbeSpeedPolicy.isPass(bytes, targetBytes)
-            val reason = if (complete) null else "Incomplete body: $bytes/$targetBytes bytes"
-            return Measurement(complete, bytes, speed, ttfb, transferMs, reason)
         } catch (error: Exception) {
             val elapsedTransfer = if (transferStartedNs > 0L) {
                 ((System.nanoTime() - transferStartedNs) / 1_000_000L).coerceAtLeast(1L)
             } else null
-            // TRANSFER_TIMEOUT_MS is an inactivity threshold, not the elapsed
-            // duration of the body transfer. Keep the actual elapsed time so a
-            // late timeout cannot inflate the reported partial throughput.
             val speed = elapsedTransfer?.let { ProbeSpeedPolicy.throughputKbps(bytes, it) }
             ProbeCrashLog.mark(
                 appContext,
@@ -959,8 +972,8 @@ class ProbeTestRunner(
                 "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
             )
         } finally {
-            activeDownloadConnection.compareAndSet(connection, null)
-            runCatching { connection?.disconnect() }
+            call?.let { activeDownloadCall.compareAndSet(it, null) }
+            runCatching { call?.cancel() }
         }
     }
 
