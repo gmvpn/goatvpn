@@ -496,6 +496,42 @@ object SingBoxDnsNormalizer {
         }
     }
 
+    private fun attachDomainResolverToDnsServers(
+        servers: JSONArray,
+        bootstrapTag: String,
+        resolverTag: String,
+        strategy: String,
+        validTags: Set<String>,
+        forceBootstrap: Boolean
+    ) {
+        for (index in 0 until servers.length()) {
+            val server = servers.optJSONObject(index) ?: continue
+            val host = server.optString("server")
+            if (host.isBlank() || isIpLiteral(host)) continue
+            if (!server.has("domain_resolver")) {
+                server.put("domain_resolver", resolver(resolverTag, strategy))
+            } else {
+                when (val rawResolver = server.opt("domain_resolver")) {
+                    is JSONObject -> {
+                        val serverTag = rawResolver.optString("server")
+                        if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
+                            (serverTag == bootstrapTag && resolverTag != bootstrapTag)
+                        ) rawResolver.put("server", resolverTag)
+                        rawResolver.put("strategy", strategy)
+                    }
+                    is String -> {
+                        val tag = if (forceBootstrap || rawResolver == bootstrapTag || rawResolver !in validTags) {
+                            resolverTag
+                        } else {
+                            rawResolver
+                        }
+                        server.put("domain_resolver", resolver(tag, strategy))
+                    }
+                }
+            }
+        }
+    }
+
     private fun attachDomainResolverToOutbounds(
         outbounds: JSONArray?,
         bootstrapTag: String,
