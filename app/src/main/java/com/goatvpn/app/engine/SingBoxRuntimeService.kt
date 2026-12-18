@@ -229,7 +229,10 @@ class SingBoxRuntimeService : Service() {
     }
 
     private fun stopRuntime(): Boolean = synchronized(lock) {
-        val server = commandServer ?: return@synchronized true
+        val server = commandServer ?: run {
+            closeDefaultInterfaceMonitor(null)
+            return@synchronized true
+        }
         val client = statusClient
         statusClient = null
         if (client != null) {
@@ -250,6 +253,7 @@ class SingBoxRuntimeService : Service() {
             Log.e(TAG, "SINGBOX_COMMAND_SERVER_CLOSE_FAILED", error)
         }
         if (serviceClosed && serverClosed) {
+            closeDefaultInterfaceMonitor(null)
             commandServer = null
             trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
             running = false
