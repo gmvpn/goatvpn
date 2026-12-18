@@ -63,10 +63,12 @@ object PhysicalDnsResolver {
         val client = runCatching {
             OkHttpClient.Builder()
                 .socketFactory(network.socketFactory)
-                .dns(Dns { requestedHost ->
-                    when (requestedHost.lowercase()) {
-                        provider.host -> listOf(InetAddress.getByName(provider.ip))
-                        else -> Dns.SYSTEM.lookup(requestedHost)
+                .dns(object : Dns {
+                    override fun lookup(hostname: String): List<InetAddress> {
+                        return when (hostname.lowercase()) {
+                            provider.host -> listOf(InetAddress.getByName(provider.ip))
+                            else -> Dns.SYSTEM.lookup(hostname)
+                        }
                     }
                 })
                 .proxy(Proxy.NO_PROXY)
