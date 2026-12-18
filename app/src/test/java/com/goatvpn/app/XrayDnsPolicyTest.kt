@@ -28,9 +28,12 @@ class XrayDnsPolicyTest {
         assertEquals("192.0.2.25", dns.getString("clientIp"))
         assertTrue(dns.getBoolean("disableCache"))
         val servers = dns.getJSONArray("servers")
-        assertEquals("https://resolver.example/dns-query", servers.getString(0))
-        assertTrue((0 until servers.length()).any { servers.optString(it) == "https://cloudflare-dns.com/dns-query" })
-        assertEquals("UseIPv4", dns.getString("queryStrategy"))
+        assertEquals("https://resolver.example/dns-query", servers.getJSONObject(0).getString("address"))
+        assertEquals("UseIPv4", servers.getJSONObject(0).getString("queryStrategy"))
+        assertTrue((0 until servers.length()).any {
+            servers.optJSONObject(it)?.optString("address") == "https://cloudflare-dns.com/dns-query"
+        })
+        assertEquals("UseIP", dns.getString("queryStrategy"))
     }
 
     @Test
@@ -93,6 +96,9 @@ class XrayDnsPolicyTest {
         XrayDnsPolicy.apply(config, XrayIpFamilyPolicy.IPV6)
 
         assertEquals("UseIPv6", config.getJSONObject("dns").getString("queryStrategy"))
+        assertTrue((0 until config.getJSONObject("dns").getJSONArray("servers").length()).all {
+            config.getJSONObject("dns").getJSONArray("servers").getJSONObject(it).getString("queryStrategy") == "UseIPv6"
+        })
     }
 
     @Test
