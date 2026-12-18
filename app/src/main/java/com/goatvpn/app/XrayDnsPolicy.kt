@@ -158,9 +158,12 @@ internal object XrayDnsPolicy {
         val proxyRoute = primaryProxyRoute(config, outbounds)
         if (proxyRoute != null) {
             val (routeField, routeTag) = proxyRoute
-            val outboundTags = (0 until outbounds.length())
-                .mapNotNull { outbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
-                .toSet()
+            val outboundProtocols = (0 until outbounds.length()).mapNotNull { index ->
+                outbounds.optJSONObject(index)?.let { outbound ->
+                    outbound.optString("tag").takeIf(String::isNotBlank)
+                        ?.let { it to outbound.optString("protocol").lowercase() }
+                }
+            }.toMap()
             val balancerTags = (0 until (routing.optJSONArray("balancers")?.length() ?: 0))
                 .mapNotNull { routing.optJSONArray("balancers")?.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
                 .toSet()
@@ -173,8 +176,9 @@ internal object XrayDnsPolicy {
                 }
                 val outboundTag = rule.optString("outboundTag")
                 val balancerTag = rule.optString("balancerTag")
-                dnsInboundTag in inboundTags &&
-                    (outboundTag in outboundTags || balancerTag in balancerTags)
+                val validOutbound = outboundTag.isNotBlank() &&
+                    outboundProtocols[outboundTag]?.let { it != "dns" } == true
+                dnsInboundTag in inboundTags && (validOutbound || balancerTag in balancerTags)
             }
             if (!alreadyRouted) {
                 rules.put(
