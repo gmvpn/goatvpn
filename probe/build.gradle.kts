@@ -26,6 +26,7 @@ android {
 }
 
 dependencies {
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.github.singbox-android:libbox:1.14.9")
     implementation("org.yaml:snakeyaml:2.4")
     implementation(project(":gm-engine"))
