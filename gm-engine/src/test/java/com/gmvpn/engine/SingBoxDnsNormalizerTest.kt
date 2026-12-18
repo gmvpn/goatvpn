@@ -364,6 +364,25 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun preservesExplicitDnsDetourToPlainDirectOutbound() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray().put(
+                JSONObject().put("type", "https").put("tag", "remote")
+                    .put("server", "dns.example.com").put("detour", "direct")
+            )))
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("type", "vless").put("tag", "proxy"))
+                .put(JSONObject().put("type", "direct").put("tag", "direct")))
+
+        SingBoxDnsNormalizer.normalize(config)
+
+        assertEquals(
+            "direct",
+            config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).getString("detour")
+        )
+    }
+
+    @Test
     fun addsRemoteDohOnlyWhenRequestedAndDnsWasMissing() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
