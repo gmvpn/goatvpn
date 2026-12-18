@@ -96,7 +96,7 @@ object NativeOutboundRoutingPolicy {
             .mapNotNull { balancers.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
             .toSet()
         for (index in 0 until rules.length()) {
-            val rule = rules.optJSONObject(index) ?: continue
+            val rule = rules.optJSONObject(index)\n                ?: throw IllegalArgumentException("Xray routing rule[$index] is not an object")
             val outboundTag = rule.optString("outboundTag")
             val balancerTag = rule.optString("balancerTag")
             val inboundTags = when (val raw = rule.opt("inboundTag")) {
