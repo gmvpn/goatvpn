@@ -194,6 +194,7 @@ object SingBoxDnsNormalizer {
 
         attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null)
         attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null)
+        validateSingBoxOutboundReferences(config, route, outboundTags)
         return config
     }
 
@@ -389,6 +390,110 @@ object SingBoxDnsNormalizer {
             return value.substringBeforeLast(':')
         }
         return value
+    }
+
+    private fun validateDnsServerReferences(
+        servers: JSONArray,
+        dnsTags: Set<String>,
+        outboundTags: Set<String>,
+        resolverTag: String,
+        strategy: String
+    ) {
+        for (index in 0 until servers.length()) {
+            val server = servers.optJSONObject(index) ?: continue
+            val detour = server.optString("detour")
+            if (detour.isNotBlank() && detour !in outboundTags) {
+                throw IllegalArgumentException(
+                    "Sing-box DNS server at index $index references missing outbound detour '$detour'"
+                )
+            }
+            normalizeOneDomainResolver(server, dnsTags, resolverTag, strategy)
+        }
+    }
+
+    private fun normalizeDomainResolverReferences(
+        items: JSONArray?,
+        dnsTags: Set<String>,
+        resolverTag: String,
+        strategy: String
+    ) {
+        if (items == null) return
+        for (index in 0 until items.length()) {
+            val item = items.optJSONObject(index) ?: continue
+            normalizeOneDomainResolver(item, dnsTags, resolverTag, strategy)
+        }
+    }
+
+    private fun normalizeOneDomainResolver(
+        item: JSONObject,
+        dnsTags: Set<String>,
+        resolverTag: String,
+        strategy: String
+    ) {
+        when (val rawResolver = item.opt("domain_resolver")) {
+            is JSONObject -> {
+                val tag = rawResolver.optString("server")
+                if (tag.isBlank() || tag !in dnsTags) rawResolver.put("server", resolverTag)
+                rawResolver.put("strategy", strategy)
+            }
+            is String -> {
+                val tag = rawResolver.takeIf { it in dnsTags } ?: resolverTag
+                item.put("domain_resolver", resolver(tag, strategy))
+            }
+        }
+    }
+
+    private fun validateDnsRuleServerReferences(dns: JSONObject, serverTags: Set<String>) {
+        val rules = dns.optJSONArray("rules") ?: return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            if (rule.optString("action") != "route") continue
+            val serverTag = rule.optString("server")
+            if (serverTag.isNotBlank() && serverTag !in serverTags) {
+                throw IllegalArgumentException(
+                    "Sing-box DNS rule at index $index references missing server tag '$serverTag'"
+                )
+            }
+        }
+    }
+
+    private fun validateSingBoxOutboundReferences(
+        config: JSONObject,
+        route: JSONObject,
+        outboundTags: Set<String>
+    ) {
+        val endpointTags = buildSet {
+            val endpoints = config.optJSONArray("endpoints") ?: JSONArray()
+            for (index in 0 until endpoints.length()) {
+                endpoints.optJSONObject(index)?.optString("tag")
+                    ?.takeIf(String::isNotBlank)?.let(::add)
+            }
+        }
+        val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
+        for (index in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(index) ?: continue
+            val detour = outbound.optString("detour")
+            if (detour.isNotBlank() && detour !in outboundTags) {
+                throw IllegalArgumentException(
+                    "Sing-box outbound at index $index references missing detour '$detour'"
+                )
+            }
+        }
+        val finalTag = route.optString("final")
+        if (finalTag.isNotBlank() && finalTag !in outboundTags) {
+            throw IllegalArgumentException("Sing-box route.final references missing outbound '$finalTag'")
+        }
+        val rules = route.optJSONArray("rules") ?: return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            if (rule.optString("action") != "route") continue
+            val outboundTag = rule.optString("outbound")
+            if (outboundTag.isNotBlank() && outboundTag !in outboundTags && outboundTag !in endpointTags) {
+                throw IllegalArgumentException(
+                    "Sing-box route rule at index $index references missing outbound '$outboundTag'"
+                )
+            }
+        }
     }
 
     private fun attachDomainResolverToOutbounds(
