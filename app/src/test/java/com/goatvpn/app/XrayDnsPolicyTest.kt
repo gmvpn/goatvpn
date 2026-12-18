@@ -34,6 +34,16 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun selectedIpv6ModeUsesIpv6DnsQueryStrategy() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+
+        XrayDnsPolicy.apply(config, XrayIpFamilyPolicy.IPV6)
+
+        assertEquals("UseIPv6", config.getJSONObject("dns").getString("queryStrategy"))
+    }
+
+    @Test
     fun routesTunDnsBeforeUserRules() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
