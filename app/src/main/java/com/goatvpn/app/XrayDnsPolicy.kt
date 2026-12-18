@@ -72,7 +72,11 @@ internal object XrayDnsPolicy {
         for (index in 0 until servers.length()) {
             when (val server = servers.opt(index)) {
                 is String -> if (server.isNotBlank()) existingServerStrings += server
-                is JSONObject -> server.optString("address").takeIf { it.isNotBlank() }?.let(existingServerStrings::add)
+                is JSONObject -> {
+                    val address = server.optString("address").trim()
+                    require(address.isNotBlank()) { "Xray dns.servers[$index] has no address" }
+                    existingServerStrings += address
+                }
                 else -> throw IllegalArgumentException("Xray dns.servers[$index] must be a string or object")
             }
         }
