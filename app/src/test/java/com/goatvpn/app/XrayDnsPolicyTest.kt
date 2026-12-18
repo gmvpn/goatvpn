@@ -124,6 +124,19 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun usesProxyOutboundEvenWhenItsTagMatchesReservedDnsName() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("protocol", "vless").put("tag", XrayDnsPolicy.OUTBOUND_TAG)
+            ))
+
+        XrayDnsPolicy.apply(config)
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals(XrayDnsPolicy.OUTBOUND_TAG, rules.getJSONObject(1).getString("outboundTag"))
+    }
+
+    @Test
     fun replacesDnsInboundRouteThatWouldLoopIntoDnsOutbound() {
         val config = JSONObject()
             .put("outbounds", JSONArray()
