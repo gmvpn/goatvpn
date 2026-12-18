@@ -73,6 +73,7 @@ internal object XrayDnsPolicy {
             when (val server = servers.opt(index)) {
                 is String -> if (server.isNotBlank()) existingServerStrings += server
                 is JSONObject -> server.optString("address").takeIf { it.isNotBlank() }?.let(existingServerStrings::add)
+                else -> throw IllegalArgumentException("Xray dns.servers[$index] must be a string or object")
             }
         }
         upstreams.filterNot { it in existingServerStrings }.forEach { servers.put(it) }
@@ -92,6 +93,7 @@ internal object XrayDnsPolicy {
                         server.put("queryStrategy", perServerStrategy)
                     }
                 }
+                else -> throw IllegalArgumentException("Xray dns.servers[$index] must be a string or object")
             }
         }
 
