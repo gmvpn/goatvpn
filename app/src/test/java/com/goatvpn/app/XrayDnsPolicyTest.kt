@@ -145,14 +145,14 @@ class XrayDnsPolicyTest {
         val protectedDomains = (0 until rules.length()).map { rules.getJSONObject(it) }
             .first { it.has("domain") && it.optString("outboundTag") == "main-proxy" }
             .getJSONArray("domain")
-        val protectedIps = (0 until rules.length()).map { rules.getJSONObject(it) }
-            .first { it.has("ip") && it.optString("outboundTag") == "main-proxy" }
-            .getJSONArray("ip")
         assertTrue((0 until protectedDomains.length()).any {
             protectedDomains.optString(it) == "full:resolver.example"
         })
-        assertTrue((0 until protectedIps.length()).any {
-            protectedIps.optString(it) == "9.9.9.9/32"
+        assertTrue((0 until rules.length()).any { ruleIndex ->
+            val rule = rules.getJSONObject(ruleIndex)
+            val ips = rule.optJSONArray("ip") ?: return@any false
+            rule.optString("outboundTag") == "main-proxy" &&
+                (0 until ips.length()).any { ips.optString(it) == "9.9.9.9/32" }
         })
     }
 
