@@ -124,7 +124,7 @@ object SingBoxDnsNormalizer {
 
         removeDetourToEmptyDirect(servers, config.optJSONArray("outbounds"))
         normalizeDnsRules(dns)
-        attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy, existingTags)
+        attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null)
         val currentDnsFinal = dns.optString("final")
         if (currentDnsFinal.isBlank() || currentDnsFinal !in existingTags) {
             dns.put(
@@ -163,8 +163,8 @@ object SingBoxDnsNormalizer {
         }
         config.put("route", route)
 
-        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags)
-        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy, existingTags)
+        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null)
+        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null)
         return config
     }
 
@@ -286,7 +286,8 @@ object SingBoxDnsNormalizer {
         bootstrapTag: String,
         resolverTag: String,
         strategy: String,
-        validTags: Set<String>
+        validTags: Set<String>,
+        forceBootstrap: Boolean
     ) {
         for (index in 0 until servers.length()) {
             val server = servers.optJSONObject(index) ?: continue
@@ -298,13 +299,13 @@ object SingBoxDnsNormalizer {
                 when (val rawResolver = server.opt("domain_resolver")) {
                     is JSONObject -> {
                         val serverTag = rawResolver.optString("server")
-                        if (serverTag.isBlank() || serverTag !in validTags ||
+                        if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
                             (serverTag == bootstrapTag && resolverTag != bootstrapTag)
                         ) rawResolver.put("server", resolverTag)
                         rawResolver.put("strategy", strategy)
                     }
                     is String -> {
-                        val tag = if (rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
+                        val tag = if (forceBootstrap || rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
                         server.put("domain_resolver", resolver(tag, strategy))
                     }
                 }
@@ -353,7 +354,8 @@ object SingBoxDnsNormalizer {
         bootstrapTag: String,
         resolverTag: String,
         strategy: String,
-        validTags: Set<String>
+        validTags: Set<String>,
+        forceBootstrap: Boolean
     ) {
         if (outbounds == null) return
         for (i in 0 until outbounds.length()) {
@@ -366,13 +368,13 @@ object SingBoxDnsNormalizer {
                 when (rawResolver) {
                     is JSONObject -> {
                         val serverTag = rawResolver.optString("server")
-                        if (serverTag.isBlank() || serverTag !in validTags ||
+                        if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
                             (serverTag == bootstrapTag && resolverTag != bootstrapTag)
                         ) rawResolver.put("server", resolverTag)
                         rawResolver.put("strategy", strategy)
                     }
                     is String -> {
-                        val tag = if (rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
+                        val tag = if (forceBootstrap || rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
                         outbound.put("domain_resolver", resolver(tag, strategy))
                     }
                 }
@@ -385,7 +387,8 @@ object SingBoxDnsNormalizer {
         bootstrapTag: String,
         resolverTag: String,
         strategy: String,
-        validTags: Set<String>
+        validTags: Set<String>,
+        forceBootstrap: Boolean
     ) {
         if (endpoints == null) return
         for (i in 0 until endpoints.length()) {
@@ -402,13 +405,13 @@ object SingBoxDnsNormalizer {
                 when (rawResolver) {
                     is JSONObject -> {
                         val serverTag = rawResolver.optString("server")
-                        if (serverTag.isBlank() || serverTag !in validTags ||
+                        if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
                             (serverTag == bootstrapTag && resolverTag != bootstrapTag)
                         ) rawResolver.put("server", resolverTag)
                         rawResolver.put("strategy", strategy)
                     }
                     is String -> {
-                        val tag = if (rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
+                        val tag = if (forceBootstrap || rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
                         endpoint.put("domain_resolver", resolver(tag, strategy))
                     }
                 }
