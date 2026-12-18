@@ -2083,6 +2083,7 @@ class GoatVpnService : VpnService() {
         XrayDnsPolicy.apply(
             root, ipFamily,
             proxyOutboundTag = selectedXrayOutboundTag,
+            mainInboundTag = tunTag,
             resolveDnsHost = ::resolveProxyHostOnPhysicalNetwork
         )
         logXrayDnsPolicy(root, ipFamily, "native")
