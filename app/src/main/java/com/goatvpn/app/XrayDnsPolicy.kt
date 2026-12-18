@@ -40,24 +40,29 @@ internal object XrayDnsPolicy {
                 .put("protocol", "dns")
         )
 
-        val servers = JSONArray()
-        upstreams.forEach { upstream -> servers.put(upstream) }
+        // Preserve imported DNS hosts, servers, and resolver options. The
+        // app's DoH upstreams are appended as fallback rather than replacing
+        // user-supplied records and split-DNS servers.
+        val dns = config.optJSONObject("dns")?.let { JSONObject(it.toString()) } ?: JSONObject()
+        val servers = dns.optJSONArray("servers") ?: JSONArray()
+        val existingServerStrings = (0 until servers.length()).mapNotNull { index ->
+            servers.optString(index).takeIf { it.isNotBlank() }
+        }.toSet()
+        upstreams.filterNot { it in existingServerStrings }.forEach { servers.put(it) }
 
         // Pin DoH bootstrap names to their documented anycast addresses.
-        // This keeps TLS hostname verification/SNI intact without requiring
-        // a DNS lookup to resolve the DNS provider itself.
-        val hosts = JSONObject()
-            .put("cloudflare-dns.com", "1.1.1.1")
-            .put("dns.google", "8.8.8.8")
+        // Existing user host overrides take precedence.
+        val hosts = dns.optJSONObject("hosts")?.let { JSONObject(it.toString()) } ?: JSONObject()
+        if (!hosts.has("cloudflare-dns.com")) hosts.put("cloudflare-dns.com", "1.1.1.1")
+        if (!hosts.has("dns.google")) hosts.put("dns.google", "8.8.8.8")
 
-        config.put(
-            "dns",
-            JSONObject()
-                .put("hosts", hosts)
-                .put("servers", servers)
-                .put("queryStrategy", QUERY_STRATEGY)
-                .put("enableParallelQuery", true)
-        )
+        dns.put("hosts", hosts)
+        dns.put("servers", servers)
+        // Keep the conservative IPv4 policy until outbound IPv6 is verified
+        // for the active profile; this is intentionally not an IPv6 guarantee.
+        dns.put("queryStrategy", QUERY_STRATEGY)
+        dns.put("enableParallelQuery", true)
+        config.put("dns", dns)
 
         val routing = config.optJSONObject("routing") ?: JSONObject()
         val existingRules = routing.optJSONArray("rules") ?: JSONArray()
