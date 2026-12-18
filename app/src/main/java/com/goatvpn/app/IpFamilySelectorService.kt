@@ -660,6 +660,13 @@ class IpFamilySelectorService : Service() {
         val familyResult = XrayIpFamilyPolicy.apply(outbounds, family) { hostname ->
             network.getAllByName(hostname).toList()
         }
+        val selectorOutbounds = JSONArray(outbounds.toString())
+        if ((0 until selectorOutbounds.length()).none {
+                selectorOutbounds.optJSONObject(it)?.optString("tag") == "direct"
+            }
+        ) {
+            selectorOutbounds.put(JSONObject().put("protocol", "freedom").put("tag", "direct"))
+        }
         recordTestStage(
             session, family, "OUTBOUND_READY",
             mapOf(
@@ -705,13 +712,22 @@ class IpFamilySelectorService : Service() {
                     .put("access", accessLogFile.absolutePath)
             )
             .put("inbounds", JSONArray().put(inbound))
-            .put("outbounds", outbounds)
+            .put("outbounds", selectorOutbounds)
             .put(
                 "dns",
                 JSONObject()
                     .put("hosts", familyResult.dnsHosts)
                     .put("servers", JSONArray().put(directDnsHost(configuredDnsEndpoint ?: DirectDnsResolver.FALLBACK_ENDPOINT)))
                     .put("queryStrategy", XrayIpFamilyPolicy.dnsQueryStrategy(family))
+            )
+            .put(
+                "routing",
+                JSONObject().put("rules", JSONArray().put(
+                    JSONObject()
+                        .put("type", "field")
+                        .put("inboundTag", JSONArray().put("dns"))
+                        .put("outboundTag", "direct")
+                ))
             )
 
         // Record cleanup state before native invocation: runXray can partially start.
