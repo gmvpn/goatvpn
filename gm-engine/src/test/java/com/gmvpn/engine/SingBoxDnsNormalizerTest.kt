@@ -294,6 +294,51 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun autoModeUsesIpv4OnlyForAppDnsButPreferIpv4ForProxyBootstrap() {
+        val config = JSONObject()
+            .put("dns", JSONObject()
+                .put("servers", JSONArray().put(JSONObject()
+                    .put("type", "https")
+                    .put("tag", "remote")
+                    .put("server", "dns.example.com")
+                    .put("server_port", 443)
+                    .put("path", "/dns-query")
+                    .put("detour", "proxy")))
+                .put("final", "remote"))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config, ipFamily = "AUTO", ensureDnsHijack = true)
+
+        val dns = config.getJSONObject("dns")
+        val appRule = dns.getJSONArray("rules").getJSONObject(dns.getJSONArray("rules").length() - 1)
+        assertEquals("tun-in", appRule.getJSONArray("inbound").getString(0))
+        assertEquals("ipv4_only", appRule.getString("strategy"))
+        assertEquals("remote", appRule.getString("server"))
+        assertEquals("prefer_ipv4", config.getJSONObject("route")
+            .getJSONObject("default_domain_resolver").getString("strategy"))
+    }
+
+    @Test
+    fun ipv6ModeUsesIpv6OnlyForAppDns() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
+                .put("type", "https").put("tag", "remote")
+                .put("server", "dns.example.com").put("server_port", 443)
+                .put("path", "/dns-query").put("detour", "proxy")))
+                .put("final", "remote"))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config, ipFamily = "IPV6", ensureDnsHijack = true)
+
+        val rules = config.getJSONObject("dns").getJSONArray("rules")
+        assertEquals("ipv6_only", rules.getJSONObject(rules.length() - 1).getString("strategy"))
+    }
+
+    @Test
     fun routesRemoteDnsEndpointThroughItsConfiguredProxyDetour() {
         val config = JSONObject()
             .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
