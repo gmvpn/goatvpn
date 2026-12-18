@@ -274,20 +274,73 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
-    fun ensuresTunDnsHijackRuleIsFirstAndDoesNotDuplicate() {
+    fun ensuresSniffAndDnsHijackPrecedeProtectedAndUserRoutesWithoutDuplicates() {
         val userRule = JSONObject().put("action", "route").put("outbound", "proxy")
         val config = JSONObject()
             .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
-            .put("route", JSONObject().put("rules", JSONArray().put(userRule)))
+            .put("route", JSONObject().put("final", "proxy").put("rules", JSONArray().put(userRule)))
 
         SingBoxDnsNormalizer.normalize(config, ensureDnsHijack = true)
         SingBoxDnsNormalizer.normalize(config, ensureDnsHijack = true)
 
         val rules = config.getJSONObject("route").getJSONArray("rules")
-        assertEquals(2, rules.length())
-        assertEquals("dns", rules.getJSONObject(0).getString("protocol"))
-        assertEquals("hijack-dns", rules.getJSONObject(0).getString("action"))
-        assertEquals("proxy", rules.getJSONObject(1).getString("outbound"))
+        assertEquals(4, rules.length())
+        assertEquals("sniff", rules.getJSONObject(0).getString("action"))
+        assertEquals("dns", rules.getJSONObject(1).getString("protocol"))
+        assertEquals("hijack-dns", rules.getJSONObject(1).getString("action"))
+        assertEquals("10.10.34.0/24", rules.getJSONObject(2).getJSONArray("ip_cidr").getString(0))
+        assertEquals("proxy", rules.getJSONObject(2).getString("outbound"))
+        assertEquals("proxy", rules.getJSONObject(3).getString("outbound"))
+    }
+
+    @Test
+    fun routesRemoteDnsEndpointThroughItsConfiguredProxyDetour() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
+                .put("type", "https")
+                .put("tag", "remote")
+                .put("server", "dns.example.com")
+                .put("server_port", 443)
+                .put("path", "/dns-query")
+                .put("detour", "proxy"))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config, ensureDnsHijack = true)
+
+        val rules = config.getJSONObject("route").getJSONArray("rules")
+        assertEquals("sniff", rules.getJSONObject(0).getString("action"))
+        assertEquals("hijack-dns", rules.getJSONObject(1).getString("action"))
+        assertTrue((0 until rules.length()).any {
+            val rule = rules.getJSONObject(it)
+            rule.optString("action") == "route" &&
+                rule.optString("outbound") == "proxy" &&
+                rule.optJSONArray("domain")?.optString(0) == "full:dns.example.com"
+        })
+    }
+
+    @Test
+    fun doesNotForceExplicitDirectDnsServerEndpointThroughProxy() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
+                .put("type", "https")
+                .put("tag", "direct-dns")
+                .put("server", "direct-dns.example.com")
+                .put("server_port", 443)
+                .put("path", "/dns-query")
+                .put("detour", "direct"))))
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("type", "vless").put("tag", "proxy"))
+                .put(JSONObject().put("type", "direct").put("tag", "direct")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config, ensureDnsHijack = true)
+
+        val rules = config.getJSONObject("route").getJSONArray("rules")
+        assertTrue((0 until rules.length()).none {
+            rules.getJSONObject(it).optJSONArray("domain")?.optString(0) == "full:direct-dns.example.com"
+        })
     }
 
     @Test
