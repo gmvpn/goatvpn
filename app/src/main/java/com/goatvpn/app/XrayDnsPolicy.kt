@@ -37,18 +37,26 @@ internal object XrayDnsPolicy {
         val existingOutboundTags = (0 until outbounds.length())
             .mapNotNull { outbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
             .toSet()
-        var dnsOutboundTag = OUTBOUND_TAG
-        var suffix = 2
-        while (dnsOutboundTag in existingOutboundTags) {
-            dnsOutboundTag = "$OUTBOUND_TAG-$suffix"
-            suffix++
+        val existingDnsOutboundTag = (0 until outbounds.length())
+            .mapNotNull { outbounds.optJSONObject(it) }
+            .firstOrNull {
+                it.optString("protocol").equals("dns", ignoreCase = true) &&
+                    it.optString("tag").let { tag -> tag == OUTBOUND_TAG || tag.startsWith("$OUTBOUND_TAG-") }
+            }
+            ?.optString("tag")
+        var dnsOutboundTag = existingDnsOutboundTag ?: OUTBOUND_TAG
+        if (existingDnsOutboundTag == null) {
+            var suffix = 2
+            while (dnsOutboundTag in existingOutboundTags) {
+                dnsOutboundTag = "$OUTBOUND_TAG-$suffix"
+                suffix++
+            }
+            outbounds.put(
+                JSONObject()
+                    .put("tag", dnsOutboundTag)
+                    .put("protocol", "dns")
+            )
         }
-
-        outbounds.put(
-            JSONObject()
-                .put("tag", dnsOutboundTag)
-                .put("protocol", "dns")
-        )
 
         // Preserve imported DNS hosts, servers, and resolver options. The
         // app's DoH upstreams are appended as fallback rather than replacing
@@ -171,13 +179,26 @@ internal object XrayDnsPolicy {
 
         // Must precede any user/default routing rules so DNS from TUN is
         // handled by Xray's DNS outbound instead of being sent as raw UDP/53.
-        rules.put(
-            JSONObject()
-                .put("type", "field")
-                .put("inboundTag", JSONArray().put("tun-in"))
-                .put("port", "53")
-                .put("outboundTag", dnsOutboundTag)
-        )
+        val hasTunDnsRoute = (0 until existingRules.length()).any { index ->
+            val rule = existingRules.optJSONObject(index) ?: return@any false
+            val inboundTags = when (val raw = rule.opt("inboundTag")) {
+                is String -> listOf(raw)
+                is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
+                else -> emptyList()
+            }
+            "tun-in" in inboundTags &&
+                rule.optString("port") == "53" &&
+                rule.optString("outboundTag") == dnsOutboundTag
+        }
+        if (!hasTunDnsRoute) {
+            rules.put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("inboundTag", JSONArray().put("tun-in"))
+                    .put("port", "53")
+                    .put("outboundTag", dnsOutboundTag)
+            )
+        }
 
         // Xray's internal DNS inbound is tagged "dns". Route its DoH
         // transport through the selected proxy outbound; otherwise upstream
