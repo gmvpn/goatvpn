@@ -64,7 +64,16 @@ internal object ProbeSingBoxConfigNormalizer {
             val hasDirect = (0 until outbounds.length()).any {
                 outbounds.optJSONObject(it)?.optString("type")?.equals("direct", true) == true
             }
-            if (!hasDirect) outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
+            if (!hasDirect) {
+                var directTag = "gm-probe-direct"
+                var directSuffix = 2
+                while (directTag in outboundTags || directTag in endpointTags) {
+                    directTag = "gm-probe-direct-$directSuffix"
+                    directSuffix++
+                }
+                outbounds.put(JSONObject().put("type", "direct").put("tag", directTag))
+                outboundTags.add(directTag)
+            }
             var selectorTag = "gm-probe-endpoint-selector"
             var suffix = 2
             while ((0 until outbounds.length()).any {
