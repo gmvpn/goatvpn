@@ -1719,7 +1719,8 @@ class GoatVpnService : VpnService() {
         val familyResult = XrayIpFamilyPolicy.apply(
             outbounds,
             ipFamily,
-            ::resolveProxyHostOnPhysicalNetwork
+            strict = false,
+            resolveHost = ::resolveProxyHostOnPhysicalNetwork
         )
         DiagnosticLogger.record(
             category = "DNS",
@@ -1728,7 +1729,8 @@ class GoatVpnService : VpnService() {
             fields = mapOf(
                 "ipFamily" to ipFamily,
                 "resolvedHostCount" to familyResult.resolvedHostCount,
-                "selectedAddressCount" to familyResult.selectedAddressCount
+                "selectedAddressCount" to familyResult.selectedAddressCount,
+                "unresolvedHostCount" to familyResult.unresolvedHostCount
             )
         )
 
@@ -1939,7 +1941,8 @@ class GoatVpnService : VpnService() {
         val familyResult = XrayIpFamilyPolicy.apply(
             outbounds,
             ipFamily,
-            ::resolveProxyHostOnPhysicalNetwork
+            strict = false,
+            resolveHost = ::resolveProxyHostOnPhysicalNetwork
         )
         val existingDns = root.optJSONObject("dns") ?: JSONObject()
         val existingHosts = existingDns.optJSONObject("hosts") ?: JSONObject()
@@ -1957,7 +1960,8 @@ class GoatVpnService : VpnService() {
             fields = mapOf(
                 "ipFamily" to ipFamily,
                 "resolvedHostCount" to familyResult.resolvedHostCount,
-                "selectedAddressCount" to familyResult.selectedAddressCount
+                "selectedAddressCount" to familyResult.selectedAddressCount,
+                "unresolvedHostCount" to familyResult.unresolvedHostCount
             )
         )
         val env = root.optJSONObject("env") ?: JSONObject()
@@ -2002,7 +2006,8 @@ class GoatVpnService : VpnService() {
         val familyResult = XrayIpFamilyPolicy.apply(
             nativeOutbounds,
             ipFamily,
-            ::resolveProxyHostOnPhysicalNetwork
+            strict = false,
+            resolveHost = ::resolveProxyHostOnPhysicalNetwork
         )
         val nativeDns = root.optJSONObject("dns") ?: JSONObject()
         val nativeDnsHosts = nativeDns.optJSONObject("hosts") ?: JSONObject()
@@ -2022,7 +2027,8 @@ class GoatVpnService : VpnService() {
                 "selectedOutbound" to selectedXrayOutboundTag,
                 "ipFamily" to ipFamily,
                 "resolvedHostCount" to familyResult.resolvedHostCount,
-                "selectedAddressCount" to familyResult.selectedAddressCount
+                "selectedAddressCount" to familyResult.selectedAddressCount,
+                "unresolvedHostCount" to familyResult.unresolvedHostCount
             )
         )
         val tunInbound = JSONObject()
