@@ -22,10 +22,16 @@ class ProbeSingBoxConfigNormalizerTest {
                 JSONObject().put("inbound", JSONArray().put("tun-in"))
                     .put("action", "route").put("outbound", "direct")
             )))
-            .put("dns", JSONObject().put("rules", JSONArray().put(
-                JSONObject().put("inbound", JSONArray().put("tun-in"))
-                    .put("action", "route").put("server", "remote")
-            )))
+            .put("dns", JSONObject()
+                .put("servers", JSONArray().put(JSONObject()
+                    .put("type", "https").put("tag", "remote")
+                    .put("server", "1.1.1.1").put("server_port", 443)
+                    .put("tls", JSONObject().put("enabled", true))))
+                .put("final", "remote")
+                .put("rules", JSONArray().put(
+                    JSONObject().put("inbound", JSONArray().put("tun-in"))
+                        .put("action", "route").put("server", "remote")
+                )))
 
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 2080)
 
