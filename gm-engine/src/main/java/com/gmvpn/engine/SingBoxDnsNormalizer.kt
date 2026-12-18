@@ -156,7 +156,6 @@ object SingBoxDnsNormalizer {
             }
         }
         val forceResolverStrategy = normalizedIpFamily != "AUTO"
-        normalizeDnsServerDetours(servers, config.optJSONArray("outbounds"))
         validateDnsServerReferences(servers, existingTags, outboundTags, resolverTag, domainStrategy, forceResolverStrategy)
         normalizeDomainResolverReferences(config.optJSONArray("outbounds"), existingTags, resolverTag, domainStrategy, forceResolverStrategy)
         normalizeDomainResolverReferences(config.optJSONArray("endpoints"), existingTags, resolverTag, domainStrategy, forceResolverStrategy)
@@ -438,35 +437,6 @@ object SingBoxDnsNormalizer {
             if (rule.has("action")) continue
             if (rule.has("outbound")) {
                 rule.put("action", "route")
-            }
-        }
-    }
-
-    /**
-     * A DNS server cannot use a placeholder direct outbound as its explicit
-     * detour. Probe and imported profiles sometimes carry a bare {type, tag}
-     * direct outbound that exists only to satisfy old routing references.
-     * Remove that unusable detour and let sing-box use its implicit direct
-     * bootstrap path; preserve detours to configured direct outbounds.
-     */
-    private fun normalizeDnsServerDetours(servers: JSONArray, outbounds: JSONArray?) {
-        if (outbounds == null) return
-        val byTag = buildMap<String, JSONObject> {
-            for (index in 0 until outbounds.length()) {
-                val outbound = outbounds.optJSONObject(index) ?: continue
-                val tag = outbound.optString("tag")
-                if (tag.isNotBlank()) put(tag, outbound)
-            }
-        }
-        for (index in 0 until servers.length()) {
-            val server = servers.optJSONObject(index) ?: continue
-            val detour = server.optString("detour")
-            val outbound = byTag[detour] ?: continue
-            if (outbound.optString("type").equals("direct", ignoreCase = true)) {
-                val keys = outbound.keys().asSequence().toSet()
-                if (keys.all { it == "type" || it == "tag" }) {
-                    server.remove("detour")
-                }
             }
         }
     }
