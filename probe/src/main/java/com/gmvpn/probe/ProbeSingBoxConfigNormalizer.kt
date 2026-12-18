@@ -19,16 +19,25 @@ internal object ProbeSingBoxConfigNormalizer {
         require(socksPort in 1..65535) { "Invalid Probe SOCKS port" }
         val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
         val endpoints = config.optJSONArray("endpoints") ?: JSONArray()
+        val outboundTags = mutableSetOf<String>()
         for (index in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(index)
                 ?: throw IllegalArgumentException("Invalid Probe sing-box outbound at index $index")
             val type = outbound.optString("type").lowercase()
             require(type.isNotBlank()) { "Probe sing-box outbound has no type at index $index" }
-            if (outbound.optString("tag").isBlank()) {
-                val defaultTag = if (type in setOf("direct", "block", "dns")) type
+            var tag = outbound.optString("tag")
+            if (tag.isBlank()) {
+                val preferred = if (type in setOf("direct", "block", "dns")) type
                 else "gm-probe-outbound-$index"
-                outbound.put("tag", defaultTag)
+                tag = preferred
+                var suffix = 2
+                while (tag in outboundTags) {
+                    tag = "$preferred-$suffix"
+                    suffix++
+                }
+                outbound.put("tag", tag)
             }
+            require(outboundTags.add(tag)) { "Duplicate Probe sing-box outbound tag: $tag" }
         }
         val endpointTags = mutableSetOf<String>()
         for (index in 0 until endpoints.length()) {
@@ -39,7 +48,7 @@ internal object ProbeSingBoxConfigNormalizer {
             }
             val tag = endpoint.optString("tag").ifBlank { "gm-probe-endpoint-$index" }
             endpoint.put("tag", tag)
-            endpointTags.add(tag)
+            require(endpointTags.add(tag)) { "Duplicate Probe sing-box endpoint tag: $tag" }
         }
         NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTags)
         val requestedFinalIsOutbound = (0 until outbounds.length()).any {
@@ -72,9 +81,10 @@ internal object ProbeSingBoxConfigNormalizer {
             NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTags)
             effectiveFinalTag = NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTags)
         }
-        require(!effectiveFinalTag.isNullOrBlank()) {
-            "Probe selected outbound tag does not exist or is not proxy-capable: $finalTag"
-        }
+        val selectedFinalTag = effectiveFinalTag?.takeIf { it.isNotBlank() }
+            ?: throw IllegalArgumentException(
+                "Probe selected outbound tag does not exist or is not proxy-capable: $finalTag"
+            )
         config.put("outbounds", outbounds)
         if (endpoints.length() > 0) config.put("endpoints", endpoints)
 
@@ -91,7 +101,7 @@ internal object ProbeSingBoxConfigNormalizer {
         val probeRule = JSONObject()
             .put("inbound", JSONArray().put("gm-probe-socks"))
             .put("action", "route")
-            .put("outbound", effectiveFinalTag)
+            .put("outbound", selectedFinalTag)
 
         // JSONArray.put(index, value) replaces an existing element on Android;
         // it does not insert. Build a new array to truly prepend the Probe rule
@@ -108,7 +118,7 @@ internal object ProbeSingBoxConfigNormalizer {
         }
         val currentFinalIsProxy = currentFinalIsOutbound &&
             NativeOutboundRoutingPolicy.isSingBoxProxyTag(outbounds, currentFinal, endpointTags)
-        if (!currentFinalIsProxy) route.put("final", effectiveFinalTag)
+        if (!currentFinalIsProxy) route.put("final", selectedFinalTag)
 
         // Probe's process is already bound to the verified IranCell Network.
         // sing-box interface auto-detection is unnecessary here and can select
@@ -126,7 +136,7 @@ internal object ProbeSingBoxConfigNormalizer {
         val dnsServerCount = config.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0
         SingBoxDnsNormalizer.normalize(
             config,
-            remoteDnsDetour = effectiveFinalTag,
+            remoteDnsDetour = selectedFinalTag,
             addRemoteDnsWhenMissing = dnsServerCount == 0,
             bootstrapDnsEndpoint = bootstrapEndpoint,
             ensureDnsHijack = false
