@@ -382,17 +382,19 @@ object SingBoxDnsNormalizer {
         validateDnsRuleServerReferences(dns, existingTags)
         if (effectiveDnsInboundTag != null) {
             val clientDnsStrategy = if (normalizedIpFamily == "IPV6") "ipv6_only" else "ipv4_only"
+            // sing-box 1.14 moved DNS address strategy to the top-level DNS
+            // options; the legacy per-rule action strategy is rejected.
+            dns.put("strategy", clientDnsStrategy)
             if (injectionFallbackTag != null) {
                 ensureDnsResponseFallbackChain(
                     dns,
                     dns.optString("final"),
                     injectionFallbackTag!!,
-                    clientDnsStrategy,
                     effectiveDnsInboundTag
                 )
             } else {
                 ensureTunDnsStrategyRule(
-                    dns, dns.optString("final"), clientDnsStrategy, effectiveDnsInboundTag
+                    dns, dns.optString("final"), effectiveDnsInboundTag
                 )
             }
             validateDnsRuleServerReferences(dns, existingTags)
@@ -706,22 +708,17 @@ object SingBoxDnsNormalizer {
     private fun ensureTunDnsStrategyRule(
         dns: JSONObject,
         finalServerTag: String,
-        strategy: String,
         inboundTag: String
     ) {
         require(finalServerTag.isNotBlank()) { "Sing-box DNS final server tag is empty" }
         val rules = dns.optJSONArray("rules") ?: JSONArray()
         val catchAll = findDnsCatchAllRule(rules, inboundTag)
-        if (catchAll != null) {
-            if (!catchAll.has("strategy")) catchAll.put("strategy", strategy)
-            return
-        }
+        if (catchAll != null) return
         rules.put(
             JSONObject()
                 .put("inbound", JSONArray().put(inboundTag))
                 .put("action", "route")
                 .put("server", finalServerTag)
-                .put("strategy", strategy)
         )
         dns.put("rules", rules)
     }
@@ -730,17 +727,13 @@ object SingBoxDnsNormalizer {
         dns: JSONObject,
         primaryServerTag: String,
         fallbackServerTag: String,
-        strategy: String,
         inboundTag: String
     ) {
         require(primaryServerTag.isNotBlank()) { "Sing-box DNS primary server tag is empty" }
         require(fallbackServerTag.isNotBlank()) { "Sing-box DNS fallback server tag is empty" }
         val rules = dns.optJSONArray("rules") ?: JSONArray()
         val catchAll = findDnsCatchAllRule(rules, inboundTag)
-        if (catchAll != null) {
-            if (!catchAll.has("strategy")) catchAll.put("strategy", strategy)
-            return
-        }
+        if (catchAll != null) return
 
         val usedTags = buildSet {
             for (index in 0 until rules.length()) {
@@ -762,7 +755,6 @@ object SingBoxDnsNormalizer {
                 .put("action", "evaluate")
                 .put("server", primaryServerTag)
                 .put("tag", primaryResponseTag)
-                .put("strategy", strategy)
         )
         rules.put(
             JSONObject()
@@ -771,7 +763,6 @@ object SingBoxDnsNormalizer {
                 .put("action", "evaluate")
                 .put("server", fallbackServerTag)
                 .put("tag", fallbackResponseTag)
-                .put("strategy", strategy)
         )
         rules.put(
             JSONObject()
