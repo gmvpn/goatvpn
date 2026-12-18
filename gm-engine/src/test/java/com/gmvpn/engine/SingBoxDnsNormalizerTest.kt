@@ -344,6 +344,6 @@ class SingBoxDnsNormalizerTest {
             .first { it.getString("tag") == SingBoxDnsNormalizer.REMOTE_TAG }
         assertEquals("https", remote.getString("type"))
         assertEquals("proxy", remote.getString("detour"))
-        assertEquals("1.1.1.1", remote.getString("server"))
+        assertEquals("cloudflare-dns.com", remote.getString("server"))
     }
 }
