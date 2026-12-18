@@ -5,7 +5,6 @@ import com.gmvpn.engine.SingBoxDnsNormalizer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetAddress
-import java.net.Inet4Address
 
 /**
  * Converts imported sing-box documents into an isolated Probe-only SOCKS path.
@@ -17,15 +16,16 @@ internal object ProbeSingBoxConfigNormalizer {
     fun prepare(config: JSONObject, finalTag: String, socksPort: Int, cellularDnsServers: List<String> = emptyList()) {
         require(finalTag.isNotBlank()) { "Probe proxy outbound tag is empty" }
         require(socksPort in 1..65535) { "Invalid Probe SOCKS port" }
-        val availableTags = buildSet {
-            val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
-            for (index in 0 until outbounds.length()) {
-                outbounds.optJSONObject(index)?.optString("tag")?.takeIf(String::isNotBlank)?.let(::add)
-            }
-            val endpoints = config.optJSONArray("endpoints") ?: JSONArray()
-            for (index in 0 until endpoints.length()) {
-                endpoints.optJSONObject(index)?.optString("tag")?.takeIf(String::isNotBlank)?.let(::add)
-            }
+        val availableTags = mutableSetOf<String>()
+        val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
+        for (index in 0 until outbounds.length()) {
+            val tag = outbounds.optJSONObject(index)?.optString("tag").orEmpty()
+            if (tag.isNotBlank()) availableTags.add(tag)
+        }
+        val endpoints = config.optJSONArray("endpoints") ?: JSONArray()
+        for (index in 0 until endpoints.length()) {
+            val tag = endpoints.optJSONObject(index)?.optString("tag").orEmpty()
+            if (tag.isNotBlank()) availableTags.add(tag)
         }
         require(finalTag in availableTags) { "Probe selected outbound tag does not exist: $finalTag" }
 
@@ -119,25 +119,9 @@ internal object ProbeSingBoxConfigNormalizer {
             server.remove("client_subnet")
         }
 
-        val finalTag = dns.optString("final")
-        val finalServer = (0 until servers.length())
-            .mapNotNull { servers.optJSONObject(it) }
-            .firstOrNull { it.optString("tag") == finalTag }
-        if ((finalTag.isBlank() || finalServer == null) && dnsAddress != null) {
-            val tag = "gm-probe-cellular-dns"
-            val existing = (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
-                .firstOrNull { it.optString("tag") == tag }
-            val server = existing ?: JSONObject().also { servers.put(it) }
-            server.put("type", "udp")
-            server.put("tag", tag)
-            server.put("server", dnsAddress)
-            server.put("server_port", 53)
-            server.remove("tls")
-            server.remove("path")
-            server.remove("headers")
-            server.remove("client_subnet")
-            dns.put("final", tag)
-        }
+        // Do not create a plain UDP final merely because the profile omitted
+        // DNS servers. The shared normalizer will install the proxy-routed DoH
+        // fallback and use dnsAddress only for bootstrap resolution.
         dns.put("servers", servers)
         config.put("dns", dns)
     }
