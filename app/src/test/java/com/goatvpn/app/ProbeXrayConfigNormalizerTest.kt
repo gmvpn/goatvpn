@@ -1,0 +1,113 @@
+package com.goatvpn.app
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.InetAddress
+
+class ProbeXrayConfigNormalizerTest {
+    private fun resolve(hostname: String, family: String): List<InetAddress> {
+        assertTrue(hostname.isNotBlank())
+        assertTrue(family == XrayIpFamilyPolicy.AUTO)
+        return listOf(
+            InetAddress.getByName("203.0.113.53"),
+            InetAddress.getByName("2001:db8::53")
+        )
+    }
+
+    @Test
+    fun prependsProbeRouteWithoutDroppingUserOrDnsRules() {
+        val domainRule = JSONObject()
+            .put("type", "field")
+            .put("domain", JSONArray().put("domain:example.org"))
+            .put("outboundTag", "direct")
+        val dnsRule = JSONObject()
+            .put("type", "field")
+            .put("inboundTag", "dns-module")
+            .put("outboundTag", "direct")
+        val tunRule = JSONObject()
+            .put("type", "field")
+            .put("inboundTag", JSONArray().put("tun-in"))
+            .put("outboundTag", "direct")
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "proxy")
+                    .put("settings", JSONObject().put("vnext", JSONArray().put(
+                        JSONObject().put("address", "node.example.com").put("port", 443)
+                    ))))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+            .put("dns", JSONObject().put("tag", "dns-module")
+                .put("servers", JSONArray().put(JSONObject()
+                    .put("address", "https://resolver.example/dns-query"))))
+            .put("routing", JSONObject().put("rules", JSONArray()
+                .put(domainRule).put(dnsRule).put(tunRule)))
+            .put("inbounds", JSONArray().put(JSONObject().put("tag", "tun-in")))
+
+        val result = ProbeXrayConfigNormalizer.prepare(config, ::resolve)
+
+        assertEquals("proxy", result.selectedOutboundTag)
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        val probeRule = rules.getJSONObject(0)
+        assertEquals("probe-socks-in", probeRule.getJSONArray("inboundTag").getString(0))
+        assertEquals("proxy", probeRule.getString("outboundTag"))
+        assertTrue((0 until rules.length()).any {
+            rules.optJSONObject(it)?.optJSONArray("domain")?.optString(0) == "domain:example.org"
+        })
+        assertTrue((0 until rules.length()).any {
+            val rule = rules.optJSONObject(it) ?: return@any false
+            rule.optString("inboundTag") == "dns-module" &&
+                rule.optString("outboundTag") == "direct"
+        })
+        assertEquals("node.example.com", config.getJSONArray("outbounds")
+            .getJSONObject(0).getJSONObject("settings").getJSONArray("vnext")
+            .getJSONObject(0).getString("address"))
+        assertEquals("203.0.113.53", config.getJSONObject("dns").getJSONObject("hosts")
+            .getString("node.example.com"))
+        assertEquals("203.0.113.53", config.getJSONObject("dns").getJSONObject("hosts")
+            .getString("resolver.example"))
+        assertTrue(result.dnsServerCount >= 3)
+    }
+
+    @Test
+    fun createsProxyDnsInboundRouteWhenNoExplicitDnsRouteExists() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("protocol", "vless").put("tag", "proxy")
+            ))
+
+        ProbeXrayConfigNormalizer.prepare(config) { _, _ ->
+            listOf(InetAddress.getByName("203.0.113.53"))
+        }
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertTrue((0 until rules.length()).any {
+            val rule = rules.optJSONObject(it) ?: return@any false
+            val inbound = rule.optJSONArray("inboundTag")
+            inbound != null && inbound.optString(0) == XrayDnsPolicy.DEFAULT_DNS_TAG &&
+                rule.optString("outboundTag") == "proxy"
+        })
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsDirectOnlyXrayConfigInsteadOfTestingPhysicalInternet() {
+        val config = JSONObject().put("outbounds", JSONArray().put(
+            JSONObject().put("protocol", "freedom").put("tag", "direct")
+        ))
+        ProbeXrayConfigNormalizer.prepare(config) { _, _ -> emptyList() }
+    }
+
+    @Test
+    fun keepsDnsInboundTagWhenItCollidesWithProbeSocksTag() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("protocol", "vless").put("tag", "proxy")
+            ))
+            .put("dns", JSONObject().put("tag", "probe-socks-in"))
+        ProbeXrayConfigNormalizer.prepare(config) { _, _ ->
+            listOf(InetAddress.getByName("203.0.113.53"))
+        }
+        assertEquals("probe-xray-dns-module", config.getJSONObject("dns").getString("tag"))
+    }
+}
