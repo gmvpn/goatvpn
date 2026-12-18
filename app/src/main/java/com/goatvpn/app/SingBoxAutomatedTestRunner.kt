@@ -156,7 +156,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 outbounds.put(JSONObject()
                     .put("type", "selector")
                     .put("tag", selectorTag)
-                    .put("outbounds", JSONArray().also { tags -> endpointTags.forEach(tags::put) })
+                    .put("outbounds", JSONArray().also { tags -> endpointTags.forEach { tags.put(it) } })
                     .put("default", endpointTags.first()))
                 NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTags)
                 selectedTag = NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTags)
