@@ -481,8 +481,7 @@ class SingBoxDnsNormalizerTest {
 
         val normalized = config.getJSONObject("dns").getJSONArray("rules")
         val preserved = (0 until normalized.length()).map { normalized.getJSONObject(it) }
-            .first { it.optString("domain_suffix") == "" &&
-                it.optJSONArray("domain_suffix")?.optString(0) == "internal.example" }
+            .first { it.optJSONArray("domain_suffix")?.optString(0) == "internal.example" }
         assertFalse(preserved.has("strategy"))
         assertEquals("route", preserved.getString("action"))
         assertEquals("remote", preserved.getString("server"))
