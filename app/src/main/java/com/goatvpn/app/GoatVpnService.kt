@@ -1728,113 +1728,17 @@ class GoatVpnService : VpnService() {
         root.put("outbounds", outbounds)
         if (endpoints.length() > 0) root.put("endpoints", endpoints)
         if (selectedTag == "gm-native-endpoint-selector") {
-            val dns = root.optJSONObject("dns")
-            val servers = dns?.optJSONArray("servers")
-            if (servers != null) {
-                for (index in 0 until servers.length()) {
-                    val server = servers.optJSONObject(index) ?: continue
-                    if (server.optString("detour") == "gm-probe-endpoint-selector") {
-                        server.put("detour", selectedTag)
-                    }
-                }
-            }
-            val existingRoute = root.optJSONObject("route")
-            if (existingRoute?.optString("final") == "gm-probe-endpoint-selector") {
-                existingRoute.put("final", selectedTag)
-            }
-        }
-        val originalInbounds = root.optJSONArray("inbounds") ?: JSONArray()
-        val originalInboundTags = (0 until originalInbounds.length())
-            .mapNotNull { originalInbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
-            .distinct()
-        val tunTag = "tun-in"
-        val route = root.optJSONObject("route") ?: JSONObject()
-        val rules = route.optJSONArray("rules") ?: JSONArray()
-        for (index in 0 until rules.length()) {
-            val rule = rules.optJSONObject(index) ?: continue
-            when (val inboundValue = rule.opt("inbound")) {
-                is String -> {
-                    require(inboundValue in originalInboundTags) {
-                        "Native sing-box route references unknown inbound tag: " + inboundValue
-                    }
-                    rule.put("inbound", tunTag)
-                }
-                is JSONArray -> {
-                    val mapped = JSONArray()
-                    for (tagIndex in 0 until inboundValue.length()) {
-                        val oldTag = inboundValue.getString(tagIndex)
-                        require(oldTag in originalInboundTags) {
-                            "Native sing-box route references unknown inbound tag: " + oldTag
-                        }
-                        if ((0 until mapped.length()).none { mapped.getString(it) == tunTag }) mapped.put(tunTag)
-                    }
-                    rule.put("inbound", mapped)
-                }
-            }
-        }
-        val tunInbound = JSONObject()
-            .put("type", "tun")
-            .put("tag", tunTag)
-            .put("address", JSONArray().put("10.0.0.1/30").put("fd00:676f:6174::1/126"))
-            .put("mtu", 1300)
-            .put("auto_route", false)
-            .put("strict_route", false)
-            .put("stack", "system")
-        root.put("inbounds", JSONArray().put(tunInbound))
-
-        NativeOutboundRoutingPolicy.setSingBoxFinal(route, selectedTag ?: throw IllegalArgumentException("sing-box proxy outbound was not selected"), outbounds)
-        route.put("auto_detect_interface", false)
-        if ((0 until rules.length()).none { rules.optJSONObject(it)?.optString("action") == "hijack-dns" }) {
-            rules.put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
-        }
-        route.put("rules", rules)
-        root.put("route", route)
-        val dns = root.optJSONObject("dns")
-        if (dns == null) {
-            root.put("dns", JSONObject()
-                .put("servers", JSONArray().put(
-                    JSONObject()
-                        .put("type", "https")
-                        .put("tag", "goat-remote-dns")
-                        .put("server", "1.1.1.1")
-                        .put("server_port", 443)
-                        .put("path", "/dns-query")
-                        .put("tls", JSONObject()
-                            .put("enabled", true)
-                            .put("server_name", "cloudflare-dns.com"))
-                        .put("detour", selectedTag)
-                ))
-                .put("final", "goat-remote-dns"))
-        } else {
-            // Migrate legacy HTTPS DNS entries: sing-box 1.14 removed the
-            // old "address": "https://..." server format.
-            val dnsServers = dns.optJSONArray("servers")
-            if (dnsServers != null) {
-                for (index in 0 until dnsServers.length()) {
-                    val server = dnsServers.optJSONObject(index) ?: continue
-                    val legacyAddress = server.optString("address")
-                    if (!legacyAddress.startsWith("https://", ignoreCase = true)) continue
-                    val uri = runCatching { java.net.URI(legacyAddress) }.getOrNull() ?: continue
-                    val host = uri.host ?: continue
-                    val tls = server.optJSONObject("tls") ?: JSONObject()
-                    tls.put("enabled", true)
-                    if (tls.optString("server_name").isBlank()) {
-                        val serverName = when (host.lowercase()) {
-                            "1.1.1.1", "1.0.0.1" -> "cloudflare-dns.com"
-                            "8.8.8.8", "8.8.4.4" -> "dns.google"
-                            else -> if (host.any { it.isLetter() }) host else ""
-                        }
-                        if (serverName.isNotBlank()) tls.put("server_name", serverName)
-                    }
-                    server.remove("address")
-                    server.put("type", "https")
-                    server.put("server", host)
-                    server.put("server_port", uri.port.takeIf { it in 1..65535 } ?: 443)
-                    server.put("path", uri.rawPath?.takeIf { it.isNotBlank() } ?: "/dns-query")
-                    server.put("tls", tls)
-                }
-            }
-        }
+            val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
+        val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.startsWith("FALLBACK") }
+        SingBoxDnsNormalizer.normalize(
+            root,
+            remoteDnsDetour = selectedTag,
+            addRemoteDnsWhenMissing = root.optJSONObject("dns") == null,
+            bootstrapDnsEndpoint = bootstrapDnsEndpoint,
+            ipFamily = ipFamily,
+            ensureDnsHijack = true
+        )
+        Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
         return root.toString()
     }
 
