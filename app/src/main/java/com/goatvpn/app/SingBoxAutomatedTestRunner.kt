@@ -44,16 +44,25 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     private val app = context.applicationContext
     private val engine = SingBoxTestEngineClient(app)
     private val activeConnection = AtomicReference<HttpURLConnection?>(null)
+    private val engineStopLock = Any()
+    @Volatile private var engineStopConfirmed = false
     @Volatile private var activeWorker: Thread? = null
     @Volatile private var cancelled = false
+
+    private fun stopEngineSafely(): Boolean = synchronized(engineStopLock) {
+        if (engineStopConfirmed) return@synchronized true
+        val stopped = runCatching { engine.stop() }.getOrDefault(false)
+        if (stopped) engineStopConfirmed = true
+        stopped
+    }
 
     fun cancel() {
         cancelled = true
         activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
         activeWorker?.interrupt()
-        // Stop is idempotent; this also unblocks a native service that is still
-        // waiting for a local SOCKS operation to finish.
-        Thread({ runCatching { engine.stop() } }, "GoatVPN-SingBoxTest-Cancel").start()
+        // Serialize cancellation shutdown with the worker's finally block.
+        // Concurrent native stop calls can race the engine's own teardown.
+        Thread({ runCatching { stopEngineSafely() } }, "GoatVPN-SingBoxTest-Cancel").start()
     }
 
     private data class Measurement(
@@ -159,9 +168,11 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         try {
             check(!PROCESS_POISONED.get()) { "previous sing-box test shutdown was unconfirmed; test process is poisoned" }
             require(thresholdKbps.isFinite() && thresholdKbps >= 0.0) { "invalid speed threshold" }
+            ensureNotInterrupted()
             val portSocket = ServerSocket(0)
             port = try { portSocket.localPort } finally { portSocket.close() }
             val config = configFactory(port)
+            ensureNotInterrupted()
             val version = engine.start(config, hostBinder())
             started = true
             Log.i(TAG, "SINGBOX_AUTO_TEST_STARTED engine=sing-box version=$version socksPort=$port")
@@ -259,7 +270,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             activeWorker = null
             activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
             if (started) {
-                val stopped = engine.stop()
+                val stopped = stopEngineSafely()
                 Log.i(TAG, "SINGBOX_AUTO_TEST_STOP_CONFIRMED=$stopped")
                 if (!stopped) {
                     PROCESS_POISONED.set(true)
@@ -269,8 +280,15 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                     engine.shutdown()
                 }
             } else {
+                val stopped = stopEngineSafely()
+                if (!stopped) {
+                    PROCESS_POISONED.set(true)
+                    Log.e(TAG, "SINGBOX_AUTO_TEST_CORE_POISONED stopUnconfirmed=true; blocking further tests")
+                    throw IllegalStateException("sing-box native shutdown could not be confirmed; test process poisoned")
+                }
                 engine.shutdown()
             }
+            activeWorker = null
         }
     }
 
