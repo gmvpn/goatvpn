@@ -471,7 +471,7 @@ class GoatVpnService : VpnService() {
                 DiagnosticLogger.record(
                     category = "VPN",
                     event = "MAIN_CORE_DNS_CONFIGURED",
-                    level = if (dnsSource.startsWith("FALLBACK")) "WARN" else "INFO",
+                    level = if (dnsSource.contains("FALLBACK")) "WARN" else "INFO",
                     module = "GoatVpnService",
                     fields = mapOf(
                         "endpoint" to dnsEndpoint,
@@ -1681,7 +1681,7 @@ class GoatVpnService : VpnService() {
                         val descriptors = ShareLinkParser.parseSubscriptionDescriptors(SubscriptionTextNormalizer.decode(rawConfig))
                         val config = JSONObject(SingBoxRenderer.renderVpnConfig(descriptors))
                         val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
-                        val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.startsWith("FALLBACK") }
+                        val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.contains("FALLBACK") }
                         SingBoxDnsNormalizer.normalize(
                             config,
                             remoteDnsDetour = "proxy",
@@ -1786,7 +1786,7 @@ class GoatVpnService : VpnService() {
         if (endpoints.length() > 0) root.put("endpoints", endpoints)
         if (selectedTag == "gm-native-endpoint-selector") {
             val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
-        val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.startsWith("FALLBACK") }
+        val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.contains("FALLBACK") }
         SingBoxDnsNormalizer.normalize(
             root,
             remoteDnsDetour = selectedTag,
