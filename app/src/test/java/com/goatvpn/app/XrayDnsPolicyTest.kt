@@ -88,6 +88,23 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun applyingDnsPolicyTwiceDoesNotDuplicateOutboundsOrRoutes() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("protocol", "vless").put("tag", "node-proxy")
+            ))
+
+        XrayDnsPolicy.apply(config)
+        val outboundCount = config.getJSONArray("outbounds").length()
+        val ruleCount = config.getJSONObject("routing").getJSONArray("rules").length()
+
+        XrayDnsPolicy.apply(config)
+
+        assertEquals(outboundCount, config.getJSONArray("outbounds").length())
+        assertEquals(ruleCount, config.getJSONObject("routing").getJSONArray("rules").length())
+    }
+
+    @Test
     fun usesIpv6BootstrapAddressesForDohInIpv6Mode() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(
