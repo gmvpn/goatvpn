@@ -78,7 +78,16 @@ object NativeOutboundRoutingPolicy {
             require(tag !in protocolByTag) { "Duplicate Xray outbound tag: $tag" }
             protocolByTag[tag] = protocol
         }
+        if (root.has("routing") && root.optJSONObject("routing") == null) {
+            throw IllegalArgumentException("Xray routing must be an object")
+        }
         val routing = root.optJSONObject("routing") ?: JSONObject()
+        if (routing.has("rules") && routing.optJSONArray("rules") == null) {
+            throw IllegalArgumentException("Xray routing.rules must be an array")
+        }
+        if (routing.has("balancers") && routing.optJSONArray("balancers") == null) {
+            throw IllegalArgumentException("Xray routing.balancers must be an array")
+        }
         normalizeXrayBalancers(routing, protocolByTag, selectedTag)
         val rules = routing.optJSONArray("rules") ?: JSONArray()
         val outboundTags = protocolByTag.keys
