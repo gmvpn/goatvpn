@@ -410,7 +410,7 @@ object SingBoxDnsNormalizer {
         for (index in 0 until rules.length()) {
             val rule = rules.optJSONObject(index) ?: continue
             if (rule.has("action")) continue
-            if (rule.has("outbound") || rule.has("balancer")) {
+            if (rule.has("outbound")) {
                 rule.put("action", "route")
             }
         }
