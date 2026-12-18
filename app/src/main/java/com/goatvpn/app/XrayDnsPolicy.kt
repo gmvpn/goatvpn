@@ -172,106 +172,168 @@ internal object XrayDnsPolicy {
             throw IllegalArgumentException("Xray routing.rules must be an array")
         }
         val existingRules = routing.optJSONArray("rules") ?: JSONArray()
-        val rules = JSONArray()
-
-        // Must precede any user/default routing rules so DNS from TUN is
-        // handled by Xray's DNS outbound instead of being sent as raw UDP/53.
-        val hasTunDnsRoute = (0 until existingRules.length()).any { index ->
-            val rule = existingRules.optJSONObject(index) ?: return@any false
-            val inboundTags = when (val raw = rule.opt("inboundTag")) {
-                is String -> listOf(raw)
-                is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
-                else -> emptyList()
-            }
-            "tun-in" in inboundTags &&
-                rule.optString("port") == "53" &&
-                rule.optString("outboundTag") == dnsOutboundTag
-        }
-        if (!hasTunDnsRoute) {
-            rules.put(
-                JSONObject()
-                    .put("type", "field")
-                    .put("inboundTag", JSONArray().put("tun-in"))
-                    .put("port", "53")
-                    .put("outboundTag", dnsOutboundTag)
-            )
-        }
-
-        // Xray's internal DNS inbound is tagged "dns". Route its DoH
-        // transport through the selected proxy outbound; otherwise upstream
-        // DNS can silently use the default/direct route and leak queries.
-        val proxyRoute = primaryProxyRoute(config, outbounds)
-        if (proxyRoute != null) {
-            val (routeField, routeTag) = proxyRoute
-            val outboundProtocols = (0 until outbounds.length()).mapNotNull { index ->
-                outbounds.optJSONObject(index)?.let { outbound ->
-                    outbound.optString("tag").takeIf(String::isNotBlank)
-                        ?.let { it to outbound.optString("protocol").lowercase() }
-                }
-            }.toMap()
-            val balancerTags = (0 until (routing.optJSONArray("balancers")?.length() ?: 0))
-                .mapNotNull { routing.optJSONArray("balancers")?.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
-                .toSet()
-            val alreadyRouted = (0 until existingRules.length()).any { index ->
-                val rule = existingRules.optJSONObject(index) ?: return@any false
-                val inboundTags = when (val raw = rule.opt("inboundTag")) {
-                    is String -> listOf(raw)
-                    is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
-                    else -> emptyList()
-                }
-                val outboundTag = rule.optString("outboundTag")
-                val balancerTag = rule.optString("balancerTag")
-                val validOutbound = outboundTag.isNotBlank() &&
-                    outboundProtocols[outboundTag]?.let { it !in setOf("dns", "blackhole", "loopback") } == true
-                dnsInboundTag in inboundTags && (validOutbound || balancerTag in balancerTags)
-            }
-            if (!alreadyRouted) {
-                rules.put(
-                    JSONObject()
-                        .put("type", "field")
-                        .put("inboundTag", JSONArray().put(dnsInboundTag))
-                        .put(routeField, routeTag)
-                )
-            }
-        }
-
-        // Drop stale DNS-inbound routes. Leaving a rule that references a
-        // missing outbound/balancer (or a non-proxy DNS/blackhole outbound)
-        // after inserting the replacement would still leave the imported
-        // routing table invalid and could shadow the safe route.
-        val knownBalancerTags = (0 until (routing.optJSONArray("balancers")?.length() ?: 0))
-            .mapNotNull { routing.optJSONArray("balancers")?.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
+        val actualInboundTags = (0 until (config.optJSONArray("inbounds")?.length() ?: 0))
+            .mapNotNull { config.optJSONArray("inbounds")?.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
             .toSet()
-        val knownOutboundProtocols = (0 until outbounds.length()).mapNotNull { index ->
+        require(dnsInboundTag !in actualInboundTags) {
+            "Xray DNS inbound tag '$dnsInboundTag' conflicts with a configured inbound tag"
+        }
+
+        val rules = JSONArray()
+        // Always put TUN DNS interception first. An equivalent rule later in
+        // the table is insufficient if an earlier generic route catches UDP/53.
+        val existingTunDnsRule = (0 until existingRules.length())
+            .mapNotNull { existingRules.optJSONObject(it) }
+            .firstOrNull { rule ->
+                val tags = inboundTags(rule)
+                "tun-in" in tags && rule.optString("port") == "53" &&
+                    rule.optString("outboundTag") == dnsOutboundTag
+            }
+        val tunDnsRule = existingTunDnsRule ?: JSONObject()
+            .put("type", "field")
+            .put("inboundTag", JSONArray().put("tun-in"))
+            .put("port", "53")
+            .put("outboundTag", dnsOutboundTag)
+        rules.put(tunDnsRule)
+
+        val proxyRoute = primaryProxyRoute(config, outbounds)
+        val outboundProtocols = (0 until outbounds.length()).mapNotNull { index ->
             outbounds.optJSONObject(index)?.let { outbound ->
                 outbound.optString("tag").takeIf(String::isNotBlank)
                     ?.let { it to outbound.optString("protocol").lowercase() }
             }
         }.toMap()
-        for (index in 0 until existingRules.length()) {
-            val existingRule = existingRules.optJSONObject(index)
-            if (existingRule != null) {
-                val inboundTags = when (val raw = existingRule.opt("inboundTag")) {
-                    is String -> listOf(raw)
-                    is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
-                    else -> emptyList()
-                }
-                if (dnsInboundTag in inboundTags) {
-                    val outboundTag = existingRule.optString("outboundTag")
-                    val balancerTag = existingRule.optString("balancerTag")
-                    val validOutbound = outboundTag.isNotBlank() &&
-                        knownOutboundProtocols[outboundTag]?.let {
-                            it !in setOf("dns", "blackhole", "loopback")
-                        } == true
-                    val validBalancer = balancerTag.isNotBlank() && balancerTag in knownBalancerTags
-                    if (!validOutbound && !validBalancer) continue
-                }
-            }
-            rules.put(existingRules.get(index))
+        val validBalancerTags = (0 until (routing.optJSONArray("balancers")?.length() ?: 0))
+            .mapNotNull { routing.optJSONArray("balancers")?.optJSONObject(it) }
+            .filter { isValidProxyBalancer(it, outbounds) }
+            .mapNotNull { it.optString("tag").takeIf(String::isNotBlank) }
+            .toSet()
+
+        if (proxyRoute != null) {
+            val (routeField, routeTag) = proxyRoute
+            // Carrier DNS injection ranges must not fall through user direct rules.
+            rules.put(findOrCreateRouteRule(
+                existingRules, "ip",
+                listOf("10.10.34.0/24", "2001:4188:2:600:10:10:34:0/120"),
+                routeField, routeTag
+            ))
+            // Protect app-level DoH/DoT connections as well as Xray's own DNS
+            // module; these rules cover apps opening their own resolver sockets.
+            rules.put(findOrCreateRouteRule(
+                existingRules, "domain",
+                listOf("full:cloudflare-dns.com", "full:dns.google"),
+                routeField, routeTag
+            ))
+            rules.put(findOrCreateRouteRule(
+                existingRules, "ip",
+                listOf(
+                    "1.1.1.1/32", "1.0.0.1/32", "8.8.8.8/32", "8.8.4.4/32",
+                    "2606:4700:4700::1111/128", "2606:4700:4700::1001/128",
+                    "2001:4860:4860::8888/128", "2001:4860:4860::8844/128"
+                ),
+                routeField, routeTag
+            ))
         }
+
+        val dnsInboundRules = mutableListOf<JSONObject>()
+        val otherRules = JSONArray()
+        var hasDnsCatchAll = false
+        for (index in 0 until existingRules.length()) {
+            val existingRule = existingRules.optJSONObject(index) ?: continue
+            if (existingRule === existingTunDnsRule) continue
+            val inboundTags = inboundTags(existingRule)
+            if (dnsInboundTag in inboundTags) {
+                val outboundTag = existingRule.optString("outboundTag")
+                val balancerTag = existingRule.optString("balancerTag")
+                val validOutbound = outboundTag.isNotBlank() &&
+                    outboundProtocols[outboundTag]?.let {
+                        it !in setOf("dns", "blackhole", "loopback")
+                    } == true
+                val validBalancer = balancerTag.isNotBlank() && balancerTag in validBalancerTags
+                if (!validOutbound && !validBalancer) {
+                    if (proxyRoute == null) continue
+                    existingRule.remove("outboundTag")
+                    existingRule.remove("balancerTag")
+                    existingRule.put(proxyRoute.first, proxyRoute.second)
+                } else if (validOutbound && !validBalancer) {
+                    existingRule.remove("balancerTag")
+                } else if (!validOutbound && validBalancer) {
+                    existingRule.remove("outboundTag")
+                }
+                dnsInboundRules += existingRule
+                if (isDnsCatchAllRule(existingRule)) hasDnsCatchAll = true
+            } else {
+                otherRules.put(existingRule)
+            }
+        }
+        dnsInboundRules.forEach { rules.put(it) }
+        if (proxyRoute != null && !hasDnsCatchAll) {
+            rules.put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("inboundTag", JSONArray().put(dnsInboundTag))
+                    .put(proxyRoute.first, proxyRoute.second)
+            )
+        }
+        for (index in 0 until otherRules.length()) rules.put(otherRules.get(index))
 
         routing.put("rules", rules)
         config.put("routing", routing)
+    }
+
+    private fun inboundTags(rule: JSONObject): List<String> = when (val raw = rule.opt("inboundTag")) {
+        is String -> listOf(raw)
+        is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
+        else -> emptyList()
+    }
+
+    private fun isDnsCatchAllRule(rule: JSONObject): Boolean {
+        val allowed = setOf("type", "inboundTag", "outboundTag", "balancerTag")
+        return rule.keys().asSequence().all { it in allowed }
+    }
+
+    private fun findOrCreateRouteRule(
+        existingRules: JSONArray,
+        matchField: String,
+        values: List<String>,
+        routeField: String,
+        routeTag: String
+    ): JSONObject {
+        val existing = (0 until existingRules.length())
+            .mapNotNull { existingRules.optJSONObject(it) }
+            .firstOrNull { rule ->
+                if (rule.optString(routeField) != routeTag) return@firstOrNull false
+                val actual = rule.optJSONArray(matchField) ?: return@firstOrNull false
+                values.all { expected ->
+                    (0 until actual.length()).any { actual.optString(it) == expected }
+                }
+            }
+        return existing ?: JSONObject()
+            .put("type", "field")
+            .put(matchField, JSONArray(values))
+            .put(routeField, routeTag)
+    }
+
+    private fun isValidProxyBalancer(balancer: JSONObject, outbounds: JSONArray): Boolean {
+        val selectors = balancer.optJSONArray("selector") ?: JSONArray()
+        val protocols = (0 until outbounds.length()).mapNotNull { index ->
+            outbounds.optJSONObject(index)?.let { outbound ->
+                outbound.optString("tag").takeIf(String::isNotBlank)
+                    ?.let { it to outbound.optString("protocol").lowercase() }
+            }
+        }.toMap()
+        val matched = protocols.keys.filter { tag ->
+            (0 until selectors.length()).any { index ->
+                val pattern = selectors.optString(index)
+                pattern.isNotBlank() && runCatching { Regex(pattern).containsMatchIn(tag) }.getOrDefault(false)
+            }
+        }
+        if (matched.isNotEmpty()) {
+            return matched.all { protocols[it] !in setOf("freedom", "blackhole", "dns", "loopback") }
+        }
+        val fallback = balancer.optString("fallbackTag")
+        return fallback.isNotBlank() &&
+            protocols[fallback]?.let { it !in setOf("freedom", "blackhole", "dns", "loopback") } == true
     }
 
     private fun extractDnsServerHostname(rawAddress: String): String? {
@@ -298,8 +360,11 @@ internal object XrayDnsPolicy {
         val balancers = config.optJSONObject("routing")?.optJSONArray("balancers")
         if (balancers != null) {
             for (index in 0 until balancers.length()) {
-                val tag = balancers.optJSONObject(index)?.optString("tag").orEmpty()
-                if (tag.isNotBlank()) return "balancerTag" to tag
+                val balancer = balancers.optJSONObject(index) ?: continue
+                val tag = balancer.optString("tag")
+                if (tag.isNotBlank() && isValidProxyBalancer(balancer, outbounds)) {
+                    return "balancerTag" to tag
+                }
             }
         }
         for (index in 0 until outbounds.length()) {
