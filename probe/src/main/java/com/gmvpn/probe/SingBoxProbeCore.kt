@@ -17,6 +17,7 @@ import io.nekohasekai.libbox.WIFIState
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.StringIterator
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.lang.reflect.InvocationHandler
