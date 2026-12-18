@@ -53,6 +53,20 @@ internal object XrayDnsPolicy {
         }
         upstreams.filterNot { it in existingServerStrings }.forEach { servers.put(it) }
 
+        // The global UseIP policy is required so static outbound host mappings
+        // can contain both A and AAAA. Per-server policy keeps ordinary app DNS
+        // on IPv4 in AUTO unless the user explicitly selected IPv6.
+        val perServerStrategy = XrayIpFamilyPolicy.perServerDnsQueryStrategy(ipFamily)
+        for (index in 0 until servers.length()) {
+            when (val server = servers.opt(index)) {
+                is String -> servers.put(
+                    index,
+                    JSONObject().put("address", server).put("queryStrategy", perServerStrategy)
+                )
+                is JSONObject -> server.put("queryStrategy", perServerStrategy)
+            }
+        }
+
         // Pin DoH bootstrap names to their documented anycast addresses.
         // Existing user host overrides take precedence.
         val hosts = dns.optJSONObject("hosts")?.let { JSONObject(it.toString()) } ?: JSONObject()
