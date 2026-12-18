@@ -72,6 +72,28 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun preservesCustomDnsModuleTagAndItsExplicitRoute() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "node-proxy"))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+            .put("dns", JSONObject().put("tag", "custom-dns"))
+            .put("routing", JSONObject().put("rules", JSONArray().put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("inboundTag", JSONArray().put("custom-dns"))
+                    .put("outboundTag", "direct")
+            )))
+
+        XrayDnsPolicy.apply(config)
+
+        assertEquals("custom-dns", config.getJSONObject("dns").getString("tag"))
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals("direct", rules.getJSONObject(1).getString("outboundTag"))
+        assertEquals("custom-dns", rules.getJSONObject(1).getJSONArray("inboundTag").getString(0))
+    }
+
+    @Test
     fun routesInternalDnsThroughConfiguredProxyBalancerWhenPresent() {
         val config = JSONObject()
             .put("outbounds", JSONArray()
