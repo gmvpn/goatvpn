@@ -33,6 +33,9 @@ internal object ProbeXrayConfigNormalizer {
         }
         val dnsInboundTag = dns.optString("tag").ifBlank { XrayDnsPolicy.DEFAULT_DNS_TAG }
         if (config.has("dns")) config.put("dns", dns)
+        val originalInboundTags = (0 until (config.optJSONArray("inbounds")?.length() ?: 0))
+            .mapNotNull { config.optJSONArray("inbounds")?.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
+            .toSet()
 
         val routing = config.optJSONObject("routing") ?: JSONObject()
         if (routing.has("rules") && routing.optJSONArray("rules") == null) {
@@ -45,14 +48,25 @@ internal object ProbeXrayConfigNormalizer {
         for (index in 0 until originalRules.length()) {
             val rule = originalRules.optJSONObject(index) ?: continue
             when (val rawTags = rule.opt("inboundTag")) {
-                is String -> if (rawTags != dnsInboundTag) {
-                    rule.put("inboundTag", JSONArray().put("probe-socks-in"))
+                is String -> {
+                    val replacement = when {
+                        rawTags == dnsInboundTag -> dnsInboundTag
+                        rawTags in originalInboundTags -> "probe-socks-in"
+                        rawTags == "dns" || rawTags == "dns-module" -> dnsInboundTag
+                        else -> "probe-socks-in"
+                    }
+                    rule.put("inboundTag", JSONArray().put(replacement))
                 }
                 is JSONArray -> {
                     val mapped = JSONArray()
                     for (tagIndex in 0 until rawTags.length()) {
                         val tag = rawTags.optString(tagIndex)
-                        val replacement = if (tag == dnsInboundTag) tag else "probe-socks-in"
+                        val replacement = when {
+                            tag == dnsInboundTag -> dnsInboundTag
+                            tag in originalInboundTags -> "probe-socks-in"
+                            tag == "dns" || tag == "dns-module" -> dnsInboundTag
+                            else -> "probe-socks-in"
+                        }
                         if ((0 until mapped.length()).none { mapped.optString(it) == replacement }) {
                             mapped.put(replacement)
                         }
