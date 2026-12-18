@@ -154,7 +154,7 @@ object PhysicalDnsResolver {
     private fun parseAddress(value: String): InetAddress? {
         val host = value.trim().removePrefix("[").substringBefore("]").substringBefore('%')
         val looksLikeIp = host.contains(':') ||
-            host.matches(Regex("""\\d{1,3}(\\.\\d{1,3}){3}"""))
+            host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))
         if (!looksLikeIp) return null
         return runCatching { InetAddress.getByName(host) }.getOrNull()
     }
