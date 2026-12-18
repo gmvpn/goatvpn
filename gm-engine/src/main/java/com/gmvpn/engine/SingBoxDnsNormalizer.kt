@@ -57,17 +57,28 @@ object SingBoxDnsNormalizer {
         existingTags.add(bootstrapTag)
 
         val directEndpoint = parseDnsEndpoint(bootstrapDnsEndpoint)
+        val existingDirect = directEndpoint?.let { endpoint ->
+            (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }.firstOrNull { server ->
+                server.optString("type") == "udp" &&
+                    server.optString("server") == endpoint.first &&
+                    server.optInt("server_port", 53) == endpoint.second
+            }
+        }
         val resolverTag = if (directEndpoint != null) {
-            val directTag = uniqueTag("gm-bootstrap-dns-direct", existingTags)
-            servers.put(
-                JSONObject()
-                    .put("type", "udp")
-                    .put("tag", directTag)
-                    .put("server", directEndpoint.first)
-                    .put("server_port", directEndpoint.second)
-            )
-            existingTags.add(directTag)
-            directTag
+            if (existingDirect != null && existingDirect.optString("tag").isNotBlank()) {
+                existingDirect.optString("tag")
+            } else {
+                val directTag = uniqueTag("gm-bootstrap-dns-direct", existingTags)
+                servers.put(
+                    JSONObject()
+                        .put("type", "udp")
+                        .put("tag", directTag)
+                        .put("server", directEndpoint.first)
+                        .put("server_port", directEndpoint.second)
+                )
+                existingTags.add(directTag)
+                directTag
+            }
         } else {
             bootstrapTag
         }
@@ -91,6 +102,11 @@ object SingBoxDnsNormalizer {
 
         removeDetourToEmptyDirect(servers, config.optJSONArray("outbounds"))
         normalizeDnsRules(dns)
+        attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy)
+        val currentDnsFinal = dns.optString("final")
+        if (currentDnsFinal.isBlank() || currentDnsFinal !in existingTags) {
+            dns.put("final", if (REMOTE_TAG in existingTags) REMOTE_TAG else resolverTag)
+        }
         dns.put("servers", servers)
         config.put("dns", dns)
 
@@ -135,8 +151,11 @@ object SingBoxDnsNormalizer {
                 is JSONObject -> {
                     if (value.has("type")) {
                         val addressResolver = value.optString("address_resolver")
+                        val addressStrategy = value.optString("address_strategy")
                         if (addressResolver.isNotBlank() && !value.has("domain_resolver")) {
-                            value.put("domain_resolver", JSONObject().put("server", addressResolver))
+                            val resolver = JSONObject().put("server", addressResolver)
+                            if (addressStrategy.isNotBlank()) resolver.put("strategy", addressStrategy)
+                            value.put("domain_resolver", resolver)
                         }
                         value.remove("address_resolver")
                         value.remove("address_strategy")
@@ -208,6 +227,35 @@ object SingBoxDnsNormalizer {
         return result
     }
 
+    private fun attachDomainResolverToDnsServers(
+        servers: JSONArray,
+        bootstrapTag: String,
+        resolverTag: String,
+        strategy: String
+    ) {
+        for (index in 0 until servers.length()) {
+            val server = servers.optJSONObject(index) ?: continue
+            val host = server.optString("server")
+            if (host.isBlank() || isIpLiteral(host)) continue
+            if (!server.has("domain_resolver")) {
+                server.put("domain_resolver", resolver(resolverTag, strategy))
+            } else {
+                when (val rawResolver = server.opt("domain_resolver")) {
+                    is JSONObject -> {
+                        if (rawResolver.optString("server") == bootstrapTag && resolverTag != bootstrapTag) {
+                            rawResolver.put("server", resolverTag)
+                        }
+                        rawResolver.put("strategy", strategy)
+                    }
+                    is String -> {
+                        val tag = if (rawResolver == bootstrapTag) resolverTag else rawResolver
+                        server.put("domain_resolver", resolver(tag, strategy))
+                    }
+                }
+            }
+        }
+    }
+
     private fun normalizeDnsRules(dns: JSONObject) {
         val rules = dns.optJSONArray("rules") ?: return
         for (index in 0 until rules.length()) {
@@ -260,7 +308,10 @@ object SingBoxDnsNormalizer {
                         }
                         rawResolver.put("strategy", strategy)
                     }
-                    is String -> outbound.put("domain_resolver", resolver(rawResolver, strategy))
+                    is String -> {
+                        val tag = if (rawResolver == bootstrapTag) resolverTag else rawResolver
+                        outbound.put("domain_resolver", resolver(tag, strategy))
+                    }
                 }
             }
         }
@@ -286,7 +337,10 @@ object SingBoxDnsNormalizer {
                         }
                         rawResolver.put("strategy", strategy)
                     }
-                    is String -> endpoint.put("domain_resolver", resolver(rawResolver, strategy))
+                    is String -> {
+                        val tag = if (rawResolver == bootstrapTag) resolverTag else rawResolver
+                        endpoint.put("domain_resolver", resolver(tag, strategy))
+                    }
                 }
             }
         }
@@ -322,7 +376,7 @@ object SingBoxDnsNormalizer {
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
             if (outbound.optString("type") !in setOf("direct", "block", "dns")) {
-                return outbound.optString("tag").takeIf { it.isNotBlank() }
+                outbound.optString("tag").takeIf { it.isNotBlank() }?.let { return it }
             }
         }
         return null
