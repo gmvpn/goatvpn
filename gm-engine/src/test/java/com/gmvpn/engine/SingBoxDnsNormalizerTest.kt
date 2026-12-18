@@ -318,7 +318,7 @@ class SingBoxDnsNormalizerTest {
             it.optString("action") == "evaluate" &&
                 it.optJSONArray("inbound")?.optString(0) == "tun-in"
         }
-        assertEquals("ipv4_only", appRule.getString("strategy"))
+        assertEquals("ipv4_only", dns.getString("strategy"))
         assertEquals("remote", appRule.getString("server"))
         assertTrue((0 until rules.length()).any {
             val rule = rules.getJSONObject(it)
@@ -349,7 +349,7 @@ class SingBoxDnsNormalizerTest {
             it.optString("action") == "evaluate" &&
                 it.optJSONArray("inbound")?.optString(0) == "tun-in"
         }
-        assertEquals("ipv6_only", appRule.getString("strategy"))
+        assertEquals("ipv6_only", config.getJSONObject("dns").getString("strategy"))
     }
 
     @Test
