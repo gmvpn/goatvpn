@@ -363,6 +363,69 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun appliesCarrierInjectionFallbackToExistingDnsCatchAllWithoutShadowingSplitRules() {
+        val splitRule = JSONObject()
+            .put("domain_suffix", JSONArray().put("internal.example"))
+            .put("action", "route")
+            .put("server", "split-dns")
+        val catchAll = JSONObject()
+            .put("inbound", JSONArray().put("tun-in"))
+            .put("action", "route")
+            .put("server", "user-primary")
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+            .put("dns", JSONObject()
+                .put("servers", JSONArray()
+                    .put(JSONObject().put("type", "udp").put("tag", "user-primary")
+                        .put("server", "9.9.9.9").put("server_port", 53))
+                    .put(JSONObject().put("type", "udp").put("tag", "split-dns")
+                        .put("server", "192.168.1.1").put("server_port", 53))
+                    .put(JSONObject().put("type", "https").put("tag", "remote")
+                        .put("server", "1.1.1.1").put("server_port", 443)
+                        .put("path", "/dns-query")
+                        .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
+                        .put("detour", "proxy")))
+                .put("final", "remote")
+                .put("rules", JSONArray().put(splitRule).put(catchAll)))
+
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = "proxy",
+            addRemoteDnsWhenMissing = true,
+            ensureDnsHijack = true
+        )
+
+        val rules = config.getJSONObject("dns").getJSONArray("rules")
+        val splitIndex = (0 until rules.length()).first {
+            rules.getJSONObject(it).optString("server") == "split-dns"
+        }
+        val primaryIndex = (0 until rules.length()).first {
+            val rule = rules.getJSONObject(it)
+            rule.optString("action") == "evaluate" &&
+                rule.optString("server") == "user-primary" &&
+                rule.optString("match_response").isBlank()
+        }
+        assertTrue(splitIndex < primaryIndex)
+        assertTrue((0 until rules.length()).any {
+            val rule = rules.getJSONObject(it)
+            rule.optString("action") == "evaluate" &&
+                rule.optString("server").startsWith("gm-dns-injection-fallback") &&
+                rule.optString("match_response").isNotBlank()
+        })
+
+        val ruleCount = rules.length()
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = "proxy",
+            addRemoteDnsWhenMissing = true,
+            ensureDnsHijack = true
+        )
+        assertEquals(ruleCount, config.getJSONObject("dns").getJSONArray("rules").length())
+    }
+
+    @Test
     fun ipv6ModeUsesIpv6OnlyForAppDns() {
         val config = JSONObject()
             .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
