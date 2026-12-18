@@ -225,6 +225,9 @@ class GoatVpnService : VpnService() {
     private var xrayDnsResolverConfigured = false
 
     @Volatile
+    private var configuredXrayDnsEndpoint: String? = null
+
+    @Volatile
     var activeConfigId: String? = null
         private set
 
@@ -523,37 +526,31 @@ class GoatVpnService : VpnService() {
     }
 
     private fun ensureXrayDnsResolverConfigured() {
-
-        if (xrayDnsResolverConfigured) {
-            return
-        }
-
         synchronized(this) {
-
-            if (xrayDnsResolverConfigured) {
-                return
-            }
-
             try {
-
+                // Re-evaluate the physical resolver whenever Xray is started.
+                // A Wi-Fi/cellular handover while the previous Core was stopped
+                // can make the old private LinkProperties DNS endpoint unreachable.
                 val (dnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
+                if (xrayDnsResolverConfigured && configuredXrayDnsEndpoint == dnsEndpoint) {
+                    Log.i(
+                        "GoatVPN",
+                        "XRAY_DNS_RESOLVER_REUSED endpoint=$dnsEndpoint source=$dnsSource"
+                    )
+                    return
+                }
 
                 Log.i(
                     "GoatVPN",
-                    "XRAY_DNS_RESOLVER_CONFIGURING " +
-                        "endpoint=$dnsEndpoint source=$dnsSource"
+                    "XRAY_DNS_RESOLVER_CONFIGURING endpoint=$dnsEndpoint source=$dnsSource"
                 )
-
-                NativeXrayBridge.setDns(dnsEndpoint
-                )
-
+                NativeXrayBridge.setDns(dnsEndpoint)
+                configuredXrayDnsEndpoint = dnsEndpoint
                 xrayDnsResolverConfigured = true
 
                 Log.i(
                     "GoatVPN",
-                    "XRAY_DNS_RESOLVER_CONFIGURED " +
-                        "endpoint=$dnsEndpoint source=$dnsSource " +
-                        "protected=true"
+                    "XRAY_DNS_RESOLVER_CONFIGURED endpoint=$dnsEndpoint source=$dnsSource protected=true"
                 )
                 DiagnosticLogger.record(
                     category = "VPN",
@@ -562,23 +559,17 @@ class GoatVpnService : VpnService() {
                     module = "GoatVpnService",
                     fields = mapOf(
                         "endpoint" to dnsEndpoint,
-                        "source" to dnsSource
+                        "source" to dnsSource,
+                        "reconfigured" to (configuredXrayDnsEndpoint != dnsEndpoint)
                     )
                 )
-
             } catch (e: Exception) {
-
                 Log.e(
                     "GoatVPN",
-                    "XRAY_DNS_RESOLVER_CONFIGURATION_FAILED " +
-                        "endpoint=$XRAY_DNS_ENDPOINT",
+                    "XRAY_DNS_RESOLVER_CONFIGURATION_FAILED endpoint=$XRAY_DNS_ENDPOINT",
                     e
                 )
-
-                throw IllegalStateException(
-                    "Failed to configure Xray DNS resolver",
-                    e
-                )
+                throw IllegalStateException("Failed to configure Xray DNS resolver", e)
             }
         }
     }
@@ -607,6 +598,7 @@ class GoatVpnService : VpnService() {
                 NativeXrayBridge.resetDns()
 
                 xrayDnsResolverConfigured = false
+                configuredXrayDnsEndpoint = null
 
                 Log.i(
                     "GoatVPN",
