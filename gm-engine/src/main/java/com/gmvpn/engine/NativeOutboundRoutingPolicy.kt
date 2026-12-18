@@ -90,9 +90,17 @@ object NativeOutboundRoutingPolicy {
             val rule = rules.optJSONObject(index) ?: continue
             val outboundTag = rule.optString("outboundTag")
             val balancerTag = rule.optString("balancerTag")
-            val hasMatchCriteria = rule.keys().asSequence().any {
+            val inboundTags = when (val raw = rule.opt("inboundTag")) {
+                is String -> listOf(raw)
+                is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
+                else -> emptyList()
+            }
+            val inboundOnlyTun = inboundTags.isNotEmpty() &&
+                inboundTags.all { it == tunTag || it == "tun-in" || it == "tun" }
+            val hasOtherMatchCriteria = rule.keys().asSequence().any {
                 it !in setOf("type", "inboundTag", "outboundTag", "balancerTag")
             }
+            val hasMatchCriteria = hasOtherMatchCriteria || (inboundTags.isNotEmpty() && !inboundOnlyTun)
             val invalidOutbound = outboundTag.isNotBlank() && outboundTag !in outboundTags
             val invalidBalancer = balancerTag.isNotBlank() && balancerTag !in balancerTags
             if (hasMatchCriteria && (invalidOutbound || invalidBalancer)) {
