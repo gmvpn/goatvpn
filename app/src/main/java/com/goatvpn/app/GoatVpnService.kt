@@ -1964,6 +1964,9 @@ class GoatVpnService : VpnService() {
         val tunTag = "tun-in"
         val dnsInboundTag = root.optJSONObject("dns")?.optString("tag").orEmpty()
             .ifBlank { XrayDnsPolicy.DEFAULT_DNS_TAG }
+        require(dnsInboundTag !in originalInboundTags) {
+            "Native Xray DNS inbound tag conflicts with imported inbound: " + dnsInboundTag
+        }
         val routing = root.optJSONObject("routing")
         val routingRules = routing?.optJSONArray("rules")
         if (routingRules != null) {
