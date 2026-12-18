@@ -716,6 +716,7 @@ class IpFamilySelectorService : Service() {
             .put(
                 "dns",
                 JSONObject()
+                    .put("tag", XrayDnsPolicy.DEFAULT_DNS_TAG)
                     .put("hosts", familyResult.dnsHosts)
                     .put("servers", JSONArray().put(directDnsHost(configuredDnsEndpoint ?: DirectDnsResolver.FALLBACK_ENDPOINT)))
                     .put("queryStrategy", XrayIpFamilyPolicy.dnsQueryStrategy(family))
@@ -725,7 +726,7 @@ class IpFamilySelectorService : Service() {
                 JSONObject().put("rules", JSONArray().put(
                     JSONObject()
                         .put("type", "field")
-                        .put("inboundTag", JSONArray().put("dns"))
+                        .put("inboundTag", JSONArray().put(XrayDnsPolicy.DEFAULT_DNS_TAG))
                         .put("outboundTag", "direct")
                 ))
             )
