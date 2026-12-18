@@ -1792,7 +1792,7 @@ class GoatVpnService : VpnService() {
         SingBoxDnsNormalizer.normalize(
             root,
             remoteDnsDetour = selectedTag,
-            addRemoteDnsWhenMissing = !root.has("dns"),
+            addRemoteDnsWhenMissing = root.optJSONObject("dns") == null,
             bootstrapDnsEndpoint = bootstrapDnsEndpoint
         )
         Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=$bootstrapDnsEndpoint source=$dnsSource")
