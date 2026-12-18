@@ -1846,17 +1846,18 @@ class GoatVpnService : VpnService() {
         if (endpoints.length() > 0) root.put("endpoints", endpoints)
         if (selectedTag == "gm-native-endpoint-selector") {
             val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
-        val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.contains("FALLBACK") }
-        SingBoxDnsNormalizer.normalize(
-            root,
-            remoteDnsDetour = selectedTag,
-            addRemoteDnsWhenMissing = (root.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0) == 0,
-            bootstrapDnsEndpoint = bootstrapDnsEndpoint,
-            ipFamily = ipFamily,
-            ensureDnsHijack = true
-        )
-        Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
-        logSingBoxDnsSummary(root, "native")
+            val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.contains("FALLBACK") }
+            SingBoxDnsNormalizer.normalize(
+                root,
+                remoteDnsDetour = selectedTag,
+                addRemoteDnsWhenMissing = (root.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0) == 0,
+                bootstrapDnsEndpoint = bootstrapDnsEndpoint,
+                ipFamily = ipFamily,
+                ensureDnsHijack = true
+            )
+            Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
+            logSingBoxDnsSummary(root, "native")
+        }
         return root.toString()
     }
 
