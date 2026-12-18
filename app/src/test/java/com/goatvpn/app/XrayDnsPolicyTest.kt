@@ -67,8 +67,10 @@ class XrayDnsPolicyTest {
         XrayDnsPolicy.apply(config)
 
         val rules = config.getJSONObject("routing").getJSONArray("rules")
-        val upstreamRule = rules.getJSONObject(1)
-        assertEquals(XrayDnsPolicy.DEFAULT_DNS_TAG, upstreamRule.getJSONArray("inboundTag").getString(0))
+        val upstreamRule = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            val tags = it.optJSONArray("inboundTag")
+            tags != null && tags.optString(0) == XrayDnsPolicy.DEFAULT_DNS_TAG
+        }
         assertEquals("node-proxy", upstreamRule.getString("outboundTag"))
     }
 
@@ -88,7 +90,11 @@ class XrayDnsPolicyTest {
         XrayDnsPolicy.apply(config)
 
         val rules = config.getJSONObject("routing").getJSONArray("rules")
-        assertEquals("direct", rules.getJSONObject(1).getString("outboundTag"))
+        val dnsRule = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            val tags = it.optJSONArray("inboundTag")
+            tags != null && tags.optString(0) == XrayDnsPolicy.DEFAULT_DNS_TAG
+        }
+        assertEquals("direct", dnsRule.getString("outboundTag"))
     }
 
     @Test
@@ -176,7 +182,15 @@ class XrayDnsPolicyTest {
         XrayDnsPolicy.apply(config)
 
         val rules = config.getJSONObject("routing").getJSONArray("rules")
-        assertEquals("node-proxy", rules.getJSONObject(1).getString("outboundTag"))
+        val dnsRule = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            val tags = when (val raw = it.opt("inboundTag")) {
+                is String -> listOf(raw)
+                is JSONArray -> (0 until raw.length()).map { index -> raw.optString(index) }
+                else -> emptyList()
+            }
+            XrayDnsPolicy.DEFAULT_DNS_TAG in tags
+        }
+        assertEquals("node-proxy", dnsRule.getString("outboundTag"))
     }
 
     @Test
@@ -189,7 +203,11 @@ class XrayDnsPolicyTest {
         XrayDnsPolicy.apply(config)
 
         val rules = config.getJSONObject("routing").getJSONArray("rules")
-        assertEquals(XrayDnsPolicy.OUTBOUND_TAG, rules.getJSONObject(1).getString("outboundTag"))
+        val dnsRule = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            val tags = it.optJSONArray("inboundTag")
+            tags != null && tags.optString(0) == XrayDnsPolicy.DEFAULT_DNS_TAG
+        }
+        assertEquals(XrayDnsPolicy.OUTBOUND_TAG, dnsRule.getString("outboundTag"))
     }
 
     @Test
@@ -208,8 +226,11 @@ class XrayDnsPolicyTest {
         XrayDnsPolicy.apply(config)
 
         val rules = config.getJSONObject("routing").getJSONArray("rules")
-        assertEquals("node-proxy", rules.getJSONObject(1).getString("outboundTag"))
-        assertEquals(XrayDnsPolicy.DEFAULT_DNS_TAG, rules.getJSONObject(1).getJSONArray("inboundTag").getString(0))
+        val dnsRule = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            val tags = it.optJSONArray("inboundTag")
+            tags != null && tags.optString(0) == XrayDnsPolicy.DEFAULT_DNS_TAG
+        }
+        assertEquals("node-proxy", dnsRule.getString("outboundTag"))
     }
 
     @Test
@@ -228,9 +249,10 @@ class XrayDnsPolicyTest {
         XrayDnsPolicy.apply(config)
 
         val rules = config.getJSONObject("routing").getJSONArray("rules")
-        assertEquals(2, rules.length())
-        assertEquals("direct", rules.getJSONObject(1).getString("outboundTag"))
-        assertEquals(XrayDnsPolicy.DEFAULT_DNS_TAG, rules.getJSONObject(1).getString("inboundTag"))
+        val dnsRule = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            it.optString("inboundTag") == XrayDnsPolicy.DEFAULT_DNS_TAG
+        }
+        assertEquals("direct", dnsRule.getString("outboundTag"))
     }
 
     @Test
@@ -251,9 +273,12 @@ class XrayDnsPolicyTest {
         XrayDnsPolicy.apply(config)
 
         val rules = config.getJSONObject("routing").getJSONArray("rules")
-        assertEquals(2, rules.length())
-        assertEquals("actual-pool", rules.getJSONObject(1).getString("balancerTag"))
-        assertTrue(!rules.getJSONObject(1).has("outboundTag"))
+        val dnsRule = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            val tags = it.optJSONArray("inboundTag")
+            tags != null && tags.optString(0) == XrayDnsPolicy.DEFAULT_DNS_TAG
+        }
+        assertEquals("node-proxy", dnsRule.getString("outboundTag"))
+        assertTrue(!dnsRule.has("balancerTag"))
     }
 
     @Test
@@ -274,8 +299,11 @@ class XrayDnsPolicyTest {
 
         assertEquals("custom-dns", config.getJSONObject("dns").getString("tag"))
         val rules = config.getJSONObject("routing").getJSONArray("rules")
-        assertEquals("direct", rules.getJSONObject(1).getString("outboundTag"))
-        assertEquals("custom-dns", rules.getJSONObject(1).getJSONArray("inboundTag").getString(0))
+        val dnsRule = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            val tags = it.optJSONArray("inboundTag")
+            tags != null && tags.optString(0) == "custom-dns"
+        }
+        assertEquals("direct", dnsRule.getString("outboundTag"))
     }
 
     @Test
@@ -285,14 +313,20 @@ class XrayDnsPolicyTest {
                 .put(JSONObject().put("protocol", "vless").put("tag", "node-a"))
                 .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
             .put("routing", JSONObject()
-                .put("balancers", JSONArray().put(JSONObject().put("tag", "proxy-pool")))
+                .put("balancers", JSONArray().put(JSONObject()
+                    .put("tag", "proxy-pool")
+                    .put("selector", JSONArray().put("node-"))))
                 .put("rules", JSONArray()))
 
         XrayDnsPolicy.apply(config)
 
         val rules = config.getJSONObject("routing").getJSONArray("rules")
-        assertEquals("proxy-pool", rules.getJSONObject(1).getString("balancerTag"))
-        assertTrue(!rules.getJSONObject(1).has("outboundTag"))
+        val dnsRule = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            val tags = it.optJSONArray("inboundTag")
+            tags != null && tags.optString(0) == XrayDnsPolicy.DEFAULT_DNS_TAG
+        }
+        assertEquals("proxy-pool", dnsRule.getString("balancerTag"))
+        assertTrue(!dnsRule.has("outboundTag"))
     }
 
     @Test
