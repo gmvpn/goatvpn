@@ -277,9 +277,20 @@ internal object XrayDnsPolicy {
 
             // Protect app-level DoH/DoT connections as well as Xray's own DNS
             // module; these rules cover apps opening their own resolver sockets.
+            val secureDnsTargets = collectSecureDnsRouteTargets(dns)
+            val protectedDnsDomains = (
+                listOf("full:cloudflare-dns.com", "full:dns.google") + secureDnsTargets.domains
+            ).distinct()
+            val protectedDnsIps = (
+                listOf(
+                    "1.1.1.1/32", "1.0.0.1/32", "8.8.8.8/32", "8.8.4.4/32",
+                    "2606:4700:4700::1111/128", "2606:4700:4700::1001/128",
+                    "2001:4860:4860::8888/128", "2001:4860:4860::8844/128"
+                ) + secureDnsTargets.ips
+            ).distinct()
             val dohDomainRule = findOrCreateRouteRule(
                 existingRules, "domain",
-                listOf("full:cloudflare-dns.com", "full:dns.google"),
+                protectedDnsDomains,
                 routeField, routeTag
             )
             rules.put(dohDomainRule)
@@ -287,11 +298,7 @@ internal object XrayDnsPolicy {
 
             val dohIpRule = findOrCreateRouteRule(
                 existingRules, "ip",
-                listOf(
-                    "1.1.1.1/32", "1.0.0.1/32", "8.8.8.8/32", "8.8.4.4/32",
-                    "2606:4700:4700::1111/128", "2606:4700:4700::1001/128",
-                    "2001:4860:4860::8888/128", "2001:4860:4860::8844/128"
-                ),
+                protectedDnsIps,
                 routeField, routeTag
             )
             rules.put(dohIpRule)
@@ -426,6 +433,47 @@ internal object XrayDnsPolicy {
         val fallback = balancer.optString("fallbackTag")
         return fallback.isNotBlank() &&
             protocols[fallback]?.let { it !in setOf("freedom", "blackhole", "dns", "loopback") } == true
+    }
+
+    private data class SecureDnsRouteTargets(
+        val domains: List<String>,
+        val ips: List<String>
+    )
+
+    /**
+     * Protect app-originated DoH/DoT/DoQ connections too, not only the two
+     * built-in resolvers. Otherwise an imported custom secure resolver can be
+     * routed by a user's direct/IP rules and leak outside the selected proxy.
+     */
+    private fun collectSecureDnsRouteTargets(dns: JSONObject): SecureDnsRouteTargets {
+        val domains = linkedSetOf<String>()
+        val ips = linkedSetOf<String>()
+        val servers = dns.optJSONArray("servers") ?: JSONArray()
+        for (index in 0 until servers.length()) {
+            val address = when (val server = servers.opt(index)) {
+                is String -> server
+                is JSONObject -> server.optString("address")
+                else -> ""
+            }.trim()
+            if (address.isBlank()) continue
+            val uri = runCatching { URI(address) }.getOrNull() ?: continue
+            if (uri.scheme?.lowercase() !in setOf("https", "tls", "quic", "h3")) continue
+            val host = uri.host?.removePrefix("[")?.removeSuffix("]")?.substringBefore('%')
+                ?.trim()?.lowercase().orEmpty()
+            if (host.isBlank()) continue
+            val looksLikeIp = host.contains(":") ||
+                host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))
+            if (looksLikeIp) {
+                val parsed = runCatching { InetAddress.getByName(host) }.getOrNull() ?: continue
+                when (parsed) {
+                    is Inet4Address -> ips += parsed.hostAddress + "/32"
+                    is Inet6Address -> ips += parsed.hostAddress.substringBefore('%') + "/128"
+                }
+            } else {
+                domains += "full:" + host
+            }
+        }
+        return SecureDnsRouteTargets(domains.toList(), ips.toList())
     }
 
     private fun extractDnsServerHostname(rawAddress: String): String? {
