@@ -13,9 +13,12 @@ class ProbeSingBoxConfigNormalizerTest {
         val first = JSONObject().put("domain_suffix", JSONArray().put("example.org"))
             .put("action", "route").put("outbound", "direct")
         val second = JSONObject().put("protocol", "dns").put("action", "hijack-dns")
-        val config = JSONObject().put("route", JSONObject()
-            .put("rules", JSONArray().put(first).put(second))
-            .put("final", "existing-final"))
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy-node").put("server", "node.example.com")))
+            .put("route", JSONObject()
+                .put("rules", JSONArray().put(first).put(second))
+                .put("final", "existing-final"))
 
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy-node", 23456)
 
@@ -26,7 +29,7 @@ class ProbeSingBoxConfigNormalizerTest {
         assertEquals("proxy-node", rules.getJSONObject(0).getString("outbound"))
         assertEquals(first.toString(), rules.getJSONObject(1).toString())
         assertEquals(second.toString(), rules.getJSONObject(2).toString())
-        assertEquals("existing-final", route.getString("final"))
+        assertEquals("proxy-node", route.getString("final"))
         assertFalse(route.getBoolean("auto_detect_interface"))
         assertEquals(23456, config.getJSONArray("inbounds").getJSONObject(0).getInt("listen_port"))
     }
@@ -37,8 +40,10 @@ class ProbeSingBoxConfigNormalizerTest {
             .put("tag", "remote")
             .put("address", "https://1.1.1.1/dns-query?name=example.org")
             .put("detour", "proxy")
-        val config = JSONObject().put("dns", JSONObject()
-            .put("servers", JSONArray().put(dnsServer)))
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("dns", JSONObject().put("servers", JSONArray().put(dnsServer)))
 
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 12345)
 
@@ -60,7 +65,10 @@ class ProbeSingBoxConfigNormalizerTest {
         val server = JSONObject().put("type", "https").put("tag", "remote")
             .put("server", "dns.google").put("server_port", 443)
             .put("tls", JSONObject().put("enabled", true))
-        val config = JSONObject().put("dns", JSONObject().put("servers", JSONArray().put(server)))
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("dns", JSONObject().put("servers", JSONArray().put(server)))
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 12345)
 
         val normalized = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
@@ -95,9 +103,12 @@ class ProbeSingBoxConfigNormalizerTest {
         val loopback = JSONObject()
             .put("type", "udp").put("tag", "broken-local")
             .put("server", "::1").put("server_port", 53)
-        val config = JSONObject().put("dns", JSONObject()
-            .put("servers", JSONArray().put(loopback))
-            .put("final", "broken-local"))
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("dns", JSONObject()
+                .put("servers", JSONArray().put(loopback))
+                .put("final", "broken-local"))
 
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456, listOf("10.20.30.1"))
 
@@ -133,9 +144,12 @@ class ProbeSingBoxConfigNormalizerTest {
     fun doesNotInjectCellularDnsWhenExplicitRemoteDnsIsAlreadyFinal() {
         val remote = JSONObject().put("type", "https").put("tag", "remote")
             .put("server", "1.1.1.1").put("server_port", 443)
-        val config = JSONObject().put("dns", JSONObject()
-            .put("servers", JSONArray().put(remote))
-            .put("final", "remote"))
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("dns", JSONObject()
+                .put("servers", JSONArray().put(remote))
+                .put("final", "remote"))
 
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456, listOf("10.20.30.1"))
 
