@@ -101,14 +101,11 @@ internal object XrayDnsPolicy {
                     JSONObject().put("address", server).put("queryStrategy", perServerStrategy)
                 )
                 is JSONObject -> {
-                    val currentStrategy = server.optString("queryStrategy")
-                    val validStrategies = setOf("UseIP", "UseIPv4", "UseIPv6", "UseIPv4v6")
-                    if (ipFamily != XrayIpFamilyPolicy.AUTO ||
-                        !server.has("queryStrategy") ||
-                        currentStrategy !in validStrategies
-                    ) {
-                        server.put("queryStrategy", perServerStrategy)
-                    }
+                    // The app-level family policy is authoritative. In AUTO, proxy
+                    // outbounds retain both A/AAAA through dns.hosts + Happy Eyeballs,
+                    // while ordinary application DNS remains IPv4-first to avoid handing
+                    // apps an AAAA answer that the selected proxy cannot actually carry.
+                    server.put("queryStrategy", perServerStrategy)
                 }
                 else -> throw IllegalArgumentException("Xray dns.servers[$index] must be a string or object")
             }
