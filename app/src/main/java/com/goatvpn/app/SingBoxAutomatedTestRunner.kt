@@ -228,9 +228,14 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             val secondary = if (System.nanoTime() < deadline) {
                 request(DOWNLOAD_SECONDARY, proxy, MAX_BYTES, deadline)
             } else null
-            val selected = listOfNotNull(primary, secondary)
+            val measurements = listOfNotNull(primary, secondary)
                 .filter { it.bytes > 0L && it.speedKbps != null }
+            val bestMeasured = measurements.maxByOrNull { it.speedKbps ?: 0.0 }
+            // A fast partial response must not override a slower complete
+            // download. Prefer a completed target whenever one exists.
+            val selected = measurements.filter { it.ok }
                 .maxByOrNull { it.speedKbps ?: 0.0 }
+                ?: bestMeasured
             if (selected == null) {
                 return XrayTestResult(
                     status = "FAIL",
@@ -261,8 +266,10 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 downloadSpeedKbps = speed,
                 target1SpeedKbps = primary.speedKbps,
                 target2SpeedKbps = secondary?.speedKbps,
-                successfulDownloadTarget = if (selected === primary) "CLOUDFLARE" else "CACHEFLY",
-                bestMeasuredTarget = if ((primary.speedKbps ?: -1.0) >= (secondary?.speedKbps ?: -1.0)) "CLOUDFLARE" else "CACHEFLY",
+                successfulDownloadTarget = if (selected.ok) {
+                    if (selected === primary) "CLOUDFLARE" else "CACHEFLY"
+                } else null,
+                bestMeasuredTarget = if (bestMeasured === primary) "CLOUDFLARE" else "CACHEFLY",
                 proxyBytesRead = primary.bytes + (secondary?.bytes ?: 0L),
                 slowThresholdKbps = thresholdKbps,
                 target1TtfbMs = primary.ttfbMs,
@@ -316,6 +323,9 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
         if (remainingMs <= 0L) return Measurement(false, 0, null, null, "overall timeout")
         var connection: HttpURLConnection? = null
+        var total = 0L
+        var ttfb: Long? = null
+        var transferStartedNs = 0L
         val startedNs = System.nanoTime()
         return try {
             connection = (if (network != null) network.openConnection(URL(target))
@@ -326,14 +336,13 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             connection.instanceFollowRedirects = true
             connection.setRequestProperty("User-Agent", "GoatVPN-SingBox-Test/1.0")
             val code = connection.responseCode
-            val ttfb = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
-            val transferStartedNs = System.nanoTime()
+            ttfb = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+            transferStartedNs = System.nanoTime()
             if (expect204) {
                 return if (code == 204) Measurement(true, 0, null, ttfb, null)
                 else Measurement(false, 0, null, ttfb, "HTTP $code")
             }
             if (code !in 200..299) return Measurement(false, 0, null, ttfb, "HTTP $code")
-            var total = 0L
             val buffer = ByteArray(16 * 1024)
             connection.inputStream.use { input ->
                 while (total < maxBytes) {
@@ -350,7 +359,13 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         } catch (interrupted: InterruptedException) {
             throw interrupted
         } catch (error: Throwable) {
-            Measurement(false, 0, null, null, "${error.javaClass.simpleName}: ${error.message.orEmpty()}")
+            val elapsedMs = if (transferStartedNs > 0L) {
+                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - transferStartedNs).coerceAtLeast(1L)
+            } else 0L
+            val speed = if (total > 0L && elapsedMs > 0L) {
+                total.toDouble() / 1024.0 / (elapsedMs / 1000.0)
+            } else null
+            Measurement(false, total, speed, ttfb, "${error.javaClass.simpleName}: ${error.message.orEmpty()}")
         } finally {
             if (connection != null) {
                 activeConnection.compareAndSet(connection, null)
