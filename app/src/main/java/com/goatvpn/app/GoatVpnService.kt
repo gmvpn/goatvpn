@@ -1871,7 +1871,7 @@ class GoatVpnService : VpnService() {
             outbounds.put(JSONObject()
                 .put("type", "selector")
                 .put("tag", selectorTag)
-                .put("outbounds", JSONArray().also { tags -> endpointTagSet.forEach(tags::put) })
+                .put("outbounds", JSONArray().also { tags -> endpointTagSet.forEach { tags.put(it) } })
                 .put("default", endpointTagSet.first()))
             NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTagSet)
             selectedTag = NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTagSet)
