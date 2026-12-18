@@ -896,10 +896,11 @@ class ProbeTestRunner(
                 followRedirects = true
             )
             client = createdClient
-            call = createdClient.newCall(request)
-            activeDownloadCall.set(call)
+            val createdCall = createdClient.newCall(request)
+            call = createdCall
+            activeDownloadCall.set(createdCall)
             requireCellularReady()
-            call.execute().use { response ->
+            createdCall.execute().use { response ->
                 val responseCode = response.code
                 ttfb = elapsedMs(started)
                 val body = response.body
