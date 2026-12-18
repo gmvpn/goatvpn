@@ -177,7 +177,7 @@ internal object XrayDnsPolicy {
                 val outboundTag = rule.optString("outboundTag")
                 val balancerTag = rule.optString("balancerTag")
                 val validOutbound = outboundTag.isNotBlank() &&
-                    outboundProtocols[outboundTag]?.let { it != "dns" } == true
+                    outboundProtocols[outboundTag]?.let { it !in setOf("dns", "blackhole", "loopback") } == true
                 dnsInboundTag in inboundTags && (validOutbound || balancerTag in balancerTags)
             }
             if (!alreadyRouted) {
