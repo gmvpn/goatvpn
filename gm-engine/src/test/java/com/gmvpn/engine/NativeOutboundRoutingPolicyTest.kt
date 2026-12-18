@@ -74,6 +74,54 @@ class NativeOutboundRoutingPolicyTest {
     }
 
     @Test
+    fun selectorDefaultIsMovedOffDirectButDirectRemainsSelectable() {
+        val outbounds = JSONArray()
+            .put(JSONObject().put("type", "selector").put("tag", "proxy-group")
+                .put("outbounds", JSONArray().put("direct").put("proxy")).put("default", "direct"))
+            .put(JSONObject().put("type", "direct").put("tag", "direct"))
+            .put(JSONObject().put("type", "vless").put("tag", "proxy"))
+
+        val selected = NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds)
+
+        assertEquals("proxy-group", selected)
+        assertEquals("proxy", outbounds.getJSONObject(0).getString("default"))
+        assertEquals(2, outbounds.getJSONObject(0).getJSONArray("outbounds").length())
+    }
+
+    @Test
+    fun urltestGroupCannotChooseDirectAsAHealthyProxy() {
+        val outbounds = JSONArray()
+            .put(JSONObject().put("type", "urltest").put("tag", "auto")
+                .put("outbounds", JSONArray().put("direct").put("proxy")))
+            .put(JSONObject().put("type", "direct").put("tag", "direct"))
+            .put(JSONObject().put("type", "vless").put("tag", "proxy"))
+
+        val selected = NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds)
+
+        assertEquals("auto", selected)
+        val members = outbounds.getJSONObject(0).getJSONArray("outbounds")
+        assertEquals(1, members.length())
+        assertEquals("proxy", members.getString(0))
+    }
+
+    @Test
+    fun endpointBackedSelectorIsConsideredProxyCapable() {
+        val outbounds = JSONArray().put(JSONObject()
+            .put("type", "selector").put("tag", "wg-selector")
+            .put("outbounds", JSONArray().put("wg-endpoint")).put("default", "wg-endpoint"))
+
+        val selected = NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(
+            outbounds,
+            setOf("wg-endpoint")
+        )
+
+        assertEquals("wg-selector", selected)
+        assertEquals(true, NativeOutboundRoutingPolicy.isSingBoxProxyTag(
+            outbounds, "wg-selector", setOf("wg-endpoint")
+        ))
+    }
+
+    @Test
     fun rejectsMissingSingBoxFinalOutboundTag() {
         val route = JSONObject()
         val outbounds = JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy"))
