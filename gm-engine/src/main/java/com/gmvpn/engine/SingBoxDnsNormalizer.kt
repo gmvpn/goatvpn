@@ -168,6 +168,11 @@ object SingBoxDnsNormalizer {
             )
         }
         validateDnsRuleServerReferences(dns, existingTags)
+        if (ensureDnsHijack) {
+            val clientDnsStrategy = if (normalizedIpFamily == "IPV6") "ipv6_only" else "ipv4_only"
+            ensureTunDnsStrategyRule(dns, dns.optString("final"), clientDnsStrategy)
+            validateDnsRuleServerReferences(dns, existingTags)
+        }
         dns.put("servers", servers)
         config.put("dns", dns)
 
@@ -472,6 +477,44 @@ object SingBoxDnsNormalizer {
                 else -> rule.put("action", "route")
             }
         }
+    }
+
+    private fun ensureTunDnsStrategyRule(
+        dns: JSONObject,
+        finalServerTag: String,
+        strategy: String
+    ) {
+        require(finalServerTag.isNotBlank()) { "Sing-box DNS final server tag is empty" }
+        val rules = dns.optJSONArray("rules") ?: JSONArray()
+        val catchAll = (0 until rules.length())
+            .mapNotNull { rules.optJSONObject(it) }
+            .firstOrNull { rule ->
+                val inboundTags = when (val raw = rule.opt("inbound")) {
+                    is String -> listOf(raw)
+                    is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
+                    else -> emptyList()
+                }
+                val matchesTun = !rule.has("inbound") || inboundTags.isEmpty() || "tun-in" in inboundTags
+                val matchKeys = setOf(
+                    "inbound", "action", "server", "strategy",
+                    "disable_cache", "rewrite_ttl", "client_subnet"
+                )
+                matchesTun && rule.keys().asSequence().all { it in matchKeys }
+            }
+        if (catchAll != null) {
+            // Respect an explicitly configured strategy; otherwise keep the
+            // app-facing DNS policy aligned with the selected IP family.
+            if (!catchAll.has("strategy")) catchAll.put("strategy", strategy)
+            return
+        }
+        rules.put(
+            JSONObject()
+                .put("inbound", JSONArray().put("tun-in"))
+                .put("action", "route")
+                .put("server", finalServerTag)
+                .put("strategy", strategy)
+        )
+        dns.put("rules", rules)
     }
 
     private fun findOrCreateRouteRule(
