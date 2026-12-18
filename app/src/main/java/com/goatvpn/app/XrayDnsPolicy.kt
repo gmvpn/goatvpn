@@ -157,12 +157,31 @@ internal object XrayDnsPolicy {
             }
         }
 
+        // Keep explicit split-DNS servers first, then make the app's secure
+        // DoH resolvers the default before any unscoped plain UDP/TCP resolver.
+        // Parallel queries could let a carrier-injected plaintext answer win
+        // before the protected DoH response, so DNS upstream selection is
+        // deliberately sequential.
+        val normalizedServers = (0 until servers.length())
+            .mapNotNull { servers.optJSONObject(it) }
+        val domainSpecificServers = normalizedServers.filter { server ->
+            (server.optJSONArray("domains")?.length() ?: 0) > 0 ||
+                server.optBoolean("skipFallback", false)
+        }
+        val protectedDohServers = upstreams.mapNotNull { address ->
+            normalizedServers.firstOrNull { it.optString("address") == address }
+        }
+        val orderedServers = JSONArray()
+        (domainSpecificServers + protectedDohServers +
+            normalizedServers.filter { it !in domainSpecificServers && it !in protectedDohServers }
+        ).forEach { orderedServers.put(it) }
+
         dns.put("hosts", hosts)
-        dns.put("servers", servers)
+        dns.put("servers", orderedServers)
         // Global UseIP preserves dual-stack static host mappings in AUTO;
         // per-server queryStrategy above keeps normal application DNS filtered.
         dns.put("queryStrategy", XrayIpFamilyPolicy.dnsQueryStrategy(ipFamily))
-        if (!dns.has("enableParallelQuery")) dns.put("enableParallelQuery", true)
+        dns.put("enableParallelQuery", false)
         config.put("dns", dns)
 
         if (config.has("routing") && config.optJSONObject("routing") == null) {
