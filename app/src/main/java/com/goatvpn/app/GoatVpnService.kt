@@ -377,6 +377,37 @@ class GoatVpnService : VpnService() {
      * correctly. Prefer the validated physical network's resolver, the same
      * choice the test processes make, and fall back to the public one.
      */
+    private fun logXrayDnsPolicy(config: JSONObject, ipFamily: String, stage: String) {
+        val dns = config.optJSONObject("dns") ?: JSONObject()
+        val servers = dns.optJSONArray("servers") ?: JSONArray()
+        val serverSummary = (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
+            .joinToString("|") { server ->
+                "${server.optString("tag")}:${server.optString("address")}:${server.optString("queryStrategy")}"
+            }
+        val dnsTag = dns.optString("tag").ifBlank { XrayDnsPolicy.DEFAULT_DNS_TAG }
+        val rules = config.optJSONObject("routing")?.optJSONArray("rules") ?: JSONArray()
+        val dnsRoute = (0 until rules.length()).mapNotNull { rules.optJSONObject(it) }.firstOrNull { rule ->
+            val tags = rule.optJSONArray("inboundTag") ?: JSONArray()
+            (0 until tags.length()).any { tags.optString(it) == dnsTag }
+        }
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "XRAY_DNS_POLICY_READY",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "stage" to stage,
+                "dnsModuleTag" to dnsTag,
+                "dnsServerCount" to servers.length(),
+                "dnsServers" to serverSummary,
+                "dnsHostsCount" to (dns.optJSONObject("hosts")?.length() ?: 0),
+                "dnsModuleRoute" to (dnsRoute?.optString("outboundTag")?.takeIf { it.isNotBlank() }
+                    ?: dnsRoute?.optString("balancerTag").orEmpty()),
+                "queryStrategy" to dns.optString("queryStrategy"),
+                "ipFamily" to ipFamily
+            )
+        )
+    }
+
     private fun logSingBoxDnsSummary(config: JSONObject, stage: String) {
         val dns = config.optJSONObject("dns") ?: JSONObject()
         val servers = dns.optJSONArray("servers") ?: JSONArray()
@@ -1614,19 +1645,7 @@ class GoatVpnService : VpnService() {
         dns.put("hosts", dnsHosts)
         config.put("dns", dns)
         XrayDnsPolicy.apply(config, ipFamily)
-        DiagnosticLogger.record(
-            category = "DNS",
-            event = "TUN_DNS_POLICY_CONFIGURED",
-            module = "GoatVpnService",
-            fields = mapOf(
-                "inboundTag" to "tun-in",
-                "outboundTag" to XrayDnsPolicy.OUTBOUND_TAG,
-                "matchedPort" to 53,
-                "upstreamCount" to 2,
-                "transport" to "DoH",
-                "queryStrategy" to XrayIpFamilyPolicy.dnsQueryStrategy(ipFamily)
-            )
-        )
+        logXrayDnsPolicy(config, ipFamily, "generated")
 
         ensureXrayMetricsPort()?.let { port ->
             config.put(
@@ -1947,6 +1966,7 @@ class GoatVpnService : VpnService() {
                 .put("statsOutboundDownlink", true)))
         }
         XrayDnsPolicy.apply(root, ipFamily)
+        logXrayDnsPolicy(root, ipFamily, "native")
         ensureXrayMetricsPort()?.let { port ->
             root.put("metrics", JSONObject().put("listen", "127.0.0.1:" + port))
         }
