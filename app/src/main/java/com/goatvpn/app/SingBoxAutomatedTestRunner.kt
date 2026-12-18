@@ -81,7 +81,15 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         require(shareLink.isNotBlank()) { "empty sing-box share link" }
         return runWithConfig(thresholdKbps, timeoutMs) { port ->
             val descriptor = ShareLinkParser.parseDescriptor(shareLink)
-            JSONObject(SingBoxRenderer.renderConfig(descriptor, port)).toString()
+            val root = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
+            SingBoxDnsNormalizer.normalize(
+                root,
+                remoteDnsDetour = "proxy",
+                addRemoteDnsWhenMissing = true,
+                bootstrapDnsEndpoint = selectBootstrapDnsEndpoint(),
+                ensureDnsHijack = false
+            )
+            root.toString()
         }
     }
 
@@ -173,7 +181,10 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             port = try { portSocket.localPort } finally { portSocket.close() }
             val config = configFactory(port)
             ensureNotInterrupted()
-            val version = engine.start(config, hostBinder())
+            val version = synchronized(engineStopLock) {
+                engineStopConfirmed = false
+                engine.start(config, hostBinder())
+            }
             started = true
             Log.i(TAG, "SINGBOX_AUTO_TEST_STARTED engine=sing-box version=$version socksPort=$port")
 
