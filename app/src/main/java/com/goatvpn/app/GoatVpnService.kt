@@ -417,9 +417,29 @@ class GoatVpnService : VpnService() {
         var lastFailure: Throwable? = null
         for ((network, _) in candidates) {
             val addresses = runCatching { network.getAllByName(hostname).toList() }
-                .onFailure { lastFailure = it }
+                .onFailure {
+                    lastFailure = it
+                    DiagnosticLogger.record(
+                        category = "DNS",
+                        event = "XRAY_BOOTSTRAP_DNS_RESOLVE_FAILED",
+                        module = "GoatVpnService",
+                        fields = mapOf("hostname" to hostname, "network" to network.toString(), "error" to it.javaClass.simpleName)
+                    )
+                }
                 .getOrDefault(emptyList())
-            if (addresses.isNotEmpty()) return addresses
+            if (addresses.isNotEmpty()) {
+                DiagnosticLogger.record(
+                    category = "DNS",
+                    event = "XRAY_BOOTSTRAP_DNS_RESOLVED",
+                    module = "GoatVpnService",
+                    fields = mapOf(
+                        "hostname" to hostname,
+                        "network" to network.toString(),
+                        "answers" to addresses.joinToString(",") { it.hostAddress ?: "" }
+                    )
+                )
+                return addresses
+            }
         }
         throw IllegalStateException(
             "Unable to resolve proxy server hostname on any validated physical network: $hostname",
