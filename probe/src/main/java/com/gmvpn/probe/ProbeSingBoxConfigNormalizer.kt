@@ -187,6 +187,13 @@ internal object ProbeSingBoxConfigNormalizer {
                 server.remove("server")
                 server.remove("server_port")
             }
+            // The replacement is the physical cellular bootstrap resolver. A
+            // profile's previous detour/domain_resolver may point back through the
+            // proxy (or to a now-invalid tag), creating a bootstrap loop or startup
+            // validation failure. Physical bootstrap DNS must use the process-bound
+            // cellular route directly.
+            server.remove("detour")
+            server.remove("domain_resolver")
             server.remove("tls")
             server.remove("path")
             server.remove("headers")
