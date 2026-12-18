@@ -3,7 +3,6 @@ package com.gmvpn.engine
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotNull
 import org.junit.Test
 
 class NativeOutboundRoutingPolicyTest {
@@ -228,7 +227,7 @@ class NativeOutboundRoutingPolicyTest {
     }
 
     @Test
-    fun rejectsExplicitXrayRuleWithUnknownOutboundTag() {
+    fun repairsExplicitXrayRuleWithUnknownOutboundTag() {
         val root = JSONObject()
             .put("outbounds", JSONArray()
                 .put(JSONObject().put("protocol", "vless").put("tag", "proxy")))
@@ -237,12 +236,10 @@ class NativeOutboundRoutingPolicyTest {
                 .put("domain", JSONArray().put("domain:internal.example"))
                 .put("outboundTag", "missing"))))
 
-        try {
-            NativeOutboundRoutingPolicy.ensureXrayFallback(root, "tun-in")
-            throw AssertionError("Expected explicit invalid outbound to be rejected")
-        } catch (expected: IllegalArgumentException) {
-            assertNotNull(expected.message)
-        }
+        NativeOutboundRoutingPolicy.ensureXrayFallback(root, "tun-in")
+
+        assertEquals("proxy", root.getJSONObject("routing").getJSONArray("rules")
+            .getJSONObject(0).getString("outboundTag"))
     }
 
     @Test
