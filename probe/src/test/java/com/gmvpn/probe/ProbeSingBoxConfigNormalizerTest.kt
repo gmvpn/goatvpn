@@ -126,7 +126,7 @@ class ProbeSingBoxConfigNormalizerTest {
     }
 
     @Test
-    fun removesDetourToEmptyDirectOutboundFromDnsServer() {
+    fun preservesExplicitDnsDetourToPlainDirectOutbound() {
         val dnsServer = JSONObject().put("type", "udp").put("tag", "remote")
             .put("server", "1.1.1.1").put("server_port", 53).put("detour", "direct")
         val config = JSONObject()
@@ -137,8 +137,8 @@ class ProbeSingBoxConfigNormalizerTest {
 
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456, listOf("10.20.30.1"))
 
-        val migrated = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
-        assertFalse(migrated.has("detour"))
+        val normalized = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
+        assertEquals("direct", normalized.getString("detour"))
         assertEquals("gm-bootstrap-dns-direct", config.getJSONObject("route").getString("default_domain_resolver"))
     }
 
