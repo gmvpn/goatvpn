@@ -741,7 +741,7 @@ object SingBoxDnsNormalizer {
     ) {
         require(primaryServerTag.isNotBlank()) { "Sing-box DNS primary server tag is empty" }
         require(fallbackServerTag.isNotBlank()) { "Sing-box DNS fallback server tag is empty" }
-        val rules = dns.optJSONArray("rules") ?: JSONArray()
+        var rules = dns.optJSONArray("rules") ?: JSONArray()
 
         // This method can run repeatedly during config normalization. Once the
         // managed response chain exists, do not append duplicate evaluate/reject
@@ -787,7 +787,7 @@ object SingBoxDnsNormalizer {
                     if (index != catchAllIndex) reordered.put(rules.get(index))
                 }
                 reordered.put(catchAll)
-                dns.put("rules", reordered)
+                rules = reordered
             }
         } else {
             // No reusable route catch-all exists. Add one scoped to the
