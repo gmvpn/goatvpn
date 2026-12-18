@@ -155,7 +155,7 @@ class ProbeSingBoxConfigNormalizerTest {
 
         val normalized = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
         assertEquals("direct", normalized.getString("detour"))
-        assertEquals("gm-bootstrap-dns-direct", config.getJSONObject("route").getString("default_domain_resolver"))
+        assertEquals("gm-bootstrap-dns-direct", routeResolverTag(config))
     }
 
     @Test
