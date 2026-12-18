@@ -2051,11 +2051,15 @@ class GoatVpnService : VpnService() {
         // Prepare the selected engine's native config before interrupting the
         // currently active data plane. sing-box is preferred by EngineRoutePlanner;
         // Xray is used only for native Xray input or a sing-box adapter gap.
+        val initialIpFamily = when (EngineRoutePlanner.plan(latestConfig.config).engine) {
+            EngineRoutePlanner.Engine.XRAY -> XrayIpFamilyPolicy.IPV4
+            EngineRoutePlanner.Engine.SING_BOX -> XrayIpFamilyPolicy.AUTO
+        }
         val newPreparedCore = try {
             prepareCoreConfig(
                 fd = fd,
                 rawConfig = latestConfig.config,
-                ipFamily = XrayIpFamilyPolicy.IPV4
+                ipFamily = initialIpFamily
             )
         } catch (error: Exception) {
             Log.e("GoatVPN", "SWITCH_CONFIG_PREPARATION_FAILED id=${latestConfig.id}", error)
