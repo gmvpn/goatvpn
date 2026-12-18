@@ -55,10 +55,31 @@ object NativeOutboundRoutingPolicy {
         val selectedTag = selectXrayProxyOutbound(outbounds)
         val protocolByTag = mutableMapOf<String, String>()
         for (index in 0 until outbounds.length()) {
-            val outbound = outbounds.optJSONObject(index) ?: continue
-            protocolByTag[outbound.optString("tag")] = outbound.optString("protocol").lowercase()
+            val outbound = outbounds.optJSONObject(index)
+                ?: throw IllegalArgumentException("Xray outbound[$index] is not an object")
+            val protocol = outbound.optString("protocol").trim().lowercase()
+            require(protocol.isNotBlank()) { "Xray outbound[$index] has no protocol" }
+            var tag = outbound.optString("tag")
+            if (tag.isBlank()) {
+                val preferred = when (protocol) {
+                    "freedom" -> "direct"
+                    "blackhole" -> "block"
+                    "dns" -> "dns"
+                    else -> "gm-native-outbound-$index"
+                }
+                tag = preferred
+                var suffix = 2
+                while (tag in protocolByTag) {
+                    tag = "$preferred-$suffix"
+                    suffix++
+                }
+                outbound.put("tag", tag)
+            }
+            require(tag !in protocolByTag) { "Duplicate Xray outbound tag: $tag" }
+            protocolByTag[tag] = protocol
         }
         val routing = root.optJSONObject("routing") ?: JSONObject()
+        normalizeXrayBalancers(routing, protocolByTag, selectedTag)
         val rules = routing.optJSONArray("rules") ?: JSONArray()
         val outboundTags = protocolByTag.keys
         val balancers = routing.optJSONArray("balancers") ?: JSONArray()
@@ -96,6 +117,54 @@ object NativeOutboundRoutingPolicy {
         root.put("routing", routing)
         root.put("outbounds", outbounds)
         return selectedTag
+    }
+
+    private fun normalizeXrayBalancers(
+        routing: JSONObject,
+        protocolByTag: Map<String, String>,
+        selectedTag: String
+    ) {
+        val balancers = routing.optJSONArray("balancers") ?: return
+        val proxyTags = protocolByTag.filterValues { it !in nonProxyXrayProtocols }.keys.toList()
+        val seenBalancerTags = mutableSetOf<String>()
+        for (index in 0 until balancers.length()) {
+            val balancer = balancers.optJSONObject(index)
+                ?: throw IllegalArgumentException("Xray balancer[$index] is not an object")
+            val tag = balancer.optString("tag")
+            require(tag.isNotBlank()) { "Xray balancer[$index] has no tag" }
+            require(seenBalancerTags.add(tag)) { "Duplicate Xray balancer tag: $tag" }
+
+            val selectors = balancer.optJSONArray("selector") ?: JSONArray()
+            val patterns = (0 until selectors.length()).map { selectors.optString(it) }
+                .filter { it.isNotBlank() }
+            val matchingTags = if (patterns.isEmpty()) {
+                emptyList()
+            } else {
+                protocolByTag.keys.filter { outboundTag ->
+                    patterns.any { pattern ->
+                        runCatching { Regex(pattern).containsMatchIn(outboundTag) }.getOrDefault(false)
+                    }
+                }
+            }
+            val matchingProxyTags = matchingTags.filter { it in proxyTags }
+            if (matchingProxyTags.isEmpty() || matchingProxyTags.size != matchingTags.size) {
+                val safeTags = matchingProxyTags.ifEmpty { listOf(selectedTag) }
+                val expression = "^(" + safeTags.joinToString("|") { escapeGoRegexLiteral(it) } + ")$"
+                balancer.put("selector", JSONArray().put(expression))
+            }
+            val fallbackTag = balancer.optString("fallbackTag")
+            val safeFallback = matchingProxyTags.firstOrNull() ?: selectedTag
+            if (fallbackTag.isBlank() || fallbackTag !in proxyTags) {
+                balancer.put("fallbackTag", safeFallback)
+            }
+        }
+    }
+
+    private fun escapeGoRegexLiteral(value: String): String = buildString {
+        for (character in value) {
+            if (character in "\\.+*?()|[]{}^$") append('\\')
+            append(character)
+        }
     }
 
     /**
