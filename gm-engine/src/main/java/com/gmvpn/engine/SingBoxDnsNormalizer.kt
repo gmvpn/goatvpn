@@ -156,7 +156,7 @@ object SingBoxDnsNormalizer {
             route.put("rules", rules)
         }
         val currentDefaultResolver = route.optString("default_domain_resolver")
-        if (currentDefaultResolver.isBlank() || currentDefaultResolver !in existingTags ||
+        if (directEndpoint != null || currentDefaultResolver.isBlank() || currentDefaultResolver !in existingTags ||
             currentDefaultResolver == bootstrapTag && resolverTag != bootstrapTag
         ) {
             route.put("default_domain_resolver", resolverTag)
