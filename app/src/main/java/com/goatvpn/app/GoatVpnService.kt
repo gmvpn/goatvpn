@@ -1800,47 +1800,53 @@ class GoatVpnService : VpnService() {
         }
         val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
         val endpoints = root.optJSONArray("endpoints") ?: JSONArray()
-        var selectedTag: String? = null
+        val endpointTagSet = mutableSetOf<String>()
         for (index in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(index)
                 ?: throw IllegalArgumentException("Invalid sing-box outbound at index " + index)
             val type = outbound.optString("type").lowercase()
             if (type.isBlank()) throw IllegalArgumentException("Sing-box outbound has no type at index " + index)
-            if (type !in setOf("direct", "block", "dns")) {
-                val tag = outbound.optString("tag").ifBlank { "gm-native-outbound-" + index }
-                outbound.put("tag", tag)
-                selectedTag = tag
-                break
-            }
+            if (outbound.optString("tag").isBlank()) outbound.put("tag", "gm-native-outbound-" + index)
         }
-        if (selectedTag == null && endpoints.length() > 0) {
-            val endpointTags = JSONArray()
-            for (index in 0 until endpoints.length()) {
-                val endpoint = endpoints.optJSONObject(index)
-                    ?: throw IllegalArgumentException("Invalid sing-box endpoint at index " + index)
-                if (endpoint.optString("type").isBlank()) {
-                    throw IllegalArgumentException("Sing-box endpoint has no type at index " + index)
-                }
-                val tag = endpoint.optString("tag").ifBlank { "gm-native-endpoint-" + index }
-                endpoint.put("tag", tag)
-                endpointTags.put(tag)
+        for (index in 0 until endpoints.length()) {
+            val endpoint = endpoints.optJSONObject(index)
+                ?: throw IllegalArgumentException("Invalid sing-box endpoint at index " + index)
+            if (endpoint.optString("type").isBlank()) {
+                throw IllegalArgumentException("Sing-box endpoint has no type at index " + index)
             }
-            if (endpointTags.length() > 0) {
-                val hasDirect = (0 until outbounds.length()).any {
-                    outbounds.optJSONObject(it)?.optString("type")?.equals("direct", true) == true
-                }
-                if (!hasDirect) outbounds.put(JSONObject().put("type", "direct").put("tag", "gm-native-direct"))
-                val selectorTag = "gm-native-endpoint-selector"
-                outbounds.put(JSONObject()
-                    .put("type", "selector")
-                    .put("tag", selectorTag)
-                    .put("outbounds", endpointTags)
-                    .put("default", endpointTags.getString(0)))
-                selectedTag = selectorTag
-            }
+            val tag = endpoint.optString("tag").ifBlank { "gm-native-endpoint-" + index }
+            endpoint.put("tag", tag)
+            endpointTagSet.add(tag)
         }
-        if (selectedTag == null) {
-            throw IllegalArgumentException("sing-box config has no usable outbound or endpoint")
+
+        NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTagSet)
+        var selectedTag = runCatching {
+            NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTagSet)
+        }.getOrNull()
+        if (selectedTag == null && endpointTagSet.isNotEmpty()) {
+            val hasDirect = (0 until outbounds.length()).any {
+                outbounds.optJSONObject(it)?.optString("type")?.equals("direct", true) == true
+            }
+            if (!hasDirect) outbounds.put(JSONObject().put("type", "direct").put("tag", "gm-native-direct"))
+            var selectorTag = "gm-native-endpoint-selector"
+            var suffix = 2
+            while ((0 until outbounds.length()).any {
+                    outbounds.optJSONObject(it)?.optString("tag") == selectorTag
+                }
+            ) {
+                selectorTag = "gm-native-endpoint-selector-$suffix"
+                suffix++
+            }
+            outbounds.put(JSONObject()
+                .put("type", "selector")
+                .put("tag", selectorTag)
+                .put("outbounds", JSONArray().also { tags -> endpointTagSet.forEach(tags::put) })
+                .put("default", endpointTagSet.first()))
+            NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTagSet)
+            selectedTag = NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTagSet)
+        }
+        if (selectedTag.isNullOrBlank()) {
+            throw IllegalArgumentException("sing-box config has no usable proxy outbound or endpoint")
         }
         root.put("outbounds", outbounds)
         if (endpoints.length() > 0) root.put("endpoints", endpoints)
@@ -1849,11 +1855,9 @@ class GoatVpnService : VpnService() {
         // config must never silently inherit a leading direct outbound.
         val route = root.optJSONObject("route") ?: JSONObject()
         val declaredFinal = route.optString("final")
-        val declaredFinalIsProxy = (0 until outbounds.length()).any { index ->
-            val outbound = outbounds.optJSONObject(index) ?: return@any false
-            outbound.optString("tag") == declaredFinal &&
-                outbound.optString("type").lowercase() !in setOf("direct", "block", "dns")
-        }
+        val declaredFinalIsProxy = NativeOutboundRoutingPolicy.isSingBoxProxyTag(
+            outbounds, declaredFinal, endpointTagSet
+        )
         val effectiveSelectedTag = if (declaredFinalIsProxy) declaredFinal else selectedTag
         NativeOutboundRoutingPolicy.setSingBoxFinal(route, effectiveSelectedTag, outbounds)
         root.put("route", route)
