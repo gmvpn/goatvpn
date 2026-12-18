@@ -540,9 +540,10 @@ class GoatVpnService : VpnService() {
                     return
                 }
 
+                val endpointChanged = configuredXrayDnsEndpoint != dnsEndpoint
                 Log.i(
                     "GoatVPN",
-                    "XRAY_DNS_RESOLVER_CONFIGURING endpoint=$dnsEndpoint source=$dnsSource"
+                    "XRAY_DNS_RESOLVER_CONFIGURING endpoint=$dnsEndpoint source=$dnsSource endpointChanged=$endpointChanged"
                 )
                 NativeXrayBridge.setDns(dnsEndpoint)
                 configuredXrayDnsEndpoint = dnsEndpoint
@@ -560,7 +561,7 @@ class GoatVpnService : VpnService() {
                     fields = mapOf(
                         "endpoint" to dnsEndpoint,
                         "source" to dnsSource,
-                        "reconfigured" to (configuredXrayDnsEndpoint != dnsEndpoint)
+                        "endpointChanged" to endpointChanged
                     )
                 )
             } catch (e: Exception) {
