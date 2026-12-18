@@ -107,6 +107,22 @@ internal object ProbeXrayConfigNormalizer {
             resolveDnsHost = resolveHost
         )
 
+        // XrayDnsPolicy normalizes imported DNS settings and may rebuild the
+        // hosts object. Re-apply the physical-network proxy bootstrap pins
+        // after that normalization so every proxy hostname remains resolvable
+        // without relying on the DNS module to preserve an intermediate map.
+        val finalDns = config.optJSONObject("dns") ?: JSONObject()
+        val finalHosts = finalDns.optJSONObject("hosts") ?: JSONObject()
+        val proxyHostKeys = familyResult.dnsHosts.keys()
+        while (proxyHostKeys.hasNext()) {
+            val hostname = proxyHostKeys.next()
+            if (!finalHosts.has(hostname)) {
+                finalHosts.put(hostname, familyResult.dnsHosts.get(hostname))
+            }
+        }
+        finalDns.put("hosts", finalHosts)
+        config.put("dns", finalDns)
+
         // JSONArray.put(index, value) replaces an existing item on Android.
         // Construct a fresh array so the forced Probe route never deletes the
         // user's first rule or any DNS/split-routing rule.
