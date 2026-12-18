@@ -227,6 +227,25 @@ class SingBoxDnsNormalizerTest {
             .getJSONObject(0).getString("action"))
     }
 
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsDnsRulesObjectInsteadOfArray() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("rules", JSONObject().put("domain_suffix", "example.com")))
+            .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
+
+        SingBoxDnsNormalizer.normalize(config)
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsRouteRulesObjectInsteadOfArray() {
+        val config = JSONObject()
+            .put("dns", JSONObject())
+            .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
+            .put("route", JSONObject().put("rules", JSONObject().put("outbound", "proxy")))
+
+        SingBoxDnsNormalizer.normalize(config)
+    }
+
     @Test
     fun assignsRouteActionToLegacyDnsRuleWithoutExplicitServer() {
         val config = JSONObject()
