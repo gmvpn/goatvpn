@@ -27,7 +27,7 @@ class SingBoxDnsNormalizerTest {
             .first { it.getString("tag") == SingBoxDnsNormalizer.BOOTSTRAP_TAG }
         assertEquals("local", bootstrap.getString("type"))
         assertTrue(bootstrap.getBoolean("prefer_go"))
-        assertEquals(SingBoxDnsNormalizer.BOOTSTRAP_TAG, config.getJSONObject("route").getString("default_domain_resolver"))
+        assertEquals(SingBoxDnsNormalizer.BOOTSTRAP_TAG, config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("server"))
         assertEquals(
             SingBoxDnsNormalizer.BOOTSTRAP_TAG,
             config.getJSONArray("outbounds").getJSONObject(0).getJSONObject("domain_resolver").getString("server")
@@ -50,7 +50,7 @@ class SingBoxDnsNormalizerTest {
         assertFalse(config.getJSONArray("outbounds").getJSONObject(0).has("domain_resolver"))
         assertEquals("custom-dns", config.getJSONArray("outbounds").getJSONObject(1)
             .getJSONObject("domain_resolver").getString("server"))
-        assertEquals("custom-dns", config.getJSONObject("route").getString("default_domain_resolver"))
+        assertEquals("custom-dns", config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("server"))
     }
 
     @Test
@@ -99,7 +99,7 @@ class SingBoxDnsNormalizerTest {
         assertEquals("udp", direct.getString("type"))
         assertEquals("10.10.10.10", direct.getString("server"))
         assertFalse(direct.has("detour"))
-        assertEquals("gm-bootstrap-dns-direct", config.getJSONObject("route").getString("default_domain_resolver"))
+        assertEquals("gm-bootstrap-dns-direct", config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("server"))
         assertEquals("gm-bootstrap-dns-direct", config.getJSONArray("outbounds").getJSONObject(0)
             .getJSONObject("domain_resolver").getString("server"))
     }
@@ -138,7 +138,7 @@ class SingBoxDnsNormalizerTest {
         val remote = (0 until servers.length()).map { servers.getJSONObject(it) }
             .first { it.getString("tag") == "remote" }
         assertEquals("gm-bootstrap-dns-direct", remote.getJSONObject("domain_resolver").getString("server"))
-        assertEquals("gm-bootstrap-dns-direct", config.getJSONObject("route").getString("default_domain_resolver"))
+        assertEquals("gm-bootstrap-dns-direct", config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("server"))
     }
 
     @Test
@@ -190,7 +190,7 @@ class SingBoxDnsNormalizerTest {
 
         val resolverTag = "gm-bootstrap-dns-direct"
         assertEquals("dns-remote", config.getJSONObject("dns").getString("final"))
-        assertEquals(resolverTag, config.getJSONObject("route").getString("default_domain_resolver"))
+        assertEquals(resolverTag, config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("server"))
         assertEquals(
             resolverTag,
             config.getJSONArray("outbounds").getJSONObject(0)
@@ -659,6 +659,10 @@ class SingBoxDnsNormalizerTest {
             .first { it.getString("tag") == SingBoxDnsNormalizer.REMOTE_TAG }
         assertEquals("https", remote.getString("type"))
         assertEquals("proxy", remote.getString("detour"))
-        assertEquals("cloudflare-dns.com", remote.getString("server"))
+        assertEquals("1.1.1.1", remote.getString("server"))
+        assertEquals(
+            "cloudflare-dns.com",
+            remote.getJSONObject("tls").getString("server_name")
+        )
     }
 }
