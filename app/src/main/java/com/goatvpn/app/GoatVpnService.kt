@@ -1844,20 +1844,37 @@ class GoatVpnService : VpnService() {
         }
         root.put("outbounds", outbounds)
         if (endpoints.length() > 0) root.put("endpoints", endpoints)
-        if (selectedTag == "gm-native-endpoint-selector") {
-            val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
-            val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.contains("FALLBACK") }
-            SingBoxDnsNormalizer.normalize(
-                root,
-                remoteDnsDetour = selectedTag,
-                addRemoteDnsWhenMissing = (root.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0) == 0,
-                bootstrapDnsEndpoint = bootstrapDnsEndpoint,
-                ipFamily = ipFamily,
-                ensureDnsHijack = true
-            )
-            Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
-            logSingBoxDnsSummary(root, "native")
+        // Preserve an explicitly selected proxy selector/urltest when valid.
+        // Otherwise use the first usable proxy/endpoint chosen above. A native
+        // config must never silently inherit a leading direct outbound.
+        val route = root.optJSONObject("route") ?: JSONObject()
+        val declaredFinal = route.optString("final")
+        val declaredFinalIsProxy = (0 until outbounds.length()).any { index ->
+            val outbound = outbounds.optJSONObject(index) ?: return@any false
+            outbound.optString("tag") == declaredFinal &&
+                outbound.optString("type").lowercase() !in setOf("direct", "block", "dns")
         }
+        val effectiveSelectedTag = if (declaredFinalIsProxy) declaredFinal else selectedTag
+        NativeOutboundRoutingPolicy.setSingBoxFinal(route, effectiveSelectedTag, outbounds)
+        root.put("route", route)
+
+        // Run the same 1.14.x DNS migration/bootstrap path for every native
+        // sing-box config, not only endpoint-based configs. Previously ordinary
+        // native outbounds skipped DNS normalization and TUN DNS hijacking.
+        val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
+        val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.contains("FALLBACK") }
+        val dnsServerCount = root.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0
+        SingBoxDnsNormalizer.normalize(
+            root,
+            remoteDnsDetour = effectiveSelectedTag,
+            addRemoteDnsWhenMissing = dnsServerCount == 0,
+            bootstrapDnsEndpoint = bootstrapDnsEndpoint,
+            ipFamily = ipFamily,
+            ensureDnsHijack = true
+        )
+        Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
+        Log.i("GoatVPN", "SINGBOX_NATIVE_DEFAULT_OUTBOUND=$effectiveSelectedTag originalFinal=${declaredFinal.ifBlank { "unset" }}")
+        logSingBoxDnsSummary(root, "native")
         return root.toString()
     }
 
