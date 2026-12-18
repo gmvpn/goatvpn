@@ -90,6 +90,40 @@ class ProbeXrayConfigNormalizerTest {
     }
 
     @Test
+    fun preservesMainPolicyBalancerForProbeTrafficAndDns() {
+        val config = JSONObject()
+            .put("inbounds", JSONArray().put(JSONObject().put("tag", "tun-in")))
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "unused-first"))
+                .put(JSONObject().put("protocol", "vmess").put("tag", "policy-node"))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+            .put("routing", JSONObject()
+                .put("balancers", JSONArray().put(
+                    JSONObject().put("tag", "main-policy")
+                        .put("selector", JSONArray().put("^policy-node$"))
+                        .put("fallbackTag", "policy-node")
+                ))
+                .put("rules", JSONArray().put(
+                    JSONObject().put("type", "field")
+                        .put("inboundTag", JSONArray().put("tun-in"))
+                        .put("balancerTag", "main-policy")
+                )))
+
+        ProbeXrayConfigNormalizer.prepare(config) { _, _ ->
+            listOf(InetAddress.getByName("203.0.113.53"))
+        }
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals("main-policy", rules.getJSONObject(0).getString("balancerTag"))
+        assertTrue((0 until rules.length()).any {
+            val rule = rules.getJSONObject(it)
+            val inbound = rule.optJSONArray("inboundTag")
+            inbound != null && inbound.optString(0) == XrayDnsPolicy.DEFAULT_DNS_TAG &&
+                rule.optString("balancerTag") == "main-policy"
+        })
+    }
+
+    @Test
     fun createsProxyDnsInboundRouteWhenNoExplicitDnsRouteExists() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(
