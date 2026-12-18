@@ -1,31 +1,137 @@
 package com.goatvpn.app
 
 import org.json.JSONArray
+import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 
 /**
- * IP-family policy for proxy-server connections.
+ * Resolves proxy-server hostnames on the physical network and supplies the
+ * resulting A/AAAA set to Xray through dns.hosts.
  *
- * Forcing a family is currently disabled. Setting sockopt.domainStrategy
- * (ForceIPv4/ForceIPv6) makes Xray resolve the server name through its own
- * localdns resolver, which ignores LibXray.setDNS() once a DialerController is
- * registered. On Android it then queries [::1]:53, so every server addressed
- * by domain name fails to dial, although the same config passes its test.
- *
- * Do not set domainStrategy again until the bundled libXray resolves through
- * the configured DNS server on that path.
+ * This avoids Xray's localdns path (which bypasses LibXray.SetDNS on the
+ * DialerController path) while preserving the original hostname for TLS SNI
+ * and certificate verification. AUTO keeps both families and uses Xray's
+ * Happy Eyeballs dialer, preferring IPv4 for the initial attempt.
  */
 internal object XrayIpFamilyPolicy {
     const val AUTO = "AUTO"
     const val IPV4 = "IPV4"
     const val IPV6 = "IPV6"
 
-    /** False while applying a family cannot change how Xray dials. */
-    const val FORCING_SUPPORTED = false
+    data class Result(
+        val dnsHosts: JSONObject,
+        val resolvedHostCount: Int,
+        val selectedAddressCount: Int
+    )
 
-    fun apply(outbounds: JSONArray, family: String): JSONArray {
+    fun apply(
+        outbounds: JSONArray,
+        family: String,
+        resolveHost: (String) -> List<InetAddress>
+    ): Result {
         require(family == AUTO || family == IPV4 || family == IPV6) {
-            "Unsupported IP family: " + family
+            "Unsupported IP family: $family"
         }
-        return outbounds
+
+        val hosts = JSONObject()
+        var resolvedHostCount = 0
+        var selectedAddressCount = 0
+
+        for (index in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(index) ?: continue
+            val protocol = outbound.optString("protocol").lowercase()
+            if (protocol in setOf("freedom", "blackhole", "dns")) continue
+
+            val settings = outbound.optJSONObject("settings") ?: continue
+            val targets = mutableListOf<JSONObject>()
+            settings.optJSONArray("vnext")?.let { array ->
+                for (targetIndex in 0 until array.length()) {
+                    array.optJSONObject(targetIndex)?.let(targets::add)
+                }
+            }
+            settings.optJSONArray("servers")?.let { array ->
+                for (targetIndex in 0 until array.length()) {
+                    array.optJSONObject(targetIndex)?.let(targets::add)
+                }
+            }
+            if (protocol == "masque" && settings.optString("address").isNotBlank()) {
+                targets += JSONObject().put("address", settings.optString("address"))
+            }
+
+            var outboundNeedsUseIp = false
+            for (target in targets) {
+                val hostname = target.optString("address").trim()
+                if (hostname.isBlank()) continue
+                val literal = parseIpLiteral(hostname)
+                if (literal != null) {
+                    if (family == IPV4 && literal !is Inet4Address) {
+                        throw IllegalStateException("Outbound $index server is IPv6 but active family is IPV4")
+                    }
+                    if (family == IPV6 && literal !is Inet6Address) {
+                        throw IllegalStateException("Outbound $index server is IPv4 but active family is IPV6")
+                    }
+                    continue
+                }
+
+                val resolved = runCatching { resolveHost(hostname) }.getOrElse { error ->
+                    throw IllegalStateException("Failed to resolve proxy server hostname '$hostname'", error)
+                }
+                val selected = resolved.distinctBy { it.hostAddress }
+                    .filter { address ->
+                        when (family) {
+                            IPV4 -> address is Inet4Address
+                            IPV6 -> address is Inet6Address
+                            else -> address is Inet4Address || address is Inet6Address
+                        }
+                    }
+                if (selected.isEmpty()) {
+                    throw IllegalStateException(
+                        "No ${family} address available for proxy server hostname '$hostname'"
+                    )
+                }
+
+                val values = selected.mapNotNull { it.hostAddress?.substringBefore('%') }.distinct()
+                if (values.isEmpty()) {
+                    throw IllegalStateException("Resolved proxy server '$hostname' has no usable IP address")
+                }
+                hosts.put(hostname, if (values.size == 1) values.first() else JSONArray(values))
+                resolvedHostCount++
+                selectedAddressCount += values.size
+                outboundNeedsUseIp = true
+            }
+
+            if (outboundNeedsUseIp) {
+                val stream = outbound.optJSONObject("streamSettings") ?: JSONObject()
+                val sockopt = stream.optJSONObject("sockopt") ?: JSONObject()
+                sockopt.put("domainStrategy", "UseIP")
+                sockopt.put(
+                    "happyEyeballs",
+                    JSONObject()
+                        .put("prioritizeIPv6", family == IPV6)
+                        .put("interleave", 2)
+                )
+                stream.put("sockopt", sockopt)
+                outbound.put("streamSettings", stream)
+            }
+        }
+
+        return Result(hosts, resolvedHostCount, selectedAddressCount)
+    }
+
+    private fun parseIpLiteral(value: String): InetAddress? {
+        val host = value.removePrefix("[").substringBefore("]").substringBefore('%')
+        val looksLikeIp = host.contains(':') ||
+            host.matches(Regex("""\d{1,3}(\.\d{1,3}){3}"""))
+        if (!looksLikeIp) return null
+        return runCatching { InetAddress.getByName(host) }.getOrNull()
+            ?: throw IllegalArgumentException("Invalid proxy server IP literal: $value")
+    }
+
+    fun dnsQueryStrategy(family: String): String = when (family) {
+        IPV6 -> "UseIPv6"
+        IPV4, AUTO -> "UseIPv4"
+        else -> throw IllegalArgumentException("Unsupported IP family: $family")
     }
 }
