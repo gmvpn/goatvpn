@@ -1978,14 +1978,19 @@ class GoatVpnService : VpnService() {
                 val mapped = JSONArray()
                 for (tagIndex in 0 until values.length()) {
                     val oldTag = values.getString(tagIndex)
-                    if (oldTag == "dns" || oldTag == "dns-module" || oldTag == dnsInboundTag) {
+                    if (oldTag == dnsInboundTag) {
                         if ((0 until mapped.length()).none { mapped.getString(it) == oldTag }) mapped.put(oldTag)
                         continue
                     }
-                    require(oldTag in originalInboundTags) {
-                        "Native Xray route references unknown inbound tag: " + oldTag
+                    if (oldTag in originalInboundTags) {
+                        if ((0 until mapped.length()).none { mapped.getString(it) == tunTag }) mapped.put(tunTag)
+                        continue
                     }
-                    if ((0 until mapped.length()).none { mapped.getString(it) == tunTag }) mapped.put(tunTag)
+                    if (oldTag == "dns" || oldTag == "dns-module") {
+                        if ((0 until mapped.length()).none { mapped.getString(it) == dnsInboundTag }) mapped.put(dnsInboundTag)
+                        continue
+                    }
+                    throw IllegalArgumentException("Native Xray route references unknown inbound tag: " + oldTag)
                 }
                 rule.put("inboundTag", mapped)
             }
