@@ -228,6 +228,8 @@ class ProbeSingBoxConfigNormalizerTest {
     }
 
     private fun routeResolverTag(config: JSONObject): String =
-        config.getJSONObject("route").getString("default_domain_resolver")
+        config.getJSONObject("route")
+            .getJSONObject("default_domain_resolver")
+            .getString("server")
 
 }
