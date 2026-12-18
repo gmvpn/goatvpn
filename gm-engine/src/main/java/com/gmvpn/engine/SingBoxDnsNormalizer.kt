@@ -251,7 +251,10 @@ object SingBoxDnsNormalizer {
         if (port !in 1..65535) throw IllegalArgumentException("Invalid legacy DNS server port: $port")
         if (uri?.port != null || type in setOf("tls", "https", "h3")) result.put("server_port", port)
         if (type in setOf("https", "h3")) {
-            result.put("path", uri?.rawPath?.takeIf { it.isNotBlank() } ?: "/dns-query")
+            val rawPath = uri?.rawPath?.takeIf { it.isNotBlank() } ?: "/dns-query"
+            // Preserve DoH query parameters; dropping rawQuery changes the endpoint.
+            val rawQuery = uri?.rawQuery?.takeIf { it.isNotBlank() }
+            result.put("path", if (rawQuery == null) rawPath else "$rawPath?$rawQuery")
             if (!result.has("tls")) {
                 val tls = JSONObject().put("enabled", true)
                 if (!isIpLiteral(host)) tls.put("server_name", host)
