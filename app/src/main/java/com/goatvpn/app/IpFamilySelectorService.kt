@@ -643,8 +643,19 @@ class IpFamilySelectorService : Service() {
             links = session.shareLink,
             logTag = TAG
         )
-        XrayIpFamilyPolicy.apply(outbounds, family)
-        recordTestStage(session, family, "OUTBOUND_READY")
+        val network = selectedUnderlyingNetwork
+            ?: throw IllegalStateException("No selected physical network for outbound DNS resolution")
+        val familyResult = XrayIpFamilyPolicy.apply(outbounds, family) { hostname ->
+            network.getAllByName(hostname).toList()
+        }
+        recordTestStage(
+            session, family, "OUTBOUND_READY",
+            mapOf(
+                "resolvedHostCount" to familyResult.resolvedHostCount,
+                "selectedAddressCount" to familyResult.selectedAddressCount,
+                "network" to network.toString()
+            )
+        )
 
         recordTestStage(session, family, "SOCKS_PORT_ALLOCATION")
         val port = getFreePort()
@@ -683,6 +694,7 @@ class IpFamilySelectorService : Service() {
             )
             .put("inbounds", JSONArray().put(inbound))
             .put("outbounds", outbounds)
+            .put("dns", JSONObject().put("hosts", familyResult.dnsHosts))
 
         // Record cleanup state before native invocation: runXray can partially start.
         coreRunning = true
