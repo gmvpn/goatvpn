@@ -7,6 +7,7 @@ import com.goatvpn.app.engine.SingBoxEngineClient
 import com.gmvpn.engine.EngineRoutePlanner
 import com.gmvpn.engine.ShareLinkParser
 import com.gmvpn.engine.SingBoxRenderer
+import com.gmvpn.engine.SingBoxDnsNormalizer
 import com.gmvpn.engine.SubscriptionTextNormalizer
 import com.gmvpn.engine.ClashYamlParser
 import com.gmvpn.engine.WireGuardConfigParser
@@ -1776,16 +1777,14 @@ class GoatVpnService : VpnService() {
         }
         route.put("rules", rules)
         root.put("route", route)
-        if (!root.has("dns")) {
-            root.put("dns", JSONObject()
-                .put("servers", JSONArray().put(
-                    JSONObject()
-                        .put("tag", "goat-remote-dns")
-                        .put("address", "https://1.1.1.1/dns-query")
-                        .put("detour", selectedTag)
-                ))
-                .put("final", "goat-remote-dns"))
-        }
+        // sing-box 1.14 removed legacy DNS "address" servers. Normalize
+        // imported configs and install an independent bootstrap resolver so
+        // proxy hostnames never depend on DNS routed through that same proxy.
+        SingBoxDnsNormalizer.normalize(
+            root,
+            remoteDnsDetour = selectedTag,
+            addRemoteDnsWhenMissing = !root.has("dns")
+        )
         return root.toString()
     }
 
