@@ -162,7 +162,16 @@ internal object XrayIpFamilyPolicy {
             ?: throw IllegalArgumentException("Invalid proxy server IP literal: $value")
     }
 
+    /** Global strategy also filters static hosts; AUTO must keep both families for outbound Happy Eyeballs. */
     fun dnsQueryStrategy(family: String): String = when (family) {
+        IPV6 -> "UseIPv6"
+        IPV4 -> "UseIPv4"
+        AUTO -> "UseIP"
+        else -> throw IllegalArgumentException("Unsupported IP family: $family")
+    }
+
+    /** Keep ordinary application DNS conservative in AUTO while outbound hosts retain A and AAAA. */
+    fun perServerDnsQueryStrategy(family: String): String = when (family) {
         IPV6 -> "UseIPv6"
         IPV4, AUTO -> "UseIPv4"
         else -> throw IllegalArgumentException("Unsupported IP family: $family")
