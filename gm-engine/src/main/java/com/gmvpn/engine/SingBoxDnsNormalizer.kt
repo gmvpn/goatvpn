@@ -90,10 +90,12 @@ object SingBoxDnsNormalizer {
         }
 
         removeDetourToEmptyDirect(servers, config.optJSONArray("outbounds"))
+        normalizeDnsRules(dns)
         dns.put("servers", servers)
         config.put("dns", dns)
 
         val route = config.optJSONObject("route") ?: JSONObject()
+        normalizeRouteRules(route)
         if (ensureDnsHijack) {
             val rules = route.optJSONArray("rules") ?: JSONArray()
             val alreadyHijacked = (0 until rules.length()).any { index ->
@@ -197,6 +199,26 @@ object SingBoxDnsNormalizer {
             result.put("tls", tls)
         }
         return result
+    }
+
+    private fun normalizeDnsRules(dns: JSONObject) {
+        val rules = dns.optJSONArray("rules") ?: return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            if (rule.optString("action").isBlank() && rule.optString("server").isNotBlank()) {
+                rule.put("action", "route")
+            }
+        }
+    }
+
+    private fun normalizeRouteRules(route: JSONObject) {
+        val rules = route.optJSONArray("rules") ?: return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            if (rule.optString("action").isBlank() && rule.optString("outbound").isNotBlank()) {
+                rule.put("action", "route")
+            }
+        }
     }
 
     private fun removeDetourToEmptyDirect(servers: JSONArray, outbounds: JSONArray?) {
