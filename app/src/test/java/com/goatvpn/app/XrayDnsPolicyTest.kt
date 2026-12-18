@@ -72,6 +72,48 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun preservesExplicitDnsRouteWhenInboundTagIsAString() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "node-proxy"))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+            .put("routing", JSONObject().put("rules", JSONArray().put(
+                JSONObject()
+                    .put("type", "field")
+                    .put("inboundTag", XrayDnsPolicy.DEFAULT_DNS_TAG)
+                    .put("outboundTag", "direct")
+            )))
+
+        XrayDnsPolicy.apply(config)
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals(2, rules.length())
+        assertEquals("direct", rules.getJSONObject(1).getString("outboundTag"))
+        assertEquals(XrayDnsPolicy.DEFAULT_DNS_TAG, rules.getJSONObject(1).getString("inboundTag"))
+    }
+
+    @Test
+    fun replacesDnsRouteThatReferencesMissingOutboundOrBalancer() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "node-proxy"))
+                .put(JSONObject().put("protocol", "freedom").put("tag", "direct")))
+            .put("routing", JSONObject()
+                .put("balancers", JSONArray().put(JSONObject().put("tag", "actual-pool")))
+                .put("rules", JSONArray().put(
+                    JSONObject()
+                        .put("type", "field")
+                        .put("inboundTag", XrayDnsPolicy.DEFAULT_DNS_TAG)
+                        .put("balancerTag", "missing-pool")
+                )))
+
+        XrayDnsPolicy.apply(config)
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        assertEquals("node-proxy", rules.getJSONObject(1).getString("outboundTag"))
+    }
+
+    @Test
     fun preservesCustomDnsModuleTagAndItsExplicitRoute() {
         val config = JSONObject()
             .put("outbounds", JSONArray()
