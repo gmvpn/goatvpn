@@ -59,11 +59,12 @@ class ProbeSingBoxConfigNormalizerTest {
             .put("server", "dns.google").put("server_port", 443)
             .put("tls", JSONObject().put("enabled", true))
         val config = JSONObject().put("dns", JSONObject().put("servers", JSONArray().put(server)))
-        val before = server.toString()
-
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 12345)
 
-        assertEquals(before, config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).toString())
+        val normalized = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
+        assertEquals("https", normalized.getString("type"))
+        assertEquals("dns.google", normalized.getString("server"))
+        assertEquals("gm-bootstrap-dns", normalized.getJSONObject("domain_resolver").getString("server"))
     }
 
     @Test
