@@ -137,6 +137,7 @@ object SingBoxDnsNormalizer {
                 firstUserServerTag ?: if (REMOTE_TAG in existingTags) REMOTE_TAG else resolverTag
             )
         }
+        validateDnsRuleServerReferences(dns, existingTags)
         dns.put("servers", servers)
         config.put("dns", dns)
 
@@ -425,6 +426,20 @@ object SingBoxDnsNormalizer {
                         server.put("domain_resolver", resolver(tag, strategy))
                     }
                 }
+            }
+        }
+    }
+
+    private fun validateDnsRuleServerReferences(dns: JSONObject, serverTags: Set<String>) {
+        val rules = dns.optJSONArray("rules") ?: return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            if (rule.optString("action") != "route") continue
+            val serverTag = rule.optString("server")
+            if (serverTag.isNotBlank() && serverTag !in serverTags) {
+                throw IllegalArgumentException(
+                    "Sing-box DNS rule at index $index references missing server tag '$serverTag'"
+                )
             }
         }
     }
