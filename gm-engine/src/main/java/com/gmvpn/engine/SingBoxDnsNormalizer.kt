@@ -130,6 +130,16 @@ object SingBoxDnsNormalizer {
         removeDetourToEmptyDirect(servers, config.optJSONArray("outbounds"))
         normalizeDnsRules(dns)
         attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null)
+        val outboundTags = buildSet {
+            val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
+            for (index in 0 until outbounds.length()) {
+                val tag = outbounds.optJSONObject(index)?.optString("tag").orEmpty()
+                if (tag.isNotBlank()) add(tag)
+            }
+        }
+        validateDnsServerReferences(servers, existingTags, outboundTags, resolverTag, domainStrategy)
+        normalizeDomainResolverReferences(config.optJSONArray("outbounds"), existingTags, resolverTag, domainStrategy)
+        normalizeDomainResolverReferences(config.optJSONArray("endpoints"), existingTags, resolverTag, domainStrategy)
         val currentDnsFinal = dns.optString("final")
         if (currentDnsFinal.isBlank() || currentDnsFinal !in existingTags) {
             dns.put(
@@ -426,6 +436,57 @@ object SingBoxDnsNormalizer {
                         server.put("domain_resolver", resolver(tag, strategy))
                     }
                 }
+            }
+        }
+    }
+
+    private fun validateDnsServerReferences(
+        servers: JSONArray,
+        dnsTags: Set<String>,
+        outboundTags: Set<String>,
+        resolverTag: String,
+        strategy: String
+    ) {
+        for (index in 0 until servers.length()) {
+            val server = servers.optJSONObject(index) ?: continue
+            val detour = server.optString("detour")
+            if (detour.isNotBlank() && detour !in outboundTags) {
+                throw IllegalArgumentException(
+                    "Sing-box DNS server at index $index references missing outbound detour '$detour'"
+                )
+            }
+            normalizeOneDomainResolver(server, dnsTags, resolverTag, strategy)
+        }
+    }
+
+    private fun normalizeDomainResolverReferences(
+        items: JSONArray?,
+        dnsTags: Set<String>,
+        resolverTag: String,
+        strategy: String
+    ) {
+        if (items == null) return
+        for (index in 0 until items.length()) {
+            val item = items.optJSONObject(index) ?: continue
+            normalizeOneDomainResolver(item, dnsTags, resolverTag, strategy)
+        }
+    }
+
+    private fun normalizeOneDomainResolver(
+        item: JSONObject,
+        dnsTags: Set<String>,
+        resolverTag: String,
+        strategy: String
+    ) {
+        when (val rawResolver = item.opt("domain_resolver")) {
+            is JSONObject -> {
+                val tag = rawResolver.optString("server")
+                if (tag.isBlank() || tag !in dnsTags) rawResolver.put("server", resolverTag)
+                rawResolver.put("strategy", strategy)
+            }
+            is String -> {
+                val tag = rawResolver.takeIf { it in dnsTags } ?: resolverTag
+                item.put("domain_resolver", resolver(tag, strategy))
             }
         }
     }
