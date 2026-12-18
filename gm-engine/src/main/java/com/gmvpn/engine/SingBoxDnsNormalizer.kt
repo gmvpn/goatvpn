@@ -44,7 +44,19 @@ object SingBoxDnsNormalizer {
             "AUTO" -> "prefer_ipv4"
             else -> throw IllegalArgumentException("Unsupported sing-box IP family: $ipFamily")
         }
+        if (config.has("outbounds") && config.optJSONArray("outbounds") == null) {
+            throw IllegalArgumentException("Invalid sing-box outbounds: expected an array")
+        }
+        if (config.has("endpoints") && config.optJSONArray("endpoints") == null) {
+            throw IllegalArgumentException("Invalid sing-box endpoints: expected an array")
+        }
         val dns = config.optJSONObject("dns") ?: JSONObject()
+        if (dns.has("servers") && dns.optJSONArray("servers") == null) {
+            throw IllegalArgumentException("Invalid sing-box dns.servers: expected an array")
+        }
+        if (dns.has("rules") && dns.optJSONArray("rules") == null) {
+            throw IllegalArgumentException("Invalid sing-box dns.rules: expected an array")
+        }
         val servers = dns.optJSONArray("servers") ?: JSONArray()
         val hadUserServers = servers.length() > 0
 
@@ -153,6 +165,9 @@ object SingBoxDnsNormalizer {
         config.put("dns", dns)
 
         val route = config.optJSONObject("route") ?: JSONObject()
+        if (route.has("rules") && route.optJSONArray("rules") == null) {
+            throw IllegalArgumentException("Invalid sing-box route.rules: expected an array")
+        }
         normalizeRouteRules(route)
         if (ensureDnsHijack) {
             val originalRules = route.optJSONArray("rules") ?: JSONArray()
