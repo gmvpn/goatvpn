@@ -98,7 +98,25 @@ class ProbeSingBoxConfigNormalizerTest {
         assertEquals("udp", rewritten.getString("type"))
         assertEquals("10.20.30.1", rewritten.getString("server"))
         assertFalse(rewritten.has("detour"))
-        assertEquals(1, dns.getJSONArray("servers").length())
+        assertTrue(dns.getJSONArray("servers").length() >= 3)
+        assertEquals("gm-bootstrap-dns-direct", routeResolverTag(config))
+    }
+
+    @Test
+    fun removesDetourToEmptyDirectOutboundFromDnsServer() {
+        val dnsServer = JSONObject().put("type", "udp").put("tag", "remote")
+            .put("server", "1.1.1.1").put("server_port", 53).put("detour", "direct")
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray().put(dnsServer)).put("final", "remote"))
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("type", "vless").put("tag", "proxy").put("server", "node.example.com"))
+                .put(JSONObject().put("type", "direct").put("tag", "direct")))
+
+        ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456, listOf("10.20.30.1"))
+
+        val migrated = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
+        assertFalse(migrated.has("detour"))
+        assertEquals("gm-bootstrap-dns-direct", config.getJSONObject("route").getString("default_domain_resolver"))
     }
 
     @Test
@@ -113,7 +131,12 @@ class ProbeSingBoxConfigNormalizerTest {
 
         val dns = config.getJSONObject("dns")
         assertEquals("remote", dns.getString("final"))
-        assertEquals(1, dns.getJSONArray("servers").length())
+        val servers = dns.getJSONArray("servers")
+        assertTrue((0 until servers.length()).none { servers.getJSONObject(it).optString("tag") == "gm-probe-cellular-dns" })
+        assertTrue((0 until servers.length()).any { servers.getJSONObject(it).optString("tag") == "gm-bootstrap-dns-direct" })
     }
+
+    private fun routeResolverTag(config: JSONObject): String =
+        config.getJSONObject("route").getString("default_domain_resolver")
 
 }
