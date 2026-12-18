@@ -10,6 +10,38 @@ import org.junit.Test
 
 class ProbeSingBoxConfigNormalizerTest {
     @Test
+    fun remapsImportedRouteAndDnsInboundTagsToProbeSocksInbound() {
+        val config = JSONObject()
+            .put("inbounds", JSONArray().put(
+                JSONObject().put("type", "tun").put("tag", "tun-in")
+            ))
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("type", "vless").put("tag", "proxy").put("server", "node.example.com"))
+                .put(JSONObject().put("type", "direct").put("tag", "direct")))
+            .put("route", JSONObject().put("final", "proxy").put("rules", JSONArray().put(
+                JSONObject().put("inbound", JSONArray().put("tun-in"))
+                    .put("action", "route").put("outbound", "direct")
+            )))
+            .put("dns", JSONObject().put("rules", JSONArray().put(
+                JSONObject().put("inbound", JSONArray().put("tun-in"))
+                    .put("action", "route").put("server", "remote")
+            )))
+
+        ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 2080)
+
+        assertEquals(
+            "gm-probe-socks",
+            config.getJSONObject("route").getJSONArray("rules").getJSONObject(1)
+                .getJSONArray("inbound").getString(0)
+        )
+        assertEquals(
+            "gm-probe-socks",
+            config.getJSONObject("dns").getJSONArray("rules").getJSONObject(0)
+                .getJSONArray("inbound").getString(0)
+        )
+    }
+
+    @Test
     fun rawConfigPrefersDeclaredRouteFinalOverFirstProxyOutbound() {
         val config = JSONObject()
             .put("outbounds", JSONArray()
