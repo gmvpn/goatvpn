@@ -164,23 +164,32 @@ object SingBoxDnsNormalizer {
                 is String -> legacyServer(value, "gm-legacy-dns-$index")
                 is JSONObject -> {
                     if (value.has("type")) {
-                        val addressResolver = value.optString("address_resolver")
-                        val addressStrategy = value.optString("address_strategy")
-                        if (addressResolver.isNotBlank() && !value.has("domain_resolver")) {
-                            val resolver = JSONObject().put("server", addressResolver)
-                            if (addressStrategy.isNotBlank()) resolver.put("strategy", addressStrategy)
-                            value.put("domain_resolver", resolver)
+                        val type = value.optString("type")
+                        require(type.isNotBlank()) { "Sing-box DNS server at index $index has an empty type" }
+                        val legacyAddress = value.optString("address")
+                        if (value.optString("server").isBlank() && legacyAddress.isNotBlank()) {
+                            val tag = value.optString("tag").ifBlank { "gm-legacy-dns-$index" }
+                            legacyServer(legacyAddress, tag, value).put("type", type)
+                        } else {
+                            val addressResolver = value.optString("address_resolver")
+                            val addressStrategy = value.optString("address_strategy")
+                            if (addressResolver.isNotBlank() && !value.has("domain_resolver")) {
+                                val resolver = JSONObject().put("server", addressResolver)
+                                if (addressStrategy.isNotBlank()) resolver.put("strategy", addressStrategy)
+                                value.put("domain_resolver", resolver)
+                            }
+                            value.remove("address")
+                            value.remove("address_resolver")
+                            value.remove("address_strategy")
+                            null
                         }
-                        value.remove("address_resolver")
-                        value.remove("address_strategy")
-                        null
                     } else if (value.has("address")) {
                         legacyServer(value.optString("address"), value.optString("tag").ifBlank { "gm-legacy-dns-$index" }, value)
                     } else {
-                        null
+                        throw IllegalArgumentException("Unsupported sing-box DNS server object at index $index")
                     }
                 }
-                else -> null
+                else -> throw IllegalArgumentException("Unsupported sing-box DNS server entry at index $index")
             }
             if (migrated != null) servers.put(index, migrated)
         }
