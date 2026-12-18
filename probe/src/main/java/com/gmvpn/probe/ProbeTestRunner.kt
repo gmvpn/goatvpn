@@ -773,6 +773,12 @@ class ProbeTestRunner(
         return builder.build()
     }
 
+    private fun closeHttpClient(client: OkHttpClient?) {
+        if (client == null) return
+        runCatching { client.connectionPool.evictAll() }
+        runCatching { client.dispatcher.executorService.shutdown() }
+    }
+
     /**
      * Returns response-header latency for an HTTP 204, matching the backend's
      * probe_latency_ms metric. SOCKS requests keep the URL hostname unresolved
@@ -783,18 +789,20 @@ class ProbeTestRunner(
         val started = System.nanoTime()
         val route = if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS"
         ProbeCrashLog.mark(appContext, "HEALTH_HTTP_START route=$route host=${runCatching { URL(urlString).host }.getOrDefault("unknown")} proxyPort=${socksPort ?: 0}")
+        var client: OkHttpClient? = null
         return try {
             val request = Request.Builder()
                 .url(urlString)
                 .get()
                 .header("Cache-Control", "no-cache")
                 .build()
-            httpClient(
+            client = httpClient(
                 socksPort,
                 HEALTH_CONNECT_TIMEOUT_MS,
                 RESPONSE_TIMEOUT_MS,
                 followRedirects = false
-            ).newCall(request).execute().use { response ->
+            )
+            client.newCall(request).execute().use { response ->
                 val responseCode = response.code
                 val elapsed = elapsedMs(started)
                 val passed = responseCode == 204
@@ -813,6 +821,8 @@ class ProbeTestRunner(
             ProbeCrashLog.mark(appContext, "HEALTH_HTTP_FAILURE route=$route stage=$failureStage errorType=${error.javaClass.simpleName} elapsedMs=$elapsed")
             ProbeCrashLog.recordException(appContext, "HEALTH_204_FAILED route=$route stage=$failureStage", error)
             null
+        } finally {
+            closeHttpClient(client)
         }
     }
 
@@ -855,6 +865,7 @@ class ProbeTestRunner(
     ): Measurement {
         requireCellularReady()
         var call: Call? = null
+        var client: OkHttpClient? = null
         var bytes = 0L
         var ttfb: Long? = null
         var transferStartedNs = 0L
@@ -874,12 +885,13 @@ class ProbeTestRunner(
             }
 
             val request = requestBuilder.build()
-            call = httpClient(
+            client = httpClient(
                 socksPort,
                 CONNECT_TIMEOUT_MS,
                 TRANSFER_TIMEOUT_MS,
                 followRedirects = true
-            ).newCall(request)
+            )
+            call = client.newCall(request)
             activeDownloadCall.set(call)
             requireCellularReady()
             call.execute().use { response ->
@@ -974,6 +986,7 @@ class ProbeTestRunner(
         } finally {
             call?.let { activeDownloadCall.compareAndSet(it, null) }
             runCatching { call?.cancel() }
+            closeHttpClient(client)
         }
     }
 
