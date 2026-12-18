@@ -2191,10 +2191,14 @@ class GoatVpnService : VpnService() {
         // currently active data plane. sing-box is preferred by EngineRoutePlanner;
         // Xray is used only for native Xray input or a sing-box adapter gap.
         val newPreparedCore = try {
+            val initialIpFamily = when (EngineRoutePlanner.plan(latestConfig.config).engine) {
+                EngineRoutePlanner.Engine.XRAY -> XrayIpFamilyPolicy.IPV4
+                EngineRoutePlanner.Engine.SING_BOX -> XrayIpFamilyPolicy.AUTO
+            }
             prepareCoreConfig(
                 fd = fd,
                 rawConfig = latestConfig.config,
-                ipFamily = XrayIpFamilyPolicy.IPV4
+                ipFamily = initialIpFamily
             )
         } catch (error: Exception) {
             Log.e("GoatVPN", "SWITCH_CONFIG_PREPARATION_FAILED id=${latestConfig.id}", error)
@@ -2289,7 +2293,11 @@ class GoatVpnService : VpnService() {
                 activeConfig = latestConfig
                 activeConfigId = latestConfig.id
                 activeEngine = newPreparedCore.engine
-                activeIpFamily = XrayIpFamilyPolicy.IPV4
+                activeIpFamily = if (activeEngine == CoreEngine.XRAY) {
+                    XrayIpFamilyPolicy.IPV4
+                } else {
+                    XrayIpFamilyPolicy.AUTO
+                }
 
                 /*
                  * Persist the new Active only after Xray has actually started.
@@ -2465,7 +2473,11 @@ class GoatVpnService : VpnService() {
     
                         }
 
-                        activeIpFamily = oldIpFamily
+                        activeIpFamily = if (activeEngine == CoreEngine.XRAY) {
+                            oldIpFamily
+                        } else {
+                            XrayIpFamilyPolicy.AUTO
+                        }
                         Log.i(
                             "GoatVPN",
                             "ROLLBACK_SUCCESS id=${oldConfig.id}"
@@ -2628,6 +2640,14 @@ class GoatVpnService : VpnService() {
         expectedGeneration: Long,
         requestedFamily: String
     ): Boolean = configSwitchMutex.withLock configLock@ {
+        if (activeEngine != CoreEngine.XRAY) {
+            DiagnosticLogger.record(
+                category = "IP_FAMILY", event = "IP_FAMILY_SWITCH_SKIPPED_ENGINE_UNSUPPORTED",
+                level = "INFO", module = "GoatVpnService",
+                fields = mapOf("engine" to activeEngine)
+            )
+            return@configLock false
+        }
         val current = activeConfig
         if (shutdownRequested || !connectionStarted || tunInterface == null ||
             current == null || activeConfigId != expectedConfigId ||
@@ -2653,46 +2673,35 @@ class GoatVpnService : VpnService() {
 
         val fd = tunInterface?.fd ?: return@configLock false
         val previousFamily = activeIpFamily
-        val engine = activeEngine
         val newJson = try {
-            prepareCoreConfig(
-                fd = fd,
-                rawConfig = current.config,
-                ipFamily = requestedFamily,
-                preferredEngine = engine
-            ).json
+            buildXrayConfig(fd, current.config, requestedFamily)
         } catch (error: Exception) {
             DiagnosticLogger.error(
                 category = "IP_FAMILY", event = "IP_FAMILY_MAIN_CONFIG_BUILD_FAILED",
                 module = "GoatVpnService", error = error,
-                fields = mapOf("configId" to expectedConfigId, "family" to requestedFamily, "engine" to engine)
+                fields = mapOf("configId" to expectedConfigId, "family" to requestedFamily)
             )
             return@configLock false
         }
         val rollbackJson = try {
-            prepareCoreConfig(
-                fd = fd,
-                rawConfig = current.config,
-                ipFamily = previousFamily,
-                preferredEngine = engine
-            ).json
+            buildXrayConfig(fd, current.config, previousFamily)
         } catch (error: Exception) {
-            Log.e("GoatVPN", "IP_FAMILY_ROLLBACK_CONFIG_BUILD_FAILED engine=$engine", error)
+            Log.e("GoatVPN", "IP_FAMILY_ROLLBACK_CONFIG_BUILD_FAILED", error)
             return@configLock false
         }
 
         xrayStatsMutex.withLock statsLock@ {
-            val running = runCatching { isCoreRunning(engine) }.getOrNull()
+            val running = runCatching { isXrayRunning() }.getOrNull()
             if (running != true) {
-                Log.w("GoatVPN", "IP_FAMILY_SWITCH_REJECTED engine=$engine coreRunning=" + running)
+                Log.w("GoatVPN", "IP_FAMILY_SWITCH_REJECTED coreRunning=" + running)
                 return@statsLock false
             }
 
             try {
-                stopCoreStrict(engine)
-                startCore(engine, newJson)
-                if (!isCoreRunning(engine)) {
-                    throw IllegalStateException("Main Core ($engine) did not start with " + requestedFamily)
+                stopXrayStrict()
+                startXray(newJson)
+                if (!isXrayRunning()) {
+                    throw IllegalStateException("Main Core did not start with " + requestedFamily)
                 }
                 activeIpFamily = requestedFamily
                 resetHealthTrafficCounters()
@@ -2714,12 +2723,12 @@ class GoatVpnService : VpnService() {
                 true
             } catch (switchError: Exception) {
                 Log.e("GoatVPN", "IP_FAMILY_MAIN_SWITCH_FAILED family=" + requestedFamily, switchError)
-                val stopped = stopCoreSafely(engine)
+                val stopped = stopXraySafely()
                 if (stopped) {
                     try {
-                        startCore(engine, rollbackJson)
-                        if (!isCoreRunning(engine)) {
-                            throw IllegalStateException("Previous IP-family Core ($engine) did not recover")
+                        startXray(rollbackJson)
+                        if (!isXrayRunning()) {
+                            throw IllegalStateException("Previous IP-family Core did not recover")
                         }
                         activeIpFamily = previousFamily
                         broadcastStatus(STATUS_CORE_RUNNING)
