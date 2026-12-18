@@ -31,13 +31,20 @@ object SingBoxDnsNormalizer {
             servers.optJSONObject(i)?.optString("tag")?.takeIf { it.isNotBlank() }?.let(existingTags::add)
         }
 
-        val bootstrapTag = uniqueTag(BOOTSTRAP_TAG, existingTags)
-        servers.put(
-            JSONObject()
-                .put("type", "local")
-                .put("tag", bootstrapTag)
-                .put("prefer_go", true)
-        )
+        val existingLocal = (0 until servers.length())
+            .mapNotNull { servers.optJSONObject(it) }
+            .firstOrNull { it.optString("type") == "local" && it.optString("tag").isNotBlank() }
+        val bootstrapTag = existingLocal?.optString("tag") ?: uniqueTag(BOOTSTRAP_TAG, existingTags)
+        if (existingLocal == null) {
+            servers.put(
+                JSONObject()
+                    .put("type", "local")
+                    .put("tag", bootstrapTag)
+                    .put("prefer_go", true)
+            )
+        } else if (!existingLocal.has("prefer_go")) {
+            existingLocal.put("prefer_go", true)
+        }
         existingTags.add(bootstrapTag)
 
         if (addRemoteDnsWhenMissing && !hadUserServers) {
