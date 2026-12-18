@@ -130,6 +130,33 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun routesCustomSecureDnsEndpointsThroughSelectedProxy() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("protocol", "vless").put("tag", "main-proxy")))
+            .put("dns", JSONObject().put("servers", JSONArray()
+                .put("https://resolver.example/dns-query")
+                .put("tls://9.9.9.9:853")))
+            .put("routing", JSONObject().put("rules", JSONArray()))
+
+        XrayDnsPolicy.apply(config, proxyOutboundTag = "main-proxy")
+
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        val protectedDomains = (0 until rules.length()).map { rules.getJSONObject(it) }
+            .first { it.has("domain") && it.optString("outboundTag") == "main-proxy" }
+            .getJSONArray("domain")
+        val protectedIps = (0 until rules.length()).map { rules.getJSONObject(it) }
+            .first { it.has("ip") && it.optString("outboundTag") == "main-proxy" }
+            .getJSONArray("ip")
+        assertTrue((0 until protectedDomains.length()).any {
+            protectedDomains.optString(it) == "full:resolver.example"
+        })
+        assertTrue((0 until protectedIps.length()).any {
+            protectedIps.optString(it) == "9.9.9.9/32"
+        })
+    }
+
+    @Test
     fun preservesExplicitNativeDnsInboundRouting() {
         val config = JSONObject()
             .put("outbounds", JSONArray()
