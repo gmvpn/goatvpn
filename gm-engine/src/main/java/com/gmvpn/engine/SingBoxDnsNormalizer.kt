@@ -401,7 +401,9 @@ object SingBoxDnsNormalizer {
             if (rule.has("action")) continue
             when {
                 rule.has("rcode") -> rule.put("action", "predefined")
-                rule.has("server") -> rule.put("action", "route")
+                rule.has("disable_cache") || rule.has("rewrite_ttl") || rule.has("client_subnet") ->
+                    rule.put("action", "route-options")
+                else -> rule.put("action", "route")
             }
         }
     }
