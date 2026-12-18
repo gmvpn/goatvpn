@@ -190,6 +190,7 @@ object NativeOutboundRoutingPolicy {
             if (!visiting.add(tag)) return false
 
             val members = outbound.optJSONArray("outbounds") ?: JSONArray()
+            require(members.length() > 0) { "sing-box $type group $tag has no members" }
             val memberTags = (0 until members.length()).map { members.optString(it) }
             for (memberTag in memberTags) {
                 require(memberTag.isNotBlank() && (memberTag in byTag || memberTag in endpointTags)) {
