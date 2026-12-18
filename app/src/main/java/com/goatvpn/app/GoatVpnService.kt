@@ -428,9 +428,10 @@ class GoatVpnService : VpnService() {
         )
     }
 
-    private fun resolveProxyHostOnPhysicalNetwork(hostname: String): List<InetAddress> {
+    private fun resolveProxyHostOnPhysicalNetwork(hostname: String, family: String): List<InetAddress> {
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
             as android.net.ConnectivityManager
+        val activeNetwork = manager.activeNetwork
         val candidates = manager.allNetworks.mapNotNull { network ->
             val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
             if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
@@ -438,6 +439,7 @@ class GoatVpnService : VpnService() {
                 !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             ) return@mapNotNull null
             val priority = when {
+                network == activeNetwork -> -1
                 caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 0
                 caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
                 else -> 2
@@ -447,7 +449,7 @@ class GoatVpnService : VpnService() {
 
         var lastFailure: Throwable? = null
         for ((network, _) in candidates) {
-            val addresses = runCatching { network.getAllByName(hostname).toList() }
+            val answers = runCatching { network.getAllByName(hostname).toList() }
                 .onFailure {
                     lastFailure = it
                     DiagnosticLogger.record(
@@ -458,6 +460,13 @@ class GoatVpnService : VpnService() {
                     )
                 }
                 .getOrDefault(emptyList())
+            val addresses = answers.filter { address ->
+                XrayIpFamilyPolicy.isUsableResolvedAddress(address) && when (family) {
+                    XrayIpFamilyPolicy.IPV4 -> address is Inet4Address
+                    XrayIpFamilyPolicy.IPV6 -> address is Inet6Address
+                    else -> true
+                }
+            }
             if (addresses.isNotEmpty()) {
                 DiagnosticLogger.record(
                     category = "DNS",
@@ -466,14 +475,28 @@ class GoatVpnService : VpnService() {
                     fields = mapOf(
                         "hostname" to hostname,
                         "network" to network.toString(),
+                        "requestedFamily" to family,
                         "answers" to addresses.joinToString(",") { it.hostAddress ?: "" }
                     )
                 )
                 return addresses
             }
+            if (answers.isNotEmpty()) {
+                DiagnosticLogger.record(
+                    category = "DNS",
+                    event = "XRAY_BOOTSTRAP_DNS_FAMILY_MISMATCH",
+                    module = "GoatVpnService",
+                    fields = mapOf(
+                        "hostname" to hostname,
+                        "network" to network.toString(),
+                        "requestedFamily" to family,
+                        "answers" to answers.joinToString(",") { it.hostAddress ?: "" }
+                    )
+                )
+            }
         }
         throw IllegalStateException(
-            "Unable to resolve proxy server hostname on any validated physical network: $hostname",
+            "Unable to resolve proxy server hostname on any validated physical network for $family: $hostname",
             lastFailure
         )
     }
