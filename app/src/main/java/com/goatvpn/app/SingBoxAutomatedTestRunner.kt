@@ -182,6 +182,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             val config = configFactory(port)
             ensureNotInterrupted()
             val version = synchronized(engineStopLock) {
+                ensureNotInterrupted()
                 engineStopConfirmed = false
                 engine.start(config, hostBinder())
             }
