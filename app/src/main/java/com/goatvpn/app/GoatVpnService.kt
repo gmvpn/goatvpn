@@ -1855,9 +1855,11 @@ class GoatVpnService : VpnService() {
         // config must never silently inherit a leading direct outbound.
         val route = root.optJSONObject("route") ?: JSONObject()
         val declaredFinal = route.optString("final")
-        val declaredFinalIsProxy = NativeOutboundRoutingPolicy.isSingBoxProxyTag(
-            outbounds, declaredFinal, endpointTagSet
-        )
+        val declaredFinalIsOutbound = (0 until outbounds.length()).any { index ->
+            outbounds.optJSONObject(index)?.optString("tag") == declaredFinal
+        }
+        val declaredFinalIsProxy = declaredFinalIsOutbound &&
+            NativeOutboundRoutingPolicy.isSingBoxProxyTag(outbounds, declaredFinal, endpointTagSet)
         val effectiveSelectedTag = if (declaredFinalIsProxy) declaredFinal else selectedTag
         NativeOutboundRoutingPolicy.setSingBoxFinal(route, effectiveSelectedTag, outbounds)
         root.put("route", route)
