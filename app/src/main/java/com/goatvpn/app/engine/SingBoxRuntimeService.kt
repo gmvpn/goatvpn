@@ -2,9 +2,14 @@ package com.goatvpn.app.engine
 
 import android.app.Service
 import android.content.Intent
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.content.pm.PackageInfo
 import android.os.Build
 import android.os.IBinder
+import android.system.OsConstants
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import io.nekohasekai.libbox.CommandServer
@@ -15,6 +20,8 @@ import io.nekohasekai.libbox.StatusMessage
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.NetworkInterfaceIterator
+import io.nekohasekai.libbox.InterfaceUpdateListener
+import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
 import io.nekohasekai.libbox.SetupOptions
@@ -23,6 +30,8 @@ import io.nekohasekai.libbox.SystemProxyStatus
 import io.nekohasekai.libbox.TunOptions
 import org.json.JSONObject
 import java.io.File
+import java.net.Inet6Address
+import java.net.NetworkInterface as JavaNetworkInterface
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
 
@@ -52,6 +61,16 @@ class SingBoxRuntimeService : Service() {
     }
 
     private val lock = Any()
+    private val networkMonitorLock = Any()
+    private val connectivity by lazy {
+        getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    }
+    @Volatile private var defaultInterfaceListener: InterfaceUpdateListener? = null
+    @Volatile private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var defaultInterfaceGeneration = 0
+    private var lastDefaultNetwork: Network? = null
+    private var lastDefaultInterfaceName: String? = null
+    private var lastDefaultInterfaceIndex = -1
     private var commandServer: CommandServer? = null
     private var statusClient: CommandClient? = null
     private var trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
@@ -267,8 +286,17 @@ class SingBoxRuntimeService : Service() {
                         runCatching { tun.close() }
                     }
                 }
-                "getInterfaces" -> emptyNetworkInterfaceIterator()
-                "startDefaultInterfaceMonitor", "closeDefaultInterfaceMonitor",
+                "getInterfaces" -> networkInterfaceIterator()
+                "startDefaultInterfaceMonitor" -> {
+                    val listener = args?.firstOrNull() as? InterfaceUpdateListener
+                    if (listener != null) startDefaultInterfaceMonitor(listener)
+                    null
+                }
+                "closeDefaultInterfaceMonitor" -> {
+                    val listener = args?.firstOrNull() as? InterfaceUpdateListener
+                    closeDefaultInterfaceMonitor(listener)
+                    null
+                }
                 "clearDNSCache", "registerMyInterface", "closeNeighborMonitor",
                 "startNeighborMonitor", "sendNotification", "cancelNotification" -> null
                 "underNetworkExtension", "underAppStore", "includeAllNetworks",
@@ -323,14 +351,133 @@ class SingBoxRuntimeService : Service() {
         ) as CommandServerHandler
     }
 
-    private fun emptyNetworkInterfaceIterator(): NetworkInterfaceIterator {
+    private fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+        closeDefaultInterfaceMonitor(null)
+        synchronized(networkMonitorLock) {
+            defaultInterfaceListener = listener
+            defaultInterfaceGeneration++
+        }
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                updateDefaultInterface(network, listener)
+            }
+
+            override fun onLost(network: Network) {
+                updateDefaultInterface(connectivity.activeNetwork, listener)
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
+                updateDefaultInterface(network, listener)
+            }
+        }
+        synchronized(networkMonitorLock) {
+            defaultNetworkCallback = callback
+        }
+        try {
+            connectivity.registerDefaultNetworkCallback(callback)
+            updateDefaultInterface(connectivity.activeNetwork, listener)
+            Log.i(TAG, "SINGBOX_DEFAULT_INTERFACE_MONITOR_STARTED")
+        } catch (error: Throwable) {
+            synchronized(networkMonitorLock) {
+                if (defaultNetworkCallback === callback) defaultNetworkCallback = null
+            }
+            Log.e(TAG, "SINGBOX_DEFAULT_INTERFACE_MONITOR_START_FAILED", error)
+        }
+    }
+
+    private fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+        val callback = synchronized(networkMonitorLock) {
+            if (listener != null && defaultInterfaceListener !== listener) return
+            defaultInterfaceListener = null
+            defaultInterfaceGeneration++
+            lastDefaultNetwork = null
+            lastDefaultInterfaceName = null
+            lastDefaultInterfaceIndex = -1
+            defaultNetworkCallback.also { defaultNetworkCallback = null }
+        }
+        if (callback != null) {
+            runCatching { connectivity.unregisterNetworkCallback(callback) }
+                .onFailure { Log.w(TAG, "SINGBOX_DEFAULT_INTERFACE_MONITOR_CLOSE_FAILED", it) }
+        }
+    }
+
+    private fun updateDefaultInterface(network: Network?, listener: InterfaceUpdateListener) {
+        val generation = synchronized(networkMonitorLock) {
+            if (defaultInterfaceListener !== listener) return
+            defaultInterfaceGeneration++
+            defaultInterfaceGeneration
+        }
+        if (network == null) {
+            val shouldClear = synchronized(networkMonitorLock) {
+                if (defaultInterfaceListener !== listener || generation != defaultInterfaceGeneration) false
+                else {
+                    val changed = lastDefaultNetwork != null || lastDefaultInterfaceName != null
+                    lastDefaultNetwork = null
+                    lastDefaultInterfaceName = null
+                    lastDefaultInterfaceIndex = -1
+                    changed
+                }
+            }
+            if (shouldClear) {
+                runCatching { listener.updateDefaultInterface("", -1, false, false) }
+                    .onFailure { Log.e(TAG, "SINGBOX_DEFAULT_INTERFACE_CLEAR_FAILED", it) }
+            }
+            return
+        }
+        val interfaceName = runCatching {
+            connectivity.getLinkProperties(network)?.interfaceName
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+
+        Thread({
+            repeat(10) {
+                val stillCurrent = synchronized(networkMonitorLock) {
+                    defaultInterfaceListener === listener && generation == defaultInterfaceGeneration
+                }
+                if (!stillCurrent) return@Thread
+                val index = runCatching {
+                    JavaNetworkInterface.getByName(interfaceName)?.index
+                }.getOrNull()
+                if (index != null && index > 0) {
+                    val shouldUpdate = synchronized(networkMonitorLock) {
+                        if (defaultInterfaceListener !== listener || generation != defaultInterfaceGeneration) false
+                        else {
+                            val changed = lastDefaultNetwork != network ||
+                                lastDefaultInterfaceName != interfaceName ||
+                                lastDefaultInterfaceIndex != index
+                            lastDefaultNetwork = network
+                            lastDefaultInterfaceName = interfaceName
+                            lastDefaultInterfaceIndex = index
+                            changed
+                        }
+                    }
+                    if (shouldUpdate) {
+                        runCatching { listener.updateDefaultInterface(interfaceName, index, false, false) }
+                            .onFailure { Log.e(TAG, "SINGBOX_DEFAULT_INTERFACE_UPDATE_FAILED", it) }
+                        Log.i(TAG, "SINGBOX_DEFAULT_INTERFACE_UPDATED name=$interfaceName index=$index")
+                    }
+                    return@Thread
+                }
+                try {
+                    Thread.sleep(100)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return@Thread
+                }
+            }
+            Log.w(TAG, "SINGBOX_DEFAULT_INTERFACE_INDEX_UNAVAILABLE name=$interfaceName")
+        }, "GoatVPN-SingBox-DefaultInterface").apply { isDaemon = true }.start()
+    }
+
+    private fun networkInterfaceIterator(): NetworkInterfaceIterator {
+        val interfaces = buildNetworkInterfaces()
+        var index = 0
         val handler = InvocationHandler { proxy, method, args ->
             when (method.name) {
-                "hasNext" -> false
-                "next" -> null
+                "hasNext" -> index < interfaces.size
+                "next" -> interfaces.getOrNull(index++)
                 "hashCode" -> System.identityHashCode(proxy)
                 "equals" -> proxy === args?.firstOrNull()
-                "toString" -> "GoatVPNSingBoxEmptyInterfaceIterator"
+                "toString" -> "GoatVPNSingBoxNetworkInterfaceIterator(size=\${interfaces.size})"
                 else -> defaultValue(method.returnType)
             }
         }
@@ -341,15 +488,68 @@ class SingBoxRuntimeService : Service() {
         ) as NetworkInterfaceIterator
     }
 
-    private fun emptyStringIterator(): StringIterator {
+    private fun buildNetworkInterfaces(): List<LibboxNetworkInterface> {
+        val javaInterfaces = runCatching {
+            JavaNetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+        }.getOrDefault(emptyList())
+        val result = mutableListOf<LibboxNetworkInterface>()
+        val seen = mutableSetOf<String>()
+        for (network in runCatching { connectivity.allNetworks.toList() }.getOrDefault(emptyList())) {
+            val link = runCatching { connectivity.getLinkProperties(network) }.getOrNull() ?: continue
+            val caps = runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull() ?: continue
+            val name = link.interfaceName?.takeIf { it.isNotBlank() } ?: continue
+            if (!seen.add(name)) continue
+            val javaInterface = javaInterfaces.firstOrNull { it.name == name } ?: continue
+            val item = LibboxNetworkInterface().apply {
+                this.name = name
+                this.index = javaInterface.index
+                this.dnsServer = stringIterator(link.dnsServers.mapNotNull { it.hostAddress })
+                this.addresses = stringIterator(javaInterface.interfaceAddresses.mapNotNull { address ->
+                    val host = if (address.address is Inet6Address) {
+                        runCatching { Inet6Address.getByAddress(address.address.address).hostAddress }.getOrNull()
+                    } else {
+                        address.address.hostAddress
+                    }
+                    host?.let { "\$it/\${address.networkPrefixLength}" }
+                })
+                this.type = when {
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
+                    else -> Libbox.InterfaceTypeOther
+                }
+                this.mtu = runCatching { javaInterface.mtu }.getOrDefault(0)
+                this.metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                var interfaceFlags = 0
+                if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                    interfaceFlags = interfaceFlags or OsConstants.IFF_UP or OsConstants.IFF_RUNNING
+                }
+                if (runCatching { javaInterface.isLoopback }.getOrDefault(false)) {
+                    interfaceFlags = interfaceFlags or OsConstants.IFF_LOOPBACK
+                }
+                if (runCatching { javaInterface.isPointToPoint }.getOrDefault(false)) {
+                    interfaceFlags = interfaceFlags or OsConstants.IFF_POINTOPOINT
+                }
+                if (runCatching { javaInterface.supportsMulticast() }.getOrDefault(false)) {
+                    interfaceFlags = interfaceFlags or OsConstants.IFF_MULTICAST
+                }
+                this.flags = interfaceFlags
+            }
+            result += item
+        }
+        return result
+    }
+
+    private fun stringIterator(values: List<String>): StringIterator {
+        var index = 0
         val handler = InvocationHandler { proxy, method, args ->
             when (method.name) {
-                "len" -> 0
-                "hasNext" -> false
-                "next" -> ""
+                "len" -> values.size
+                "hasNext" -> index < values.size
+                "next" -> values.getOrNull(index++) ?: ""
                 "hashCode" -> System.identityHashCode(proxy)
                 "equals" -> proxy === args?.firstOrNull()
-                "toString" -> "GoatVPNSingBoxEmptyStringIterator"
+                "toString" -> "GoatVPNSingBoxStringIterator(size=\${values.size})"
                 else -> defaultValue(method.returnType)
             }
         }
@@ -360,6 +560,8 @@ class SingBoxRuntimeService : Service() {
         ) as StringIterator
     }
 
+    private fun emptyStringIterator(): StringIterator = stringIterator(emptyList())
+
     private fun redactNativeLog(input: String): String {
         return input
             .replace(Regex("(?i)(password|passwd|auth(?:_str)?|secret|uuid|token|authorization|private[_-]?key)(\\s*[=:]\\s*)[^\\s,;]+"), "$1$2[REDACTED]")
@@ -367,6 +569,7 @@ class SingBoxRuntimeService : Service() {
     }
 
     override fun onDestroy() {
+        closeDefaultInterfaceMonitor(null)
         stopRuntime()
         super.onDestroy()
     }
