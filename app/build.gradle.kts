@@ -50,4 +50,7 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     ksp("androidx.room:room-compiler:2.8.3")
     testImplementation("junit:junit:4.13.2")
+    // Android's org.json stubs throw "Method ... not mocked" in local JVM tests.
+    // Use the real JSON implementation for policy regression tests.
+    testImplementation("org.json:json:20240303")
 }
