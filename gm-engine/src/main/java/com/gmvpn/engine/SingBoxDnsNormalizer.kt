@@ -110,8 +110,14 @@ object SingBoxDnsNormalizer {
         }
         val dnsServers = config.optJSONObject("dns")?.optJSONArray("servers") ?: JSONArray()
         for (index in 0 until dnsServers.length()) {
-            dnsServers.optJSONObject(index)?.optString("detour")
-                ?.takeIf(String::isNotBlank)?.let(::visit)
+            val server = dnsServers.optJSONObject(index) ?: continue
+            val rawServer = server.optString("server").trim()
+            if (rawServer.isNotBlank()) {
+                val host = runCatching { URI(rawServer).host }.getOrNull()
+                    ?.takeIf(String::isNotBlank) ?: extractEndpointHost(rawServer)
+                if (host.isNotBlank() && !isIpLiteral(host)) hostnames.add(host)
+            }
+            server.optString("detour").takeIf(String::isNotBlank)?.let(::visit)
         }
         if (hostnames.isEmpty()) return ProxyHostPinResult(0, 0)
 
