@@ -1,6 +1,7 @@
 package com.gmvpn.probe
 
 import com.gmvpn.engine.SingBoxDnsNormalizer
+import com.gmvpn.engine.NativeOutboundRoutingPolicy
 
 import org.json.JSONArray
 import org.json.JSONObject
@@ -16,18 +17,66 @@ internal object ProbeSingBoxConfigNormalizer {
     fun prepare(config: JSONObject, finalTag: String, socksPort: Int, cellularDnsServers: List<String> = emptyList()) {
         require(finalTag.isNotBlank()) { "Probe proxy outbound tag is empty" }
         require(socksPort in 1..65535) { "Invalid Probe SOCKS port" }
-        val availableTags = mutableSetOf<String>()
         val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
-        for (index in 0 until outbounds.length()) {
-            val tag = outbounds.optJSONObject(index)?.optString("tag").orEmpty()
-            if (tag.isNotBlank()) availableTags.add(tag)
-        }
         val endpoints = config.optJSONArray("endpoints") ?: JSONArray()
-        for (index in 0 until endpoints.length()) {
-            val tag = endpoints.optJSONObject(index)?.optString("tag").orEmpty()
-            if (tag.isNotBlank()) availableTags.add(tag)
+        for (index in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(index)
+                ?: throw IllegalArgumentException("Invalid Probe sing-box outbound at index $index")
+            val type = outbound.optString("type").lowercase()
+            require(type.isNotBlank()) { "Probe sing-box outbound has no type at index $index" }
+            if (outbound.optString("tag").isBlank()) {
+                val defaultTag = if (type in setOf("direct", "block", "dns")) type
+                else "gm-probe-outbound-$index"
+                outbound.put("tag", defaultTag)
+            }
         }
-        require(finalTag in availableTags) { "Probe selected outbound tag does not exist: $finalTag" }
+        val endpointTags = mutableSetOf<String>()
+        for (index in 0 until endpoints.length()) {
+            val endpoint = endpoints.optJSONObject(index)
+                ?: throw IllegalArgumentException("Invalid Probe sing-box endpoint at index $index")
+            require(endpoint.optString("type").isNotBlank()) {
+                "Probe sing-box endpoint has no type at index $index"
+            }
+            val tag = endpoint.optString("tag").ifBlank { "gm-probe-endpoint-$index" }
+            endpoint.put("tag", tag)
+            endpointTags.add(tag)
+        }
+        NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTags)
+        val requestedFinalIsOutbound = (0 until outbounds.length()).any {
+            outbounds.optJSONObject(it)?.optString("tag") == finalTag
+        }
+        val requestedFinalIsProxy = requestedFinalIsOutbound &&
+            NativeOutboundRoutingPolicy.isSingBoxProxyTag(outbounds, finalTag, endpointTags)
+        var effectiveFinalTag = if (requestedFinalIsProxy) finalTag else runCatching {
+            NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTags)
+        }.getOrNull()
+        if (effectiveFinalTag == null && endpointTags.isNotEmpty()) {
+            val hasDirect = (0 until outbounds.length()).any {
+                outbounds.optJSONObject(it)?.optString("type")?.equals("direct", true) == true
+            }
+            if (!hasDirect) outbounds.put(JSONObject().put("type", "direct").put("tag", "direct"))
+            var selectorTag = "gm-probe-endpoint-selector"
+            var suffix = 2
+            while ((0 until outbounds.length()).any {
+                    outbounds.optJSONObject(it)?.optString("tag") == selectorTag
+                }
+            ) {
+                selectorTag = "gm-probe-endpoint-selector-$suffix"
+                suffix++
+            }
+            outbounds.put(JSONObject()
+                .put("type", "selector")
+                .put("tag", selectorTag)
+                .put("outbounds", JSONArray().also { tags -> endpointTags.forEach { tags.put(it) } })
+                .put("default", endpointTags.first()))
+            NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds, endpointTags)
+            effectiveFinalTag = NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTags)
+        }
+        require(!effectiveFinalTag.isNullOrBlank()) {
+            "Probe selected outbound tag does not exist or is not proxy-capable: $finalTag"
+        }
+        config.put("outbounds", outbounds)
+        if (endpoints.length() > 0) config.put("endpoints", endpoints)
 
         config.put("inbounds", JSONArray().put(
             JSONObject()
@@ -42,7 +91,7 @@ internal object ProbeSingBoxConfigNormalizer {
         val probeRule = JSONObject()
             .put("inbound", JSONArray().put("gm-probe-socks"))
             .put("action", "route")
-            .put("outbound", finalTag)
+            .put("outbound", effectiveFinalTag)
 
         // JSONArray.put(index, value) replaces an existing element on Android;
         // it does not insert. Build a new array to truly prepend the Probe rule
@@ -54,7 +103,12 @@ internal object ProbeSingBoxConfigNormalizer {
         }
         route.put("rules", rules)
         val currentFinal = route.optString("final")
-        if (currentFinal.isBlank() || currentFinal !in availableTags) route.put("final", finalTag)
+        val currentFinalIsOutbound = (0 until outbounds.length()).any {
+            outbounds.optJSONObject(it)?.optString("tag") == currentFinal
+        }
+        val currentFinalIsProxy = currentFinalIsOutbound &&
+            NativeOutboundRoutingPolicy.isSingBoxProxyTag(outbounds, currentFinal, endpointTags)
+        if (!currentFinalIsProxy) route.put("final", effectiveFinalTag)
 
         // Probe's process is already bound to the verified IranCell Network.
         // sing-box interface auto-detection is unnecessary here and can select
@@ -72,7 +126,7 @@ internal object ProbeSingBoxConfigNormalizer {
         val dnsServerCount = config.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0
         SingBoxDnsNormalizer.normalize(
             config,
-            remoteDnsDetour = finalTag,
+            remoteDnsDetour = effectiveFinalTag,
             addRemoteDnsWhenMissing = dnsServerCount == 0,
             bootstrapDnsEndpoint = bootstrapEndpoint,
             ensureDnsHijack = false
