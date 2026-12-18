@@ -19,8 +19,15 @@ object SingBoxDnsNormalizer {
         config: JSONObject,
         remoteDnsDetour: String? = null,
         addRemoteDnsWhenMissing: Boolean = false,
-        bootstrapDnsEndpoint: String? = null
+        bootstrapDnsEndpoint: String? = null,
+        ipFamily: String = "AUTO"
     ): JSONObject {
+        val domainStrategy = when (ipFamily.uppercase()) {
+            "IPV4" -> "ipv4_only"
+            "IPV6" -> "ipv6_only"
+            "AUTO" -> "prefer_ipv4"
+            else -> throw IllegalArgumentException("Unsupported sing-box IP family: $ipFamily")
+        }
         val dns = config.optJSONObject("dns") ?: JSONObject()
         val servers = dns.optJSONArray("servers") ?: JSONArray()
         val hadUserServers = servers.length() > 0
@@ -94,8 +101,8 @@ object SingBoxDnsNormalizer {
         }
         config.put("route", route)
 
-        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag)
-        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag)
+        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy)
+        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy)
         return config
     }
 
@@ -196,22 +203,22 @@ object SingBoxDnsNormalizer {
         }
     }
 
-    private fun attachDomainResolverToOutbounds(outbounds: JSONArray?, bootstrapTag: String, resolverTag: String) {
+    private fun attachDomainResolverToOutbounds(outbounds: JSONArray?, bootstrapTag: String, resolverTag: String, strategy: String) {
         if (outbounds == null) return
         for (i in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(i) ?: continue
             val host = outbound.optString("server")
             if (host.isNotBlank() && !isIpLiteral(host) && !outbound.has("domain_resolver")) {
-                outbound.put("domain_resolver", resolver(resolverTag))
+                outbound.put("domain_resolver", resolver(resolverTag, strategy))
             } else if (outbound.has("domain_resolver") &&
                 outbound.optJSONObject("domain_resolver")?.optString("server") == bootstrapTag && resolverTag != bootstrapTag
             ) {
-                outbound.put("domain_resolver", resolver(resolverTag))
+                outbound.put("domain_resolver", resolver(resolverTag, strategy))
             }
         }
     }
 
-    private fun attachDomainResolverToEndpoints(endpoints: JSONArray?, bootstrapTag: String, resolverTag: String) {
+    private fun attachDomainResolverToEndpoints(endpoints: JSONArray?, bootstrapTag: String, resolverTag: String, strategy: String) {
         if (endpoints == null) return
         for (i in 0 until endpoints.length()) {
             val endpoint = endpoints.optJSONObject(i) ?: continue
@@ -221,11 +228,11 @@ object SingBoxDnsNormalizer {
                 address.isNotBlank() && !isIpLiteral(address.substringBeforeLast(':', address))
             }
             if (hasDomainPeer && !endpoint.has("domain_resolver")) {
-                endpoint.put("domain_resolver", resolver(resolverTag))
+                endpoint.put("domain_resolver", resolver(resolverTag, strategy))
             } else if (endpoint.has("domain_resolver") &&
                 endpoint.optJSONObject("domain_resolver")?.optString("server") == bootstrapTag && resolverTag != bootstrapTag
             ) {
-                endpoint.put("domain_resolver", resolver(resolverTag))
+                endpoint.put("domain_resolver", resolver(resolverTag, strategy))
             }
         }
     }
@@ -251,9 +258,9 @@ object SingBoxDnsNormalizer {
         return host to port
     }
 
-    private fun resolver(tag: String) = JSONObject()
+    private fun resolver(tag: String, strategy: String) = JSONObject()
         .put("server", tag)
-        .put("strategy", "prefer_ipv4")
+        .put("strategy", strategy)
 
     private fun firstProxyTag(outbounds: JSONArray?): String? {
         if (outbounds == null) return null
