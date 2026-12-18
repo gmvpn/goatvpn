@@ -82,6 +82,10 @@ object NativeOutboundRoutingPolicy {
 
     fun setSingBoxFinal(route: JSONObject, selectedTag: String, outbounds: JSONArray) {
         require(selectedTag.isNotBlank()) { "sing-box final outbound tag must not be blank" }
+        val selectedExists = (0 until outbounds.length()).any { index ->
+            outbounds.optJSONObject(index)?.optString("tag") == selectedTag
+        }
+        require(selectedExists) { "sing-box final outbound tag does not exist: $selectedTag" }
         val directTags = mutableSetOf<String>()
         for (index in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(index) ?: continue
