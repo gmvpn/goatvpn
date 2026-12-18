@@ -76,6 +76,29 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    fun prefersPhysicalNetworkDnsForBootstrapWithoutDetouringIt() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray()
+                .put(JSONObject().put("type", "https").put("tag", "remote")
+                    .put("server", "1.1.1.1").put("path", "/dns-query"))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
+
+        val servers = config.getJSONObject("dns").getJSONArray("servers")
+        val direct = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .first { it.getString("tag") == "gm-bootstrap-dns-direct" }
+        assertEquals("udp", direct.getString("type"))
+        assertEquals("10.10.10.10", direct.getString("server"))
+        assertFalse(direct.has("detour"))
+        assertEquals("gm-bootstrap-dns-direct", config.getJSONObject("route").getString("default_domain_resolver"))
+        assertEquals("gm-bootstrap-dns-direct", config.getJSONArray("outbounds").getJSONObject(0)
+            .getJSONObject("domain_resolver").getString("server"))
+    }
+
+    @Test
     fun addsRemoteDohOnlyWhenRequestedAndDnsWasMissing() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
