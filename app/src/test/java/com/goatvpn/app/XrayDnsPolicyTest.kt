@@ -28,12 +28,35 @@ class XrayDnsPolicyTest {
         assertEquals("192.0.2.25", dns.getString("clientIp"))
         assertTrue(dns.getBoolean("disableCache"))
         val servers = dns.getJSONArray("servers")
-        assertEquals("https://resolver.example/dns-query", servers.getJSONObject(0).getString("address"))
+        assertEquals("https://cloudflare-dns.com/dns-query", servers.getJSONObject(0).getString("address"))
         assertEquals("UseIPv4", servers.getJSONObject(0).getString("queryStrategy"))
         assertTrue((0 until servers.length()).any {
-            servers.optJSONObject(it)?.optString("address") == "https://cloudflare-dns.com/dns-query"
+            servers.optJSONObject(it)?.optString("address") == "https://resolver.example/dns-query"
         })
         assertEquals("UseIP", dns.getString("queryStrategy"))
+    }
+
+    @Test
+    fun prioritizesProtectedDohAfterSplitDnsAndBeforePlainDns() {
+        val split = JSONObject()
+            .put("address", "https://internal.example/dns-query")
+            .put("domains", JSONArray().put("internal.example"))
+        val plain = JSONObject().put("address", "10.0.0.1")
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("protocol", "vless").put("tag", "node-proxy")
+            ))
+            .put("dns", JSONObject().put("servers", JSONArray().put(plain).put(split)))
+            .put("routing", JSONObject().put("rules", JSONArray()))
+
+        XrayDnsPolicy.apply(config)
+
+        val servers = config.getJSONObject("dns").getJSONArray("servers")
+        assertEquals("https://internal.example/dns-query", servers.getJSONObject(0).getString("address"))
+        assertEquals("https://cloudflare-dns.com/dns-query", servers.getJSONObject(1).getString("address"))
+        assertEquals("https://dns.google/dns-query", servers.getJSONObject(2).getString("address"))
+        assertEquals("10.0.0.1", servers.getJSONObject(3).getString("address"))
+        assertFalse(config.getJSONObject("dns").getBoolean("enableParallelQuery"))
     }
 
     @Test
