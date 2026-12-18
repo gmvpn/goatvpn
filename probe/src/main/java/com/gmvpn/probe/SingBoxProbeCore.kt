@@ -373,9 +373,11 @@ internal class SingBoxProbeCore(context: Context) {
     fun validateDescriptor(descriptor: Map<String, Any?>) {
         ensureSetup()
         val port = ServerSocket(0).use { it.localPort }
-        val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port)).toString()
+        val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
+        ProbeSingBoxConfigNormalizer.prepare(config, "proxy", port, cellularDnsServers())
+        val configJson = config.toString()
         ProbeCrashLog.mark(app, "SINGBOX_CAPABILITY_VALIDATION_BEGIN protocol=${descriptor["protocol"]}")
-        Libbox.checkConfig(config)
+        Libbox.checkConfig(configJson)
         ProbeCrashLog.mark(app, "SINGBOX_CAPABILITY_VALIDATION_OK protocol=${descriptor["protocol"]} engine=${Libbox.version()}")
     }
 
