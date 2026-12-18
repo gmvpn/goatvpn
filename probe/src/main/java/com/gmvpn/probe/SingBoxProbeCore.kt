@@ -332,13 +332,34 @@ internal class SingBoxProbeCore(context: Context) {
         ) as CommandServerHandler
     }
 
+    private fun selectBoundNetworkDnsEndpoint(): String? {
+        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = boundNetwork() ?: return null
+        val servers = runCatching { connectivity.getLinkProperties(network)?.dnsServers.orEmpty() }
+            .getOrDefault(emptyList())
+        val selected = servers.firstOrNull { address ->
+            !address.isAnyLocalAddress && !address.isLoopbackAddress &&
+                !address.isMulticastAddress && !address.isLinkLocalAddress
+        } ?: return null
+        val host = selected.hostAddress?.substringBefore('%') ?: return null
+        return if (host.contains(':')) "[$host]:53" else "$host:53"
+    }
+
     /** Validate renderer output before selecting the native runtime. */
     fun validateDescriptor(descriptor: Map<String, Any?>) {
         ensureSetup()
         val port = ServerSocket(0).use { it.localPort }
-        val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port)).toString()
+        val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
+        val bootstrapDns = selectBoundNetworkDnsEndpoint()
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = "proxy",
+            bootstrapDnsEndpoint = bootstrapDns
+        )
+        ProbeCrashLog.mark(app, "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDns ?: "local-fallback"}")
+        val configJson = config.toString()
         ProbeCrashLog.mark(app, "SINGBOX_CAPABILITY_VALIDATION_BEGIN protocol=${descriptor["protocol"]}")
-        Libbox.checkConfig(config)
+        Libbox.checkConfig(configJson)
         ProbeCrashLog.mark(app, "SINGBOX_CAPABILITY_VALIDATION_OK protocol=${descriptor["protocol"]} engine=${Libbox.version()}")
     }
 
@@ -351,8 +372,15 @@ internal class SingBoxProbeCore(context: Context) {
             ProbeCrashLog.mark(app, "SINGBOX_COMMAND_SERVER_START_BEGIN")
             server.start()
             ProbeCrashLog.mark(app, "SINGBOX_COMMAND_SERVER_STARTED")
-            val config = SingBoxRenderer.renderConfig(descriptor, port)
-            val configJson = JSONObject(config).toString()
+            val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
+            val bootstrapDns = selectBoundNetworkDnsEndpoint()
+            SingBoxDnsNormalizer.normalize(
+                config,
+                remoteDnsDetour = "proxy",
+                bootstrapDnsEndpoint = bootstrapDns
+            )
+            ProbeCrashLog.mark(app, "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDns ?: "local-fallback"}")
+            val configJson = config.toString()
             val summary = safeConfigSummary(JSONObject(configJson), descriptor, port)
             ProbeCrashLog.mark(app, "SINGBOX_CONFIG_RENDERED $summary")
             ProbeCrashLog.mark(app, "SINGBOX_CONFIG_CHECK_BEGIN")
@@ -465,11 +493,14 @@ internal class SingBoxProbeCore(context: Context) {
 
         // Normalize legacy DNS server syntax before sing-box 1.14.9 validation.
         // The bootstrap resolver is independent from the proxy-routed DNS path.
+        val bootstrapDns = selectBoundNetworkDnsEndpoint()
         SingBoxDnsNormalizer.normalize(
             config,
             remoteDnsDetour = finalTag,
-            addRemoteDnsWhenMissing = !config.has("dns")
+            addRemoteDnsWhenMissing = !config.has("dns"),
+            bootstrapDnsEndpoint = bootstrapDns
         )
+        ProbeCrashLog.mark(app, "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDns ?: "local-fallback"}")
         val configJson = config.toString()
         val summary = "rawSingBoxConfig=true outboundCount=${outbounds.length()} selectedOutbound=$finalTag socksPort=$port"
         ProbeCrashLog.mark(app, "SINGBOX_RAW_CONFIG_CHECK_BEGIN $summary")
