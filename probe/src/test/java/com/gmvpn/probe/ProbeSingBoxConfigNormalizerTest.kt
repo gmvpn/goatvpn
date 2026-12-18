@@ -98,6 +98,19 @@ class ProbeSingBoxConfigNormalizerTest {
         assertEquals("proxy", remote.getString("detour"))
         assertEquals("10.20.30.1", bootstrap.getString("server"))
         assertFalse(bootstrap.has("detour"))
+        val dnsRules = dns.getJSONArray("rules")
+        val probeDnsRule = (0 until dnsRules.length()).map { dnsRules.getJSONObject(it) }.first {
+            it.optString("action") == "evaluate" &&
+                it.optJSONArray("inbound")?.optString(0) == "gm-probe-socks"
+        }
+        assertEquals(dns.getString("final"), probeDnsRule.getString("server"))
+        assertEquals("ipv4_only", probeDnsRule.getString("strategy"))
+        assertTrue((0 until dnsRules.length()).any {
+            val rule = dnsRules.getJSONObject(it)
+            rule.optString("action") == "evaluate" &&
+                rule.optString("match_response").isNotBlank() &&
+                rule.optString("server").startsWith("gm-dns-injection-fallback")
+        })
     }
 
     @Test
