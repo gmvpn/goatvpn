@@ -117,7 +117,7 @@ object SingBoxDnsNormalizer {
             val remote = JSONObject()
                 .put("type", "https")
                 .put("tag", REMOTE_TAG)
-                .put("server", "1.1.1.1")
+                .put("server", "cloudflare-dns.com")
                 .put("server_port", 443)
                 .put("path", "/dns-query")
                 .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
