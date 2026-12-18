@@ -53,7 +53,7 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
-    fun migratesLegacyHttpsDnsAndRemovesDetourToEmptyDirect() {
+    fun migratesLegacyHttpsDnsAndPreservesDetourToPlainDirect() {
         val config = JSONObject()
             .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
                 .put("tag", "remote")
@@ -72,7 +72,7 @@ class SingBoxDnsNormalizerTest {
         assertEquals("cloudflare-dns.com", remote.getString("server"))
         assertEquals("/dns-query", remote.getString("path"))
         assertFalse(remote.has("address"))
-        assertFalse(remote.has("detour"))
+        assertEquals("direct", remote.getString("detour"))
         assertTrue(remote.getJSONObject("tls").getBoolean("enabled"))
     }
 
