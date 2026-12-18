@@ -80,11 +80,12 @@ internal object XrayIpFamilyPolicy {
                 }
                 val selected = resolved.distinctBy { it.hostAddress }
                     .filter { address ->
-                        when (family) {
+                        val correctFamily = when (family) {
                             IPV4 -> address is Inet4Address
                             IPV6 -> address is Inet6Address
                             else -> address is Inet4Address || address is Inet6Address
                         }
+                        correctFamily && isUsableResolvedAddress(address)
                     }
                 if (selected.isEmpty()) {
                     throw IllegalStateException(
@@ -118,6 +119,17 @@ internal object XrayIpFamilyPolicy {
         }
 
         return Result(hosts, resolvedHostCount, selectedAddressCount)
+    }
+
+    private fun isUsableResolvedAddress(address: InetAddress): Boolean {
+        if (address.isAnyLocalAddress || address.isLoopbackAddress ||
+            address.isLinkLocalAddress || address.isSiteLocalAddress || address.isMulticastAddress
+        ) return false
+        if (address is Inet6Address) {
+            val first = address.address.firstOrNull()?.toInt()?.and(0xff) ?: return false
+            if (first and 0xfe == 0xfc) return false // IPv6 unique-local address
+        }
+        return true
     }
 
     private fun parseIpLiteral(value: String): InetAddress? {
