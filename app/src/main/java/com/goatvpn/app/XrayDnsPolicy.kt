@@ -8,23 +8,21 @@ import org.json.JSONObject
  * engine. Upstream resolution uses DoH over the already-selected proxy
  * outbound, avoiding dependence on UDP/53 support on the remote proxy.
  *
- * Address family: AAAA answers are withheld (QUERY_STRATEGY = "UseIPv4")
- * until IPv6 egress through the proxy is verified. Diagnostics showed that
- * with "UseIP" nearly all Google traffic (28 of 30 TCP flows) went over IPv6
- * while the app's own IPv6 probes never succeeded for any config, so Google
- * pages hung although every IPv4-based health test passed. Switch the
- * constant back to "UseIP" once a config is known to support IPv6.
+ * DNS query strategy follows the selected outbound family: AUTO keeps
+ * application DNS on IPv4 while proxy-server hostnames are resolved to both
+ * families and dialed with Happy Eyeballs; IPV4 and IPV6 force the matching
+ * DNS answer family. AUTO remains conservative because previous diagnostics
+ * showed Google traffic failing when IPv6 was preferred before egress worked.
  */
 internal object XrayDnsPolicy {
     const val OUTBOUND_TAG = "goat-dns-out"
-    const val QUERY_STRATEGY = "UseIPv4"
-
+    const val DEFAULT_DNS_TAG = "dns-module"
     private val upstreams = listOf(
         "https://cloudflare-dns.com/dns-query",
         "https://dns.google/dns-query"
     )
 
-    fun apply(config: JSONObject) {
+    fun apply(config: JSONObject, ipFamily: String = XrayIpFamilyPolicy.AUTO) {
         val outbounds = config.optJSONArray("outbounds")
             ?: throw IllegalStateException("Xray config has no outbounds")
 
@@ -40,24 +38,54 @@ internal object XrayDnsPolicy {
                 .put("protocol", "dns")
         )
 
-        val servers = JSONArray()
-        upstreams.forEach { upstream -> servers.put(upstream) }
+        // Preserve imported DNS hosts, servers, and resolver options. The
+        // app's DoH upstreams are appended as fallback rather than replacing
+        // user-supplied records and split-DNS servers. The active family policy
+        // is applied explicitly to each nameserver below.
+        val dns = config.optJSONObject("dns")?.let { JSONObject(it.toString()) } ?: JSONObject()
+        val dnsInboundTag = dns.optString("tag").ifBlank { DEFAULT_DNS_TAG }
+        dns.put("tag", dnsInboundTag)
+        val servers = dns.optJSONArray("servers") ?: JSONArray()
+        val existingServerStrings = mutableSetOf<String>()
+        for (index in 0 until servers.length()) {
+            when (val server = servers.opt(index)) {
+                is String -> if (server.isNotBlank()) existingServerStrings += server
+                is JSONObject -> server.optString("address").takeIf { it.isNotBlank() }?.let(existingServerStrings::add)
+            }
+        }
+        upstreams.filterNot { it in existingServerStrings }.forEach { servers.put(it) }
+
+        // The global UseIP policy is required so static outbound host mappings
+        // can contain both A and AAAA. Per-server policy keeps ordinary app DNS
+        // on IPv4 in AUTO unless the user explicitly selected IPv6.
+        val perServerStrategy = XrayIpFamilyPolicy.perServerDnsQueryStrategy(ipFamily)
+        for (index in 0 until servers.length()) {
+            when (val server = servers.opt(index)) {
+                is String -> servers.put(
+                    index,
+                    JSONObject().put("address", server).put("queryStrategy", perServerStrategy)
+                )
+                is JSONObject -> {
+                    if (ipFamily != XrayIpFamilyPolicy.AUTO || !server.has("queryStrategy")) {
+                        server.put("queryStrategy", perServerStrategy)
+                    }
+                }
+            }
+        }
 
         // Pin DoH bootstrap names to their documented anycast addresses.
-        // This keeps TLS hostname verification/SNI intact without requiring
-        // a DNS lookup to resolve the DNS provider itself.
-        val hosts = JSONObject()
-            .put("cloudflare-dns.com", "1.1.1.1")
-            .put("dns.google", "8.8.8.8")
+        // Existing user host overrides take precedence.
+        val hosts = dns.optJSONObject("hosts")?.let { JSONObject(it.toString()) } ?: JSONObject()
+        if (!hosts.has("cloudflare-dns.com")) hosts.put("cloudflare-dns.com", "1.1.1.1")
+        if (!hosts.has("dns.google")) hosts.put("dns.google", "8.8.8.8")
 
-        config.put(
-            "dns",
-            JSONObject()
-                .put("hosts", hosts)
-                .put("servers", servers)
-                .put("queryStrategy", QUERY_STRATEGY)
-                .put("enableParallelQuery", true)
-        )
+        dns.put("hosts", hosts)
+        dns.put("servers", servers)
+        // Global UseIP preserves dual-stack static host mappings in AUTO;
+        // per-server queryStrategy above keeps normal application DNS filtered.
+        dns.put("queryStrategy", XrayIpFamilyPolicy.dnsQueryStrategy(ipFamily))
+        if (!dns.has("enableParallelQuery")) dns.put("enableParallelQuery", true)
+        config.put("dns", dns)
 
         val routing = config.optJSONObject("routing") ?: JSONObject()
         val existingRules = routing.optJSONArray("rules") ?: JSONArray()
@@ -73,11 +101,53 @@ internal object XrayDnsPolicy {
                 .put("outboundTag", OUTBOUND_TAG)
         )
 
+        // Xray's internal DNS inbound is tagged "dns". Route its DoH
+        // transport through the selected proxy outbound; otherwise upstream
+        // DNS can silently use the default/direct route and leak queries.
+        val proxyRoute = primaryProxyRoute(config, outbounds)
+        if (proxyRoute != null) {
+            val (routeField, routeTag) = proxyRoute
+            val alreadyRouted = (0 until existingRules.length()).any { index ->
+                val rule = existingRules.optJSONObject(index) ?: return@any false
+                val inboundTags = rule.optJSONArray("inboundTag") ?: JSONArray()
+                (0 until inboundTags.length()).any { inboundTags.optString(it) == dnsInboundTag } &&
+                    (rule.optString("outboundTag").isNotBlank() || rule.optString("balancerTag").isNotBlank())
+            }
+            if (!alreadyRouted) {
+                rules.put(
+                    JSONObject()
+                        .put("type", "field")
+                        .put("inboundTag", JSONArray().put(dnsInboundTag))
+                        .put(routeField, routeTag)
+                )
+            }
+        }
+
         for (index in 0 until existingRules.length()) {
             rules.put(existingRules.get(index))
         }
 
         routing.put("rules", rules)
         config.put("routing", routing)
+    }
+
+    private fun primaryProxyRoute(config: JSONObject, outbounds: JSONArray): Pair<String, String>? {
+        val balancers = config.optJSONObject("routing")?.optJSONArray("balancers")
+        if (balancers != null) {
+            for (index in 0 until balancers.length()) {
+                val tag = balancers.optJSONObject(index)?.optString("tag").orEmpty()
+                if (tag.isNotBlank()) return "balancerTag" to tag
+            }
+        }
+        for (index in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(index) ?: continue
+            val tag = outbound.optString("tag")
+            val protocol = outbound.optString("protocol").lowercase()
+            if (tag.isBlank() || tag == OUTBOUND_TAG) continue
+            if (protocol in setOf("freedom", "blackhole", "dns")) continue
+            if (tag in setOf("direct", "block", "dns-out")) continue
+            return "outboundTag" to tag
+        }
+        return null
     }
 }

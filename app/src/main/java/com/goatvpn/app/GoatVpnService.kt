@@ -8,6 +8,7 @@ import com.gmvpn.engine.EngineRoutePlanner
 import com.gmvpn.engine.NativeOutboundRoutingPolicy
 import com.gmvpn.engine.ShareLinkParser
 import com.gmvpn.engine.SingBoxRenderer
+import com.gmvpn.engine.SingBoxDnsNormalizer
 import com.gmvpn.engine.SubscriptionTextNormalizer
 import com.gmvpn.engine.ClashYamlParser
 import com.gmvpn.engine.WireGuardConfigParser
@@ -376,6 +377,107 @@ class GoatVpnService : VpnService() {
      * correctly. Prefer the validated physical network's resolver, the same
      * choice the test processes make, and fall back to the public one.
      */
+    private fun logXrayDnsPolicy(config: JSONObject, ipFamily: String, stage: String) {
+        val dns = config.optJSONObject("dns") ?: JSONObject()
+        val servers = dns.optJSONArray("servers") ?: JSONArray()
+        val serverSummary = (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
+            .joinToString("|") { server ->
+                "${server.optString("tag")}:${server.optString("address")}:${server.optString("queryStrategy")}"
+            }
+        val dnsTag = dns.optString("tag").ifBlank { XrayDnsPolicy.DEFAULT_DNS_TAG }
+        val rules = config.optJSONObject("routing")?.optJSONArray("rules") ?: JSONArray()
+        val dnsRoute = (0 until rules.length()).mapNotNull { rules.optJSONObject(it) }.firstOrNull { rule ->
+            val tags = rule.optJSONArray("inboundTag") ?: JSONArray()
+            (0 until tags.length()).any { tags.optString(it) == dnsTag }
+        }
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "XRAY_DNS_POLICY_READY",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "stage" to stage,
+                "dnsModuleTag" to dnsTag,
+                "dnsServerCount" to servers.length(),
+                "dnsServers" to serverSummary,
+                "dnsHostsCount" to (dns.optJSONObject("hosts")?.length() ?: 0),
+                "dnsModuleRoute" to (dnsRoute?.optString("outboundTag")?.takeIf { it.isNotBlank() }
+                    ?: dnsRoute?.optString("balancerTag").orEmpty()),
+                "queryStrategy" to dns.optString("queryStrategy"),
+                "ipFamily" to ipFamily
+            )
+        )
+    }
+
+    private fun logSingBoxDnsSummary(config: JSONObject, stage: String) {
+        val dns = config.optJSONObject("dns") ?: JSONObject()
+        val servers = dns.optJSONArray("servers") ?: JSONArray()
+        val serverSummary = (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
+            .joinToString("|") { server ->
+                "${server.optString("tag")}:${server.optString("type")}:${server.optString("server")}:${server.optString("detour")}:${server.optJSONObject("domain_resolver")?.optString("server").orEmpty()}"
+            }
+        val route = config.optJSONObject("route") ?: JSONObject()
+        val rules = route.optJSONArray("rules") ?: JSONArray()
+        val firstRule = rules.optJSONObject(0)
+        val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
+        val resolverCount = (0 until outbounds.length()).count { index ->
+            outbounds.optJSONObject(index)?.has("domain_resolver") == true
+        }
+        Log.i(
+            "GoatVPN",
+            "SINGBOX_DNS_NORMALIZED stage=$stage final=${dns.optString("final")} defaultResolver=${route.optString("default_domain_resolver")} serverCount=${servers.length()} servers=$serverSummary firstRouteAction=${firstRule?.optString("action").orEmpty()} outboundResolverCount=$resolverCount"
+        )
+    }
+
+    private fun resolveProxyHostOnPhysicalNetwork(hostname: String): List<InetAddress> {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
+            as android.net.ConnectivityManager
+        val candidates = manager.allNetworks.mapNotNull { network ->
+            val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            ) return@mapNotNull null
+            val priority = when {
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> 0
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
+                else -> 2
+            }
+            network to priority
+        }.sortedBy { it.second }
+
+        var lastFailure: Throwable? = null
+        for ((network, _) in candidates) {
+            val addresses = runCatching { network.getAllByName(hostname).toList() }
+                .onFailure {
+                    lastFailure = it
+                    DiagnosticLogger.record(
+                        category = "DNS",
+                        event = "XRAY_BOOTSTRAP_DNS_RESOLVE_FAILED",
+                        module = "GoatVpnService",
+                        fields = mapOf("hostname" to hostname, "network" to network.toString(), "error" to it.javaClass.simpleName)
+                    )
+                }
+                .getOrDefault(emptyList())
+            if (addresses.isNotEmpty()) {
+                DiagnosticLogger.record(
+                    category = "DNS",
+                    event = "XRAY_BOOTSTRAP_DNS_RESOLVED",
+                    module = "GoatVpnService",
+                    fields = mapOf(
+                        "hostname" to hostname,
+                        "network" to network.toString(),
+                        "answers" to addresses.joinToString(",") { it.hostAddress ?: "" }
+                    )
+                )
+                return addresses
+            }
+        }
+        throw IllegalStateException(
+            "Unable to resolve proxy server hostname on any validated physical network: $hostname",
+            lastFailure
+        )
+    }
+
     private fun selectMainCoreDnsEndpoint(): Pair<String, String> {
         return runCatching {
             val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
@@ -440,7 +542,7 @@ class GoatVpnService : VpnService() {
                 DiagnosticLogger.record(
                     category = "VPN",
                     event = "MAIN_CORE_DNS_CONFIGURED",
-                    level = if (dnsSource.startsWith("FALLBACK")) "WARN" else "INFO",
+                    level = if (dnsSource.contains("FALLBACK")) "WARN" else "INFO",
                     module = "GoatVpnService",
                     fields = mapOf(
                         "endpoint" to dnsEndpoint,
@@ -1477,7 +1579,9 @@ class GoatVpnService : VpnService() {
 
     private fun createXrayConfig(
         fd: Int,
-        outbounds: JSONArray
+        outbounds: JSONArray,
+        ipFamily: String,
+        outboundDnsHosts: JSONObject
     ): String {
 
         val tunInbound = JSONObject()
@@ -1531,20 +1635,17 @@ class GoatVpnService : VpnService() {
         // Keep DNS handling inside the same Xray data plane as application
         // traffic. This prevents raw DNS/UDP packets from depending on remote
         // proxy UDP support and preserves both A and AAAA answers.
-        XrayDnsPolicy.apply(config)
-        DiagnosticLogger.record(
-            category = "DNS",
-            event = "TUN_DNS_POLICY_CONFIGURED",
-            module = "GoatVpnService",
-            fields = mapOf(
-                "inboundTag" to "tun-in",
-                "outboundTag" to XrayDnsPolicy.OUTBOUND_TAG,
-                "matchedPort" to 53,
-                "upstreamCount" to 2,
-                "transport" to "DoH",
-                "queryStrategy" to XrayDnsPolicy.QUERY_STRATEGY
-            )
-        )
+        val dns = config.optJSONObject("dns") ?: JSONObject()
+        val dnsHosts = dns.optJSONObject("hosts") ?: JSONObject()
+        val outboundHostKeys = outboundDnsHosts.keys()
+        while (outboundHostKeys.hasNext()) {
+            val hostname = outboundHostKeys.next()
+            dnsHosts.put(hostname, outboundDnsHosts.get(hostname))
+        }
+        dns.put("hosts", dnsHosts)
+        config.put("dns", dns)
+        XrayDnsPolicy.apply(config, ipFamily)
+        logXrayDnsPolicy(config, ipFamily, "generated")
 
         ensureXrayMetricsPort()?.let { port ->
             config.put(
@@ -1590,11 +1691,27 @@ class GoatVpnService : VpnService() {
             }
         }
         require(outbounds.length() > 0) { "Xray adapter produced no outbounds" }
-        XrayIpFamilyPolicy.apply(outbounds, ipFamily)
+        val familyResult = XrayIpFamilyPolicy.apply(
+            outbounds,
+            ipFamily,
+            ::resolveProxyHostOnPhysicalNetwork
+        )
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "XRAY_OUTBOUND_HOSTS_RESOLVED",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "ipFamily" to ipFamily,
+                "resolvedHostCount" to familyResult.resolvedHostCount,
+                "selectedAddressCount" to familyResult.selectedAddressCount
+            )
+        )
 
         return createXrayConfig(
             fd = fd,
-            outbounds = outbounds
+            outbounds = outbounds,
+            ipFamily = ipFamily,
+            outboundDnsHosts = familyResult.dnsHosts
         )
     }
 
@@ -1621,10 +1738,22 @@ class GoatVpnService : VpnService() {
                 val json = when (plan.format) {
                     EngineRoutePlanner.InputFormat.SHARE_LINK -> {
                         val descriptors = ShareLinkParser.parseSubscriptionDescriptors(SubscriptionTextNormalizer.decode(rawConfig))
-                        JSONObject(SingBoxRenderer.renderVpnConfig(descriptors)).toString()
+                        val config = JSONObject(SingBoxRenderer.renderVpnConfig(descriptors))
+                        val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
+                        val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.contains("FALLBACK") }
+                        SingBoxDnsNormalizer.normalize(
+                            config,
+                            remoteDnsDetour = "proxy",
+                            bootstrapDnsEndpoint = bootstrapDnsEndpoint,
+                            ipFamily = ipFamily,
+                            ensureDnsHijack = true
+                        )
+                        Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
+                        logSingBoxDnsSummary(config, "share-link")
+                        config.toString()
                     }
                     EngineRoutePlanner.InputFormat.SING_BOX_JSON,
-                    EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY -> buildNativeSingBoxVpnConfig(rawConfig)
+                    EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY -> buildNativeSingBoxVpnConfig(rawConfig, ipFamily)
                     EngineRoutePlanner.InputFormat.XRAY_JSON ->
                         throw IllegalArgumentException("Xray JSON cannot be started by sing-box")
                 }
@@ -1652,7 +1781,7 @@ class GoatVpnService : VpnService() {
         }
     }
 
-    private fun buildNativeSingBoxVpnConfig(rawConfig: String): String {
+    private fun buildNativeSingBoxVpnConfig(rawConfig: String, ipFamily: String): String {
         val normalized = SubscriptionTextNormalizer.decode(rawConfig)
         val adapted = runCatching { SingBoxSubscriptionAdapter.parse(normalized) }.getOrNull()
             ?: runCatching { ClashYamlParser.parse(normalized) }.getOrNull()
@@ -1716,112 +1845,18 @@ class GoatVpnService : VpnService() {
         root.put("outbounds", outbounds)
         if (endpoints.length() > 0) root.put("endpoints", endpoints)
         if (selectedTag == "gm-native-endpoint-selector") {
-            val dns = root.optJSONObject("dns")
-            val servers = dns?.optJSONArray("servers")
-            if (servers != null) {
-                for (index in 0 until servers.length()) {
-                    val server = servers.optJSONObject(index) ?: continue
-                    if (server.optString("detour") == "gm-probe-endpoint-selector") {
-                        server.put("detour", selectedTag)
-                    }
-                }
-            }
-            val existingRoute = root.optJSONObject("route")
-            if (existingRoute?.optString("final") == "gm-probe-endpoint-selector") {
-                existingRoute.put("final", selectedTag)
-            }
-        }
-        val originalInbounds = root.optJSONArray("inbounds") ?: JSONArray()
-        val originalInboundTags = (0 until originalInbounds.length())
-            .mapNotNull { originalInbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
-            .distinct()
-        val tunTag = "tun-in"
-        val route = root.optJSONObject("route") ?: JSONObject()
-        val rules = route.optJSONArray("rules") ?: JSONArray()
-        for (index in 0 until rules.length()) {
-            val rule = rules.optJSONObject(index) ?: continue
-            when (val inboundValue = rule.opt("inbound")) {
-                is String -> {
-                    require(inboundValue in originalInboundTags) {
-                        "Native sing-box route references unknown inbound tag: " + inboundValue
-                    }
-                    rule.put("inbound", tunTag)
-                }
-                is JSONArray -> {
-                    val mapped = JSONArray()
-                    for (tagIndex in 0 until inboundValue.length()) {
-                        val oldTag = inboundValue.getString(tagIndex)
-                        require(oldTag in originalInboundTags) {
-                            "Native sing-box route references unknown inbound tag: " + oldTag
-                        }
-                        if ((0 until mapped.length()).none { mapped.getString(it) == tunTag }) mapped.put(tunTag)
-                    }
-                    rule.put("inbound", mapped)
-                }
-            }
-        }
-        val tunInbound = JSONObject()
-            .put("type", "tun")
-            .put("tag", tunTag)
-            .put("address", JSONArray().put("10.0.0.1/30").put("fd00:676f:6174::1/126"))
-            .put("mtu", 1300)
-            .put("auto_route", false)
-            .put("strict_route", false)
-            .put("stack", "system")
-        root.put("inbounds", JSONArray().put(tunInbound))
-
-        NativeOutboundRoutingPolicy.setSingBoxFinal(route, selectedTag ?: throw IllegalArgumentException("sing-box proxy outbound was not selected"), outbounds)
-        route.put("auto_detect_interface", false)
-        if ((0 until rules.length()).none { rules.optJSONObject(it)?.optString("action") == "hijack-dns" }) {
-            rules.put(JSONObject().put("protocol", "dns").put("action", "hijack-dns"))
-        }
-        route.put("rules", rules)
-        root.put("route", route)
-        val dns = root.optJSONObject("dns")
-        if (dns == null) {
-            root.put("dns", JSONObject()
-                .put("servers", JSONArray().put(
-                    JSONObject()
-                        .put("type", "https")
-                        .put("tag", "goat-remote-dns")
-                        .put("server", "1.1.1.1")
-                        .put("server_port", 443)
-                        .put("path", "/dns-query")
-                        .put("tls", JSONObject()
-                            .put("enabled", true)
-                            .put("server_name", "cloudflare-dns.com"))
-                        .put("detour", selectedTag)
-                ))
-                .put("final", "goat-remote-dns"))
-        } else {
-            // Migrate legacy HTTPS DNS entries: sing-box 1.14 removed the
-            // old "address": "https://..." server format.
-            val dnsServers = dns.optJSONArray("servers")
-            if (dnsServers != null) {
-                for (index in 0 until dnsServers.length()) {
-                    val server = dnsServers.optJSONObject(index) ?: continue
-                    val legacyAddress = server.optString("address")
-                    if (!legacyAddress.startsWith("https://", ignoreCase = true)) continue
-                    val uri = runCatching { java.net.URI(legacyAddress) }.getOrNull() ?: continue
-                    val host = uri.host ?: continue
-                    val tls = server.optJSONObject("tls") ?: JSONObject()
-                    tls.put("enabled", true)
-                    if (tls.optString("server_name").isBlank()) {
-                        val serverName = when (host.lowercase()) {
-                            "1.1.1.1", "1.0.0.1" -> "cloudflare-dns.com"
-                            "8.8.8.8", "8.8.4.4" -> "dns.google"
-                            else -> if (host.any { it.isLetter() }) host else ""
-                        }
-                        if (serverName.isNotBlank()) tls.put("server_name", serverName)
-                    }
-                    server.remove("address")
-                    server.put("type", "https")
-                    server.put("server", host)
-                    server.put("server_port", uri.port.takeIf { it in 1..65535 } ?: 443)
-                    server.put("path", uri.rawPath?.takeIf { it.isNotBlank() } ?: "/dns-query")
-                    server.put("tls", tls)
-                }
-            }
+            val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
+            val bootstrapDnsEndpoint = selectedDnsEndpoint.takeUnless { dnsSource.contains("FALLBACK") }
+            SingBoxDnsNormalizer.normalize(
+                root,
+                remoteDnsDetour = selectedTag,
+                addRemoteDnsWhenMissing = (root.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0) == 0,
+                bootstrapDnsEndpoint = bootstrapDnsEndpoint,
+                ipFamily = ipFamily,
+                ensureDnsHijack = true
+            )
+            Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
+            logSingBoxDnsSummary(root, "native")
         }
         return root.toString()
     }
@@ -1849,7 +1884,30 @@ class GoatVpnService : VpnService() {
         }
         val outbounds = root.optJSONArray("outbounds")
             ?: throw IllegalArgumentException("Xray JSON has no outbounds")
-        XrayIpFamilyPolicy.apply(outbounds, ipFamily)
+        val familyResult = XrayIpFamilyPolicy.apply(
+            outbounds,
+            ipFamily,
+            ::resolveProxyHostOnPhysicalNetwork
+        )
+        val existingDns = root.optJSONObject("dns") ?: JSONObject()
+        val existingHosts = existingDns.optJSONObject("hosts") ?: JSONObject()
+        val resolvedKeys = familyResult.dnsHosts.keys()
+        while (resolvedKeys.hasNext()) {
+            val hostname = resolvedKeys.next()
+            existingHosts.put(hostname, familyResult.dnsHosts.get(hostname))
+        }
+        existingDns.put("hosts", existingHosts)
+        root.put("dns", existingDns)
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "XRAY_OUTBOUND_HOSTS_RESOLVED",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "ipFamily" to ipFamily,
+                "resolvedHostCount" to familyResult.resolvedHostCount,
+                "selectedAddressCount" to familyResult.selectedAddressCount
+            )
+        )
         val env = root.optJSONObject("env") ?: JSONObject()
         env.put("xray.tun.fd", fd.toString())
         root.put("env", env)
@@ -1858,6 +1916,8 @@ class GoatVpnService : VpnService() {
             .mapNotNull { originalInbounds.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
             .distinct()
         val tunTag = "tun-in"
+        val dnsInboundTag = root.optJSONObject("dns")?.optString("tag").orEmpty()
+            .ifBlank { XrayDnsPolicy.DEFAULT_DNS_TAG }
         val routing = root.optJSONObject("routing")
         val routingRules = routing?.optJSONArray("rules")
         if (routingRules != null) {
@@ -1872,6 +1932,10 @@ class GoatVpnService : VpnService() {
                 val mapped = JSONArray()
                 for (tagIndex in 0 until values.length()) {
                     val oldTag = values.getString(tagIndex)
+                    if (oldTag == "dns" || oldTag == "dns-module" || oldTag == dnsInboundTag) {
+                        if ((0 until mapped.length()).none { mapped.getString(it) == oldTag }) mapped.put(oldTag)
+                        continue
+                    }
                     require(oldTag in originalInboundTags) {
                         "Native Xray route references unknown inbound tag: " + oldTag
                     }
@@ -1902,7 +1966,8 @@ class GoatVpnService : VpnService() {
                 .put("statsOutboundUplink", true)
                 .put("statsOutboundDownlink", true)))
         }
-        XrayDnsPolicy.apply(root)
+        XrayDnsPolicy.apply(root, ipFamily)
+        logXrayDnsPolicy(root, ipFamily, "native")
         ensureXrayMetricsPort()?.let { port ->
             root.put("metrics", JSONObject().put("listen", "127.0.0.1:" + port))
         }
@@ -2135,11 +2200,15 @@ class GoatVpnService : VpnService() {
         // Prepare the selected engine's native config before interrupting the
         // currently active data plane. sing-box is preferred by EngineRoutePlanner;
         // Xray is used only for native Xray input or a sing-box adapter gap.
+        val initialIpFamily = when (EngineRoutePlanner.plan(latestConfig.config).engine) {
+            EngineRoutePlanner.Engine.XRAY -> XrayIpFamilyPolicy.IPV4
+            EngineRoutePlanner.Engine.SING_BOX -> XrayIpFamilyPolicy.AUTO
+        }
         val newPreparedCore = try {
             prepareCoreConfig(
                 fd = fd,
                 rawConfig = latestConfig.config,
-                ipFamily = XrayIpFamilyPolicy.IPV4
+                ipFamily = initialIpFamily
             )
         } catch (error: Exception) {
             Log.e("GoatVPN", "SWITCH_CONFIG_PREPARATION_FAILED id=${latestConfig.id}", error)

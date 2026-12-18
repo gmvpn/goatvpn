@@ -1,0 +1,274 @@
+package com.gmvpn.engine
+
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SingBoxDnsNormalizerTest {
+    @Test
+    fun addsLocalBootstrapAndDefaultResolverForProxyHostnames() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "hysteria2")
+                .put("tag", "proxy")
+                .put("server", "node.example.com")
+                .put("server_port", 443)))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config)
+
+        val dns = config.getJSONObject("dns")
+        val bootstrap = (0 until dns.getJSONArray("servers").length())
+            .map { dns.getJSONArray("servers").getJSONObject(it) }
+            .first { it.getString("tag") == SingBoxDnsNormalizer.BOOTSTRAP_TAG }
+        assertEquals("local", bootstrap.getString("type"))
+        assertTrue(bootstrap.getBoolean("prefer_go"))
+        assertEquals(SingBoxDnsNormalizer.BOOTSTRAP_TAG, config.getJSONObject("route").getString("default_domain_resolver"))
+        assertEquals(
+            SingBoxDnsNormalizer.BOOTSTRAP_TAG,
+            config.getJSONArray("outbounds").getJSONObject(0).getJSONObject("domain_resolver").getString("server")
+        )
+    }
+
+    @Test
+    fun doesNotOverrideExplicitDomainResolverOrAddResolverToIpOutbound() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray()
+                .put(JSONObject().put("type", "local").put("tag", "custom-dns").put("prefer_go", true))))
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("type", "vless").put("tag", "proxy").put("server", "203.0.113.8"))
+                .put(JSONObject().put("type", "trojan").put("tag", "other").put("server", "node.example.com")
+                    .put("domain_resolver", JSONObject().put("server", "custom-dns"))))
+            .put("route", JSONObject().put("default_domain_resolver", "custom-dns"))
+
+        SingBoxDnsNormalizer.normalize(config)
+
+        assertFalse(config.getJSONArray("outbounds").getJSONObject(0).has("domain_resolver"))
+        assertEquals("custom-dns", config.getJSONArray("outbounds").getJSONObject(1)
+            .getJSONObject("domain_resolver").getString("server"))
+        assertEquals("custom-dns", config.getJSONObject("route").getString("default_domain_resolver"))
+    }
+
+    @Test
+    fun migratesLegacyHttpsDnsAndRemovesDetourToEmptyDirect() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
+                .put("tag", "remote")
+                .put("address", "https://cloudflare-dns.com/dns-query")
+                .put("detour", "direct"))))
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("type", "direct").put("tag", "direct").put("options", JSONObject()))
+                .put(JSONObject().put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config)
+
+        val remote = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
+        assertEquals("https", remote.getString("type"))
+        assertEquals("remote", config.getJSONObject("dns").getString("final"))
+        assertEquals("cloudflare-dns.com", remote.getString("server"))
+        assertEquals("/dns-query", remote.getString("path"))
+        assertFalse(remote.has("address"))
+        assertFalse(remote.has("detour"))
+        assertTrue(remote.getJSONObject("tls").getBoolean("enabled"))
+    }
+
+    @Test
+    fun prefersPhysicalNetworkDnsForBootstrapWithoutDetouringIt() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray()
+                .put(JSONObject().put("type", "https").put("tag", "remote")
+                    .put("server", "1.1.1.1").put("path", "/dns-query"))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
+
+        val servers = config.getJSONObject("dns").getJSONArray("servers")
+        val direct = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .first { it.getString("tag") == "gm-bootstrap-dns-direct" }
+        assertEquals("udp", direct.getString("type"))
+        assertEquals("10.10.10.10", direct.getString("server"))
+        assertFalse(direct.has("detour"))
+        assertEquals("gm-bootstrap-dns-direct", config.getJSONObject("route").getString("default_domain_resolver"))
+        assertEquals("gm-bootstrap-dns-direct", config.getJSONArray("outbounds").getJSONObject(0)
+            .getJSONObject("domain_resolver").getString("server"))
+    }
+
+    @Test
+    fun migratesLegacyDnsServersWithoutInjectingBootstrapState() {
+        val config = JSONObject().put("dns", JSONObject().put("servers", JSONArray().put(
+            JSONObject().put("tag", "legacy-local").put("address", "udp://127.0.0.1:53")
+        )))
+
+        SingBoxDnsNormalizer.migrateLegacyDnsServers(config)
+
+        val dns = config.getJSONObject("dns")
+        val server = dns.getJSONArray("servers").getJSONObject(0)
+        assertEquals("udp", server.getString("type"))
+        assertEquals("127.0.0.1", server.getString("server"))
+        assertFalse(dns.has("final"))
+        assertEquals(1, dns.getJSONArray("servers").length())
+    }
+
+    @Test
+    fun resolvesDnsServerHostnamesAndIsIdempotentForBootstrapEndpoint() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
+                .put("type", "https").put("tag", "remote").put("server", "dns.google")
+                .put("server_port", 443).put("path", "/dns-query"))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
+        SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
+
+        val servers = config.getJSONObject("dns").getJSONArray("servers")
+        assertEquals(3, servers.length())
+        val remote = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .first { it.getString("tag") == "remote" }
+        assertEquals("gm-bootstrap-dns-direct", remote.getJSONObject("domain_resolver").getString("server"))
+        assertEquals("gm-bootstrap-dns-direct", config.getJSONObject("route").getString("default_domain_resolver"))
+    }
+
+    @Test
+    fun replacesMissingDomainResolverTagsWithValidBootstrapServer() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray().put(JSONObject()
+                .put("type", "https").put("tag", "remote").put("server", "dns.google"))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")
+                .put("domain_resolver", "missing-dns-tag")))
+
+        SingBoxDnsNormalizer.normalize(config)
+
+        assertEquals(
+            "gm-bootstrap-dns",
+            config.getJSONArray("outbounds").getJSONObject(0)
+                .getJSONObject("domain_resolver").getString("server")
+        )
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsDuplicateDnsServerTags() {
+        val config = JSONObject().put("dns", JSONObject().put("servers", JSONArray()
+            .put(JSONObject().put("type", "udp").put("tag", "duplicate").put("server", "1.1.1.1"))
+            .put(JSONObject().put("type", "udp").put("tag", "duplicate").put("server", "8.8.8.8"))))
+
+        SingBoxDnsNormalizer.normalize(config)
+    }
+
+    @Test
+    fun physicalBootstrapResolverOverridesConfiguredBootstrapButPreservesDnsFinal() {
+        val config = JSONObject()
+            .put("dns", JSONObject()
+                .put("final", "dns-remote")
+                .put("servers", JSONArray()
+                    .put(JSONObject().put("type", "local").put("tag", "dns-local"))
+                    .put(JSONObject().put("type", "udp").put("tag", "dns-direct")
+                        .put("server", "1.1.1.1").put("server_port", 53))
+                    .put(JSONObject().put("type", "https").put("tag", "dns-remote")
+                        .put("server", "dns.cloudflare.com").put("server_port", 443)
+                        .put("domain_resolver", JSONObject().put("server", "dns-direct")))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")
+                .put("domain_resolver", JSONObject().put("server", "dns-direct"))))
+            .put("route", JSONObject().put("final", "proxy")
+                .put("default_domain_resolver", "dns-direct"))
+
+        SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
+
+        val resolverTag = "gm-bootstrap-dns-direct"
+        assertEquals("dns-remote", config.getJSONObject("dns").getString("final"))
+        assertEquals(resolverTag, config.getJSONObject("route").getString("default_domain_resolver"))
+        assertEquals(
+            resolverTag,
+            config.getJSONArray("outbounds").getJSONObject(0)
+                .getJSONObject("domain_resolver").getString("server")
+        )
+        val remote = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(2)
+        assertEquals(resolverTag, remote.getJSONObject("domain_resolver").getString("server"))
+    }
+
+    @Test
+    fun doesNotTreatBracketedIpv6WireGuardEndpointAsHostname() {
+        val config = JSONObject()
+            .put("endpoints", JSONArray().put(JSONObject()
+                .put("type", "wireguard").put("tag", "wg")
+                .put("peers", JSONArray().put(JSONObject().put("address", "[2001:db8::1]:51820")))))
+
+        SingBoxDnsNormalizer.normalize(config)
+
+        assertFalse(config.getJSONArray("endpoints").getJSONObject(0).has("domain_resolver"))
+    }
+
+    @Test
+    fun migratesLegacyRouteAndDnsRulesToExplicitActions() {
+        val config = JSONObject()
+            .put("dns", JSONObject().put("rules", JSONArray()
+                .put(JSONObject().put("domain_suffix", JSONArray().put("example.com")).put("server", "remote"))))
+            .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
+            .put("route", JSONObject().put("rules", JSONArray()
+                .put(JSONObject().put("domain", JSONArray().put("example.com")).put("outbound", "proxy"))))
+
+        SingBoxDnsNormalizer.normalize(config)
+
+        assertEquals("route", config.getJSONObject("dns").getJSONArray("rules")
+            .getJSONObject(0).getString("action"))
+        assertEquals("route", config.getJSONObject("route").getJSONArray("rules")
+            .getJSONObject(0).getString("action"))
+    }
+
+    @Test
+    fun ensuresTunDnsHijackRuleIsFirstAndDoesNotDuplicate() {
+        val userRule = JSONObject().put("action", "route").put("outbound", "proxy")
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
+            .put("route", JSONObject().put("rules", JSONArray().put(userRule)))
+
+        SingBoxDnsNormalizer.normalize(config, ensureDnsHijack = true)
+        SingBoxDnsNormalizer.normalize(config, ensureDnsHijack = true)
+
+        val rules = config.getJSONObject("route").getJSONArray("rules")
+        assertEquals(2, rules.length())
+        assertEquals("dns", rules.getJSONObject(0).getString("protocol"))
+        assertEquals("hijack-dns", rules.getJSONObject(0).getString("action"))
+        assertEquals("proxy", rules.getJSONObject(1).getString("outbound"))
+    }
+
+    @Test
+    fun appliesIpv6OnlyStrategyToProxyDomainResolutionWhenRequested() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config, ipFamily = "IPV6")
+
+        assertEquals("ipv6_only", config.getJSONArray("outbounds").getJSONObject(0)
+            .getJSONObject("domain_resolver").getString("strategy"))
+    }
+
+    @Test
+    fun addsRemoteDohOnlyWhenRequestedAndDnsWasMissing() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config, remoteDnsDetour = "proxy", addRemoteDnsWhenMissing = true)
+
+        val dns = config.getJSONObject("dns")
+        assertEquals(SingBoxDnsNormalizer.REMOTE_TAG, dns.getString("final"))
+        val remote = (0 until dns.getJSONArray("servers").length())
+            .map { dns.getJSONArray("servers").getJSONObject(it) }
+            .first { it.getString("tag") == SingBoxDnsNormalizer.REMOTE_TAG }
+        assertEquals("https", remote.getString("type"))
+        assertEquals("proxy", remote.getString("detour"))
+        assertEquals("1.1.1.1", remote.getString("server"))
+    }
+}

@@ -1,8 +1,9 @@
 package com.gmvpn.probe
 
+import com.gmvpn.engine.SingBoxDnsNormalizer
+
 import org.json.JSONArray
 import org.json.JSONObject
-import java.net.URI
 
 /**
  * Converts imported sing-box documents into an isolated Probe-only SOCKS path.
@@ -47,8 +48,20 @@ internal object ProbeSingBoxConfigNormalizer {
         route.put("auto_detect_interface", false)
         config.put("route", route)
 
-        migrateLegacyHttpsDns(config)
+        SingBoxDnsNormalizer.migrateLegacyDnsServers(config)
         configureCellularDns(config, cellularDnsServers)
+
+        val bootstrapHost = cellularDnsServers.firstOrNull { !it.contains(":") }
+            ?: cellularDnsServers.firstOrNull()
+        val bootstrapEndpoint = bootstrapHost?.let {
+            if (it.contains(":")) "[$it]:53" else "$it:53"
+        }
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = finalTag,
+            bootstrapDnsEndpoint = bootstrapEndpoint,
+            ensureDnsHijack = false
+        )
     }
 
     /**
@@ -113,34 +126,4 @@ internal object ProbeSingBoxConfigNormalizer {
         config.put("dns", dns)
     }
 
-    private fun migrateLegacyHttpsDns(config: JSONObject) {
-        val servers = config.optJSONObject("dns")?.optJSONArray("servers") ?: return
-        for (index in 0 until servers.length()) {
-            val server = servers.optJSONObject(index) ?: continue
-            val address = server.optString("address")
-            if (!address.startsWith("https://", ignoreCase = true)) continue
-            val uri = runCatching { URI(address) }.getOrNull() ?: continue
-            val host = uri.host ?: continue
-
-            val tls = server.optJSONObject("tls") ?: JSONObject()
-            tls.put("enabled", true)
-            if (tls.optString("server_name").isBlank()) {
-                val serverName = when (host.lowercase()) {
-                    "1.1.1.1", "1.0.0.1" -> "cloudflare-dns.com"
-                    "8.8.8.8", "8.8.4.4" -> "dns.google"
-                    else -> if (host.any { it.isLetter() }) host else ""
-                }
-                if (serverName.isNotBlank()) tls.put("server_name", serverName)
-            }
-
-            val path = uri.rawPath?.takeIf { it.isNotBlank() } ?: "/dns-query"
-            val fullPath = path + (uri.rawQuery?.let { "?$it" } ?: "")
-            server.remove("address")
-            server.put("type", "https")
-            server.put("server", host)
-            server.put("server_port", uri.port.takeIf { it in 1..65535 } ?: 443)
-            server.put("path", fullPath)
-            server.put("tls", tls)
-        }
-    }
 }

@@ -48,7 +48,9 @@ class ProbeSingBoxConfigNormalizerTest {
         assertEquals("1.1.1.1", migrated.getString("server"))
         assertEquals(443, migrated.getInt("server_port"))
         assertEquals("/dns-query?name=example.org", migrated.getString("path"))
-        assertEquals("cloudflare-dns.com", migrated.getJSONObject("tls").getString("server_name"))
+        // The legacy URL uses an IP literal, so do not invent a TLS SNI hostname.
+        // A provider-specific server_name must only be preserved when explicitly supplied.
+        assertFalse(migrated.getJSONObject("tls").has("server_name"))
         assertTrue(migrated.getJSONObject("tls").getBoolean("enabled"))
         assertEquals("proxy", migrated.getString("detour"))
     }
@@ -59,11 +61,12 @@ class ProbeSingBoxConfigNormalizerTest {
             .put("server", "dns.google").put("server_port", 443)
             .put("tls", JSONObject().put("enabled", true))
         val config = JSONObject().put("dns", JSONObject().put("servers", JSONArray().put(server)))
-        val before = server.toString()
-
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 12345)
 
-        assertEquals(before, config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0).toString())
+        val normalized = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
+        assertEquals("https", normalized.getString("type"))
+        assertEquals("dns.google", normalized.getString("server"))
+        assertEquals("gm-bootstrap-dns", normalized.getJSONObject("domain_resolver").getString("server"))
     }
 
     @Test
@@ -98,7 +101,25 @@ class ProbeSingBoxConfigNormalizerTest {
         assertEquals("udp", rewritten.getString("type"))
         assertEquals("10.20.30.1", rewritten.getString("server"))
         assertFalse(rewritten.has("detour"))
-        assertEquals(1, dns.getJSONArray("servers").length())
+        assertTrue(dns.getJSONArray("servers").length() >= 2)
+        assertEquals("broken-local", routeResolverTag(config))
+    }
+
+    @Test
+    fun removesDetourToEmptyDirectOutboundFromDnsServer() {
+        val dnsServer = JSONObject().put("type", "udp").put("tag", "remote")
+            .put("server", "1.1.1.1").put("server_port", 53).put("detour", "direct")
+        val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray().put(dnsServer)).put("final", "remote"))
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("type", "vless").put("tag", "proxy").put("server", "node.example.com"))
+                .put(JSONObject().put("type", "direct").put("tag", "direct")))
+
+        ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456, listOf("10.20.30.1"))
+
+        val migrated = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
+        assertFalse(migrated.has("detour"))
+        assertEquals("gm-bootstrap-dns-direct", config.getJSONObject("route").getString("default_domain_resolver"))
     }
 
     @Test
@@ -113,7 +134,12 @@ class ProbeSingBoxConfigNormalizerTest {
 
         val dns = config.getJSONObject("dns")
         assertEquals("remote", dns.getString("final"))
-        assertEquals(1, dns.getJSONArray("servers").length())
+        val servers = dns.getJSONArray("servers")
+        assertTrue((0 until servers.length()).none { servers.getJSONObject(it).optString("tag") == "gm-probe-cellular-dns" })
+        assertTrue((0 until servers.length()).any { servers.getJSONObject(it).optString("tag") == "gm-bootstrap-dns-direct" })
     }
+
+    private fun routeResolverTag(config: JSONObject): String =
+        config.getJSONObject("route").getString("default_domain_resolver")
 
 }

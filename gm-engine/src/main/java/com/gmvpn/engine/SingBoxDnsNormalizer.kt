@@ -1,0 +1,486 @@
+package com.gmvpn.engine
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URI
+
+/**
+ * Normalizes sing-box DNS bootstrap and legacy DNS-server syntax before a
+ * config is handed to libbox 1.14.x.
+ *
+ * The bootstrap resolver is deliberately local/direct: a proxy hostname must
+ * be resolvable before the proxy outbound can carry remote DNS traffic.
+ */
+object SingBoxDnsNormalizer {
+    const val BOOTSTRAP_TAG = "gm-bootstrap-dns"
+    const val REMOTE_TAG = "gm-remote-dns"
+
+    /**
+     * Converts legacy DNS server entries before platform-specific local/loopback
+     * DNS rewriting. This phase deliberately does not inject bootstrap servers.
+     */
+    fun migrateLegacyDnsServers(config: JSONObject) {
+        val dns = config.optJSONObject("dns") ?: return
+        val servers = dns.optJSONArray("servers") ?: return
+        migrateLegacyServers(servers)
+        dns.put("servers", servers)
+    }
+
+    fun normalize(
+        config: JSONObject,
+        remoteDnsDetour: String? = null,
+        addRemoteDnsWhenMissing: Boolean = false,
+        bootstrapDnsEndpoint: String? = null,
+        ipFamily: String = "AUTO",
+        ensureDnsHijack: Boolean = false
+    ): JSONObject {
+        val domainStrategy = when (ipFamily.uppercase()) {
+            "IPV4" -> "ipv4_only"
+            "IPV6" -> "ipv6_only"
+            "AUTO" -> "prefer_ipv4"
+            else -> throw IllegalArgumentException("Unsupported sing-box IP family: $ipFamily")
+        }
+        val dns = config.optJSONObject("dns") ?: JSONObject()
+        val servers = dns.optJSONArray("servers") ?: JSONArray()
+        val hadUserServers = servers.length() > 0
+
+        migrateLegacyServers(servers)
+
+        val existingTags = mutableSetOf<String>()
+        for (i in 0 until servers.length()) {
+            val server = servers.optJSONObject(i) ?: continue
+            val tag = server.optString("tag")
+            if (tag.isBlank()) {
+                val generatedTag = uniqueTag("gm-dns-server-${i + 1}", existingTags)
+                server.put("tag", generatedTag)
+                existingTags.add(generatedTag)
+            } else {
+                require(existingTags.add(tag)) { "Duplicate sing-box DNS server tag: $tag" }
+            }
+        }
+        val firstUserServerTag = (0 until servers.length())
+            .mapNotNull { servers.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }
+            .firstOrNull()
+
+        val existingLocal = (0 until servers.length())
+            .mapNotNull { servers.optJSONObject(it) }
+            .firstOrNull { it.optString("type") == "local" && it.optString("tag").isNotBlank() }
+        val bootstrapTag = existingLocal?.optString("tag") ?: uniqueTag(BOOTSTRAP_TAG, existingTags)
+        if (existingLocal == null) {
+            servers.put(
+                JSONObject()
+                    .put("type", "local")
+                    .put("tag", bootstrapTag)
+                    .put("prefer_go", true)
+            )
+        } else if (!existingLocal.has("prefer_go")) {
+            existingLocal.put("prefer_go", true)
+        }
+        existingTags.add(bootstrapTag)
+
+        val directEndpoint = parseDnsEndpoint(bootstrapDnsEndpoint)
+        val existingDirect = directEndpoint?.let { endpoint ->
+            (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }.firstOrNull { server ->
+                server.optString("type") == "udp" &&
+                    server.optString("server") == endpoint.first &&
+                    server.optInt("server_port", 53) == endpoint.second
+            }
+        }
+        val resolverTag = if (directEndpoint != null) {
+            if (existingDirect != null && existingDirect.optString("tag").isNotBlank()) {
+                existingDirect.optString("tag")
+            } else {
+                val directTag = uniqueTag("gm-bootstrap-dns-direct", existingTags)
+                servers.put(
+                    JSONObject()
+                        .put("type", "udp")
+                        .put("tag", directTag)
+                        .put("server", directEndpoint.first)
+                        .put("server_port", directEndpoint.second)
+                )
+                existingTags.add(directTag)
+                directTag
+            }
+        } else {
+            bootstrapTag
+        }
+
+        if (addRemoteDnsWhenMissing && !hadUserServers) {
+            val detour = remoteDnsDetour?.takeIf { it.isNotBlank() }
+                ?: config.optJSONObject("route")?.optString("final")?.takeIf { it.isNotBlank() }
+                ?: firstProxyTag(config.optJSONArray("outbounds"))
+            val remote = JSONObject()
+                .put("type", "https")
+                .put("tag", REMOTE_TAG)
+                .put("server", "1.1.1.1")
+                .put("server_port", 443)
+                .put("path", "/dns-query")
+                .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
+            if (!detour.isNullOrBlank()) remote.put("detour", detour)
+            servers.put(remote)
+            existingTags.add(REMOTE_TAG)
+            if (dns.optString("final").isBlank()) dns.put("final", REMOTE_TAG)
+        }
+
+        removeDetourToEmptyDirect(servers, config.optJSONArray("outbounds"))
+        normalizeDnsRules(dns)
+        attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null)
+        val currentDnsFinal = dns.optString("final")
+        if (currentDnsFinal.isBlank() || currentDnsFinal !in existingTags) {
+            dns.put(
+                "final",
+                firstUserServerTag ?: if (REMOTE_TAG in existingTags) REMOTE_TAG else resolverTag
+            )
+        }
+        dns.put("servers", servers)
+        config.put("dns", dns)
+
+        val route = config.optJSONObject("route") ?: JSONObject()
+        normalizeRouteRules(route)
+        if (ensureDnsHijack) {
+            val originalRules = route.optJSONArray("rules") ?: JSONArray()
+            val otherRules = JSONArray()
+            var hijackRule: JSONObject? = null
+            for (index in 0 until originalRules.length()) {
+                val rule = originalRules.optJSONObject(index) ?: continue
+                if (rule.optString("protocol") == "dns" && rule.optString("action") == "hijack-dns") {
+                    if (hijackRule == null) hijackRule = rule
+                } else {
+                    otherRules.put(rule)
+                }
+            }
+            val rules = JSONArray().put(
+                hijackRule ?: JSONObject().put("protocol", "dns").put("action", "hijack-dns")
+            )
+            for (index in 0 until otherRules.length()) rules.put(otherRules.get(index))
+            route.put("rules", rules)
+        }
+        val currentDefaultResolver = route.optString("default_domain_resolver")
+        if (directEndpoint != null || currentDefaultResolver.isBlank() || currentDefaultResolver !in existingTags ||
+            currentDefaultResolver == bootstrapTag && resolverTag != bootstrapTag
+        ) {
+            route.put("default_domain_resolver", resolverTag)
+        }
+        config.put("route", route)
+
+        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null)
+        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null)
+        return config
+    }
+
+    private fun migrateLegacyServers(servers: JSONArray) {
+        for (index in 0 until servers.length()) {
+            val value = servers.opt(index)
+            val migrated = when (value) {
+                is String -> legacyServer(value, "gm-legacy-dns-$index")
+                is JSONObject -> {
+                    if (value.has("type")) {
+                        val type = value.optString("type")
+                        require(type.isNotBlank()) { "Sing-box DNS server at index $index has an empty type" }
+                        val legacyAddress = value.optString("address")
+                        require(
+                            type in setOf("local", "fakeip", "hosts") ||
+                                value.optString("server").isNotBlank() || legacyAddress.isNotBlank()
+                        ) { "Sing-box DNS server at index $index is missing its server address" }
+                        if (value.optString("server").isBlank() && legacyAddress.isNotBlank()) {
+                            val tag = value.optString("tag").ifBlank { "gm-legacy-dns-$index" }
+                            legacyServer(legacyAddress, tag, value).put("type", type)
+                        } else {
+                            val addressResolver = value.optString("address_resolver")
+                            val addressStrategy = value.optString("address_strategy")
+                            if (addressResolver.isNotBlank() && !value.has("domain_resolver")) {
+                                val resolver = JSONObject().put("server", addressResolver)
+                                if (addressStrategy.isNotBlank()) resolver.put("strategy", addressStrategy)
+                                value.put("domain_resolver", resolver)
+                            }
+                            value.remove("address")
+                            value.remove("address_resolver")
+                            value.remove("address_strategy")
+                            null
+                        }
+                    } else if (value.has("address")) {
+                        legacyServer(value.optString("address"), value.optString("tag").ifBlank { "gm-legacy-dns-$index" }, value)
+                    } else {
+                        throw IllegalArgumentException("Unsupported sing-box DNS server object at index $index")
+                    }
+                }
+                else -> throw IllegalArgumentException("Unsupported sing-box DNS server entry at index $index")
+            }
+            if (migrated != null) servers.put(index, migrated)
+        }
+    }
+
+    private fun legacyServer(address: String, tag: String, original: JSONObject? = null): JSONObject {
+        val value = address.trim()
+        require(value.isNotBlank()) { "Legacy sing-box DNS server has an empty address" }
+        val result = original?.let { JSONObject(it.toString()) } ?: JSONObject()
+        val legacyResolver = original?.optString("address_resolver").orEmpty()
+        val legacyStrategy = original?.optString("address_strategy").orEmpty()
+        result.remove("address")
+        result.remove("address_resolver")
+        result.remove("address_strategy")
+        result.put("tag", tag)
+        if (legacyResolver.isNotBlank()) {
+            val resolver = JSONObject().put("server", legacyResolver)
+            if (legacyStrategy.isNotBlank()) resolver.put("strategy", legacyStrategy)
+            result.put("domain_resolver", resolver)
+        }
+
+        if (value.equals("local", ignoreCase = true)) {
+            result.put("type", "local")
+            result.put("prefer_go", true)
+            return result
+        }
+
+        val uri = runCatching { URI(value) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase()
+        val type = when (scheme) {
+            "udp", "tcp", "tls", "https", "quic", "h3" -> scheme
+            null, "" -> "udp"
+            else -> throw IllegalArgumentException("Unsupported legacy sing-box DNS scheme: $scheme")
+        }
+        val host = if (scheme == null) value else uri?.host
+        require(!host.isNullOrBlank()) { "Legacy sing-box DNS address has no server host: $value" }
+        result.put("type", type)
+        result.put("server", host)
+        val port = uri?.port?.takeIf { it > 0 } ?: when (type) {
+            "tls" -> 853
+            "https", "h3" -> 443
+            else -> 53
+        }
+        if (port !in 1..65535) throw IllegalArgumentException("Invalid legacy DNS server port: $port")
+        if (uri?.port != null || type in setOf("tls", "https", "h3")) result.put("server_port", port)
+        if (type in setOf("https", "h3")) {
+            val rawPath = uri?.rawPath?.takeIf { it.isNotBlank() } ?: "/dns-query"
+            // Preserve DoH query parameters; dropping rawQuery changes the endpoint.
+            val rawQuery = uri?.rawQuery?.takeIf { it.isNotBlank() }
+            result.put("path", if (rawQuery == null) rawPath else "$rawPath?$rawQuery")
+            if (!result.has("tls")) {
+                val tls = JSONObject().put("enabled", true)
+                if (!isIpLiteral(host)) tls.put("server_name", host)
+                result.put("tls", tls)
+            }
+        } else if (type == "tls" && !result.has("tls")) {
+            val tls = JSONObject().put("enabled", true)
+            if (!isIpLiteral(host)) tls.put("server_name", host)
+            result.put("tls", tls)
+        }
+        return result
+    }
+
+    private fun extractEndpointHost(address: String): String {
+        val value = address.trim()
+        if (value.startsWith("[") && "]" in value) return value.substring(1, value.indexOf(']'))
+        if (value.count { it == ':' } == 1 && value.substringAfterLast(':').toIntOrNull() != null) {
+            return value.substringBeforeLast(':')
+        }
+        return value
+    }
+
+    private fun isEmptyDirectOutbound(outbound: JSONObject): Boolean {
+        val keys = outbound.keys()
+        while (keys.hasNext()) {
+            when (val key = keys.next()) {
+                "type", "tag" -> Unit
+                else -> {
+                    val value = outbound.opt(key)
+                    val emptyContainer = (value is JSONObject && value.length() == 0) ||
+                        (value is JSONArray && value.length() == 0)
+                    if (!emptyContainer) return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun attachDomainResolverToDnsServers(
+        servers: JSONArray,
+        bootstrapTag: String,
+        resolverTag: String,
+        strategy: String,
+        validTags: Set<String>,
+        forceBootstrap: Boolean
+    ) {
+        for (index in 0 until servers.length()) {
+            val server = servers.optJSONObject(index) ?: continue
+            val host = server.optString("server")
+            if (host.isBlank() || isIpLiteral(host)) continue
+            if (!server.has("domain_resolver")) {
+                server.put("domain_resolver", resolver(resolverTag, strategy))
+            } else {
+                when (val rawResolver = server.opt("domain_resolver")) {
+                    is JSONObject -> {
+                        val serverTag = rawResolver.optString("server")
+                        if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
+                            (serverTag == bootstrapTag && resolverTag != bootstrapTag)
+                        ) rawResolver.put("server", resolverTag)
+                        rawResolver.put("strategy", strategy)
+                    }
+                    is String -> {
+                        val tag = if (forceBootstrap || rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
+                        server.put("domain_resolver", resolver(tag, strategy))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun normalizeDnsRules(dns: JSONObject) {
+        val rules = dns.optJSONArray("rules") ?: return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            if (rule.optString("action").isBlank() && rule.optString("server").isNotBlank()) {
+                rule.put("action", "route")
+            }
+        }
+    }
+
+    private fun normalizeRouteRules(route: JSONObject) {
+        val rules = route.optJSONArray("rules") ?: return
+        for (index in 0 until rules.length()) {
+            val rule = rules.optJSONObject(index) ?: continue
+            if (rule.optString("action").isBlank() && rule.optString("outbound").isNotBlank()) {
+                rule.put("action", "route")
+            }
+        }
+    }
+
+    private fun removeDetourToEmptyDirect(servers: JSONArray, outbounds: JSONArray?) {
+        if (outbounds == null) return
+        val emptyDirectTags = mutableSetOf<String>()
+        for (i in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(i) ?: continue
+            if (outbound.optString("type") == "direct" && isEmptyDirectOutbound(outbound)) {
+                outbound.optString("tag").takeIf { it.isNotBlank() }?.let(emptyDirectTags::add)
+            }
+        }
+        if (emptyDirectTags.isEmpty()) return
+        for (i in 0 until servers.length()) {
+            val server = servers.optJSONObject(i) ?: continue
+            if (server.optString("detour") in emptyDirectTags) server.remove("detour")
+        }
+    }
+
+    private fun attachDomainResolverToOutbounds(
+        outbounds: JSONArray?,
+        bootstrapTag: String,
+        resolverTag: String,
+        strategy: String,
+        validTags: Set<String>,
+        forceBootstrap: Boolean
+    ) {
+        if (outbounds == null) return
+        for (i in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(i) ?: continue
+            val host = outbound.optString("server")
+            if (host.isNotBlank() && !isIpLiteral(host) && !outbound.has("domain_resolver")) {
+                outbound.put("domain_resolver", resolver(resolverTag, strategy))
+            } else if (outbound.has("domain_resolver")) {
+                val rawResolver = outbound.opt("domain_resolver")
+                when (rawResolver) {
+                    is JSONObject -> {
+                        val serverTag = rawResolver.optString("server")
+                        if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
+                            (serverTag == bootstrapTag && resolverTag != bootstrapTag)
+                        ) rawResolver.put("server", resolverTag)
+                        rawResolver.put("strategy", strategy)
+                    }
+                    is String -> {
+                        val tag = if (forceBootstrap || rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
+                        outbound.put("domain_resolver", resolver(tag, strategy))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun attachDomainResolverToEndpoints(
+        endpoints: JSONArray?,
+        bootstrapTag: String,
+        resolverTag: String,
+        strategy: String,
+        validTags: Set<String>,
+        forceBootstrap: Boolean
+    ) {
+        if (endpoints == null) return
+        for (i in 0 until endpoints.length()) {
+            val endpoint = endpoints.optJSONObject(i) ?: continue
+            val peers = endpoint.optJSONArray("peers") ?: continue
+            val hasDomainPeer = (0 until peers.length()).any { index ->
+                val address = peers.optJSONObject(index)?.optString("address").orEmpty()
+                val host = extractEndpointHost(address)
+                host.isNotBlank() && !isIpLiteral(host)
+            }
+            if (hasDomainPeer && !endpoint.has("domain_resolver")) {
+                endpoint.put("domain_resolver", resolver(resolverTag, strategy))
+            } else if (endpoint.has("domain_resolver")) {
+                val rawResolver = endpoint.opt("domain_resolver")
+                when (rawResolver) {
+                    is JSONObject -> {
+                        val serverTag = rawResolver.optString("server")
+                        if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
+                            (serverTag == bootstrapTag && resolverTag != bootstrapTag)
+                        ) rawResolver.put("server", resolverTag)
+                        rawResolver.put("strategy", strategy)
+                    }
+                    is String -> {
+                        val tag = if (forceBootstrap || rawResolver == bootstrapTag || rawResolver !in validTags) resolverTag else rawResolver
+                        endpoint.put("domain_resolver", resolver(tag, strategy))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun parseDnsEndpoint(value: String?): Pair<String, Int>? {
+        val endpoint = value?.trim().orEmpty()
+        if (endpoint.isBlank()) return null
+        val host: String
+        val port: Int
+        if (endpoint.startsWith("[")) {
+            val close = endpoint.indexOf(']')
+            if (close <= 1) return null
+            host = endpoint.substring(1, close)
+            port = endpoint.substring(close + 1).removePrefix(":").toIntOrNull() ?: 53
+        } else if (endpoint.count { it == ':' } == 1 && endpoint.substringAfterLast(':').toIntOrNull() != null) {
+            host = endpoint.substringBeforeLast(':')
+            port = endpoint.substringAfterLast(':').toIntOrNull() ?: 53
+        } else {
+            host = endpoint
+            port = 53
+        }
+        if (!isIpLiteral(host) || port !in 1..65535) return null
+        return host to port
+    }
+
+    private fun resolver(tag: String, strategy: String) = JSONObject()
+        .put("server", tag)
+        .put("strategy", strategy)
+
+    private fun firstProxyTag(outbounds: JSONArray?): String? {
+        if (outbounds == null) return null
+        for (i in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(i) ?: continue
+            if (outbound.optString("type") !in setOf("direct", "block", "dns")) {
+                outbound.optString("tag").takeIf { it.isNotBlank() }?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun uniqueTag(base: String, existing: Set<String>): String {
+        if (base !in existing) return base
+        var index = 2
+        while ("$base-$index" in existing) index++
+        return "$base-$index"
+    }
+
+    private fun isIpLiteral(value: String): Boolean {
+        val host = value.trim().removePrefix("[").substringBefore("]").substringBefore('%')
+        if (host.contains(':')) return true
+        val parts = host.split('.')
+        return parts.size == 4 && parts.all { part ->
+            part.toIntOrNull()?.let { it in 0..255 } == true
+        }
+    }
+}

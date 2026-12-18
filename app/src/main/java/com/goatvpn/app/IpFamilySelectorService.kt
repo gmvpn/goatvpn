@@ -627,6 +627,18 @@ class IpFamilySelectorService : Service() {
         return result
     }
 
+    private fun directDnsHost(endpoint: String): String {
+        val value = endpoint.trim()
+        if (value.startsWith("[")) {
+            val close = value.indexOf(']')
+            if (close > 1) return value.substring(1, close)
+        }
+        if (value.count { it == ':' } == 1 && value.substringAfterLast(':').toIntOrNull() != null) {
+            return value.substringBeforeLast(':')
+        }
+        return value
+    }
+
     private fun startCore(session: ActiveSession, family: String) {
         recordTestStage(session, family, "BRIDGE_INITIALIZATION")
         ensureBridgeReady()
@@ -643,8 +655,27 @@ class IpFamilySelectorService : Service() {
             links = session.shareLink,
             logTag = TAG
         )
-        XrayIpFamilyPolicy.apply(outbounds, family)
-        recordTestStage(session, family, "OUTBOUND_READY")
+        val network = selectedUnderlyingNetwork
+            ?: throw IllegalStateException("No selected physical network for outbound DNS resolution")
+        val familyResult = XrayIpFamilyPolicy.apply(outbounds, family) { hostname ->
+            network.getAllByName(hostname).toList()
+        }
+        val selectorOutbounds = JSONArray(outbounds.toString())
+        if ((0 until selectorOutbounds.length()).none {
+                selectorOutbounds.optJSONObject(it)?.optString("tag") == "direct"
+            }
+        ) {
+            selectorOutbounds.put(JSONObject().put("protocol", "freedom").put("tag", "direct"))
+        }
+        recordTestStage(
+            session, family, "OUTBOUND_READY",
+            mapOf(
+                "resolvedHostCount" to familyResult.resolvedHostCount,
+                "selectedAddressCount" to familyResult.selectedAddressCount,
+                "resolvedHosts" to familyResult.dnsHosts.toString(),
+                "network" to network.toString()
+            )
+        )
 
         recordTestStage(session, family, "SOCKS_PORT_ALLOCATION")
         val port = getFreePort()
@@ -682,7 +713,24 @@ class IpFamilySelectorService : Service() {
                     .put("access", accessLogFile.absolutePath)
             )
             .put("inbounds", JSONArray().put(inbound))
-            .put("outbounds", outbounds)
+            .put("outbounds", selectorOutbounds)
+            .put(
+                "dns",
+                JSONObject()
+                    .put("tag", XrayDnsPolicy.DEFAULT_DNS_TAG)
+                    .put("hosts", familyResult.dnsHosts)
+                    .put("servers", JSONArray().put(directDnsHost(configuredDnsEndpoint ?: DirectDnsResolver.FALLBACK_ENDPOINT)))
+                    .put("queryStrategy", XrayIpFamilyPolicy.dnsQueryStrategy(family))
+            )
+            .put(
+                "routing",
+                JSONObject().put("rules", JSONArray().put(
+                    JSONObject()
+                        .put("type", "field")
+                        .put("inboundTag", JSONArray().put(XrayDnsPolicy.DEFAULT_DNS_TAG))
+                        .put("outboundTag", "direct")
+                ))
+            )
 
         // Record cleanup state before native invocation: runXray can partially start.
         coreRunning = true
