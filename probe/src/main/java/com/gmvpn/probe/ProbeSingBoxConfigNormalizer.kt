@@ -16,6 +16,10 @@ import java.net.InetAddress
  * trying to discover or bind an interface independently.
  */
 internal object ProbeSingBoxConfigNormalizer {
+    /** Prefer the profile's declared route.final before falling back to outbound order. */
+    internal fun preferredFinalTag(config: JSONObject): String? =
+        config.optJSONObject("route")?.optString("final")?.trim()?.takeIf { it.isNotEmpty() }
+
     fun prepare(
         config: JSONObject,
         finalTag: String,
