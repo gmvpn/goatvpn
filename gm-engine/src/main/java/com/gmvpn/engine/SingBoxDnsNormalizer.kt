@@ -49,7 +49,7 @@ object SingBoxDnsNormalizer {
 
         migrateLegacyServers(servers)
         migrateLegacyFakeIp(dns, servers)
-        val legacyRcodes = migrateLegacyRcodeServers(dns, servers)
+        migrateLegacyRcodeServers(dns, servers)
 
         val existingTags = mutableSetOf<String>()
         for (i in 0 until servers.length()) {
@@ -323,12 +323,7 @@ object SingBoxDnsNormalizer {
         else -> throw IllegalArgumentException("Unsupported legacy sing-box DNS rcode: $value")
     }
 
-    private data class LegacyRcodeMigration(
-        val codesByTag: Map<String, String>,
-        val defaultCode: String?
-    )
-
-    private fun migrateLegacyRcodeServers(dns: JSONObject, servers: JSONArray): LegacyRcodeMigration {
+    private fun migrateLegacyRcodeServers(dns: JSONObject, servers: JSONArray) {
         val codes = linkedMapOf<String, String>()
         var firstCode: String? = null
         val retained = JSONArray()
@@ -343,7 +338,7 @@ object SingBoxDnsNormalizer {
                 retained.put(server)
             }
         }
-        if (codes.isEmpty()) return LegacyRcodeMigration(emptyMap(), null)
+        if (codes.isEmpty()) return
 
         val originalFinal = dns.optString("final")
         val defaultCode = codes[originalFinal] ?: if (originalFinal.isBlank()) firstCode else null
@@ -360,12 +355,8 @@ object SingBoxDnsNormalizer {
             dns.put("rules", rules)
         }
         if (originalFinal in codes) dns.remove("final")
-        for (index in 0 until retained.length()) {
-            // Preserve all non-RCode entries and their original order.
-        }
         while (servers.length() > 0) servers.remove(servers.length() - 1)
         for (index in 0 until retained.length()) servers.put(retained.get(index))
-        return LegacyRcodeMigration(codes, defaultCode)
     }
 
     private fun migrateLegacyFakeIp(dns: JSONObject, servers: JSONArray) {
