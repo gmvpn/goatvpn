@@ -399,7 +399,6 @@ class SingBoxRuntimeService : Service() {
             val request = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
-                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
             when {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
@@ -422,6 +421,7 @@ class SingBoxRuntimeService : Service() {
             }
             Log.i(TAG, "SINGBOX_DEFAULT_INTERFACE_MONITOR_STARTED sdk=\${Build.VERSION.SDK_INT}")
         } catch (error: Throwable) {
+            runCatching { connectivity.unregisterNetworkCallback(callback) }
             synchronized(networkMonitorLock) {
                 if (defaultNetworkCallback === callback) defaultNetworkCallback = null
                 if (defaultInterfaceListener === listener) {
