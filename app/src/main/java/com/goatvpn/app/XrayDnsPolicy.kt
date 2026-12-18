@@ -174,7 +174,7 @@ internal object XrayDnsPolicy {
         val orderedServers = JSONArray()
         (domainSpecificServers + protectedDohServers +
             normalizedServers.filter { it !in domainSpecificServers && it !in protectedDohServers }
-        ).forEach { orderedServers.put(it) }
+        ).distinct().forEach { orderedServers.put(it) }
 
         dns.put("hosts", hosts)
         dns.put("servers", orderedServers)
