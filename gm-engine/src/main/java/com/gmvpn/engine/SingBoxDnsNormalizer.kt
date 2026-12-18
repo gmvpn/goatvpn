@@ -178,6 +178,10 @@ object SingBoxDnsNormalizer {
                         val type = value.optString("type")
                         require(type.isNotBlank()) { "Sing-box DNS server at index $index has an empty type" }
                         val legacyAddress = value.optString("address")
+                        require(
+                            type in setOf("local", "fakeip", "hosts") ||
+                                value.optString("server").isNotBlank() || legacyAddress.isNotBlank()
+                        ) { "Sing-box DNS server at index $index is missing its server address" }
                         if (value.optString("server").isBlank() && legacyAddress.isNotBlank()) {
                             val tag = value.optString("tag").ifBlank { "gm-legacy-dns-$index" }
                             legacyServer(legacyAddress, tag, value).put("type", type)
