@@ -36,6 +36,8 @@ class SingBoxDnsNormalizerTest {
     @Test
     fun doesNotOverrideExplicitDomainResolverOrAddResolverToIpOutbound() {
         val config = JSONObject()
+            .put("dns", JSONObject().put("servers", JSONArray()
+                .put(JSONObject().put("type", "local").put("tag", "custom-dns").put("prefer_go", true))))
             .put("outbounds", JSONArray()
                 .put(JSONObject().put("type", "vless").put("tag", "proxy").put("server", "203.0.113.8"))
                 .put(JSONObject().put("type", "trojan").put("tag", "other").put("server", "node.example.com")
