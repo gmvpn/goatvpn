@@ -15,6 +15,17 @@ object SingBoxDnsNormalizer {
     const val BOOTSTRAP_TAG = "gm-bootstrap-dns"
     const val REMOTE_TAG = "gm-remote-dns"
 
+    /**
+     * Converts legacy DNS server entries before platform-specific local/loopback
+     * DNS rewriting. This phase deliberately does not inject bootstrap servers.
+     */
+    fun migrateLegacyDnsServers(config: JSONObject) {
+        val dns = config.optJSONObject("dns") ?: return
+        val servers = dns.optJSONArray("servers") ?: return
+        migrateLegacyServers(servers)
+        dns.put("servers", servers)
+    }
+
     fun normalize(
         config: JSONObject,
         remoteDnsDetour: String? = null,
