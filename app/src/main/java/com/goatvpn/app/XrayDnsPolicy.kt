@@ -8,12 +8,11 @@ import org.json.JSONObject
  * engine. Upstream resolution uses DoH over the already-selected proxy
  * outbound, avoiding dependence on UDP/53 support on the remote proxy.
  *
- * Address family: AAAA answers are withheld (QUERY_STRATEGY = "UseIPv4")
- * until IPv6 egress through the proxy is verified. Diagnostics showed that
- * with "UseIP" nearly all Google traffic (28 of 30 TCP flows) went over IPv6
- * while the app's own IPv6 probes never succeeded for any config, so Google
- * pages hung although every IPv4-based health test passed. Switch the
- * constant back to "UseIP" once a config is known to support IPv6.
+ * DNS query strategy follows the selected outbound family: AUTO keeps
+ * application DNS on IPv4 while proxy-server hostnames are resolved to both
+ * families and dialed with Happy Eyeballs; IPV4 and IPV6 force the matching
+ * DNS answer family. AUTO remains conservative because previous diagnostics
+ * showed Google traffic failing when IPv6 was preferred before egress worked.
  */
 internal object XrayDnsPolicy {
     const val OUTBOUND_TAG = "goat-dns-out"
