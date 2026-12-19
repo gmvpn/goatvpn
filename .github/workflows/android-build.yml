@@ -1,6 +1,7 @@
 name: Android Build
 
 on:
+  workflow_call:
   push:
     branches:
       - main
@@ -117,6 +118,17 @@ jobs:
           grep -F 'lib/arm64-v8a/libXray.so' /tmp/goatvpn-apk-files.txt
           grep -F 'lib/arm64-v8a/libxray_jni.so' /tmp/goatvpn-apk-files.txt
           grep -F 'lib/arm64-v8a/libbox.so' /tmp/goatvpn-apk-files.txt
+
+      - name: Verify GoatVPN and Probe share the same signing certificate
+        run: |
+          set -euo pipefail
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort | tail -n 1)"
+          test -x "$APKSIGNER"
+          APP_CERT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          PROBE_CERT="$("$APKSIGNER" verify --print-certs probe/build/outputs/apk/debug/probe-debug.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
+          test -n "$APP_CERT"
+          test "$APP_CERT" = "$PROBE_CERT"
+          echo "GoatVPN and Probe signing certificates match."
 
       - name: Upload debug APKs
         uses: actions/upload-artifact@v4
