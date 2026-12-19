@@ -45,8 +45,17 @@ internal class XrayProbeCore(private val context: Context) {
             // Avoid loading XrayProbeService (and therefore any libXray class
             // references) in the libbox-owning Probe process.
             val intent = Intent().setClassName("com.goatvpn.app", "com.goatvpn.app.ProbeXrayService")
-            val bound = context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
-            if (!bound) throw IllegalStateException("Unable to bind GoatVPN Xray helper; install GoatVPN signed with the same certificate as Probe")
+            val bound = try {
+                context.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+            } catch (error: SecurityException) {
+                throw IllegalStateException(
+                    "Xray fallback was denied by Android's signature-level BIND_PROBE_XRAY permission. Install GoatVPN and Probe from the paired APKs produced by the same Android Build run; separately signed APKs cannot bind this isolated helper.",
+                    error
+                )
+            }
+            if (!bound) throw IllegalStateException(
+                "Unable to bind GoatVPN Xray helper. Verify GoatVPN is installed and both APKs came from the same paired Android Build artifact."
+            )
             connection = serviceConnection
             isBound = true
             if (!connected.await(10, TimeUnit.SECONDS) || remote == null) {
