@@ -402,7 +402,7 @@ internal class SingBoxProbeCore(context: Context) {
         ProbeCrashLog.mark(
             app,
             "SINGBOX_PROXY_HOSTS_PINNED resolved=${pinResult?.resolvedHostCount ?: 0} " +
-                "addresses=${pinResult?.pinnedAddressCount ?: 0} stage=capability-validation"
+                "addresses=${pinResult?.pinnedAddressCount ?: 0} pinStatus=${when { pinResult == null -> "NOT_RUN"; pinResult.resolvedHostCount == 0 -> "NO_HOSTNAME_CANDIDATES_TO_RESOLVE"; pinResult.pinnedAddressCount == 0 -> "NO_ADDRESSES_PINNED"; else -> "PINNED" }} stage=capability-validation"
         )
         logDnsNormalization(config, "capability-validation")
         val configJson = config.toString()
@@ -429,7 +429,7 @@ internal class SingBoxProbeCore(context: Context) {
             ProbeCrashLog.mark(
                 app,
                 "SINGBOX_PROXY_HOSTS_PINNED resolved=${pinResult?.resolvedHostCount ?: 0} " +
-                    "addresses=${pinResult?.pinnedAddressCount ?: 0} stage=descriptor-start"
+                    "addresses=${pinResult?.pinnedAddressCount ?: 0} pinStatus=${when { pinResult == null -> "NOT_RUN"; pinResult.resolvedHostCount == 0 -> "NO_HOSTNAME_CANDIDATES_TO_RESOLVE"; pinResult.pinnedAddressCount == 0 -> "NO_ADDRESSES_PINNED"; else -> "PINNED" }} stage=descriptor-start"
             )
             logDnsNormalization(config, "descriptor-start")
             val configJson = config.toString()
@@ -545,7 +545,7 @@ internal class SingBoxProbeCore(context: Context) {
         ProbeCrashLog.mark(
             app,
             "SINGBOX_PROXY_HOSTS_PINNED resolved=${pinResult?.resolvedHostCount ?: 0} " +
-                "addresses=${pinResult?.pinnedAddressCount ?: 0} stage=raw-config"
+                "addresses=${pinResult?.pinnedAddressCount ?: 0} pinStatus=${when { pinResult == null -> "NOT_RUN"; pinResult.resolvedHostCount == 0 -> "NO_HOSTNAME_CANDIDATES_TO_RESOLVE"; pinResult.pinnedAddressCount == 0 -> "NO_ADDRESSES_PINNED"; else -> "PINNED" }} stage=raw-config"
         )
         logDnsNormalization(config, "raw-config")
         // Preserve supplied log settings while ensuring diagnostics remain
