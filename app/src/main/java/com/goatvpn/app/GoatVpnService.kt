@@ -1194,22 +1194,24 @@ class GoatVpnService : VpnService() {
                 var bytesRead = 0
                 var failure: String? = null
                 try {
-                    connection = vpnNetwork.openConnection(URL(address)) as HttpURLConnection
-                    connection.connectTimeout = 5_000
-                    connection.readTimeout = 5_000
-                    connection.requestMethod = "GET"
-                    connection.useCaches = false
-                    connection.instanceFollowRedirects = true
-                    connection.setRequestProperty("User-Agent", "GoatVPN-Active-Smoke/1.0")
-                    connection.setRequestProperty("Accept", "*/*")
-                    connection.setRequestProperty("Range", "bytes=0-16383")
-                    connection.setRequestProperty("Connection", "close")
+                    val activeConnection =
+                        vpnNetwork.openConnection(URL(address)) as HttpURLConnection
+                    connection = activeConnection
+                    activeConnection.connectTimeout = 5_000
+                    activeConnection.readTimeout = 5_000
+                    activeConnection.requestMethod = "GET"
+                    activeConnection.useCaches = false
+                    activeConnection.instanceFollowRedirects = true
+                    activeConnection.setRequestProperty("User-Agent", "GoatVPN-Active-Smoke/1.0")
+                    activeConnection.setRequestProperty("Accept", "*/*")
+                    activeConnection.setRequestProperty("Range", "bytes=0-16383")
+                    activeConnection.setRequestProperty("Connection", "close")
 
-                    val statusCode = connection.responseCode
+                    val statusCode = activeConnection.responseCode
                     if (statusCode !in 200..299) {
                         failure = "HTTP_$statusCode"
                     } else {
-                        connection.inputStream.use { input ->
+                        activeConnection.inputStream.use { input ->
                             val buffer = ByteArray(4 * 1024)
                             while (bytesRead < 16 * 1024) {
                                 val count = input.read(
