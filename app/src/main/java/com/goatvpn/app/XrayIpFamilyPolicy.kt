@@ -12,16 +12,13 @@ import java.net.InetAddress
  *
  * This avoids Xray's localdns path (which bypasses LibXray.SetDNS on the
  * DialerController path) while preserving the original hostname for TLS SNI
- * and certificate verification. AUTO keeps both families and uses Xray's
- * Happy Eyeballs dialer, preferring IPv4 for the initial attempt.
+ * and certificate verification. AUTO keeps both families and uses the
+ * v2rayNG-style IPv4-first Happy Eyeballs dialer (4 attempts, 250 ms delay).
  */
 internal object XrayIpFamilyPolicy {
     const val AUTO = "AUTO"
     const val IPV4 = "IPV4"
     const val IPV6 = "IPV6"
-
-    // The selector enforces a family by retaining only matching A or AAAA records.
-    const val FORCING_SUPPORTED = true
 
     data class Result(
         val dnsHosts: JSONObject,
@@ -159,6 +156,8 @@ internal object XrayIpFamilyPolicy {
                     "happyEyeballs",
                     JSONObject()
                         .put("prioritizeIPv6", family == IPV6)
+                        .put("maxConcurrentTry", 4)
+                        .put("tryDelayMs", 250)
                         .put("interleave", 2)
                 )
                 stream.put("sockopt", sockopt)

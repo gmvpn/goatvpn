@@ -24,14 +24,27 @@ class SingBoxDnsNormalizerTest {
         val result = SingBoxDnsNormalizer.pinProxyHostnames(
             config, "primary", "AUTO"
         ) { hostname, _ ->
-            listOf(InetAddress.getByName(if (hostname == "primary.example") "203.0.113.10" else "203.0.113.11"))
+            if (hostname == "primary.example") {
+                listOf(
+                    InetAddress.getByName("2001:db8::10"),
+                    InetAddress.getByName("203.0.113.10")
+                )
+            } else {
+                listOf(InetAddress.getByName("203.0.113.11"))
+            }
         }
 
         val hosts = config.getJSONObject("dns").getJSONObject("hosts")
         assertTrue(hosts.has("primary.example"))
         assertTrue(hosts.has("relay.example"))
         assertEquals(2, result.resolvedHostCount)
-        assertEquals(2, result.pinnedAddressCount)
+        assertEquals(3, result.pinnedAddressCount)
+        val primaryAddresses = hosts.getJSONArray("primary.example")
+        assertEquals("203.0.113.10", primaryAddresses.getString(0))
+        assertEquals("2001:db8:0:0:0:0:0:10", primaryAddresses.getString(1))
+        val primary = config.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("prefer_ipv4", primary.getString("domain_strategy"))
+        assertEquals("250ms", primary.getString("fallback_delay"))
     }
 
     @Test

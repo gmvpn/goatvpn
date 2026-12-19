@@ -63,21 +63,44 @@ object SingBoxDnsNormalizer {
         val visited = mutableSetOf<String>()
 
         fun collectServer(item: JSONObject) {
+            var hasHostnameEndpoint = false
             val rawServer = item.optString("server").trim()
             if (rawServer.isNotBlank()) {
                 val host = runCatching { URI(rawServer).host }.getOrNull()
                     ?.takeIf(String::isNotBlank) ?: extractEndpointHost(rawServer)
-                if (host.isNotBlank() && !isIpLiteral(host)) hostnames.add(host)
+                if (host.isNotBlank() && !isIpLiteral(host)) {
+                    hostnames.add(host)
+                    hasHostnameEndpoint = true
+                }
             }
-            val peers = item.optJSONArray("peers") ?: return
-            for (index in 0 until peers.length()) {
-                val peer = peers.optJSONObject(index) ?: continue
-                val endpoint = peer.optString("server")
-                    .ifBlank { peer.optString("endpoint") }
-                    .ifBlank { peer.optString("address") }
-                if (endpoint.isBlank()) continue
-                val host = extractEndpointHost(endpoint)
-                if (host.isNotBlank() && !isIpLiteral(host)) hostnames.add(host)
+            val peers = item.optJSONArray("peers")
+            if (peers != null) {
+                for (index in 0 until peers.length()) {
+                    val peer = peers.optJSONObject(index) ?: continue
+                    val endpoint = peer.optString("server")
+                        .ifBlank { peer.optString("endpoint") }
+                        .ifBlank { peer.optString("address") }
+                    if (endpoint.isBlank()) continue
+                    val host = extractEndpointHost(endpoint)
+                    if (host.isNotBlank() && !isIpLiteral(host)) {
+                        hostnames.add(host)
+                        hasHostnameEndpoint = true
+                    }
+                }
+            }
+
+            // sing-box native Happy Eyeballs for the proxy's first hop:
+            // IPv4 is preferred and the alternate family starts after 250 ms.
+            // Apply only to proxy outbounds/endpoints, never direct or DNS routes.
+            if (hasHostnameEndpoint) {
+                when (family) {
+                    "AUTO" -> {
+                        item.put("domain_strategy", "prefer_ipv4")
+                        item.put("fallback_delay", "250ms")
+                    }
+                    "IPV4" -> item.put("domain_strategy", "ipv4_only")
+                    "IPV6" -> item.put("domain_strategy", "ipv6_only")
+                }
             }
         }
 
@@ -143,6 +166,10 @@ object SingBoxDnsNormalizer {
                     }
                     correctFamily && isUsableProxyAddress(address)
                 }
+                .let { addresses ->
+                    if (family == "AUTO") addresses.sortedBy { if (it is Inet4Address) 0 else 1 }
+                    else addresses
+                }
             require(usable.isNotEmpty()) {
                 "No usable $family address for sing-box proxy hostname: $hostname"
             }
@@ -190,6 +217,9 @@ object SingBoxDnsNormalizer {
         dnsInboundTag: String? = null
     ): JSONObject {
         val normalizedIpFamily = ipFamily.uppercase()
+        // App DNS remains IPv4-only in AUTO, matching Hiddify's safe default.
+        // The upstream libbox 1.14.9 used by GoatVPN lacks Hiddify's
+        // ipv6_by_outbound / route.ipv6_fallback router extensions.
         val domainStrategy = when (normalizedIpFamily) {
             "IPV4" -> "ipv4_only"
             "IPV6" -> "ipv6_only"

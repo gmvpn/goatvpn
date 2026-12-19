@@ -33,6 +33,8 @@ class XrayIpFamilyPolicyTest {
         val sockopt = outbounds.getJSONObject(0).getJSONObject("streamSettings").getJSONObject("sockopt")
         assertEquals("UseIP", sockopt.getString("domainStrategy"))
         assertTrue(!sockopt.getJSONObject("happyEyeballs").getBoolean("prioritizeIPv6"))
+        assertEquals(4, sockopt.getJSONObject("happyEyeballs").getInt("maxConcurrentTry"))
+        assertEquals(250, sockopt.getJSONObject("happyEyeballs").getInt("tryDelayMs"))
         assertEquals(2, sockopt.getJSONObject("happyEyeballs").getInt("interleave"))
     }
 
