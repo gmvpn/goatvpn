@@ -1,88 +1,16 @@
-name: Probe Android Build
+name: Probe Android Build (paired signing)
 
+# Probe's Xray fallback is hosted by GoatVPN behind a signature-level
+# permission. Build both APKs in the same workflow run so their debug
+# certificates match. Pushes to main already run Android Build directly.
 on:
-  push:
-    branches:
-      - main
-      - feature/probe-github-job-queue
-      - feature/probe-vpn-isolation
-      - feature/probe-verdict-rules
-      - feature/probe-subscription-gate
-      - feat/probe-batched-jobs-20
-      - feature/probe-full-performance
-      - feature/probe-gm-engine-shadow
-      - test
-  pull_request:
-    branches:
-      - main
-      - feature/probe-github-job-queue
-      - feature/probe-vpn-isolation
-      - feature/probe-verdict-rules
-      - feature/probe-subscription-gate
-      - feat/probe-batched-jobs-20
-      - feature/probe-full-performance
-      - test
   workflow_dispatch:
 
 permissions:
-  contents: read
-
-concurrency:
-  group: probe-build-${{ github.ref }}
-  cancel-in-progress: false
+  contents: write
 
 jobs:
-  probe:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 21
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '21'
-
-      - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Verify pinned sing-box Android runtime
-        run: |
-          set -eu
-          grep -F 'com.github.singbox-android:libbox:1.14.9' probe/build.gradle.kts
-          grep -F 'ENGINE_VERSION = "1.14.9"' probe/src/main/java/com/gmvpn/probe/SingBoxProbeCore.kt
-          ! grep -F 'libXray.aar' probe/build.gradle.kts
-          ! grep -F 'libXray.aar' app/build.gradle.kts
-          grep -F 'com.github.singbox-android:libbox:1.14.9' app/build.gradle.kts
-          grep -F 'NativeXrayBridge' app/src/main/java/com/goatvpn/app/engine/NativeXrayBridge.kt
-          grep -F 'ProbeXrayService' app/src/main/AndroidManifest.xml
-
-      - name: Run Probe unit tests
-        run: |
-          chmod +x ./gradlew
-          ./gradlew --no-daemon --stacktrace :probe:testDebugUnitTest
-
-      - name: Assemble isolated Probe APK
-        run: ./gradlew --no-daemon --stacktrace :probe:assembleDebug
-
-      - name: Upload Probe test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gmvpn-probe-test-reports
-          path: |
-            probe/build/reports/tests/testDebugUnitTest/
-            probe/build/test-results/testDebugUnitTest/
-          if-no-files-found: warn
-          retention-days: 7
-
-      - name: Upload Probe APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gmvpn-probe-debug
-          path: probe/build/outputs/apk/debug/probe-debug.apk
-          if-no-files-found: error
-          retention-days: 7
+  paired-android-build:
+    uses: ./.github/workflows/android-build.yml
+    permissions:
+      contents: write
