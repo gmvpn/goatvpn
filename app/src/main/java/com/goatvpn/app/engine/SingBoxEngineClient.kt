@@ -96,22 +96,30 @@ class SingBoxEngineClient(context: Context) {
 
     fun stop(): Boolean {
         val engine = remote ?: return !synchronized(lock) { bound }
-        return runCatching { engine.stop() }
+        val stopped = runCatching { engine.stop() }
             .onFailure { Log.e(TAG, "SINGBOX_REMOTE_STOP_FAILED", it) }
             .getOrDefault(false)
+        if (stopped) unbindRuntimeService()
+        return stopped
+    }
+
+    private fun unbindRuntimeService() {
+        val current = synchronized(lock) {
+            val activeConnection = connection
+            connection = null
+            bound = false
+            bindLatch = null
+            remote = null
+            activeConnection
+        }
+        if (current != null) {
+            runCatching { app.unbindService(current) }
+                .onFailure { Log.w(TAG, "SINGBOX_UNBIND_FAILED", it) }
+        }
     }
 
     fun shutdown() {
         stop()
-        synchronized(lock) {
-            val current = connection
-            if (bound && current != null) {
-                runCatching { app.unbindService(current) }
-            }
-            bound = false
-            connection = null
-            bindLatch = null
-            remote = null
-        }
+        unbindRuntimeService()
     }
 }

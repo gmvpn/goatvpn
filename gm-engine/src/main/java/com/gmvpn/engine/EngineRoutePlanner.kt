@@ -45,6 +45,33 @@ object EngineRoutePlanner {
         val json = runCatching { JSONTokener(normalized).nextValue() }.getOrNull()
         if (json is JSONObject || json is JSONArray) return planJson(json)
 
+        // Plain Shadowsocks share links are routed through libXray in the
+        // production app. The diagnostics showed that the same SS nodes pass
+        // through the Xray Reserve core but fail through the sing-box Active
+        // TUN path (SOCKS general failure / VPN DNS resolution failure).
+        // Keep plugin-based SS on sing-box because libXray's share-link
+        // converter does not guarantee equivalent plugin semantics.
+        val shareLinkLines = normalized.replace("\\r\\n", "\\n").lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
+            .toList()
+        if (shareLinkLines.isNotEmpty() && shareLinkLines.all { it.startsWith("ss://", ignoreCase = true) }) {
+            val xrayCompatible = shareLinkLines.all { line ->
+                val descriptor = runCatching { ShareLinkParser.parseDescriptor(line) }.getOrNull()
+                    ?: return@all false
+                val protocol = descriptor["protocol"]?.toString()?.lowercase()
+                val plugin = descriptor["plugin"]?.toString().orEmpty()
+                val pluginOptions = descriptor["pluginOptions"]?.toString().orEmpty()
+                protocol == "shadowsocks" && plugin.isBlank() && pluginOptions.isBlank()
+            }
+            if (xrayCompatible) {
+                return RoutePlan(
+                    Engine.XRAY, InputFormat.SHARE_LINK, "shadowsocks",
+                    "XRAY_SHADOWSOCKS_PRIMARY", true
+                )
+            }
+        }
+
         runCatching { SingBoxSubscriptionAdapter.parse(normalized) }.getOrNull()?.let {
             return planJson(JSONTokener(it).nextValue()).copy(reason = "SING_BOX_SUBSCRIPTION_ADAPTER")
         }

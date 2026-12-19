@@ -45,6 +45,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -1153,6 +1154,125 @@ class GoatVpnService : VpnService() {
         when (activeEngine) {
             CoreEngine.XRAY -> getXrayTrafficSnapshot()
             CoreEngine.SING_BOX -> getSingBoxTrafficSnapshot()
+        }
+
+    /**
+     * Verifies the actual Android VPN data path, not just native process state.
+     * Requests are explicitly opened on the VPN Network, so a physical-network
+     * success cannot accidentally make a broken Active config look healthy.
+     */
+    private suspend fun verifyActiveCoreDataPlane(configId: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val vpnNetworks = manager.allNetworks.filter { network ->
+                manager.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+            val vpnNetwork = manager.activeNetwork
+                ?.takeIf { active -> vpnNetworks.any { it == active } }
+                ?: vpnNetworks.firstOrNull()
+
+            if (vpnNetwork == null) {
+                DiagnosticLogger.record(
+                    category = "ACTIVE",
+                    event = "ACTIVE_CORE_SMOKE_TEST_FAILED",
+                    level = "ERROR",
+                    module = "GoatVpnService",
+                    message = "Android did not expose an active VPN Network",
+                    fields = mapOf("configId" to configId, "reason" to "VPN_NETWORK_UNAVAILABLE")
+                )
+                return@withContext false
+            }
+
+            val targets = listOf(
+                "CLOUDFLARE" to "https://speed.cloudflare.com/__down?bytes=524288",
+                "CACHEFLY" to "https://cachefly.cachefly.net/50mb.test"
+            )
+            val failures = mutableListOf<String>()
+            for ((target, address) in targets) {
+                var connection: HttpURLConnection? = null
+                var bytesRead = 0
+                var failure: String? = null
+                try {
+                    connection = vpnNetwork.openConnection(URL(address)) as HttpURLConnection
+                    connection.connectTimeout = 5_000
+                    connection.readTimeout = 5_000
+                    connection.requestMethod = "GET"
+                    connection.useCaches = false
+                    connection.instanceFollowRedirects = true
+                    connection.setRequestProperty("User-Agent", "GoatVPN-Active-Smoke/1.0")
+                    connection.setRequestProperty("Accept", "*/*")
+                    connection.setRequestProperty("Range", "bytes=0-16383")
+                    connection.setRequestProperty("Connection", "close")
+
+                    val statusCode = connection.responseCode
+                    if (statusCode !in 200..299) {
+                        failure = "HTTP_$statusCode"
+                    } else {
+                        connection.inputStream.use { input ->
+                            val buffer = ByteArray(4 * 1024)
+                            while (bytesRead < 16 * 1024) {
+                                val count = input.read(
+                                    buffer,
+                                    0,
+                                    minOf(buffer.size, 16 * 1024 - bytesRead)
+                                )
+                                if (count < 0) break
+                                if (count > 0) bytesRead += count
+                            }
+                        }
+                        if (bytesRead == 16 * 1024) {
+                            DiagnosticLogger.record(
+                                category = "ACTIVE",
+                                event = "ACTIVE_CORE_SMOKE_TEST_PASSED",
+                                module = "GoatVpnService",
+                                fields = mapOf(
+                                    "configId" to configId,
+                                    "engine" to activeEngine,
+                                    "target" to target,
+                                    "bytesRead" to bytesRead,
+                                    "networkHandle" to vpnNetwork.networkHandle
+                                )
+                            )
+                            return@withContext true
+                        }
+                        failure = "INCOMPLETE_BODY_$bytesRead/16384"
+                    }
+                } catch (error: Exception) {
+                    failure = error.javaClass.simpleName + ": " + error.message.orEmpty()
+                } finally {
+                    runCatching { connection?.disconnect() }
+                }
+                failures += "$target=$failure"
+                DiagnosticLogger.record(
+                    category = "ACTIVE",
+                    event = "ACTIVE_CORE_SMOKE_TARGET_FAILED",
+                    level = "WARN",
+                    module = "GoatVpnService",
+                    fields = mapOf(
+                        "configId" to configId,
+                        "engine" to activeEngine,
+                        "target" to target,
+                        "bytesRead" to bytesRead,
+                        "reason" to failure,
+                        "networkHandle" to vpnNetwork.networkHandle
+                    )
+                )
+            }
+
+            DiagnosticLogger.record(
+                category = "ACTIVE",
+                event = "ACTIVE_CORE_SMOKE_TEST_FAILED",
+                level = "ERROR",
+                module = "GoatVpnService",
+                message = failures.joinToString("; "),
+                fields = mapOf(
+                    "configId" to configId,
+                    "engine" to activeEngine,
+                    "networkHandle" to vpnNetwork.networkHandle
+                )
+            )
+            false
         }
 
     private fun isXrayRunning(): Boolean {
@@ -2335,7 +2455,26 @@ class GoatVpnService : VpnService() {
                 eligibleStatus &&
                 validSpeed
 
-        val persistedCandidateEligibility = isSavedActiveCandidate
+        // A persisted role is not proof of health. The previous build restored
+        // an Active that had already failed every sing-box test, then advertised
+        // CORE_RUNNING merely because the native process started.
+        val persistedCandidateEligibility =
+            isSavedActiveCandidate && eligibleStatus && validSpeed
+
+        if (isSavedActiveCandidate && !persistedCandidateEligibility) {
+            DiagnosticLogger.record(
+                category = "BOOTSTRAP",
+                event = "PERSISTED_ACTIVE_RESTORE_REJECTED",
+                level = "WARN",
+                module = "GoatVpnService",
+                fields = mapOf(
+                    "configId" to latestConfig.id,
+                    "historicalStatus" to testStatus,
+                    "historicalDownloadKbps" to downloadSpeed,
+                    "reason" to "PERSISTED_ACTIVE_NOT_PASS_OR_SLOW"
+                )
+            )
+        }
 
         if (
             !normalEligibility &&
@@ -2542,8 +2681,19 @@ class GoatVpnService : VpnService() {
                     XrayIpFamilyPolicy.AUTO
                 }
 
+                // A running native process is not enough: verify that a real
+                // 16 KiB HTTPS response traverses Android's VPN Network before
+                // persisting or publishing this config as Active.
+                delay(750L)
+                if (!verifyActiveCoreDataPlane(latestConfig.id)) {
+                    throw IllegalStateException(
+                        "Replacement Core started but the VPN data plane failed its HTTPS smoke test"
+                    )
+                }
+
                 /*
-                 * Persist the new Active only after Xray has actually started.
+                 * Persist the new Active only after the Core is running and the
+                 * VPN data plane has completed a real HTTPS transfer.
                  * If the selected config was the previous Reserve, the former
                  * Active becomes Reserve only when the caller permits it.
                  * Recovery from an inconclusive Active Health explicitly opts
@@ -3513,7 +3663,7 @@ class GoatVpnService : VpnService() {
 
     private fun requestGracefulShutdown(startId: Int) {
         if (shutdownCompleted) {
-            stopSelf(startId)
+            stopSelf()
             return
         }
         if (shutdownRequested) {
@@ -3597,7 +3747,7 @@ class GoatVpnService : VpnService() {
                     fields = mapOf("coreStopped" to true, "tunReleased" to (tunInterface == null))
                 )
                 broadcastStatus(STATUS_DISCONNECTED)
-                stopSelf(startId)
+                stopSelf()
             } catch (cancelled: CancellationException) {
                 shutdownRequested = false
                 Log.w("GoatVPN", "VPN_GRACEFUL_SHUTDOWN_CANCELLED", cancelled)
@@ -3625,8 +3775,6 @@ class GoatVpnService : VpnService() {
             module = "GoatVpnService",
             fields = mapOf("activeId" to activeConfigId, "status" to currentStatus)
         )
-        broadcastStatus(STATUS_DISCONNECTED)
-
         val schedulerToStop = configTestScheduler
         schedulerToStop?.stop()
         configTestScheduler = null
@@ -3695,6 +3843,7 @@ class GoatVpnService : VpnService() {
             activeConfigId = null
             releaseTunInterface()
             connectionStarted = false
+            broadcastStatus(STATUS_DISCONNECTED)
         } else {
             // The native Core may still be using both the TUN FD and the
             // VpnService protection callback. Do not close either resource
@@ -3705,6 +3854,7 @@ class GoatVpnService : VpnService() {
                 "VPN_DESTROY_RESOURCES_RETAINED reason=CORE_STOP_UNCONFIRMED " +
                     "tunOpen=${tunInterface != null} activeId=$activeConfigId"
             )
+            broadcastStatus(STATUS_STOP_FAILED)
         }
 
         statsJob?.cancel()
@@ -3718,6 +3868,7 @@ class GoatVpnService : VpnService() {
         ipFamilySelectorClient?.shutdown()
         ipFamilySelectorClient = null
         stopPhysicalNetworkMonitor()
+        shutdownScope.cancel()
         super.onDestroy()
     }
 

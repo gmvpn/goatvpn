@@ -284,6 +284,7 @@ fun GoatVPNApp() {
                         if (
                             vpnStatus == GoatVpnService.STATUS_CORE_RUNNING ||
                             vpnStatus == GoatVpnService.STATUS_STARTING ||
+                            vpnStatus == GoatVpnService.STATUS_FAILED ||
                             vpnStatus == GoatVpnService.STATUS_STOP_FAILED
                         ) {
                             message = "Disconnecting VPN..."
@@ -993,6 +994,8 @@ fun HomeScreen(
                     imageVector = Icons.Filled.PowerSettingsNew,
                     contentDescription = if (
                         isConnected ||
+                        vpnStatus == GoatVpnService.STATUS_STARTING ||
+                        vpnStatus == GoatVpnService.STATUS_FAILED ||
                         vpnStatus == GoatVpnService.STATUS_STOPPING ||
                         vpnStatus == GoatVpnService.STATUS_STOP_FAILED
                     ) {

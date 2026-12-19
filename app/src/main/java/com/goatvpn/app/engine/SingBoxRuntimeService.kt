@@ -80,6 +80,7 @@ class SingBoxRuntimeService : Service() {
     private var commandServer: CommandServer? = null
     private var statusClient: CommandClient? = null
     private var trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
+    private var statusClientConnected = false
     private var running = false
 
     private val binder = object : ISingBoxEngine.Stub() {
@@ -90,7 +91,11 @@ class SingBoxRuntimeService : Service() {
         override fun isRunning(): Boolean = synchronized(lock) { running }
         override fun engineVersion(): String =
             runCatching { Libbox.version() }.getOrDefault(ENGINE_VERSION)
-        override fun trafficStats(): LongArray = synchronized(lock) { trafficSnapshot.copyOf() }
+        override fun trafficStats(): LongArray = synchronized(lock) {
+            trafficSnapshot.copyOf().also { counters ->
+                if (!statusClientConnected) counters[4] = 0L
+            }
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -142,6 +147,8 @@ class SingBoxRuntimeService : Service() {
         synchronized(lock) {
             check(commandServer == null) { "sing-box runtime is already allocated" }
             ensureSetup()
+            statusClientConnected = false
+            trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
             val server = Libbox.newCommandServer(commandHandler(host), platformInterface(host))
             try {
                 Log.i(TAG, "SINGBOX_COMMAND_SERVER_START_BEGIN")
@@ -200,9 +207,22 @@ class SingBoxRuntimeService : Service() {
                     }
                     null
                 }
-                "connected", "disconnected", "setDefaultLogLevel", "clearLogs",
-                "writeLogs", "writeGroups", "writeOutbounds", "initializeClashMode",
-                "updateClashMode", "writeConnectionEvents" -> null
+                "connected" -> {
+                    synchronized(lock) { statusClientConnected = true }
+                    Log.i(TAG, "SINGBOX_STATUS_CLIENT_CONNECTED_CALLBACK")
+                    null
+                }
+                "disconnected" -> {
+                    synchronized(lock) {
+                        statusClientConnected = false
+                        trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
+                    }
+                    Log.w(TAG, "SINGBOX_STATUS_CLIENT_DISCONNECTED_CALLBACK")
+                    null
+                }
+                "setDefaultLogLevel", "clearLogs", "writeLogs", "writeGroups",
+                "writeOutbounds", "initializeClashMode", "updateClashMode",
+                "writeConnectionEvents" -> null
                 "hashCode" -> System.identityHashCode(proxy)
                 "equals" -> proxy === args?.firstOrNull()
                 "toString" -> "GoatVPNSingBoxStatusHandler"
@@ -222,7 +242,11 @@ class SingBoxRuntimeService : Service() {
                 client.connect()
                 Log.i(TAG, "SINGBOX_STATUS_CLIENT_CONNECTED")
             } catch (error: Throwable) {
-                if (statusClient === client) statusClient = null
+                synchronized(lock) {
+                    if (statusClient === client) statusClient = null
+                    statusClientConnected = false
+                    trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
+                }
                 Log.e(TAG, "SINGBOX_STATUS_CLIENT_CONNECT_FAILED", error)
             }
         }, "GoatVPN-SingBox-Status").start()
@@ -231,6 +255,9 @@ class SingBoxRuntimeService : Service() {
     private fun stopRuntime(): Boolean = synchronized(lock) {
         val server = commandServer ?: run {
             closeDefaultInterfaceMonitor(null)
+            statusClientConnected = false
+            trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
+            running = false
             return@synchronized true
         }
         val client = statusClient
@@ -256,6 +283,7 @@ class SingBoxRuntimeService : Service() {
             closeDefaultInterfaceMonitor(null)
             commandServer = null
             trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
+            statusClientConnected = false
             running = false
             Log.i(TAG, "SINGBOX_STOP_CONFIRMED")
             true
