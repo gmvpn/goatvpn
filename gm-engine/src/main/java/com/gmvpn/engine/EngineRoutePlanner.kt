@@ -55,7 +55,10 @@ object EngineRoutePlanner {
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
             .toList()
-        if (shareLinkLines.isNotEmpty() && shareLinkLines.all { it.startsWith("ss://", ignoreCase = true) }) {
+        val usesLegacyShadowsocksAlias = rawInput.trim()
+            .startsWith("shadowsocks://", ignoreCase = true)
+        if (!usesLegacyShadowsocksAlias && shareLinkLines.isNotEmpty() &&
+            shareLinkLines.all { it.startsWith("ss://", ignoreCase = true) }) {
             val xrayCompatible = shareLinkLines.all { line ->
                 val descriptor = runCatching { ShareLinkParser.parseDescriptor(line) }.getOrNull()
                     ?: return@all false
