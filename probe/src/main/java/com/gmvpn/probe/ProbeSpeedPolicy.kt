@@ -2,6 +2,9 @@ package com.gmvpn.probe
 
 /** Backend-compatible download verdict and throughput calculations. */
 internal object ProbeSpeedPolicy {
+    const val PROXY_TARGET_BYTES = 256L * 1024L
+    const val DIRECT_CONTROL_TARGET_BYTES = PROXY_TARGET_BYTES
+
     fun isPass(bytesRead: Long, targetBytes: Long): Boolean =
         targetBytes > 0L && bytesRead >= targetBytes
 
