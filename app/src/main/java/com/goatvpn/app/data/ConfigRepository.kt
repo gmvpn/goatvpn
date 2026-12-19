@@ -304,6 +304,112 @@ class ConfigRepository(context: Context) {
     // پر کردن مخزن کانفیگ
     // --------------------------------------------------
 
+    /**
+     * Periodic subscription maintenance:
+     * - Fill genuinely vacant slots in the 50-config pool.
+     * - If the pool is full, retry replacement only for a General config
+     *   that has already reached the deletion threshold.
+     * Active and Reserve are always protected. A failed fetch or missing
+     * replacement leaves the old config untouched.
+     */
+    suspend fun syncSubscriptionPoolIfNeeded(): Result<Int> {
+        DiagnosticLogger.initialize(appContext)
+        return withContext(Dispatchers.IO) {
+            try {
+                val configs = dao.getAllConfigs()
+                val count = configs.size
+                if (count < MAX_CONFIGS) {
+                    DiagnosticLogger.record(
+                        category = "SUBSCRIPTION",
+                        event = "PERIODIC_POOL_VACANCY_DETECTED",
+                        module = "ConfigRepository",
+                        fields = mapOf(
+                            "currentCount" to count,
+                            "maxConfigs" to MAX_CONFIGS,
+                            "vacantSlots" to (MAX_CONFIGS - count),
+                            "reason" to "POOL_CAPACITY"
+                        )
+                    )
+                    return@withContext fillConfigPool()
+                }
+
+                val roles = dao.getBootstrapState()
+                val protectedIds = setOfNotNull(
+                    roles?.activeConfigId,
+                    roles?.reserveConfigId
+                )
+                val replacementCandidate = configs.firstOrNull { config ->
+                    config.id !in protectedIds &&
+                        (
+                            config.consecutiveGeneralFailures >= MAX_GENERAL_FAILURES ||
+                                config.consecutiveGeneralSlow >= MAX_GENERAL_FAILURES
+                        )
+                }
+
+                if (replacementCandidate == null) {
+                    DiagnosticLogger.record(
+                        category = "SUBSCRIPTION",
+                        event = "PERIODIC_POOL_SYNC_SKIPPED_FULL_NO_DELETE_CANDIDATE",
+                        module = "ConfigRepository",
+                        fields = mapOf(
+                            "currentCount" to count,
+                            "maxConfigs" to MAX_CONFIGS,
+                            "activeId" to roles?.activeConfigId,
+                            "reserveId" to roles?.reserveConfigId
+                        )
+                    )
+                    return@withContext Result.success(0)
+                }
+
+                DiagnosticLogger.record(
+                    category = "SUBSCRIPTION",
+                    event = "PERIODIC_REPLACEMENT_RETRY_STARTED",
+                    module = "ConfigRepository",
+                    fields = mapOf(
+                        "configId" to replacementCandidate.id,
+                        "failureStreak" to replacementCandidate.consecutiveGeneralFailures,
+                        "lowSpeedStreak" to replacementCandidate.consecutiveGeneralSlow,
+                        "poolCount" to count
+                    )
+                )
+
+                // Reuses the same guarded, transactional replacement path used
+                // immediately after a General test reaches its deletion threshold.
+                deleteAfterLocalGeneralFailureStreak(
+                    configId = replacementCandidate.id,
+                    outcome = "PERIODIC_REPLACEMENT_RETRY"
+                )
+
+                val afterCount = dao.getConfigCount()
+                val replaced = afterCount == count &&
+                    dao.getConfigById(replacementCandidate.id) == null
+                DiagnosticLogger.record(
+                    category = "SUBSCRIPTION",
+                    event = if (replaced) "PERIODIC_REPLACEMENT_SUCCEEDED"
+                        else "PERIODIC_REPLACEMENT_NOT_COMPLETED",
+                    level = if (replaced) "INFO" else "WARN",
+                    module = "ConfigRepository",
+                    fields = mapOf(
+                        "oldConfigId" to replacementCandidate.id,
+                        "poolCountBefore" to count,
+                        "poolCountAfter" to afterCount,
+                        "oldConfigPreserved" to !replaced,
+                        "nextRetryWindowMinutes" to 15
+                    )
+                )
+                Result.success(if (replaced) 1 else 0)
+            } catch (error: Exception) {
+                DiagnosticLogger.error(
+                    category = "SUBSCRIPTION",
+                    event = "PERIODIC_POOL_MAINTENANCE_FAILED",
+                    module = "ConfigRepository",
+                    error = error
+                )
+                Result.failure(error)
+            }
+        }
+    }
+
     suspend fun fillConfigPool(): Result<Int> {
         DiagnosticLogger.initialize(appContext)
         val syncRequestedAt = System.currentTimeMillis()

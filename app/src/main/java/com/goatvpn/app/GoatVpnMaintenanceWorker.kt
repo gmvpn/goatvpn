@@ -62,14 +62,14 @@ class GoatVpnMaintenanceWorker(
 
         try {
             // Sync is independent of whether the local pool currently has free slots.
-            repository.fillConfigPool().onSuccess { added ->
-                Log.i(TAG, "MAINTENANCE_API_SYNC_SUCCESS added=$added")
+            repository.syncSubscriptionPoolIfNeeded().onSuccess { added ->
+                Log.i(TAG, "MAINTENANCE_SUBSCRIPTION_MAINTENANCE_SUCCESS added=$added")
                 DiagnosticLogger.record(
-                    category = "WORKER", event = "MAINTENANCE_API_SYNC_SUCCEEDED",
+                    category = "WORKER", event = "MAINTENANCE_SUBSCRIPTION_MAINTENANCE_SUCCEEDED",
                     module = "GoatVpnMaintenanceWorker", fields = mapOf("added" to added)
                 )
             }.onFailure { error ->
-                Log.w(TAG, "MAINTENANCE_API_SYNC_FAILED", error)
+                Log.w(TAG, "MAINTENANCE_SUBSCRIPTION_MAINTENANCE_FAILED", error)
                 DiagnosticLogger.error(
                     category = "WORKER", event = "MAINTENANCE_API_SYNC_FAILED",
                     module = "GoatVpnMaintenanceWorker", error = error

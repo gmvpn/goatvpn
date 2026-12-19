@@ -11,7 +11,7 @@ import androidx.work.WorkManager
 import java.util.concurrent.TimeUnit
 
 object MaintenanceWorkScheduler {
-    private const val PERIODIC_WORK_NAME = "goatvpn-periodic-maintenance-v1"
+    private const val PERIODIC_WORK_NAME = "goatvpn-periodic-maintenance-v2"
     private const val INITIAL_WORK_NAME = "goatvpn-initial-maintenance-v1"
 
     /**
@@ -24,8 +24,8 @@ object MaintenanceWorkScheduler {
             .build()
 
         val periodic = PeriodicWorkRequestBuilder<GoatVpnMaintenanceWorker>(
-            1,
-            TimeUnit.HOURS
+            15,
+            TimeUnit.MINUTES
         )
             .setConstraints(constraints)
             .addTag("goatvpn-maintenance")
@@ -34,7 +34,7 @@ object MaintenanceWorkScheduler {
         val manager = WorkManager.getInstance(context.applicationContext)
         manager.enqueueUniquePeriodicWork(
             PERIODIC_WORK_NAME,
-            ExistingPeriodicWorkPolicy.KEEP,
+            ExistingPeriodicWorkPolicy.UPDATE,
             periodic
         )
 
