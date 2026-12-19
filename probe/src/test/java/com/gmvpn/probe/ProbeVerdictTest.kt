@@ -28,6 +28,14 @@ class ProbeVerdictTest {
     }
 
     @Test
+    fun speedVerdictRemainsIndependentAfterHealthPass() {
+        assertEquals("PASS", ProbeVerdict.speed("PASS", "PASS"))
+        assertEquals("FAIL", ProbeVerdict.speed("PASS", "FAIL"))
+        assertEquals("INCONCLUSIVE", ProbeVerdict.speed("PASS", "INCONCLUSIVE"))
+        assertEquals("INCONCLUSIVE", ProbeVerdict.speed("PASS", null))
+    }
+
+    @Test
     fun unknownHealthOrSpeedVerdictFailsClosed() {
         assertEquals("INCONCLUSIVE", ProbeVerdict.overall("UNKNOWN", null))
         assertEquals("INCONCLUSIVE", ProbeVerdict.speed("PASS", "UNKNOWN"))
