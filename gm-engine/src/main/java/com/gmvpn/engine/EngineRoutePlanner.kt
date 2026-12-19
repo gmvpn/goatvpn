@@ -51,7 +51,7 @@ object EngineRoutePlanner {
         // TUN path (SOCKS general failure / VPN DNS resolution failure).
         // Keep plugin-based SS on sing-box because libXray's share-link
         // converter does not guarantee equivalent plugin semantics.
-        val shareLinkLines = normalized.replace("\\r\\n", "\\n").lineSequence()
+        val shareLinkLines = normalized.replace("\r\n", "\n").lineSequence()
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.startsWith("#") && !it.startsWith("//") }
             .toList()

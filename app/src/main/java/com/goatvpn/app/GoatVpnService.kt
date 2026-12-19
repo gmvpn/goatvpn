@@ -2684,7 +2684,7 @@ class GoatVpnService : VpnService() {
                 // A running native process is not enough: verify that a real
                 // 16 KiB HTTPS response traverses Android's VPN Network before
                 // persisting or publishing this config as Active.
-                delay(750L)
+                delay(1_500L)
                 if (!verifyActiveCoreDataPlane(latestConfig.id)) {
                     throw IllegalStateException(
                         "Replacement Core started but the VPN data plane failed its HTTPS smoke test"
