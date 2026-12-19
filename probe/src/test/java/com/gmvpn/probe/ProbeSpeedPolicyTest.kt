@@ -7,6 +7,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProbeSpeedPolicyTest {
+    @Test fun directControlUsesTheSameTargetSizeAsProxySpeedTest() {
+        assertEquals(256L * 1024L, ProbeSpeedPolicy.PROXY_TARGET_BYTES)
+        assertEquals(ProbeSpeedPolicy.PROXY_TARGET_BYTES, ProbeSpeedPolicy.DIRECT_CONTROL_TARGET_BYTES)
+    }
+
     @Test fun completeTransferPassesEvenWhenItTakesLongerThanFiveSeconds() {
         assertTrue(ProbeSpeedPolicy.isPass(256L * 1024L, 256L * 1024L))
         assertEquals(2.91, ProbeSpeedPolicy.throughputKbps(256L * 1024L, 90_000L)!!, 0.02)
