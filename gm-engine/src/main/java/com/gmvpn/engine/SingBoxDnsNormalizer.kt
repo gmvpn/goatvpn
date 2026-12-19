@@ -410,8 +410,10 @@ object SingBoxDnsNormalizer {
         }
         val forceResolverStrategy = normalizedIpFamily != "AUTO"
         validateDnsServerReferences(servers, existingTags, outboundTags, resolverTag, domainStrategy, forceResolverStrategy)
-        normalizeDomainResolverReferences(config.optJSONArray("outbounds"), existingTags, resolverTag, domainStrategy, forceResolverStrategy)
-        normalizeDomainResolverReferences(config.optJSONArray("endpoints"), existingTags, resolverTag, domainStrategy, forceResolverStrategy)
+        // The app's proxy-server family policy is authoritative in every mode:
+        // AUTO must not inherit an imported prefer_ipv6/ipv6_only outbound setting.
+        normalizeDomainResolverReferences(config.optJSONArray("outbounds"), existingTags, resolverTag, domainStrategy, true)
+        normalizeDomainResolverReferences(config.optJSONArray("endpoints"), existingTags, resolverTag, domainStrategy, true)
         validateDnsRuleServerReferences(dns, existingTags)
         if (effectiveDnsInboundTag != null) {
             val clientDnsStrategy = if (normalizedIpFamily == "IPV6") "ipv6_only" else "ipv4_only"
@@ -525,8 +527,8 @@ object SingBoxDnsNormalizer {
         }
         config.put("route", route)
 
-        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null, forceResolverStrategy)
-        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null, forceResolverStrategy)
+        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null, true)
+        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null, true)
         validateSingBoxOutboundReferences(config, route, outboundTags)
         return config
     }
