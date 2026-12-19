@@ -94,8 +94,8 @@ class ProbeTestRunner(
         private val PROCESS_CORE_POISONED = java.util.concurrent.atomic.AtomicBoolean(false)
         private val PROCESS_CORE_LOCK = ReentrantLock()
         private const val HEALTH_BYTES = 8L * 1024L
-        private const val PROXY_SPEED_BYTES = 256L * 1024L
-        private const val DIRECT_SPEED_BYTES = 64L * 1024L
+        private const val PROXY_SPEED_BYTES = ProbeSpeedPolicy.PROXY_TARGET_BYTES
+        private const val DIRECT_SPEED_BYTES = ProbeSpeedPolicy.DIRECT_CONTROL_TARGET_BYTES
         private const val CONNECT_TIMEOUT_MS = 8_000
         private const val HEALTH_CONNECT_TIMEOUT_MS = 3_000
         private const val RESPONSE_TIMEOUT_MS = 8_000
@@ -378,6 +378,12 @@ class ProbeTestRunner(
 
     private fun runHealth(port: Int): Result {
         healthFailureDetails = ""
+        val socksHandshakeReady = isSocksReady(port)
+        ProbeCrashLog.mark(appContext, "SOCKS_LOCAL_HANDSHAKE stage=health port=$port passed=$socksHandshakeReady")
+        if (!socksHandshakeReady) return Result(
+            "HEALTH", "INCONCLUSIVE", null, null, null, null, null, null, 0, null,
+            "LOCAL_SOCKS_HANDSHAKE_FAILED: local SOCKS5 greeting failed; remote proxy health was not tested"
+        )
         val proxy204TtfbMs = health204Latency(HEALTH_URL_PRIMARY, port)
             ?: health204Latency(HEALTH_URL_SECONDARY, port)
         val proxyFailureDetails = healthFailureDetails.ifBlank { "no HTTP 204 failure detail captured" }
@@ -447,6 +453,12 @@ class ProbeTestRunner(
     }
 
     private fun runSpeed(port: Int): Result {
+        val socksHandshakeReady = isSocksReady(port)
+        ProbeCrashLog.mark(appContext, "SOCKS_LOCAL_HANDSHAKE stage=speed port=$port passed=$socksHandshakeReady")
+        if (!socksHandshakeReady) return Result(
+            "SPEED", "INCONCLUSIVE", null, null, null, null, null, null, 0, null,
+            "LOCAL_SOCKS_HANDSHAKE_FAILED: local SOCKS5 greeting failed; remote download was not tested"
+        )
         val primary = download(DOWNLOAD_CLOUDFLARE, PROXY_SPEED_BYTES, port)
         Log.i(TAG, "PROBE_SPEED_TARGET_RESULT target=CLOUDFLARE complete=${primary.complete} bytes=${primary.bytes} speedKbps=${primary.speedKbps} ttfbMs=${primary.ttfbMs} reason=${primary.reason}")
         ProbeCrashLog.mark(appContext, "SPEED_TARGET_RESULT target=CLOUDFLARE complete=${primary.complete} bytes=${primary.bytes}/$PROXY_SPEED_BYTES speedKbps=${primary.speedKbps} ttfbMs=${primary.ttfbMs} transferMs=${primary.transferMs} reason=${primary.reason?.take(350)}")
@@ -476,11 +488,26 @@ class ProbeTestRunner(
         val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
             health204(HEALTH_URL_SECONDARY, null)
         ProbeCrashLog.mark(appContext, "DIRECT_CONTROL_START healthy204=$directHealthy bytes=$DIRECT_SPEED_BYTES")
-        val directPrimary = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null, useRange = true)
-        val direct = if (directPrimary.speedKbps?.let { it.isFinite() && it > 0.0 } == true) {
+        // Direct control uses the same URL and exact byte target as the best
+        // observed proxy target; the alternate endpoint is also measured at 256 KiB.
+        val directTargetUrl = if ((primary.speedKbps ?: 0.0) >= (secondary.speedKbps ?: 0.0)) {
+            DOWNLOAD_CLOUDFLARE
+        } else {
+            DOWNLOAD_CACHEFLY
+        }
+        val directPrimary = download(
+            directTargetUrl, DIRECT_SPEED_BYTES, null,
+            useRange = directTargetUrl == DOWNLOAD_CACHEFLY
+        )
+        val alternateDirectUrl = if (directTargetUrl == DOWNLOAD_CLOUDFLARE) DOWNLOAD_CACHEFLY else DOWNLOAD_CLOUDFLARE
+        val direct = if (directPrimary.complete) {
             directPrimary
         } else {
-            download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
+            val alternate = download(
+                alternateDirectUrl, DIRECT_SPEED_BYTES, null,
+                useRange = alternateDirectUrl == DOWNLOAD_CACHEFLY
+            )
+            if ((alternate.speedKbps ?: 0.0) > (directPrimary.speedKbps ?: 0.0)) alternate else directPrimary
         }
         ProbeCrashLog.mark(appContext, "DIRECT_CONTROL_RESULT speedKbps=${direct.speedKbps} bytes=${direct.bytes} ttfbMs=${direct.ttfbMs} reason=${direct.reason?.take(350)}")
         val partialSpeed = listOfNotNull(primary.speedKbps, secondary.speedKbps).maxOrNull()
