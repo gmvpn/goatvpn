@@ -94,12 +94,7 @@ object SingBoxDnsNormalizer {
             // Apply only to proxy outbounds/endpoints, never direct or DNS routes.
             if (hasHostnameEndpoint) {
                 when (family) {
-                    "AUTO" -> {
-                        item.put("domain_strategy", "prefer_ipv4")
-                        item.put("fallback_delay", "250ms")
-                    }
-                    "IPV4" -> item.put("domain_strategy", "ipv4_only")
-                    "IPV6" -> item.put("domain_strategy", "ipv6_only")
+                    "AUTO" -> item.put("fallback_delay", "250ms")
                 }
             }
         }

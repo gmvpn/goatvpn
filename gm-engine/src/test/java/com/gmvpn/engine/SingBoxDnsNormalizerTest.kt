@@ -43,8 +43,14 @@ class SingBoxDnsNormalizerTest {
         assertEquals("203.0.113.10", primaryAddresses.getString(0))
         assertEquals("2001:db8:0:0:0:0:0:10", primaryAddresses.getString(1))
         val primary = config.getJSONArray("outbounds").getJSONObject(0)
-        assertEquals("prefer_ipv4", primary.getString("domain_strategy"))
         assertEquals("250ms", primary.getString("fallback_delay"))
+
+        SingBoxDnsNormalizer.normalize(config, ipFamily = "AUTO")
+        assertEquals(
+            "prefer_ipv4",
+            config.getJSONArray("outbounds").getJSONObject(0)
+                .getJSONObject("domain_resolver").getString("strategy")
+        )
     }
 
     @Test
