@@ -92,7 +92,7 @@ class ProbeNetworkController(context: Context) {
 
         callback = networkCallback
         try {
-            connectivity.requestNetwork(request, networkCallback)
+            connectivity.requestNetwork(request, networkCallback, NETWORK_REQUEST_TIMEOUT_MS)
             ProbeCrashLog.mark(appContext, "DIRECT_NETWORK_REQUESTED transports=WIFI,CELLULAR vpnExcluded=true")
         } catch (error: Exception) {
             callback = null
@@ -243,5 +243,6 @@ class ProbeNetworkController(context: Context) {
 
     companion object {
         private const val TAG = "GMVPNProbeNetwork"
+        private const val NETWORK_REQUEST_TIMEOUT_MS = 30_000
     }
 }
