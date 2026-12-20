@@ -1376,8 +1376,12 @@ class XrayTestService : VpnService() {
                     "elapsedMs" to elapsed,
                     "ttfbMs" to measuredTtfbMs,
                     "transferElapsedMs" to measuredTransferElapsedMs,
-                    "warmupBytes" to measurement.warmupBytes,
-                    "warmupElapsedMs" to measurement.warmupElapsedMs,
+                    "warmupBytes" to warmupBytes,
+                    "warmupElapsedMs" to if (warmupEndedAtNs > 0L) {
+                        ((warmupEndedAtNs - transferStartTimeNs) / 1_000_000L).coerceAtLeast(1L)
+                    } else {
+                        null
+                    },
                     "speedKbps" to speed,
                     "completed" to false,
                     "transferTimedOut" to transferTimeoutReached.get(),
