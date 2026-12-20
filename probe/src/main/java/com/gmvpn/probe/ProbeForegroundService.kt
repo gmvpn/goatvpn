@@ -24,7 +24,7 @@ import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 class ProbeForegroundService : Service() {
-    private var networkController: CellularNetworkController? = null
+    private var networkController: ProbeNetworkController? = null
     private var runner: ProbeTestRunner? = null
     private val testWorker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "GMVPN-Probe-Test").apply { isDaemon = true }
@@ -41,8 +41,8 @@ class ProbeForegroundService : Service() {
     @Volatile private var queuePollingEnabled = false
     @Volatile private var queueTask: ScheduledFuture<*>? = null
     @Volatile private var schedulerWatchdogTask: ScheduledFuture<*>? = null
-    @Volatile private var cellularRetryTask: ScheduledFuture<*>? = null
-    @Volatile private var cellularRetryAttempt = 0
+    @Volatile private var networkRetryTask: ScheduledFuture<*>? = null
+    @Volatile private var networkRetryAttempt = 0
 
     private val pendingManualTests = ConcurrentLinkedQueue<PendingTest>()
     private data class PendingTest(val type: String, val shareLink: String, val requestId: String = java.util.UUID.randomUUID().toString())
@@ -53,10 +53,10 @@ class ProbeForegroundService : Service() {
         createNotificationChannel()
         startForeground(
             NOTIFICATION_ID,
-            buildNotification("Waiting for verified IranCell mobile network")
+            buildNotification("Waiting for direct Wi-Fi or mobile Internet")
         )
-        networkController = CellularNetworkController(this)
-        ProbeCrashLog.mark(this, "SERVICE_CELLULAR_OWNER_CLAIMED token=${ProbeProcessOwnership.currentToken()}")
+        networkController = ProbeNetworkController(this)
+        ProbeCrashLog.mark(this, "SERVICE_NETWORK_OWNER_CLAIMED token=${ProbeProcessOwnership.currentToken()}")
         runner = ProbeTestRunner(
             this,
             { networkController?.isReady() == true },
@@ -76,8 +76,8 @@ class ProbeForegroundService : Service() {
             ACTION_STOP -> {
                 ProbeCrashLog.mark(this, "SERVICE_STOP_ACTION_RECEIVED")
                 isServiceStopping = true
-                cellularRetryTask?.cancel(false)
-                cellularRetryTask = null
+                networkRetryTask?.cancel(false)
+                networkRetryTask = null
                 queuePollingEnabled = false
                 ProbeSecureStore(this).setQueueEnabled(false)
                 val stopped = stopSelfResult(startId)
@@ -87,7 +87,7 @@ class ProbeForegroundService : Service() {
             ACTION_QUEUE_START -> {
                 queuePollingEnabled = true
                 ProbeSecureStore(this).setQueueEnabled(true)
-                ensureCellularNetwork()
+                ensureNetwork()
             }
             ACTION_TEST_HEALTH, ACTION_TEST_SPEED -> {
                 val type = if (action == ACTION_TEST_HEALTH) "HEALTH" else "SPEED"
@@ -106,57 +106,57 @@ class ProbeForegroundService : Service() {
                 ProbeCrashLog.mark(this, "MANUAL_TEST_QUEUED requestId=${request.requestId} type=$type queueDepth=${pendingManualTests.size} automaticRunning=${testRunning.get()}")
                 broadcastStatus(networkController?.isReady() == true,
                     if (testRunning.get()) "Manual $type test queued; it will run between automatic config tests"
-                    else "Manual $type test queued; waiting for IranCell and sing-box")
-                ensureCellularNetwork()
+                    else "Manual $type test queued; waiting for direct Wi-Fi/mobile Internet and sing-box")
+                ensureNetwork()
             }
-            else -> ensureCellularNetwork()
+            else -> ensureNetwork()
         }
         return START_STICKY
     }
 
-    private fun ensureCellularNetwork() {
+    private fun ensureNetwork() {
         val controller = networkController ?: return
         if (controller.isReady()) {
-            broadcastStatus(true, "IranCell verified; Probe process remains bound to cellular")
-            updateNotification("IranCell verified — ready for Health and Speed tests")
+            broadcastStatus(true, "Direct Internet verified; Probe process remains bound to selected network")
+            updateNotification("Direct Internet verified — ready for Health and Speed tests")
             runPendingTest()
             if (queuePollingEnabled) startQueuePolling()
             return
         }
 
-        controller.requestCellular { ready, message ->
+        controller.requestNetwork { ready, message ->
             broadcastStatus(ready, message)
             updateNotification(message)
             if (ready) {
-                cellularRetryAttempt = 0
-                cellularRetryTask?.cancel(false)
-                cellularRetryTask = null
+                networkRetryAttempt = 0
+                networkRetryTask?.cancel(false)
+                networkRetryTask = null
                 runPendingTest()
                 if (queuePollingEnabled) startQueuePolling()
             } else {
-                scheduleCellularRetry()
+                scheduleNetworkRetry()
             }
-            // Keep a user-requested test pending across transient cellular loss.
-            // It starts only after the same strict IranCell verification succeeds.
+            // Keep a user-requested test pending across transient network loss.
+            // It starts only after the same strict direct Internet verification succeeds.
         }
     }
 
     /**
-     * Reacquire only the explicit cellular NetworkRequest after a loss or
+     * Reacquire only the explicit network NetworkRequest after a loss or
      * unavailable callback. Never clear the process binding to the default
      * network and never use Wi-Fi/VPN as a fallback.
      */
     @Synchronized
-    private fun scheduleCellularRetry() {
-        if (cellularRetryTask != null || isServiceStopping) return
-        val delaySeconds = minOf(5L shl cellularRetryAttempt.coerceAtMost(3), 60L)
-        cellularRetryAttempt = (cellularRetryAttempt + 1).coerceAtMost(4)
-        cellularRetryTask = try {
+    private fun scheduleNetworkRetry() {
+        if (networkRetryTask != null || isServiceStopping) return
+        val delaySeconds = minOf(5L shl networkRetryAttempt.coerceAtMost(3), 60L)
+        networkRetryAttempt = (networkRetryAttempt + 1).coerceAtMost(4)
+        networkRetryTask = try {
             queueScheduler.schedule({
-                cellularRetryTask = null
+                networkRetryTask = null
                 if (isServiceStopping || networkController == null) return@schedule
                 if (!networkController!!.isReady()) {
-                    ensureCellularNetwork()
+                    ensureNetwork()
                 }
             }, delaySeconds, TimeUnit.SECONDS)
         } catch (_: java.util.concurrent.RejectedExecutionException) {
@@ -204,7 +204,7 @@ class ProbeForegroundService : Service() {
     private fun pollGitHubQueueOnce() {
         val controller = networkController ?: return
         if (!queuePollingEnabled || testRunning.get() || pendingManualTests.isNotEmpty()) return
-        if (!controller.isReady()) { ensureCellularNetwork(); return }
+        if (!controller.isReady()) { ensureNetwork(); return }
         val client = ProbeGitHubQueueClient(this) { networkController?.isReady() == true }
         val store = ProbeSecureStore(this)
         try {
@@ -279,7 +279,7 @@ class ProbeForegroundService : Service() {
                             throw IllegalStateException("sing-box worker is poisoned or unavailable; batch checkpoint retained")
                         }
                         if (!controller.isReady()) {
-                            throw IllegalStateException("IranCell binding was lost; batch checkpoint retained")
+                            throw IllegalStateException("Direct network binding was lost; batch checkpoint retained")
                         }
                         if (leaseRenewalFailed.get()) {
                             throw IllegalStateException("Probe GitHub claim lease could not be renewed; batch checkpoint retained")
@@ -298,7 +298,7 @@ class ProbeForegroundService : Service() {
                         var failure: String? = null
                         var healthProcessBound = false
                         try {
-                            if (!controller.isReady()) throw IllegalStateException("IranCell network is not ready")
+                            if (!controller.isReady()) throw IllegalStateException("Direct network is not ready")
                             val remaining = TimeUnit.NANOSECONDS.toMillis(
                                 (deadlineNs - System.nanoTime()).coerceAtLeast(1L)
                             )
@@ -311,10 +311,10 @@ class ProbeForegroundService : Service() {
                             healthProcessBound = controller.isReady()
                             if (!healthProcessBound) {
                                 // A proxy measurement made while the verified
-                                // cellular binding is lost cannot be published as
+                                // network binding is lost cannot be published as
                                 // a trustworthy PASS, even if an earlier request
                                 // in the combined test succeeded.
-                                val networkFailure = "IranCell network was lost during the combined Health/Speed test"
+                                val networkFailure = "Direct network was lost during the combined Health/Speed test"
                                 health = health.copy(
                                     status = "INCONCLUSIVE",
                                     reason = listOfNotNull(health.reason, networkFailure).joinToString("; ")
@@ -357,8 +357,7 @@ class ProbeForegroundService : Service() {
                             .put("speed_duration_ms", speedDurationMs ?: JSONObject.NULL)
                             .put("duration_ms", duration)
                             .put("failure_reason", if (failureReason.isBlank()) JSONObject.NULL else failureReason)
-                            .put("network", JSONObject().put("transport", "CELLULAR").put("plmn", "43235")
-                                .put("process_bound", healthProcessBound))
+                            .put("network", controller.networkMetadataJson())
                             .put("submitted_at", isoTime(System.currentTimeMillis()))
                         results.put(result)
                         nextIndex += 1
@@ -448,7 +447,7 @@ class ProbeForegroundService : Service() {
             while (true) {
                 val request = pendingManualTests.poll() ?: break
                 broadcastResult(ProbeTestRunner.Result(request.type, "INCONCLUSIVE", false, null, null, null,
-                    null, null, 0, null, "IranCell network is not ready; no test was sent through another network"))
+                    null, null, 0, null, "Direct Internet network is not ready; no test was sent through another network"))
                 ProbeCrashLog.mark(this, "MANUAL_TEST_REJECTED requestId=${request.requestId} reason=CELLULAR_NOT_READY")
             }
             return
@@ -473,13 +472,14 @@ class ProbeForegroundService : Service() {
     private fun runQueuedManualTests() {
         val controller = networkController ?: return
         while (!isServiceStopping) {
+            if (!controller.isReady()) break
             val request = pendingManualTests.poll() ?: break
             ProbeCrashLog.mark(this, "MANUAL_TEST_STARTED requestId=${request.requestId} type=${request.type} remaining=${pendingManualTests.size}")
             broadcastStatus(controller.isReady(), "Manual ${request.type} test started")
-            updateNotification("Running manual sing-box ${request.type} test over IranCell")
+            updateNotification("Running manual sing-box ${request.type} test over direct Internet")
             val result = try {
                 if (!controller.isReady()) ProbeTestRunner.Result(request.type, "INCONCLUSIVE", false, null, null, null,
-                    null, null, 0, null, "IranCell binding was lost before manual test start")
+                    null, null, 0, null, "Direct network binding was lost before manual test start")
                 else runner?.run(request.type, request.shareLink)
                     ?: ProbeTestRunner.Result(request.type, "INCONCLUSIVE", null, null, null, null,
                         null, null, 0, null, "Probe runner is unavailable")
@@ -510,8 +510,8 @@ class ProbeForegroundService : Service() {
             ProbeCrashLog.mark(this, "MANUAL_TEST_CANCELLED_ON_STOP requestId=${request.requestId}")
             broadcastResult(cancelled)
         }
-        cellularRetryTask?.cancel(true)
-        cellularRetryTask = null
+        networkRetryTask?.cancel(true)
+        networkRetryTask = null
         queuePollingEnabled = false
         queueTask?.cancel(true)
         queueTask = null
@@ -524,11 +524,11 @@ class ProbeForegroundService : Service() {
         val controller = networkController
         val capturedRunner = runner
         // Do not unbind the process while a native sing-box call or download is
-        // still unwinding. Release the cellular binding after the worker exits.
+        // still unwinding. Release the network binding after the worker exits.
         Thread({
             try {
                 // Wait for both queue HTTP calls and sing-box/test work to finish
-                // before releasing the process-wide cellular network binding.
+                // before releasing the process-wide network network binding.
                 while (!queueScheduler.isTerminated) {
                     queueScheduler.awaitTermination(1, TimeUnit.SECONDS)
                 }
@@ -568,7 +568,7 @@ class ProbeForegroundService : Service() {
                 "GMVPN Probe",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Persistent status for cellular network testing"
+                description = "Persistent status for network network testing"
             }
             getSystemService(NotificationManager::class.java)
                 .createNotificationChannel(channel)
