@@ -806,6 +806,8 @@ class XrayTestClient(
                     shareLink
                 )
 
+                putLong("client_request_id", requestId)
+
                 putString(
                     XrayTestService.EXTRA_CONFIG_ID,
                     coordinationConfigId.orEmpty()
@@ -1609,7 +1611,7 @@ class XrayTestClient(
         Log.i(TAG, "XRAY_RUNNER_ENTERED requestId=$requestId type=$testType routeReason=${routePlan.reason}")
         DiagnosticLogger.record(
             category = "ENGINE",
-            event = "XRAY_RUNNER_ENTERED",
+            event = "XRAY_TEST_DISPATCH_ATTEMPTED",
             level = "INFO",
             module = "XrayTestClient",
             fields = mapOf(
