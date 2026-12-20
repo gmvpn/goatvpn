@@ -26,14 +26,14 @@ import okhttp3.Request
 /**
  * Runs real sing-box-backed Health and Speed checks.
  *
- * The Probe process must already be bound to the verified IranCell network.
- * No request is allowed to use Android's default route unless the cellular
+ * The Probe process must already be bound to the verified direct network.
+ * No request is allowed to use Android's default route unless the network
  * binding is still verified immediately before the request.
  */
 class ProbeTestRunner(
     context: Context,
-    private val isCellularReady: () -> Boolean,
-    private val isCellularBindingReady: () -> Boolean = isCellularReady
+    private val isNetworkReady: () -> Boolean,
+    private val isNetworkBindingReady: () -> Boolean = isNetworkReady
 ) {
     private val appContext = context.applicationContext
     private val coreExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "GMVPN-Probe-Core").apply { isDaemon = true } }
@@ -197,7 +197,7 @@ class ProbeTestRunner(
         ProbeCrashLog.mark(appContext, "DIAGNOSTIC_RUN_START id=$diagnosticId type=HEALTH mode=combined")
         require(shareLink.isNotBlank()) { "Paste a proxy share link first" }
         val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
-        requireCellularReady()
+        requireNetworkReady()
         if (corePoisoned) {
             return CombinedResult(
                 inconclusive("HEALTH", "Previous native core shutdown could not be verified; refusing to start another core"),
@@ -216,7 +216,7 @@ class ProbeTestRunner(
             ProbeCrashLog.mark(appContext, "CORE_TEST_START id=$diagnosticId combined=true")
             core = startCore(shareLink)
             ProbeCrashLog.mark(appContext, "CORE_TEST_READY id=$diagnosticId engine=${core.engine} port=${core.port}")
-            requireCellularReady()
+            requireNetworkReady()
             ProbeCrashLog.mark(appContext, "HEALTH_STAGE_STARTED id=$diagnosticId port=${core.port}")
             val healthResult = runHealth(core.port, diagnosticId)
             health = healthResult
@@ -224,7 +224,7 @@ class ProbeTestRunner(
             ProbeCrashLog.mark(appContext, "HEALTH_STAGE_FINISHED id=$diagnosticId status=${healthResult.status} ttfbMs=${healthResult.ttfbMs} bytes=${healthResult.bytesRead} speedKbps=${healthResult.speedKbps} reason=${healthResult.reason?.take(400)}")
 
             if (healthResult.status == "PASS") {
-                requireCellularReady()
+                requireNetworkReady()
                 val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
                 if (remainingMs > 0L) {
                     val speedStartedNs = System.nanoTime()
@@ -323,7 +323,7 @@ class ProbeTestRunner(
             "Unsupported Probe test type: $type"
         }
         require(shareLink.isNotBlank()) { "Paste a proxy share link first" }
-        requireCellularReady()
+        requireNetworkReady()
         if (corePoisoned) {
             return Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
@@ -339,7 +339,7 @@ class ProbeTestRunner(
             ProbeCrashLog.mark(appContext, "CORE_TEST_START id=$diagnosticId type=$normalizedType combined=false")
             core = startCore(shareLink)
             ProbeCrashLog.mark(appContext, "CORE_TEST_READY id=$diagnosticId engine=${core.engine} port=${core.port}")
-            requireCellularReady()
+            requireNetworkReady()
             result = if (normalizedType == "HEALTH") {
                 runHealth(core.port, diagnosticId)
             } else {
@@ -352,7 +352,7 @@ class ProbeTestRunner(
                 type = normalizedType,
                 // Local parser/converter/startup failures do not prove that the
                 // remote proxy is dead. FAIL is emitted only by runHealth/
-                // runSpeed after a successful direct-cellular control.
+                // runSpeed after a successful direct-network control.
                 status = "INCONCLUSIVE",
                 directHealthy = null,
                 selectedTarget = null,
@@ -401,7 +401,7 @@ class ProbeTestRunner(
         val proxyFailureDetails = healthFailureDetails.ifBlank { "no HTTP 204 failure detail captured" }
         val proxy204 = proxy204TtfbMs != null
         ProbeCrashLog.mark(appContext, "HEALTH_204_RESULT id=$diagnosticId proxyPassed=$proxy204 ttfbMs=$proxy204TtfbMs failures=${proxyFailureDetails.take(400)}")
-        requireCellularReady()
+        requireNetworkReady()
         if (!proxy204) {
             ProbeCrashLog.mark(appContext, "HEALTH_DIRECT_CONTROL_START id=$diagnosticId reason=proxy-204-failed")
             val directHealthy = health204(HEALTH_URL_PRIMARY, null, diagnosticId) ||
@@ -439,7 +439,7 @@ class ProbeTestRunner(
             )
         }
 
-        requireCellularReady()
+        requireNetworkReady()
         ProbeCrashLog.mark(appContext, "HEALTH_TRANSFER_START id=$diagnosticId target=CACHEFLY targetBytes=$HEALTH_BYTES")
         val secondary = download(DOWNLOAD_CACHEFLY, HEALTH_BYTES, port, useRange = true)
         ProbeCrashLog.mark(appContext, "HEALTH_TRANSFER_RESULT id=$diagnosticId target=CACHEFLY complete=${secondary.complete} bytes=${secondary.bytes} ttfbMs=${secondary.ttfbMs} transferMs=${secondary.transferMs} reason=${secondary.reason?.take(240)}")
@@ -493,7 +493,7 @@ class ProbeTestRunner(
             )
         }
 
-        requireCellularReady()
+        requireNetworkReady()
         val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port, useRange = true)
         Log.i(TAG, "PROBE_SPEED_TARGET_RESULT target=CACHEFLY complete=${secondary.complete} bytes=${secondary.bytes} speedKbps=${secondary.speedKbps} ttfbMs=${secondary.ttfbMs} reason=${secondary.reason}")
         ProbeCrashLog.mark(appContext, "SPEED_TARGET_RESULT target=CACHEFLY complete=${secondary.complete} bytes=${secondary.bytes}/$PROXY_SPEED_BYTES speedKbps=${secondary.speedKbps} ttfbMs=${secondary.ttfbMs} transferMs=${secondary.transferMs} reason=${secondary.reason?.take(350)}")
@@ -507,7 +507,7 @@ class ProbeTestRunner(
         }
 
         // Both proxy speed targets failed, so always attempt an independent
-        // direct-cellular speed measurement. The direct result is diagnostic
+        // direct-network speed measurement. The direct result is diagnostic
         // only and must never turn a failed proxy speed test into PASS.
         val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
             health204(HEALTH_URL_SECONDARY, null)
@@ -560,14 +560,14 @@ class ProbeTestRunner(
                     .any { it.contains("5-second download window elapsed") } ->
                     "5-second download window elapsed; partial throughput retained: ${partialSpeed} KB/s; " +
                         if (selected == "INCONCLUSIVE") {
-                            "direct cellular control could not be verified"
+                            "direct network control could not be verified"
                         } else {
-                            "direct cellular internet was healthy"
+                            "direct network internet was healthy"
                         }
                 selected == "INCONCLUSIVE" ->
-                    "Proxy targets did not complete and direct cellular control could not be verified: ${direct.reason}"
+                    "Proxy targets did not complete and direct network control could not be verified: ${direct.reason}"
                 else ->
-                    "Neither proxy target completed 256 KiB while direct cellular internet was healthy; " +
+                    "Neither proxy target completed 256 KiB while direct network internet was healthy; " +
                         "Cloudflare=${primary.bytes}/${PROXY_SPEED_BYTES} bytes, ${primary.speedKbps} KB/s (${primary.reason}); " +
                         "CacheFly=${secondary.bytes}/${PROXY_SPEED_BYTES} bytes, ${secondary.speedKbps} KB/s (${secondary.reason})"
             }
@@ -582,7 +582,7 @@ class ProbeTestRunner(
      *   GM/sing-box adapter. Native startup failures are never retried in Xray.
      */
     private fun startCore(shareLink: String): CoreSession {
-        requireCellularReady()
+        requireNetworkReady()
 
         // Native JSON is classified by its outbound schema, not by filename
         // or a brittle first-field assumption. Both full configs and single
@@ -603,7 +603,7 @@ class ProbeTestRunner(
             try {
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
                 while (System.nanoTime() < deadline) {
-                    requireCellularReady()
+                    requireNetworkReady()
                     if (isSocksReady(session.port)) {
                         ProbeCrashLog.mark(appContext, "CORE_READY engine=sing-box mode=native-json port=${session.port}")
                         return session
@@ -622,14 +622,14 @@ class ProbeTestRunner(
         if (nativeConfig?.kind == NativeConfigClassifier.Kind.XRAY) {
             ProbeCrashLog.mark(appContext, "ENGINE_ROUTE selected=xray mode=native-json")
             val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val cellularNetwork = connectivity.boundNetworkForProcess
-                ?: throw IllegalStateException("Probe has no process-bound cellular Network for Xray JSON")
-            val runtime = xrayProbeCore.startRawConfig(nativeConfigText, cellularNetwork)
+            val boundNetwork = connectivity.boundNetworkForProcess
+                ?: throw IllegalStateException("Probe has no process-bound direct Network for Xray JSON")
+            val runtime = xrayProbeCore.startRawConfig(nativeConfigText, boundNetwork)
             val session = CoreSession(runtime.port, "xray")
             try {
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
                 while (System.nanoTime() < deadline) {
-                    requireCellularReady()
+                    requireNetworkReady()
                     if (isSocksReady(session.port)) {
                         ProbeCrashLog.mark(appContext, "CORE_READY engine=xray mode=native-json port=${session.port}")
                         return session
@@ -706,7 +706,7 @@ class ProbeTestRunner(
                 ProbeCrashLog.mark(appContext, "CORE_START_REQUEST engine=sing-box port=${session.port} protocol=${d["protocol"]}")
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
                 while (System.nanoTime() < deadline) {
-                    requireCellularReady()
+                    requireNetworkReady()
                     if (isSocksReady(session.port)) {
                         ProbeCrashLog.mark(appContext, "CORE_READY engine=sing-box port=${session.port}")
                         return session
@@ -727,16 +727,16 @@ class ProbeTestRunner(
             appContext,
             "ENGINE_FALLBACK_REQUEST from=sing-box to=xray reason=${singBoxCapabilityFailure ?: "descriptor-not-renderable"}"
         )
-        requireCellularReady()
+        requireNetworkReady()
         val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val cellularNetwork = connectivity.boundNetworkForProcess
-            ?: throw IllegalStateException("Probe has no process-bound cellular Network for Xray fallback")
-        val xraySession = xrayProbeCore.start(normalizedShareText, cellularNetwork)
+        val boundNetwork = connectivity.boundNetworkForProcess
+            ?: throw IllegalStateException("Probe has no process-bound direct Network for Xray fallback")
+        val xraySession = xrayProbeCore.start(normalizedShareText, boundNetwork)
         val session = CoreSession(xraySession.port, "xray")
         try {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
             while (System.nanoTime() < deadline) {
-                requireCellularReady()
+                requireNetworkReady()
                 if (isSocksReady(session.port)) {
                     ProbeCrashLog.mark(appContext, "CORE_READY engine=xray port=${session.port}")
                     return session
@@ -819,7 +819,7 @@ class ProbeTestRunner(
         if (socksPort != null) {
             // OkHttp deliberately creates an unresolved destination address for
             // SOCKS proxies. The hostname is sent in the SOCKS5 request and is
-            // resolved by the proxy core, not by Android's cellular resolver.
+            // resolved by the proxy core, not by Android's network resolver.
             builder.proxy(
                 Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", socksPort))
             )
@@ -846,9 +846,9 @@ class ProbeTestRunner(
         socksPort: Int?,
         diagnosticId: String? = null
     ): Long? {
-        requireCellularReady()
+        requireNetworkReady()
         val started = System.nanoTime()
-        val route = if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS"
+        val route = if (socksPort == null) "DIRECT_NETWORK" else "LOCAL_SOCKS"
         val idField = diagnosticId?.let { " id=$it" }.orEmpty()
         ProbeCrashLog.mark(appContext, "HEALTH_HTTP_START$idField route=$route host=${runCatching { URL(urlString).host }.getOrDefault("unknown")} proxyPort=${socksPort ?: 0}")
         var client: OkHttpClient? = null
@@ -869,7 +869,7 @@ class ProbeTestRunner(
                 val responseCode = response.code
                 val elapsed = elapsedMs(started)
                 val passed = responseCode == 204
-                requireCellularReady()
+                requireNetworkReady()
                 ProbeCrashLog.mark(appContext, "HEALTH_HTTP_RESULT$idField route=$route code=$responseCode passed=$passed elapsedMs=$elapsed")
                 if (passed) elapsed else {
                     recordHealthFailure("$route HTTP_$responseCode elapsedMs=$elapsed")
@@ -877,7 +877,7 @@ class ProbeTestRunner(
                 }
             }
         } catch (error: Exception) {
-            requireCellularReady()
+            requireNetworkReady()
             val elapsed = elapsedMs(started)
             val failureStage = classifyHealthFailure(error, elapsed, route)
             recordHealthFailure("$route $failureStage ${error.javaClass.simpleName} elapsedMs=$elapsed")
@@ -926,7 +926,7 @@ class ProbeTestRunner(
         socksPort: Int?,
         useRange: Boolean = false
     ): Measurement {
-        requireCellularReady()
+        requireNetworkReady()
         var call: Call? = null
         var client: OkHttpClient? = null
         var bytes = 0L
@@ -958,14 +958,14 @@ class ProbeTestRunner(
             val createdCall = createdClient.newCall(request)
             call = createdCall
             activeDownloadCall.set(createdCall)
-            requireCellularReady()
+            requireNetworkReady()
             createdCall.execute().use { response ->
                 val responseCode = response.code
                 ttfb = elapsedMs(started)
                 val body = response.body
                 ProbeCrashLog.mark(
                     appContext,
-                    "DOWNLOAD_HTTP_RESULT route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
+                    "DOWNLOAD_HTTP_RESULT route=" + (if (socksPort == null) "DIRECT_NETWORK" else "LOCAL_SOCKS") +
                         " host=" + URL(urlString).host + " status=" + responseCode +
                         " contentLength=" + (body?.contentLength() ?: -1L) +
                         " contentRange=" + response.header("Content-Range").orEmpty().take(100) +
@@ -989,11 +989,11 @@ class ProbeTestRunner(
                 var lastProgressLogNs = transferStarted
                 ProbeCrashLog.mark(
                     appContext,
-                    "DOWNLOAD_BODY_BEGIN route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
+                    "DOWNLOAD_BODY_BEGIN route=" + (if (socksPort == null) "DIRECT_NETWORK" else "LOCAL_SOCKS") +
                         " host=${URL(urlString).host} target=$targetBytes inactivityTimeoutMs=$TRANSFER_TIMEOUT_MS totalDeadlineMs=$MAX_TARGET_TRANSFER_MS"
                 )
                 while (bytes < targetBytes) {
-                    requireCellularBindingReady()
+                    requireNetworkBindingReady()
                     val remainingMs = TimeUnit.NANOSECONDS.toMillis(transferDeadlineNs - System.nanoTime())
                     if (remainingMs <= 0L) {
                         throw java.net.SocketTimeoutException("total target transfer deadline elapsed")
@@ -1016,7 +1016,7 @@ class ProbeTestRunner(
                             lastProgressLogNs = nowNs
                             ProbeCrashLog.mark(
                                 appContext,
-                                "DOWNLOAD_BODY_PROGRESS route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
+                                "DOWNLOAD_BODY_PROGRESS route=" + (if (socksPort == null) "DIRECT_NETWORK" else "LOCAL_SOCKS") +
                                     " host=${URL(urlString).host} bytes=$bytes target=$targetBytes deltaBytes=$deltaBytes " +
                                     "elapsedMs=${elapsedMs(transferStarted)} deltaMs=$deltaMs intervalKbps=$intervalKbps averageKbps=$averageKbps"
                             )
@@ -1037,7 +1037,7 @@ class ProbeTestRunner(
             val speed = elapsedTransfer?.let { ProbeSpeedPolicy.throughputKbps(bytes, it) }
             ProbeCrashLog.mark(
                 appContext,
-                "DOWNLOAD_BODY_FAILED route=" + (if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS") +
+                "DOWNLOAD_BODY_FAILED route=" + (if (socksPort == null) "DIRECT_NETWORK" else "LOCAL_SOCKS") +
                     " host=" + runCatching { URL(urlString).host }.getOrDefault("unknown") +
                     " bytes=$bytes target=$targetBytes elapsedMs=${elapsedTransfer ?: -1L} " +
                     "ttfbMs=${ttfb ?: -1L} inactivityTimeoutMs=$TRANSFER_TIMEOUT_MS " +
@@ -1065,15 +1065,15 @@ class ProbeTestRunner(
     private fun elapsedMs(startedNs: Long): Long =
         ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
 
-    private fun requireCellularReady() {
-        check(isCellularReady()) {
-            "IranCell network is no longer bound and verified; test aborted fail-closed"
+    private fun requireNetworkReady() {
+        check(isNetworkReady()) {
+            "direct network is no longer bound and verified; test aborted fail-closed"
         }
     }
 
-    private fun requireCellularBindingReady() {
-        check(isCellularBindingReady()) {
-            "IranCell cellular binding changed or was lost; download aborted fail-closed"
+    private fun requireNetworkBindingReady() {
+        check(isNetworkBindingReady()) {
+            "direct network binding changed or was lost; download aborted fail-closed"
         }
     }
 }
