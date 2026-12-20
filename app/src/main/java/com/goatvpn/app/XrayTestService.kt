@@ -1208,8 +1208,10 @@ class XrayTestService : VpnService() {
                         val warmupByteLimit = minOf(targetBytes / 4L, 64L * 1024L)
                             .coerceAtLeast(1L)
                         if (totalBytes >= warmupByteLimit) {
-                            warmupBytes = warmupByteLimit
-                            measuredBytes = totalBytes - warmupByteLimit
+                            // Discard the whole read crossing the warm-up boundary;
+                            // it has no reliable sub-read timing information.
+                            warmupBytes = totalBytes
+                            measuredBytes = 0L
                             warmupEndedAtNs = System.nanoTime()
                         } else if (
                             System.nanoTime() - transferStartTimeNs >=
