@@ -360,7 +360,7 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
                 while (true) { val count = input.read(buffer); if (count < 0) break; output.write(buffer, 0, count) }
                 output.toString("UTF-8")
             }.orEmpty()
-            check(isCellularReady()) { "Direct non-VPN network was lost during GitHub request" }
+            check(isNetworkReady()) { "Direct non-VPN network was lost during GitHub request" }
             if (status !in 200..299) throw IllegalStateException("GitHub API HTTP $status: ${response.take(500)}")
             if (response.isBlank()) return null
             return if (response.trimStart().startsWith("[")) JSONArray(response) else JSONObject(response)
