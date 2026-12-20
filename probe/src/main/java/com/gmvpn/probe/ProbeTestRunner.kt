@@ -420,9 +420,9 @@ class ProbeTestRunner(
                 bytesRead = 0,
                 ttfbMs = null,
                 reason = if (directHealthy) {
-                    "Both proxied HTTP 204 health endpoints failed ($proxyFailureDetails) while direct IranCell HTTP 204 succeeded"
+                    "Both proxied HTTP 204 health endpoints failed ($proxyFailureDetails) while direct network HTTP 204 succeeded"
                 } else {
-                    "Proxy HTTP 204 failed ($proxyFailureDetails) and direct IranCell HTTP 204 control could not be verified"
+                    "Proxy HTTP 204 failed ($proxyFailureDetails) and direct network HTTP 204 control could not be verified"
                 }
             )
         }
@@ -469,9 +469,9 @@ class ProbeTestRunner(
             bytesRead = primary.bytes + secondary.bytes,
             ttfbMs = proxy204TtfbMs,
             reason = if (directHealthy) {
-                "Proxied HTTP 204 succeeded but neither proxy completed the 8 KiB health transfer (Cloudflare=${primary.reason}; CacheFly=${secondary.reason}); direct IranCell control succeeded"
+                "Proxied HTTP 204 succeeded but neither proxy completed the 8 KiB health transfer (Cloudflare=${primary.reason}; CacheFly=${secondary.reason}); direct network control succeeded"
             } else {
-                "Proxy health transfer failed (Cloudflare=${primary.reason}; CacheFly=${secondary.reason}) and direct IranCell HTTP 204 control could not be verified"
+                "Proxy health transfer failed (Cloudflare=${primary.reason}; CacheFly=${secondary.reason}) and direct network HTTP 204 control could not be verified"
             }
         )
     }
