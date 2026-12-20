@@ -965,7 +965,11 @@ class XrayTestService : VpnService() {
             ensureTestNotCancelled()
 
             connection.connectTimeout = DOWNLOAD_CONNECT_TIMEOUT
-            connection.readTimeout = DOWNLOAD_READ_TIMEOUT
+            connection.readTimeout = if (hasProxyTransferLimit) {
+                PROXY_TRANSFER_TIMEOUT_MS.toInt() + 5_000
+            } else {
+                DOWNLOAD_READ_TIMEOUT
+            }
             connection.requestMethod = "GET"
             connection.useCaches = false
             connection.instanceFollowRedirects = true
@@ -1280,6 +1284,12 @@ class XrayTestService : VpnService() {
                     "elapsedMs" to elapsed,
                     "ttfbMs" to measuredTtfbMs,
                     "transferElapsedMs" to transferElapsed,
+                    "warmupBytes" to warmupBytes,
+                    "warmupElapsedMs" to if (warmupEndedAtNs > 0L) {
+                        ((warmupEndedAtNs - transferStartTimeNs) / 1_000_000L).coerceAtLeast(1L)
+                    } else {
+                        null
+                    },
                     "speedKbps" to speed,
                     "completed" to completed,
                     "transferTimedOut" to transferTimeoutReached.get()
@@ -1364,6 +1374,8 @@ class XrayTestService : VpnService() {
                     "elapsedMs" to elapsed,
                     "ttfbMs" to measuredTtfbMs,
                     "transferElapsedMs" to measuredTransferElapsedMs,
+                    "warmupBytes" to measurement.warmupBytes,
+                    "warmupElapsedMs" to measurement.warmupElapsedMs,
                     "speedKbps" to speed,
                     "completed" to false,
                     "transferTimedOut" to transferTimeoutReached.get(),
