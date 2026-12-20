@@ -474,10 +474,13 @@ class ProbeForegroundService : Service() {
             ProbeCrashLog.mark(this, "MANUAL_TEST_STARTED requestId=${request.requestId} type=${request.type} remaining=${pendingManualTests.size}")
             broadcastStatus(controller.isReady(), "Manual ${request.type} test started")
             updateNotification("Running manual sing-box ${request.type} test over direct Internet")
+            if (!controller.isReady()) {
+                pendingManualTests.offer(request)
+                ProbeCrashLog.mark(this, "MANUAL_TEST_REQUEUED requestId=${request.requestId} reason=DIRECT_NETWORK_CHANGED_BEFORE_START")
+                break
+            }
             val result = try {
-                if (!controller.isReady()) ProbeTestRunner.Result(request.type, "INCONCLUSIVE", false, null, null, null,
-                    null, null, 0, null, "Direct network binding was lost before manual test start")
-                else runner?.run(request.type, request.shareLink)
+                runner?.run(request.type, request.shareLink)
                     ?: ProbeTestRunner.Result(request.type, "INCONCLUSIVE", null, null, null, null,
                         null, null, 0, null, "Probe runner is unavailable")
             } catch (error: Exception) {
