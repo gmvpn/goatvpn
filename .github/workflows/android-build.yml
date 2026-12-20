@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: gmvpn/libXray
-          ref: b49766b565dcc6602e68d13cf2797cf2600a30e9
+          ref: e7d0dad872ac5d88af4e46428cde97728e0ef583
           path: libxray
 
       - name: Set up Go
