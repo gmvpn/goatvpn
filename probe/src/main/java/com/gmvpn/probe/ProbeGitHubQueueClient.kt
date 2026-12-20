@@ -15,7 +15,7 @@ import java.security.MessageDigest
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
-class ProbeGitHubQueueClient(context: Context, private val isCellularReady: () -> Boolean = { true }) {
+class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () -> Boolean = { true }) {
     data class Config(val jobId: String, val linkHash: String, val protocol: String, val configLink: String)
     data class Job(val issueNumber: Int, val batchId: String, val configs: List<Config>, val leaseSeconds: Long, val queuedAtEpochMs: Long)
 
@@ -335,7 +335,7 @@ class ProbeGitHubQueueClient(context: Context, private val isCellularReady: () -
         return runCatching { JSONObject(body.substring(from, end)) }.getOrNull()
     }
     private fun request(method: String, path: String, token: String, body: JSONObject? = null): Any? {
-        check(isCellularReady()) { "IranCell cellular binding is not verified; GitHub request blocked" }
+        check(isNetworkReady()) { "Direct non-VPN Wi-Fi/mobile network is not verified; GitHub request blocked" }
         var connection: HttpURLConnection? = null
         try {
             connection = URL("https://api.github.com/repos/$repository$path").openConnection() as HttpURLConnection
@@ -360,7 +360,7 @@ class ProbeGitHubQueueClient(context: Context, private val isCellularReady: () -
                 while (true) { val count = input.read(buffer); if (count < 0) break; output.write(buffer, 0, count) }
                 output.toString("UTF-8")
             }.orEmpty()
-            check(isCellularReady()) { "IranCell cellular binding was lost during GitHub request" }
+            check(isCellularReady()) { "Direct non-VPN network was lost during GitHub request" }
             if (status !in 200..299) throw IllegalStateException("GitHub API HTTP $status: ${response.take(500)}")
             if (response.isBlank()) return null
             return if (response.trimStart().startsWith("[")) JSONArray(response) else JSONObject(response)
