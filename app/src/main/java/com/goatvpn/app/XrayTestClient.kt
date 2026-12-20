@@ -838,6 +838,20 @@ class XrayTestClient(
 
             messenger.send(message)
 
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = "XRAY_TEST_REQUEST_DISPATCHED",
+                level = "INFO",
+                module = "XrayTestClient",
+                fields = mapOf(
+                    "requestId" to requestId,
+                    "testType" to testType,
+                    "isRetry" to isRetry,
+                    "slowThresholdKbps" to slowThresholdKbps,
+                    "configId" to coordinationConfigId
+                )
+            )
+
             Log.d(
                 TAG,
                 "Config sent: " +
@@ -1286,21 +1300,122 @@ class XrayTestClient(
     // Config test execution
     // ---------------------------------------------------------
 
-    private fun singBoxTestEngineRequiredReason(shareLink: String): String? {
-        val plan = try {
-            EngineRoutePlanner.plan(shareLink)
-        } catch (error: EngineRoutePlanner.RouteException) {
-            return when (error.code) {
-                "SING_BOX_ADAPTER_REJECTED", "UNSUPPORTED_BY_BOTH" ->
-                    "SING_BOX_TEST_ENGINE_REQUIRED:${error.code}; ${error.message}"
-                else -> null
-            }
-        } catch (_: Exception) {
-            return null
-        }
-        if (plan.engine != EngineRoutePlanner.Engine.SING_BOX) return null
+    private data class TestEngineRouteDecision(
+        val plan: EngineRoutePlanner.RoutePlan? = null,
+        val errorCode: String? = null,
+        val errorMessage: String? = null
+    )
 
-        return "SING_BOX_TEST_ENGINE_REQUIRED:${plan.protocol}; format=${plan.format}; adapter=${plan.reason}"
+    /**
+     * Resolve the route exactly once. A planner/parser failure is not evidence
+     * that Xray can handle the input; silently routing unknown formats to
+     * Xray can hide conversion bugs and produce misleading speed-test results.
+     */
+    private fun resolveTestEngineRoute(shareLink: String): TestEngineRouteDecision {
+        return try {
+            TestEngineRouteDecision(plan = EngineRoutePlanner.plan(shareLink))
+        } catch (error: EngineRoutePlanner.RouteException) {
+            TestEngineRouteDecision(
+                errorCode = error.code,
+                errorMessage = error.message ?: error.javaClass.simpleName
+            )
+        } catch (error: Exception) {
+            TestEngineRouteDecision(
+                errorCode = "ROUTE_PLANNER_INTERNAL_ERROR",
+                errorMessage = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+            )
+        }
+    }
+
+    private fun recordEngineRouteRejected(
+        decision: TestEngineRouteDecision,
+        testType: String,
+        requestId: Long? = null
+    ) {
+        val message = decision.errorMessage ?: "Engine route planner returned no plan"
+        Log.e(TAG, "ENGINE_ROUTE_REJECTED requestId=$requestId type=$testType code=${decision.errorCode} reason=$message")
+        DiagnosticLogger.record(
+            category = "ENGINE",
+            event = "ENGINE_ROUTE_REJECTED",
+            level = "ERROR",
+            module = "XrayTestClient",
+            message = message,
+            fields = mapOf(
+                "requestId" to requestId,
+                "testType" to testType,
+                "errorCode" to decision.errorCode,
+                "inputLength" to null
+            )
+        )
+    }
+
+    private fun recordEngineRouteDecision(
+        plan: EngineRoutePlanner.RoutePlan,
+        testType: String,
+        requestId: Long,
+        isRetry: Boolean
+    ) {
+        Log.i(
+            TAG,
+            "ENGINE_ROUTE_DECISION requestId=$requestId type=$testType engine=${plan.engine} " +
+                "protocol=${plan.protocol} format=${plan.format} reason=${plan.reason} " +
+                "singBoxFallbackEligible=${plan.singBoxFallbackEligible}"
+        )
+        DiagnosticLogger.record(
+            category = "ENGINE",
+            event = "ENGINE_ROUTE_DECISION",
+            level = "INFO",
+            module = "XrayTestClient",
+            message = plan.reason,
+            fields = mapOf(
+                "requestId" to requestId,
+                "testType" to testType,
+                "engine" to plan.engine.name.lowercase(),
+                "protocol" to plan.protocol,
+                "inputFormat" to plan.format.name,
+                "selectionReason" to plan.reason,
+                "singBoxFallbackEligible" to plan.singBoxFallbackEligible,
+                "isRetry" to isRetry
+            )
+        )
+    }
+
+    private fun recordEngineTestResult(
+        event: String,
+        engine: String,
+        result: XrayTestResult,
+        testType: String,
+        requestId: Long,
+        routePlan: EngineRoutePlanner.RoutePlan
+    ) {
+        DiagnosticLogger.record(
+            category = "TEST",
+            event = event,
+            level = if (result.status == "PASS") "INFO" else "WARN",
+            module = "XrayTestClient",
+            message = result.reason.orEmpty(),
+            fields = mapOf(
+                "requestId" to requestId,
+                "engine" to engine,
+                "testType" to testType,
+                "status" to result.status,
+                "downloadSpeedKbps" to result.downloadSpeedKbps,
+                "pingMs" to result.pingMs,
+                "directHealthy" to result.directHealthy,
+                "target1SpeedKbps" to result.target1SpeedKbps,
+                "target2SpeedKbps" to result.target2SpeedKbps,
+                "proxyBytesRead" to result.proxyBytesRead,
+                "slowThresholdKbps" to result.slowThresholdKbps,
+                "successfulTarget" to result.successfulDownloadTarget,
+                "bestMeasuredTarget" to result.bestMeasuredTarget,
+                "target1TtfbMs" to result.target1TtfbMs,
+                "target2TtfbMs" to result.target2TtfbMs,
+                "routeReason" to routePlan.reason,
+                "protocol" to routePlan.protocol,
+                "inputFormat" to routePlan.format.name,
+                "resultReason" to result.reason
+            )
+        )
     }
 
     private fun buildSingBoxNativeTestConfig(rawInput: String, plan: EngineRoutePlanner.RoutePlan): String {
@@ -1354,8 +1469,6 @@ class XrayTestClient(
             )
         }
 
-        val singBoxRequiredReason = singBoxTestEngineRequiredReason(shareLink)
-
         if (
             !slowThresholdKbps.isFinite() ||
             slowThresholdKbps < 0.0
@@ -1364,6 +1477,16 @@ class XrayTestClient(
             return XrayTestResult(
                 status = "INCONCLUSIVE",
                 reason = "Invalid slow threshold"
+            )
+        }
+
+        val routeDecision = resolveTestEngineRoute(shareLink)
+        val routePlan = routeDecision.plan
+        if (routePlan == null) {
+            recordEngineRouteRejected(routeDecision, testType)
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "Engine route rejected [${routeDecision.errorCode}]: ${routeDecision.errorMessage}"
             )
         }
 
@@ -1412,14 +1535,9 @@ class XrayTestClient(
             )
         }
 
-        if (singBoxRequiredReason != null &&
-            singBoxRequiredReason.startsWith("SING_BOX_TEST_ENGINE_REQUIRED:")) {
-            val routePlan = try {
-                EngineRoutePlanner.plan(shareLink)
-            } catch (error: Exception) {
-                releaseTestSlotIfOwned(requestId)
-                return XrayTestResult(status = "INCONCLUSIVE", reason = "sing-box route planning failed: ${error.message}", engine = "sing-box")
-            }
+        recordEngineRouteDecision(routePlan, testType, requestId, isRetry)
+
+        if (routePlan.engine == EngineRoutePlanner.Engine.SING_BOX) {
             val runner = SingBoxAutomatedTestRunner(appContext)
             activeSingBoxRunner = runner
             synchronized(stateLock) {
@@ -1428,6 +1546,20 @@ class XrayTestClient(
                 activeTestReplyMessenger = null
                 testCallback = { }
             }
+            Log.i(TAG, "SINGBOX_RUNNER_ENTERED requestId=$requestId type=$testType routeReason=${routePlan.reason}")
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = "SINGBOX_RUNNER_ENTERED",
+                level = "INFO",
+                module = "XrayTestClient",
+                fields = mapOf(
+                    "requestId" to requestId,
+                    "testType" to testType,
+                    "protocol" to routePlan.protocol,
+                    "inputFormat" to routePlan.format.name,
+                    "routeReason" to routePlan.reason
+                )
+            )
             var completed = false
             val singBoxResult = try {
                 val measured = withTimeoutOrNull(timeoutMs) {
@@ -1457,28 +1589,37 @@ class XrayTestClient(
                 activeSingBoxRunner = null
                 releaseTestSlotIfOwned(requestId)
             }
-            Log.i(TAG, "SINGBOX_AUTOMATED_TEST_RESULT engine=${singBoxResult.engine} type=$testType status=${singBoxResult.status} speed=${singBoxResult.downloadSpeedKbps} reason=${singBoxResult.reason}")
-            DiagnosticLogger.record(
-                category = "TEST",
+            Log.i(
+                TAG,
+                "SINGBOX_AUTOMATED_TEST_RESULT requestId=$requestId engine=sing-box type=$testType " +
+                    "status=${singBoxResult.status} speed=${singBoxResult.downloadSpeedKbps} " +
+                    "bytes=${singBoxResult.proxyBytesRead} reason=${singBoxResult.reason}"
+            )
+            recordEngineTestResult(
                 event = "SINGBOX_AUTOMATED_TEST_RESULT",
-                level = if (singBoxResult.status == "PASS") "INFO" else "WARN",
-                module = "XrayTestClient",
-                message = singBoxResult.reason.orEmpty(),
-                fields = mapOf(
-                    "engine" to singBoxResult.engine,
-                    "testType" to testType,
-                    "status" to singBoxResult.status,
-                    "downloadSpeedKbps" to singBoxResult.downloadSpeedKbps,
-                    "target1SpeedKbps" to singBoxResult.target1SpeedKbps,
-                    "target2SpeedKbps" to singBoxResult.target2SpeedKbps,
-                    "proxyBytesRead" to singBoxResult.proxyBytesRead,
-                    "slowThresholdKbps" to singBoxResult.slowThresholdKbps,
-                    "successfulTarget" to singBoxResult.successfulDownloadTarget
-                )
+                engine = "sing-box",
+                result = singBoxResult,
+                testType = testType,
+                requestId = requestId,
+                routePlan = routePlan
             )
             return singBoxResult
         }
 
+        Log.i(TAG, "XRAY_RUNNER_ENTERED requestId=$requestId type=$testType routeReason=${routePlan.reason}")
+        DiagnosticLogger.record(
+            category = "ENGINE",
+            event = "XRAY_RUNNER_ENTERED",
+            level = "INFO",
+            module = "XrayTestClient",
+            fields = mapOf(
+                "requestId" to requestId,
+                "testType" to testType,
+                "protocol" to routePlan.protocol,
+                "inputFormat" to routePlan.format.name,
+                "routeReason" to routePlan.reason
+            )
+        )
 
         val result = withTimeoutOrNull(timeoutMs) {
 
@@ -1513,15 +1654,33 @@ class XrayTestClient(
                 "Config test response timeout after ${timeoutMs}ms"
             )
 
-            return XrayTestResult(
+            val timeoutResult = XrayTestResult(
                 status = "INCONCLUSIVE",
                 reason =
                     "Test response timeout after ${timeoutMs}ms; " +
-                        "waiting for actual test completion"
+                        "waiting for actual test completion",
+                engine = "xray"
             )
+            recordEngineTestResult(
+                event = "XRAY_AUTOMATED_TEST_RESULT",
+                engine = "xray",
+                result = timeoutResult,
+                testType = testType,
+                requestId = requestId,
+                routePlan = routePlan
+            )
+            return timeoutResult
         }
 
-        return result
+        recordEngineTestResult(
+            event = "XRAY_AUTOMATED_TEST_RESULT",
+            engine = "xray",
+            result = result,
+            testType = testType,
+            requestId = requestId,
+            routePlan = routePlan
+        )
+        return result.copy(engine = "xray")
     }
 
     // ---------------------------------------------------------
@@ -1557,9 +1716,37 @@ class XrayTestClient(
             )
         }
 
-        singBoxTestEngineRequiredReason(shareLink)?.let { reason ->
-            Log.i(TAG, "IPV6_TEST_SKIPPED reason=" + reason)
-            return XrayTestResult(status = "INCONCLUSIVE", reason = reason)
+        val ipv6RouteDecision = resolveTestEngineRoute(shareLink)
+        val ipv6RoutePlan = ipv6RouteDecision.plan
+        if (ipv6RoutePlan == null) {
+            recordEngineRouteRejected(ipv6RouteDecision, "IPV6")
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "IPv6 engine route rejected [${ipv6RouteDecision.errorCode}]: ${ipv6RouteDecision.errorMessage}"
+            )
+        }
+        if (ipv6RoutePlan.engine != EngineRoutePlanner.Engine.XRAY) {
+            Log.i(TAG, "IPV6_TEST_SKIPPED engine=${ipv6RoutePlan.engine} reason=${ipv6RoutePlan.reason}")
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = "ENGINE_ROUTE_DECISION",
+                level = "INFO",
+                module = "XrayTestClient",
+                message = "IPv6 test currently uses Xray service only; skipped for non-Xray route",
+                fields = mapOf(
+                    "testType" to "IPV6",
+                    "engine" to ipv6RoutePlan.engine.name.lowercase(),
+                    "protocol" to ipv6RoutePlan.protocol,
+                    "inputFormat" to ipv6RoutePlan.format.name,
+                    "selectionReason" to ipv6RoutePlan.reason,
+                    "decision" to "SKIPPED_UNSUPPORTED_BY_IPV6_TEST_PATH"
+                )
+            )
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "IPv6 test path supports Xray only; selected engine=${ipv6RoutePlan.engine}; ${ipv6RoutePlan.reason}",
+                engine = ipv6RoutePlan.engine.name.lowercase()
+            )
         }
 
         if (activeHealthPending) {
