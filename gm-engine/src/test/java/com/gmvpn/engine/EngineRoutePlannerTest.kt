@@ -195,4 +195,13 @@ class EngineRoutePlannerTest {
         assertEquals(EngineRoutePlanner.Engine.XRAY, plan.engine)
         assertTrue(plan.singBoxFallbackEligible)
     }
+    @Test fun unconvertibleSingBoxOnlyLinkIsRejectedInsteadOfBecomingXrayCandidate() {
+        try {
+            EngineRoutePlanner.plan("tuic://not-a-valid-uri")
+            throw AssertionError("Expected sing-box adapter rejection")
+        } catch (error: EngineRoutePlanner.RouteException) {
+            assertEquals("SING_BOX_ADAPTER_REJECTED", error.code)
+        }
+    }
+
 }
