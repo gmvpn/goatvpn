@@ -1800,6 +1800,7 @@ class XrayTestClient(
             "IPV6_TEST_SLOT_ACQUIRED " +
                 "requestId=$requestId timeout=${timeoutMs}ms"
         )
+        recordEngineRouteDecision(ipv6RoutePlan, "IPV6", requestId, isRetry = false)
 
         val result = withTimeoutOrNull(timeoutMs) {
 
