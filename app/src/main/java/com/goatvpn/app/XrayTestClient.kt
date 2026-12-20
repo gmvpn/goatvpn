@@ -1345,8 +1345,7 @@ class XrayTestClient(
             fields = mapOf(
                 "requestId" to requestId,
                 "testType" to testType,
-                "errorCode" to decision.errorCode,
-                "inputLength" to null
+                "errorCode" to decision.errorCode
             )
         )
     }
