@@ -74,7 +74,7 @@ class MainActivity : Activity() {
             ))
         }
         status = TextView(this).apply {
-            text = "Stopped. Start Probe to verify IranCell and bind this app process to its mobile network."
+            text = "Stopped. Start Probe to verify direct Wi-Fi or mobile Internet and bind this app process to that network."
             textSize = 15f
             setPadding(0, 20, 0, 20)
         }
@@ -114,7 +114,7 @@ class MainActivity : Activity() {
             }
         }
         val start = Button(this).apply {
-            text = "Start Probe — IranCell only"
+            text = "Start Probe — Wi-Fi or mobile Internet"
             setOnClickListener { startProbeService(ProbeForegroundService.ACTION_START) }
         }
         val queue = Button(this).apply {
@@ -147,7 +147,7 @@ class MainActivity : Activity() {
             setOnClickListener { shareDiagnosticLog() }
         }
         val note = TextView(this).apply {
-            text = "Tests run through the pinned sing-box 1.14.9 core over the verified IranCell mobile network. Wi-Fi and the personal VPN are not used as fallback. If cellular binding is lost, the result is INCONCLUSIVE."
+            text = "Tests run through the pinned sing-box 1.14.9 core over a verified direct Wi-Fi or mobile network. VPN networks are excluded. If the verified network binding is lost, the result is INCONCLUSIVE."
             textSize = 12f
             setPadding(0, 16, 0, 0)
         }
@@ -178,16 +178,6 @@ class MainActivity : Activity() {
 
     private fun startProbeService(action: String, shareLink: String? = null) {
         ProbeCrashLog.mark(this, "UI_ACTION action=$action")
-        if (action != ProbeForegroundService.ACTION_STOP && checkSelfPermission(Manifest.permission.READ_PHONE_STATE) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(
-                arrayOf(Manifest.permission.READ_PHONE_STATE),
-                REQUEST_PHONE_STATE
-            )
-            status.text = "Grant Phone permission, then press the action again."
-            return
-        }
         val intent = Intent(this, ProbeForegroundService::class.java)
             .setAction(action)
         if (shareLink != null) {
@@ -205,11 +195,11 @@ class MainActivity : Activity() {
             throw error
         }
         status.text = when (action) {
-            ProbeForegroundService.ACTION_TEST_HEALTH -> "Starting sing-box Health test over IranCell…"
-            ProbeForegroundService.ACTION_TEST_SPEED -> "Starting sing-box Speed test over IranCell…"
-            ProbeForegroundService.ACTION_QUEUE_START -> "Connecting to GitHub Probe queue over IranCell…"
+            ProbeForegroundService.ACTION_TEST_HEALTH -> "Starting sing-box Health test over verified direct network…"
+            ProbeForegroundService.ACTION_TEST_SPEED -> "Starting sing-box Speed test over verified direct network…"
+            ProbeForegroundService.ACTION_QUEUE_START -> "Connecting to GitHub Probe queue over verified direct network…"
             ProbeForegroundService.ACTION_STOP -> "Stopping Probe…"
-            else -> "Starting cellular-only Probe service…"
+            else -> "Starting Probe on Wi-Fi or mobile Internet…"
         }
     }
 
@@ -287,6 +277,5 @@ class MainActivity : Activity() {
 
     companion object {
         private const val REQUEST_NOTIFICATIONS = 100
-        private const val REQUEST_PHONE_STATE = 101
     }
 }
