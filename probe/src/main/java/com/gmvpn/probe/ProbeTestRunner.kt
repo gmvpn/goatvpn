@@ -193,6 +193,8 @@ class ProbeTestRunner(
         shareLink: String,
         timeoutMillis: Long
     ): CombinedResult {
+        val diagnosticId = java.util.UUID.randomUUID().toString()
+        ProbeCrashLog.mark(appContext, "DIAGNOSTIC_RUN_START id=$diagnosticId type=HEALTH mode=combined")
         require(shareLink.isNotBlank()) { "Paste a proxy share link first" }
         val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
         requireCellularReady()
@@ -211,14 +213,15 @@ class ProbeTestRunner(
         val healthStartedNs = System.nanoTime()
         try {
             Log.i(TAG, "PROBE_COMBINED_TEST_START")
-            ProbeCrashLog.mark(appContext, "CORE_TEST_START combined=true")
+            ProbeCrashLog.mark(appContext, "CORE_TEST_START id=$diagnosticId combined=true")
             core = startCore(shareLink)
+            ProbeCrashLog.mark(appContext, "CORE_TEST_READY id=$diagnosticId engine=${core.engine} port=${core.port}")
             requireCellularReady()
-            ProbeCrashLog.mark(appContext, "HEALTH_STAGE_STARTED port=${core.port}")
-            val healthResult = runHealth(core.port)
+            ProbeCrashLog.mark(appContext, "HEALTH_STAGE_STARTED id=$diagnosticId port=${core.port}")
+            val healthResult = runHealth(core.port, diagnosticId)
             health = healthResult
             healthDurationMs = elapsedSinceMs(healthStartedNs)
-            ProbeCrashLog.mark(appContext, "HEALTH_STAGE_FINISHED status=${healthResult.status} ttfbMs=${healthResult.ttfbMs} bytes=${healthResult.bytesRead} speedKbps=${healthResult.speedKbps} reason=${healthResult.reason?.take(400)}")
+            ProbeCrashLog.mark(appContext, "HEALTH_STAGE_FINISHED id=$diagnosticId status=${healthResult.status} ttfbMs=${healthResult.ttfbMs} bytes=${healthResult.bytesRead} speedKbps=${healthResult.speedKbps} reason=${healthResult.reason?.take(400)}")
 
             if (healthResult.status == "PASS") {
                 requireCellularReady()
@@ -274,7 +277,8 @@ class ProbeTestRunner(
             " speed=" + (speed?.status ?: "SKIPPED") +
             " healthMs=" + (healthDurationMs ?: -1L) +
             " speedMs=" + (speedDurationMs ?: -1L))
-        ProbeCrashLog.mark(appContext, "COMBINED_RESULT health=${finalHealth.status} speed=${speed?.status ?: "SKIPPED"} healthMs=${healthDurationMs ?: -1L} speedMs=${speedDurationMs ?: -1L} healthReason=${finalHealth.reason?.take(400)} speedReason=${speed?.reason?.take(400)}")
+        ProbeCrashLog.mark(appContext, "COMBINED_RESULT id=$diagnosticId health=${finalHealth.status} speed=${speed?.status ?: "SKIPPED"} healthMs=${healthDurationMs ?: -1L} speedMs=${speedDurationMs ?: -1L} healthReason=${finalHealth.reason?.take(400)} speedReason=${speed?.reason?.take(400)}")
+        ProbeCrashLog.mark(appContext, "DIAGNOSTIC_RUN_END id=$diagnosticId type=HEALTH status=${finalHealth.status}")
         return CombinedResult(finalHealth, speed, healthDurationMs, speedDurationMs)
     }
 
@@ -313,6 +317,8 @@ class ProbeTestRunner(
 
     private fun runInternal(type: String, shareLink: String): Result {
         val normalizedType = type.uppercase()
+        val diagnosticId = java.util.UUID.randomUUID().toString()
+        ProbeCrashLog.mark(appContext, "DIAGNOSTIC_RUN_START id=$diagnosticId type=$normalizedType mode=single")
         require(normalizedType == "HEALTH" || normalizedType == "SPEED") {
             "Unsupported Probe test type: $type"
         }
@@ -330,11 +336,12 @@ class ProbeTestRunner(
         var result: Result
         try {
             Log.i(TAG, "PROBE_TEST_START type=$normalizedType")
-            ProbeCrashLog.mark(appContext, "CORE_TEST_START type=$normalizedType combined=false")
+            ProbeCrashLog.mark(appContext, "CORE_TEST_START id=$diagnosticId type=$normalizedType combined=false")
             core = startCore(shareLink)
+            ProbeCrashLog.mark(appContext, "CORE_TEST_READY id=$diagnosticId engine=${core.engine} port=${core.port}")
             requireCellularReady()
             result = if (normalizedType == "HEALTH") {
-                runHealth(core.port)
+                runHealth(core.port, diagnosticId)
             } else {
                 runSpeed(core.port)
             }
@@ -372,27 +379,35 @@ class ProbeTestRunner(
         Log.i(TAG, "PROBE_TEST_RESULT type=$normalizedType status=${result.status} " +
             "target=${result.selectedTarget} bytes=${result.bytesRead} " +
             "speedKbps=${result.speedKbps} reason=${result.reason}")
-        ProbeCrashLog.mark(appContext, "TEST_RESULT type=$normalizedType status=${result.status} target=${result.selectedTarget} bytes=${result.bytesRead} speedKbps=${result.speedKbps} ttfbMs=${result.ttfbMs} directHealthy=${result.directHealthy} directSpeedKbps=${result.directSpeedKbps} reason=${result.reason?.replace(shareLink, "[redacted]")?.take(500)}")
+        ProbeCrashLog.mark(appContext, "TEST_RESULT id=$diagnosticId type=$normalizedType status=${result.status} target=${result.selectedTarget} bytes=${result.bytesRead} speedKbps=${result.speedKbps} ttfbMs=${result.ttfbMs} directHealthy=${result.directHealthy} directSpeedKbps=${result.directSpeedKbps} reason=${result.reason?.replace(shareLink, "[redacted]")?.take(500)}")
+        ProbeCrashLog.mark(appContext, "DIAGNOSTIC_RUN_END id=$diagnosticId type=$normalizedType status=${result.status}")
         return result
     }
 
-    private fun runHealth(port: Int): Result {
+    private fun runHealth(port: Int, diagnosticId: String): Result {
         healthFailureDetails = ""
+        ProbeCrashLog.mark(appContext, "HEALTH_STAGE_START id=$diagnosticId port=$port")
         val socksHandshakeReady = isSocksReady(port)
-        ProbeCrashLog.mark(appContext, "SOCKS_LOCAL_HANDSHAKE stage=health port=$port passed=$socksHandshakeReady")
-        if (!socksHandshakeReady) return Result(
-            "HEALTH", "INCONCLUSIVE", null, null, null, null, null, null, 0, null,
-            "LOCAL_SOCKS_HANDSHAKE_FAILED: local SOCKS5 greeting failed; remote proxy health was not tested"
-        )
-        val proxy204TtfbMs = health204Latency(HEALTH_URL_PRIMARY, port)
-            ?: health204Latency(HEALTH_URL_SECONDARY, port)
+        ProbeCrashLog.mark(appContext, "SOCKS_LOCAL_HANDSHAKE id=$diagnosticId stage=health port=$port passed=$socksHandshakeReady")
+        if (!socksHandshakeReady) {
+            ProbeCrashLog.mark(appContext, "HEALTH_STAGE_END id=$diagnosticId verdict=INCONCLUSIVE stage=LOCAL_SOCKS_HANDSHAKE")
+            return Result(
+                "HEALTH", "INCONCLUSIVE", null, null, null, null, null, null, 0, null,
+                "LOCAL_SOCKS_HANDSHAKE_FAILED: local SOCKS5 greeting failed; remote proxy health was not tested"
+            )
+        }
+        val proxy204TtfbMs = health204Latency(HEALTH_URL_PRIMARY, port, diagnosticId)
+            ?: health204Latency(HEALTH_URL_SECONDARY, port, diagnosticId)
         val proxyFailureDetails = healthFailureDetails.ifBlank { "no HTTP 204 failure detail captured" }
         val proxy204 = proxy204TtfbMs != null
-        ProbeCrashLog.mark(appContext, "HEALTH_204_RESULT proxyPassed=$proxy204 ttfbMs=$proxy204TtfbMs failures=${proxyFailureDetails.take(400)}")
+        ProbeCrashLog.mark(appContext, "HEALTH_204_RESULT id=$diagnosticId proxyPassed=$proxy204 ttfbMs=$proxy204TtfbMs failures=${proxyFailureDetails.take(400)}")
         requireCellularReady()
         if (!proxy204) {
-            val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
-                health204(HEALTH_URL_SECONDARY, null)
+            ProbeCrashLog.mark(appContext, "HEALTH_DIRECT_CONTROL_START id=$diagnosticId reason=proxy-204-failed")
+            val directHealthy = health204(HEALTH_URL_PRIMARY, null, diagnosticId) ||
+                health204(HEALTH_URL_SECONDARY, null, diagnosticId)
+            ProbeCrashLog.mark(appContext, "HEALTH_DIRECT_CONTROL_RESULT id=$diagnosticId healthy=$directHealthy")
+            ProbeCrashLog.mark(appContext, "HEALTH_STAGE_END id=$diagnosticId verdict=${if (directHealthy) "FAIL" else "INCONCLUSIVE"} stage=PROXY_HTTP_204")
             return Result(
                 type = "HEALTH",
                 status = if (directHealthy) "FAIL" else "INCONCLUSIVE",
@@ -412,8 +427,11 @@ class ProbeTestRunner(
             )
         }
 
+        ProbeCrashLog.mark(appContext, "HEALTH_TRANSFER_START id=$diagnosticId target=CLOUDFLARE targetBytes=$HEALTH_BYTES")
         val primary = download(HEALTH_DOWNLOAD_CLOUDFLARE, HEALTH_BYTES, port)
+        ProbeCrashLog.mark(appContext, "HEALTH_TRANSFER_RESULT id=$diagnosticId target=CLOUDFLARE complete=${primary.complete} bytes=${primary.bytes} ttfbMs=${primary.ttfbMs} transferMs=${primary.transferMs} reason=${primary.reason?.take(240)}")
         if (primary.complete) {
+            ProbeCrashLog.mark(appContext, "HEALTH_STAGE_END id=$diagnosticId verdict=PASS target=CLOUDFLARE")
             return Result(
                 "HEALTH", "PASS", null, "CLOUDFLARE", null, null,
                 null, null, primary.bytes, proxy204TtfbMs,
@@ -422,8 +440,11 @@ class ProbeTestRunner(
         }
 
         requireCellularReady()
+        ProbeCrashLog.mark(appContext, "HEALTH_TRANSFER_START id=$diagnosticId target=CACHEFLY targetBytes=$HEALTH_BYTES")
         val secondary = download(DOWNLOAD_CACHEFLY, HEALTH_BYTES, port, useRange = true)
+        ProbeCrashLog.mark(appContext, "HEALTH_TRANSFER_RESULT id=$diagnosticId target=CACHEFLY complete=${secondary.complete} bytes=${secondary.bytes} ttfbMs=${secondary.ttfbMs} transferMs=${secondary.transferMs} reason=${secondary.reason?.take(240)}")
         if (secondary.complete) {
+            ProbeCrashLog.mark(appContext, "HEALTH_STAGE_END id=$diagnosticId verdict=PASS target=CACHEFLY")
             return Result(
                 "HEALTH", "PASS", null, "CACHEFLY", null, null,
                 null, null, primary.bytes + secondary.bytes, proxy204TtfbMs,
@@ -431,8 +452,11 @@ class ProbeTestRunner(
             )
         }
 
-        val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
-            health204(HEALTH_URL_SECONDARY, null)
+        ProbeCrashLog.mark(appContext, "HEALTH_DIRECT_CONTROL_START id=$diagnosticId reason=proxy-transfer-failed")
+        val directHealthy = health204(HEALTH_URL_PRIMARY, null, diagnosticId) ||
+            health204(HEALTH_URL_SECONDARY, null, diagnosticId)
+        ProbeCrashLog.mark(appContext, "HEALTH_DIRECT_CONTROL_RESULT id=$diagnosticId healthy=$directHealthy")
+        ProbeCrashLog.mark(appContext, "HEALTH_STAGE_END id=$diagnosticId verdict=${if (directHealthy) "FAIL" else "INCONCLUSIVE"}")
         return Result(
             type = "HEALTH",
             status = if (directHealthy) "FAIL" else "INCONCLUSIVE",
@@ -770,8 +794,11 @@ class ProbeTestRunner(
         }
     }
 
-    private fun health204(urlString: String, socksPort: Int?): Boolean =
-        health204Latency(urlString, socksPort) != null
+    private fun health204(
+        urlString: String,
+        socksPort: Int?,
+        diagnosticId: String? = null
+    ): Boolean = health204Latency(urlString, socksPort, diagnosticId) != null
 
     /**
      * Returns response-header latency for an HTTP 204, matching the backend's
@@ -814,11 +841,16 @@ class ProbeTestRunner(
      * probe_latency_ms metric. SOCKS requests keep the URL hostname unresolved
      * until it reaches the proxy core.
      */
-    private fun health204Latency(urlString: String, socksPort: Int?): Long? {
+    private fun health204Latency(
+        urlString: String,
+        socksPort: Int?,
+        diagnosticId: String? = null
+    ): Long? {
         requireCellularReady()
         val started = System.nanoTime()
         val route = if (socksPort == null) "DIRECT_CELLULAR" else "LOCAL_SOCKS"
-        ProbeCrashLog.mark(appContext, "HEALTH_HTTP_START route=$route host=${runCatching { URL(urlString).host }.getOrDefault("unknown")} proxyPort=${socksPort ?: 0}")
+        val idField = diagnosticId?.let { " id=$it" }.orEmpty()
+        ProbeCrashLog.mark(appContext, "HEALTH_HTTP_START$idField route=$route host=${runCatching { URL(urlString).host }.getOrDefault("unknown")} proxyPort=${socksPort ?: 0}")
         var client: OkHttpClient? = null
         return try {
             val request = Request.Builder()
@@ -838,7 +870,7 @@ class ProbeTestRunner(
                 val elapsed = elapsedMs(started)
                 val passed = responseCode == 204
                 requireCellularReady()
-                ProbeCrashLog.mark(appContext, "HEALTH_HTTP_RESULT route=$route code=$responseCode passed=$passed elapsedMs=$elapsed")
+                ProbeCrashLog.mark(appContext, "HEALTH_HTTP_RESULT$idField route=$route code=$responseCode passed=$passed elapsedMs=$elapsed")
                 if (passed) elapsed else {
                     recordHealthFailure("$route HTTP_$responseCode elapsedMs=$elapsed")
                     null
@@ -849,8 +881,8 @@ class ProbeTestRunner(
             val elapsed = elapsedMs(started)
             val failureStage = classifyHealthFailure(error, elapsed, route)
             recordHealthFailure("$route $failureStage ${error.javaClass.simpleName} elapsedMs=$elapsed")
-            ProbeCrashLog.mark(appContext, "HEALTH_HTTP_FAILURE route=$route stage=$failureStage errorType=${error.javaClass.simpleName} elapsedMs=$elapsed")
-            ProbeCrashLog.recordException(appContext, "HEALTH_204_FAILED route=$route stage=$failureStage", error)
+            ProbeCrashLog.mark(appContext, "HEALTH_HTTP_FAILURE$idField route=$route stage=$failureStage errorType=${error.javaClass.simpleName} elapsedMs=$elapsed")
+            ProbeCrashLog.recordException(appContext, "HEALTH_204_FAILED$idField route=$route stage=$failureStage", error)
             null
         } finally {
             closeHttpClient(client)
