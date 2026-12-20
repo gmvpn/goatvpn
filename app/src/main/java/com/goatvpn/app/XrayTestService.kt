@@ -4230,6 +4230,8 @@ class XrayTestService : VpnService() {
                     val coordinationLockKey = msg.data.getString(EXTRA_TRAFFIC_LOCK_KEY)
                         ?.takeIf { it.isNotBlank() } ?: coordinationConfigId
                     val replyTo = msg.replyTo
+                    val clientRequestId = msg.data.getLong("client_request_id", -1L)
+                        .takeIf { it > 0L }
 
                     val testType =
                         msg.data.getString(EXTRA_TEST_TYPE) ?: "GENERAL"
@@ -4296,6 +4298,20 @@ class XrayTestService : VpnService() {
                                 Log.i(
                                     TAG,
                                     "TEST[$testId] REQUEST_RECEIVED"
+                                )
+                                DiagnosticLogger.record(
+                                    category = "ENGINE",
+                                    event = "XRAY_RUNNER_ENTERED",
+                                    level = "INFO",
+                                    module = "XrayTestService",
+                                    fields = mapOf(
+                                        "clientRequestId" to clientRequestId,
+                                        "testId" to testId,
+                                        "testType" to testType,
+                                        "isRetry" to isRetry,
+                                        "configScheme" to shareLink.substringBefore("://"),
+                                        "configLength" to shareLink.length
+                                    )
                                 )
 
                                 Log.i(
