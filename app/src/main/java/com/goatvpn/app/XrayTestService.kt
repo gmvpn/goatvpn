@@ -936,16 +936,13 @@ class XrayTestService : VpnService() {
                 transferFinishedAtNs > 0L -> transferFinishedAtNs
                 else -> System.nanoTime()
             }
-            val measuredElapsedMs = if (warmupEndedAtNs > 0L) {
+            val hasSteadyStateSample = warmupEndedAtNs > 0L && measuredBytes > 0L
+            val measuredElapsedMs = if (hasSteadyStateSample) {
                 ((endTimeNs - warmupEndedAtNs) / 1_000_000L).coerceAtLeast(1L)
             } else {
                 transferElapsedMs() ?: return null
             }
-            val bytesForSpeed = if (warmupEndedAtNs > 0L && measuredBytes > 0L) {
-                measuredBytes
-            } else {
-                totalBytes
-            }
+            val bytesForSpeed = if (hasSteadyStateSample) measuredBytes else totalBytes
             if (bytesForSpeed <= 0L || measuredElapsedMs <= 0L) return null
             return bytesForSpeed / 1024.0 / (measuredElapsedMs / 1000.0)
         }
