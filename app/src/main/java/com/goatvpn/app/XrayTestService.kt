@@ -140,7 +140,7 @@ class XrayTestService : VpnService() {
         private const val PROXY_RESPONSE_TIMEOUT_MS = 8_000L
 
         // مهلت انتقال بدنه برای دانلودهای 512KB
-        private const val PROXY_TRANSFER_TIMEOUT_MS = 5_000L
+        private const val PROXY_TRANSFER_TIMEOUT_MS = 20_000L
 
         // -----------------------------------------------------
         // IPv6 capability probe
@@ -339,7 +339,9 @@ class XrayTestService : VpnService() {
         val reason: String? = null,
         val ttfbMs: Long? = null,
         val transferElapsedMs: Long? = null,
-        val transferTimedOut: Boolean = false
+        val transferTimedOut: Boolean = false,
+        val warmupBytes: Long = 0L,
+        val warmupElapsedMs: Long? = null
     )
 
     private data class TestOutcome(
@@ -874,6 +876,9 @@ class XrayTestService : VpnService() {
         var transferStartTimeNs = 0L
         var transferDeadlineTimeNs = 0L
         var transferFinishedAtNs = 0L
+        var warmupEndedAtNs = 0L
+        var warmupBytes = 0L
+        var measuredBytes = 0L
 
         val transferTimeoutReached = AtomicBoolean(false)
         val responseTimeoutReached = AtomicBoolean(false)
@@ -925,13 +930,24 @@ class XrayTestService : VpnService() {
         }
 
         fun currentSpeed(): Double? {
-            val elapsed = transferElapsedMs() ?: return null
-
-            if (totalBytes <= 0L || elapsed <= 0L) {
-                return null
+            val endTimeNs = when {
+                transferTimeoutReached.get() && transferDeadlineTimeNs > 0L ->
+                    transferDeadlineTimeNs
+                transferFinishedAtNs > 0L -> transferFinishedAtNs
+                else -> System.nanoTime()
             }
-
-            return totalBytes / 1024.0 / (elapsed / 1000.0)
+            val measuredElapsedMs = if (warmupEndedAtNs > 0L) {
+                ((endTimeNs - warmupEndedAtNs) / 1_000_000L).coerceAtLeast(1L)
+            } else {
+                transferElapsedMs() ?: return null
+            }
+            val bytesForSpeed = if (warmupEndedAtNs > 0L && measuredBytes > 0L) {
+                measuredBytes
+            } else {
+                totalBytes
+            }
+            if (bytesForSpeed <= 0L || measuredElapsedMs <= 0L) return null
+            return bytesForSpeed / 1024.0 / (measuredElapsedMs / 1000.0)
         }
 
         try {
@@ -1187,6 +1203,23 @@ class XrayTestService : VpnService() {
                     }
 
                     totalBytes += count
+                    if (warmupEndedAtNs == 0L) {
+                        val warmupByteLimit = minOf(targetBytes / 4L, 64L * 1024L)
+                            .coerceAtLeast(1L)
+                        if (totalBytes >= warmupByteLimit) {
+                            warmupBytes = warmupByteLimit
+                            measuredBytes = totalBytes - warmupByteLimit
+                            warmupEndedAtNs = System.nanoTime()
+                        } else if (
+                            System.nanoTime() - transferStartTimeNs >=
+                                TimeUnit.SECONDS.toNanos(1)
+                        ) {
+                            warmupBytes = totalBytes
+                            warmupEndedAtNs = System.nanoTime()
+                        }
+                    } else {
+                        measuredBytes += count
+                    }
 
                     if (totalBytes >= targetBytes) {
                         transferFinishedAtNs = System.nanoTime()
@@ -1263,7 +1296,13 @@ class XrayTestService : VpnService() {
                 reason = reason,
                 ttfbMs = measuredTtfbMs,
                 transferElapsedMs = transferElapsed,
-                transferTimedOut = transferTimeoutReached.get()
+                transferTimedOut = transferTimeoutReached.get(),
+                warmupBytes = warmupBytes,
+                warmupElapsedMs = if (warmupEndedAtNs > 0L) {
+                    ((warmupEndedAtNs - transferStartTimeNs) / 1_000_000L).coerceAtLeast(1L)
+                } else {
+                    null
+                }
             )
 
         } catch (e: Exception) {
@@ -1419,7 +1458,9 @@ class XrayTestService : VpnService() {
                     "transferElapsedMs",
                     0L
                 ).takeIf { it > 0L },
-                transferTimedOut = data.optBoolean("timedOut", false)
+                transferTimedOut = data.optBoolean("timedOut", false),
+                warmupBytes = data.optLong("warmupBytes", 0L).coerceAtLeast(0L),
+                warmupElapsedMs = data.optLong("warmupElapsedMs", 0L).takeIf { it > 0L }
             )
 
             Log.i(
@@ -1430,6 +1471,8 @@ class XrayTestService : VpnService() {
                     "speed=${measurement.speedKbps}KB/s " +
                     "ttfb=${measurement.ttfbMs}ms " +
                     "transferElapsed=${measurement.transferElapsedMs}ms " +
+                    "warmupBytes=${measurement.warmupBytes} " +
+                    "warmupElapsed=${measurement.warmupElapsedMs}ms " +
                     "completed=${measurement.completed} " +
                     "timedOut=${measurement.transferTimedOut} " +
                     "reason=${measurement.reason}"
@@ -1448,6 +1491,8 @@ class XrayTestService : VpnService() {
                     "elapsedMs" to measurement.elapsedMs,
                     "ttfbMs" to measurement.ttfbMs,
                     "transferElapsedMs" to measurement.transferElapsedMs,
+                    "warmupBytes" to measurement.warmupBytes,
+                    "warmupElapsedMs" to measurement.warmupElapsedMs,
                     "speedKbps" to measurement.speedKbps,
                     "completed" to measurement.completed,
                     "transferTimedOut" to measurement.transferTimedOut,
@@ -3594,7 +3639,8 @@ class XrayTestService : VpnService() {
                 TAG,
                 "TEST[$testId] PROXY_DOWNLOAD_START " +
                     "targets=CLOUDFLARE,CACHEFLY " +
-                    "transferTimeout=${PROXY_TRANSFER_TIMEOUT_MS}ms"
+                    "transferTimeout=${PROXY_TRANSFER_TIMEOUT_MS}ms " +
+                    "warmup=1s_or_64KiB"
             )
 
             ensureTestNotCancelled()
