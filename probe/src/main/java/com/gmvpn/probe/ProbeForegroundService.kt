@@ -444,12 +444,9 @@ class ProbeForegroundService : Service() {
         if (pendingManualTests.isEmpty() || isServiceStopping) return
         val controller = networkController ?: return
         if (!controller.isReady()) {
-            while (true) {
-                val request = pendingManualTests.poll() ?: break
-                broadcastResult(ProbeTestRunner.Result(request.type, "INCONCLUSIVE", false, null, null, null,
-                    null, null, 0, null, "Direct Internet network is not ready; no test was sent through another network"))
-                ProbeCrashLog.mark(this, "MANUAL_TEST_REJECTED requestId=${request.requestId} reason=CELLULAR_NOT_READY")
-            }
+            // Preserve the request through temporary Wi-Fi/mobile loss. The
+            // network callback will resume it after a validated direct route
+            // is rebound; do not turn a handover into a false test failure.
             return
         }
         if (!testRunning.compareAndSet(false, true)) return
