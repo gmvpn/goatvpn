@@ -35,11 +35,21 @@ object ClashYamlParser {
             return null
         } else return null
         val root = parsed as Map<*, *>
-        if ((root["rules"] as? List<*>)?.isNotEmpty() == true ||
-            root["rule-providers"] != null || root["dns"] != null ||
-            root["tun"] != null || root["listeners"] != null
-        ) {
-            throw IllegalArgumentException("Clash rules, DNS, TUN, listeners or rule-providers require a lossless native config")
+        val unsupportedSections = setOf(
+            "rules", "rule-providers", "proxy-providers", "dns", "tun",
+            "listeners", "script", "sub-rules"
+        ).filter { key ->
+            when (val value = root[key]) {
+                null -> false
+                is Collection<*> -> value.isNotEmpty()
+                is Map<*, *> -> value.isNotEmpty()
+                else -> true
+            }
+        }
+        if (unsupportedSections.isNotEmpty()) {
+            throw IllegalArgumentException(
+                "Clash sections require a lossless policy converter: " + unsupportedSections.joinToString(", ")
+            )
         }
         val proxies = root["proxies"] as? List<*> ?: return null
         require(proxies.isNotEmpty()) { "Clash config contains no proxies" }
