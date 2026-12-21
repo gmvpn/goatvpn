@@ -9,7 +9,7 @@ import org.json.JSONTokener
  * starting either engine. This is format detection only; each native core
  * remains the final schema validator.
  */
-internal object NativeConfigClassifier {
+object NativeConfigClassifier {
     enum class Kind { SING_BOX, XRAY }
 
     data class Classified(val kind: Kind, val config: JSONObject)
