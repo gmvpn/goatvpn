@@ -2,6 +2,13 @@ package com.goatvpn.app
 
 import com.goatvpn.app.engine.NativeXrayBridge
 import com.goatvpn.app.engine.NativeXrayProtectCallback
+import com.goatvpn.app.engine.ISingBoxVpnHost
+import com.goatvpn.app.engine.SingBoxTestEngineClient
+import com.gmvpn.engine.EngineRoutePlanner
+import com.gmvpn.engine.SubscriptionTextNormalizer
+import com.gmvpn.engine.ShareLinkParser
+import com.gmvpn.engine.SingBoxRenderer
+import com.gmvpn.engine.SingBoxDnsNormalizer
 
 import android.content.Context
 import android.content.Intent
@@ -15,6 +22,7 @@ import android.os.Looper
 import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
+import android.os.ParcelFileDescriptor
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,6 +31,7 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
+import java.net.ServerSocket
 import java.net.URL
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -34,8 +43,8 @@ import java.util.concurrent.atomic.AtomicReference
  * Lightweight Active/Reserve monitor, isolated from the full-test process.
  *
  * Active probes are explicitly bound to Android's live VPN Network.
- * Reserve probes use one persistent Xray instance owned by this process.
- * Full tests remain in XrayTestService/:xray_test and never enter this worker.
+ * Reserve probes use one persistent Xray or isolated sing-box instance owned
+ * by this process. Full tests remain outside this worker.
  */
 class XrayHealthService : Service() {
 
@@ -116,6 +125,8 @@ class XrayHealthService : Service() {
     @Volatile private var reserveDnsServer: String? = null
     @Volatile private var reserveNetworkHandle: Long? = null
     @Volatile private var reserveShareLinkHash: Int? = null
+    @Volatile private var reserveEngine: String? = null
+    @Volatile private var reserveSingBoxClient: SingBoxTestEngineClient? = null
     @Volatile private var libXrayInitialized = false
     private val libXrayInitLock = Any()
 
@@ -640,9 +651,29 @@ class XrayHealthService : Service() {
             ?: throw IllegalStateException(direct.reason ?: "Direct DNS unavailable")
         val networkHandle = direct.network?.networkHandle
         val shareLinkHash = shareLink.hashCode()
+        val fingerprint = EngineCompatibilityStore.fingerprint(shareLink)
+        val savedEngine = EngineCompatibilityStore.get(applicationContext, fingerprint)?.engine
+        val plannedEngine = runCatching { EngineRoutePlanner.plan(shareLink).engine.name }
+            .getOrDefault("XRAY")
+        var desiredEngine = savedEngine ?: plannedEngine
+        if (desiredEngine !in setOf("XRAY", "SING_BOX")) desiredEngine = "XRAY"
+        DiagnosticLogger.record(
+            category = "ENGINE",
+            event = "RESERVE_ENGINE_SELECTED",
+            module = "XrayHealthService",
+            fields = mapOf(
+                "configId" to configId,
+                "configFingerprint" to fingerprint,
+                "savedEngine" to savedEngine,
+                "plannedEngine" to plannedEngine,
+                "selectedEngine" to desiredEngine,
+                "selectionSource" to if (savedEngine != null) "PERSISTED_VERIFIED_COMPATIBILITY" else "ROUTE_PLANNER"
+            )
+        )
 
         if (reserveCoreRunning &&
             reserveConfigId == configId &&
+            reserveEngine == desiredEngine &&
             reserveDnsServer == dns &&
             reserveNetworkHandle == networkHandle &&
             reserveShareLinkHash == shareLinkHash
@@ -665,6 +696,54 @@ class XrayHealthService : Service() {
         }
 
         ensureBridgeReady()
+
+        if (desiredEngine == "SING_BOX") {
+            try {
+                startSingBoxReserveCore(
+                    configId = configId,
+                    shareLink = shareLink,
+                    dnsEndpoint = dns,
+                    networkHandle = networkHandle,
+                    shareLinkHash = shareLinkHash
+                )
+                return
+            } catch (error: Exception) {
+                val classification = EngineFailureClassifier.classify(error)
+                val routePlan = runCatching { EngineRoutePlanner.plan(shareLink) }.getOrNull()
+                val fallbackProtocols = setOf("vless", "vmess", "trojan", "shadowsocks", "ss", "socks")
+                val protocols = routePlan?.protocol.orEmpty().split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+                val canFallback = classification.fallbackEligible &&
+                    routePlan?.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
+                    protocols.isNotEmpty() && protocols.all { it in fallbackProtocols }
+                DiagnosticLogger.record(
+                    category = "ENGINE",
+                    event = if (canFallback) "RESERVE_SINGBOX_XRAY_FALLBACK_REQUESTED" else "RESERVE_SINGBOX_START_REJECTED",
+                    level = if (canFallback) "WARN" else "ERROR",
+                    module = "XrayHealthService",
+                    message = classification.evidence,
+                    fields = mapOf(
+                        "configId" to configId,
+                        "configFingerprint" to fingerprint,
+                        "selectedEngine" to "SING_BOX",
+                        "failureKind" to classification.kind.name,
+                        "fallbackEligible" to classification.fallbackEligible,
+                        "fallbackAllowedForProtocol" to (routePlan?.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
+                            protocols.isNotEmpty() && protocols.all { it in fallbackProtocols }),
+                        "protocol" to routePlan?.protocol
+                    ),
+                    error = error
+                )
+                if (!stopReserveCore()) {
+                    throw IllegalStateException(
+                        "Reserve sing-box shutdown is unconfirmed; refusing to start another engine",
+                        error
+                    )
+                }
+                if (!canFallback) throw error
+                desiredEngine = "XRAY"
+            }
+        }
+
         ensureLibXrayInitialized()
 
         try {
@@ -709,6 +788,7 @@ class XrayHealthService : Service() {
             // Persist the shutdown-verification context before invoking native
             // code: runXray may partially start and then throw.
             reserveCoreRunning = true
+            reserveEngine = "XRAY"
             reserveConfigId = configId
             reserveSocksPort = port
             reserveDnsServer = dns
@@ -745,6 +825,100 @@ class XrayHealthService : Service() {
         }
     }
 
+    private fun startSingBoxReserveCore(
+        configId: String,
+        shareLink: String,
+        dnsEndpoint: String,
+        networkHandle: Long?,
+        shareLinkHash: Int
+    ) {
+        val descriptors = ShareLinkParser.parseSubscriptionDescriptors(
+            SubscriptionTextNormalizer.decode(shareLink)
+        )
+        require(descriptors.isNotEmpty()) { "Reserve sing-box adapter produced no outbounds" }
+        val root = JSONObject(SingBoxRenderer.renderVpnConfig(descriptors))
+        val port = ServerSocket(0).use { it.localPort }
+        root.put(
+            "inbounds",
+            JSONArray().put(
+                JSONObject()
+                    .put("type", "socks")
+                    .put("tag", "health-socks-in")
+                    .put("listen", "127.0.0.1")
+                    .put("listen_port", port)
+            )
+        )
+        val route = root.optJSONObject("route") ?: JSONObject().also { root.put("route", it) }
+        route.put("final", "proxy")
+        route.put("auto_detect_interface", false)
+        route.put("rules", JSONArray())
+        SingBoxDnsNormalizer.normalize(
+            root,
+            remoteDnsDetour = "proxy",
+            addRemoteDnsWhenMissing = true,
+            bootstrapDnsEndpoint = dnsEndpoint,
+            ipFamily = "AUTO",
+            ensureDnsHijack = false
+        )
+
+        val client = SingBoxTestEngineClient(applicationContext)
+        reserveSingBoxClient = client
+        reserveCoreRunning = true
+        reserveEngine = "SING_BOX"
+        reserveConfigId = configId
+        reserveSocksPort = port
+        reserveDnsServer = dnsEndpoint
+        reserveNetworkHandle = networkHandle
+        reserveShareLinkHash = shareLinkHash
+
+        val host = object : ISingBoxVpnHost.Stub() {
+            override fun duplicateTunFd(): ParcelFileDescriptor {
+                throw UnsupportedOperationException("Reserve sing-box runtime must not request a TUN")
+            }
+
+            override fun protectSocket(socket: ParcelFileDescriptor): Boolean {
+                return try {
+                    BridgeConnectionManager.protect(socket.fd.toLong())
+                } finally {
+                    runCatching { socket.close() }
+                }
+            }
+
+            override fun recordEngineLog(level: String, message: String) {
+                DiagnosticLogger.record(
+                    category = "ENGINE",
+                    event = "RESERVE_SINGBOX_NATIVE_LOG",
+                    level = level,
+                    module = "XrayHealthService",
+                    message = message.take(2000),
+                    fields = mapOf("configId" to configId)
+                )
+            }
+        }
+        val version = client.start(root.toString(), host)
+        check(client.isRunning()) { "Reserve sing-box runtime did not report running" }
+        val readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        var socksReady = false
+        while (!socksReady && System.nanoTime() < readyDeadline) {
+            socksReady = isReserveSocksListenerAlive(port)
+            if (!socksReady) Thread.sleep(100L)
+        }
+        if (!socksReady) throw IllegalStateException("Reserve sing-box SOCKS listener did not become ready")
+        DiagnosticLogger.record(
+            category = "HEALTH",
+            event = "RESERVE_HEALTH_CORE_STARTED",
+            module = "XrayHealthService",
+            fields = mapOf(
+                "configId" to configId,
+                "configFingerprint" to EngineCompatibilityStore.fingerprint(shareLink),
+                "engine" to "SING_BOX",
+                "version" to version,
+                "socksPort" to port,
+                "networkHandle" to networkHandle
+            )
+        )
+    }
+
     private fun isReserveSocksListenerAlive(port: Int): Boolean {
         return try {
             Socket().use { socket ->
@@ -762,7 +936,36 @@ class XrayHealthService : Service() {
     }
 
     private fun stopReserveCore(): Boolean {
-        if (reserveCoreRunning) {
+        if (reserveCoreRunning && reserveEngine == "SING_BOX") {
+            val port = reserveSocksPort
+            val client = reserveSingBoxClient
+            if (port == null || client == null) {
+                Log.e(TAG, "RESERVE_SINGBOX_STOP_UNCONFIRMED reason=CLIENT_OR_SOCKS_PORT_UNKNOWN")
+                return false
+            }
+            if (!client.stop()) {
+                Log.e(TAG, "RESERVE_SINGBOX_STOP_UNCONFIRMED reason=REMOTE_STOP_FAILED port=$port")
+                return false
+            }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+            while (System.nanoTime() < deadline && isReserveSocksListenerAlive(port)) {
+                try {
+                    Thread.sleep(100L)
+                } catch (interrupted: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    Log.e(TAG, "RESERVE_SINGBOX_STOP_UNCONFIRMED reason=INTERRUPTED")
+                    return false
+                }
+            }
+            if (isReserveSocksListenerAlive(port)) {
+                Log.e(TAG, "RESERVE_SINGBOX_STOP_UNCONFIRMED reason=SOCKS_LISTENER_STILL_ALIVE port=$port")
+                return false
+            }
+            client.shutdown()
+            reserveSingBoxClient = null
+            Log.i(TAG, "RESERVE_SINGBOX_STOP_CONFIRMED configId=$reserveConfigId")
+        }
+        if (reserveCoreRunning && reserveEngine != "SING_BOX") {
             val port = reserveSocksPort
             if (port == null) {
                 Log.e(TAG, "RESERVE_CORE_STOP_UNCONFIRMED reason=SOCKS_PORT_UNKNOWN")
@@ -795,6 +998,8 @@ class XrayHealthService : Service() {
         }
 
         reserveCoreRunning = false
+        reserveEngine = null
+        reserveSingBoxClient = null
         reserveConfigId = null
         reserveSocksPort = null
         reserveDnsServer = null
