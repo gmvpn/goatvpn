@@ -387,6 +387,10 @@ class GoatVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         DiagnosticLogger.initialize(applicationContext)
+        listOf(
+            packageName, "$packageName:singbox_engine", "$packageName:singbox_test",
+            "$packageName:xray_test", "$packageName:xray_health"
+        ).forEach { DiagnosticLogger.recordHistoricalProcessExitInfo(applicationContext, it) }
         DiagnosticLogger.record(
             category = "VPN", event = "VPN_SERVICE_CREATED",
             module = "GoatVpnService",
