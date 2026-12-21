@@ -48,7 +48,11 @@ class ProbeXrayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        record("XRAY_HELPER_ON_CREATE", mapOf("pid" to android.os.Process.myPid()))
+        DiagnosticLogger.initialize(applicationContext)
+        DiagnosticLogger.recordHistoricalProcessExitInfo(applicationContext, "$packageName:probe_xray_engine")
+        record("XRAY_HELPER_ON_CREATE", mapOf("pid" to android.os.Process.myPid(),
+            "sdk" to android.os.Build.VERSION.SDK_INT, "release" to android.os.Build.VERSION.RELEASE,
+            "manufacturer" to android.os.Build.MANUFACTURER, "model" to android.os.Build.MODEL))
         handlerThread = HandlerThread("Probe-Xray-IPC").apply { start() }
         messenger = Messenger(Handler(handlerThread.looper) { message ->
             val what = message.what
@@ -61,7 +65,11 @@ class ProbeXrayService : Service() {
             NativeXrayBridge.registerProtectCallback(object : NativeXrayProtectCallback {
                 override fun protectFd(fd: Long): Boolean {
                     // This is a plain Service, not a VpnService. The isolated
-                    // process is bound to the Probe-selected cellular Network.
+                    // process is bound to the Probe-selected direct Network.
+                    record("XRAY_HELPER_SOCKET_PROTECT_CALLBACK", mapOf(
+                        "fdAvailable" to (fd >= 0L), "result" to true,
+                        "reason" to "NON_VPN_HELPER_PROCESS_BOUND_TO_SELECTED_NETWORK"
+                    ))
                     return true
                 }
             })
@@ -119,11 +127,24 @@ class ProbeXrayService : Service() {
     private fun invoke(method: String, payload: JSONObject? = null): JSONObject {
         val request = JSONObject().put("apiVersion", 3).put("method", method)
         if (payload != null) request.put("payload", payload)
-        val response = JSONObject(NativeXrayBridge.invokeNative(request.toString()))
-        if (!response.optBoolean("success", false)) {
-            throw IllegalStateException(response.optString("error").ifBlank { "libXray method failed: $method" })
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val trace = method in setOf("runXray", "stopXray", "getFreePorts", "convertShareLinksToXrayJson")
+        if (trace) record("XRAY_NATIVE_CALL_BEGIN", mapOf("method" to method,
+            "payloadBytes" to (payload?.toString()?.toByteArray(Charsets.UTF_8)?.size ?: 0)))
+        try {
+            val response = JSONObject(NativeXrayBridge.invokeNative(request.toString()))
+            if (!response.optBoolean("success", false)) {
+                throw IllegalStateException(response.optString("error").ifBlank { "libXray method failed: $method" })
+            }
+            if (trace) record("XRAY_NATIVE_CALL_SUCCEEDED", mapOf("method" to method,
+                "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt)))
+            return response
+        } catch (error: Throwable) {
+            if (trace) record("XRAY_NATIVE_CALL_FAILED", mapOf("method" to method,
+                "errorType" to error.javaClass.name, "message" to (error.message ?: "").take(500),
+                "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt)))
+            throw error
         }
-        return response
     }
 
     private fun convert(link: String): JSONArray {
@@ -182,7 +203,23 @@ class ProbeXrayService : Service() {
             "An Xray test is already active or its previous shutdown is unconfirmed"
         }
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        record("XRAY_HELPER_NETWORK_BIND_BEGIN", mapOf("network" to network.toString(), "source" to source))
+        val networkCaps = connectivity.getNetworkCapabilities(network)
+        val linkProperties = connectivity.getLinkProperties(network)
+        record("XRAY_HELPER_NETWORK_BIND_BEGIN", mapOf(
+            "network" to network.toString(), "networkHandle" to network.networkHandle, "source" to source,
+            "transports" to listOf(
+                if (networkCaps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true) "CELLULAR" else null,
+                if (networkCaps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true) "WIFI" else null,
+                if (networkCaps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) == true) "ETHERNET" else null
+            ).filterNotNull(),
+            "internet" to (networkCaps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true),
+            "validated" to (networkCaps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true),
+            "notVpn" to (networkCaps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true),
+            "interfaceName" to linkProperties?.interfaceName,
+            "dnsServers" to linkProperties?.dnsServers?.mapNotNull { it.hostAddress },
+            "routeCount" to linkProperties?.routes?.size,
+            "linkAddressCount" to linkProperties?.linkAddresses?.size
+        ))
         check(connectivity.bindProcessToNetwork(network)) {
             "Unable to bind Xray helper process to Probe-selected direct Network"
         }
@@ -278,6 +315,7 @@ class ProbeXrayService : Service() {
         }.getOrElse { error -> "xray_log_read_failed=" + error.javaClass.simpleName }
     }
     private fun record(event: String, fields: Map<String, Any?>) {
+        DiagnosticLogger.record("ENGINE", event, module = "ProbeXrayService", fields = fields)
         val entry = JSONObject().put("timestamp", System.currentTimeMillis()).put("event", event)
         fields.forEach { (key, value) -> entry.put(key, value ?: JSONObject.NULL) }
         runCatching {
