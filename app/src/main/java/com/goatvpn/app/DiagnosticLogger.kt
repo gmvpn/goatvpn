@@ -84,6 +84,195 @@ object DiagnosticLogger {
         val rawJson: String
     )
 
+    private const val MAX_NATIVE_TOMBSTONE_BYTES = 256 * 1024
+
+    /**
+     * Reads only crash-triage fields from Android's Tombstone protobuf.
+     * Memory dumps, registers, open-file paths and raw protobuf bytes are
+     * deliberately skipped to keep diagnostics bounded and privacy-safe.
+     */
+    private fun parseNativeTombstone(bytes: ByteArray): Map<String, Any?> = runCatching {
+        val root = ProtoReader(bytes)
+        var arch = -1L
+        var tombstonePid = 0L
+        var tombstoneTid = 0L
+        var processName = ""
+        var timestamp = ""
+        var signal = emptyMap<String, Any?>()
+        var abortMessage = ""
+        val causes = mutableListOf<String>()
+        val threads = mutableListOf<Map<String, Any?>>()
+        while (!root.exhausted()) {
+            val tag = root.readVarint().toInt()
+            val field = tag ushr 3
+            val wire = tag and 7
+            when {
+                field == 1 && wire == 0 -> arch = root.readVarint()
+                field == 4 && wire == 2 -> timestamp = root.readString()
+                field == 5 && wire == 0 -> tombstonePid = root.readVarint()
+                field == 6 && wire == 0 -> tombstoneTid = root.readVarint()
+                field == 9 && wire == 2 -> processName = root.readString()
+                field == 10 && wire == 2 -> signal = parseTombstoneSignal(root.readBytes())
+                field == 14 && wire == 2 -> abortMessage = root.readString()
+                field == 15 && wire == 2 -> {
+                    val cause = parseTombstoneCause(root.readBytes())
+                    if (cause.isNotBlank() && causes.size < 12) causes += cause
+                }
+                field == 16 && wire == 2 -> {
+                    val thread = parseTombstoneThreadMapEntry(root.readBytes())
+                    if (thread.isNotEmpty() && threads.size < 48) threads += thread
+                }
+                else -> root.skip(wire)
+            }
+        }
+        val crashedThread = threads.firstOrNull { (it["id"] as? Long) == tombstoneTid }
+        mapOf(
+            "architectureCode" to arch,
+            "architecture" to when (arch) { 0L -> "ARM32"; 1L -> "ARM64"; 2L -> "X86"; 3L -> "X86_64"; else -> "UNKNOWN" },
+            "pid" to tombstonePid,
+            "tid" to tombstoneTid,
+            "processName" to safeText(processName).take(160),
+            "timestamp" to safeText(timestamp).take(120),
+            "signalNumber" to signal["number"],
+            "signalName" to signal["name"],
+            "signalCode" to signal["code"],
+            "signalCodeName" to signal["codeName"],
+            "faultAddress" to signal["faultAddress"],
+            "abortMessage" to sanitizeXrayLogLine(abortMessage).take(1200),
+            "causes" to causes.map { sanitizeXrayLogLine(it).take(800) },
+            "threadCountParsed" to threads.size,
+            "crashedThread" to crashedThread,
+            "threads" to threads
+        )
+    }.getOrDefault(emptyMap())
+
+    private fun parseTombstoneSignal(bytes: ByteArray): Map<String, Any?> {
+        val reader = ProtoReader(bytes)
+        val result = mutableMapOf<String, Any?>()
+        while (!reader.exhausted()) {
+            val tag = reader.readVarint().toInt()
+            val field = tag ushr 3
+            val wire = tag and 7
+            when {
+                field == 1 && wire == 0 -> result["number"] = reader.readVarint()
+                field == 2 && wire == 2 -> result["name"] = reader.readString().take(80)
+                field == 3 && wire == 0 -> result["code"] = reader.readVarint()
+                field == 4 && wire == 2 -> result["codeName"] = reader.readString().take(120)
+                field == 9 && wire == 0 -> result["faultAddress"] = "0x" + reader.readVarint().toString(16)
+                else -> reader.skip(wire)
+            }
+        }
+        return result
+    }
+
+    private fun parseTombstoneCause(bytes: ByteArray): String {
+        val reader = ProtoReader(bytes)
+        var value = ""
+        while (!reader.exhausted()) {
+            val tag = reader.readVarint().toInt()
+            val field = tag ushr 3
+            val wire = tag and 7
+            if (field == 1 && wire == 2) value = reader.readString() else reader.skip(wire)
+        }
+        return value
+    }
+
+    private fun parseTombstoneThreadMapEntry(bytes: ByteArray): Map<String, Any?> {
+        val reader = ProtoReader(bytes)
+        var threadBytes: ByteArray? = null
+        while (!reader.exhausted()) {
+            val tag = reader.readVarint().toInt()
+            val field = tag ushr 3
+            val wire = tag and 7
+            when {
+                field == 2 && wire == 2 -> threadBytes = reader.readBytes()
+                else -> reader.skip(wire)
+            }
+        }
+        val data = threadBytes ?: return emptyMap()
+        val thread = ProtoReader(data)
+        var id = -1L
+        var name = ""
+        val frames = mutableListOf<Map<String, Any?>>()
+        while (!thread.exhausted()) {
+            val tag = thread.readVarint().toInt()
+            val field = tag ushr 3
+            val wire = tag and 7
+            when {
+                field == 1 && wire == 0 -> id = thread.readVarint()
+                field == 2 && wire == 2 -> name = thread.readString().take(160)
+                field == 4 && wire == 2 -> {
+                    val frame = parseTombstoneFrame(thread.readBytes())
+                    if (frame.isNotEmpty() && frames.size < 32) frames += frame
+                }
+                else -> thread.skip(wire)
+            }
+        }
+        return mapOf("id" to id, "name" to safeText(name), "frames" to frames)
+    }
+
+    private fun parseTombstoneFrame(bytes: ByteArray): Map<String, Any?> {
+        val reader = ProtoReader(bytes)
+        val frame = mutableMapOf<String, Any?>()
+        while (!reader.exhausted()) {
+            val tag = reader.readVarint().toInt()
+            val field = tag ushr 3
+            val wire = tag and 7
+            when {
+                field == 1 && wire == 0 -> frame["relativePc"] = "0x" + reader.readVarint().toString(16)
+                field == 2 && wire == 0 -> frame["pc"] = "0x" + reader.readVarint().toString(16)
+                field == 4 && wire == 2 -> frame["function"] = safeText(reader.readString()).take(240)
+                field == 5 && wire == 0 -> frame["functionOffset"] = reader.readVarint()
+                field == 6 && wire == 2 -> frame["library"] = safeText(reader.readString()).take(240)
+                field == 8 && wire == 2 -> frame["buildId"] = reader.readString().take(96)
+                else -> reader.skip(wire)
+            }
+        }
+        return frame
+    }
+
+    private class ProtoReader(private val data: ByteArray) {
+        private var position = 0
+        fun exhausted(): Boolean = position >= data.size
+
+        fun readVarint(): Long {
+            var result = 0L
+            var shift = 0
+            while (shift < 64) {
+                if (position >= data.size) throw IllegalArgumentException("Truncated protobuf varint")
+                val value = data[position++].toInt() and 0xff
+                result = result or ((value and 0x7f).toLong() shl shift)
+                if ((value and 0x80) == 0) return result
+                shift += 7
+            }
+            throw IllegalArgumentException("Invalid protobuf varint")
+        }
+
+        fun readBytes(): ByteArray {
+            val length = readVarint()
+            require(length >= 0 && length <= (data.size - position).toLong()) { "Invalid protobuf length" }
+            val end = position + length.toInt()
+            return data.copyOfRange(position, end).also { position = end }
+        }
+
+        fun readString(): String = String(readBytes(), Charsets.UTF_8)
+
+        fun skip(wire: Int) {
+            when (wire) {
+                0 -> readVarint()
+                1 -> advance(8)
+                2 -> readBytes()
+                5 -> advance(4)
+                else -> throw IllegalArgumentException("Unsupported protobuf wire type: $wire")
+            }
+        }
+
+        private fun advance(count: Int) {
+            require(count >= 0 && position + count <= data.size) { "Truncated protobuf field" }
+            position += count
+        }
+    }
+
     fun recordHistoricalProcessExitInfo(context: Context, expectedProcessName: String) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         runCatching {
@@ -100,10 +289,10 @@ object DiagnosticLogger {
                 val traceBytes = runCatching {
                     info.traceInputStream?.use { stream ->
                         val output = ByteArrayOutputStream()
-                        val buffer = ByteArray(4096)
+                        val buffer = ByteArray(8192)
                         var total = 0
-                        while (total < 24 * 1024) {
-                            val count = stream.read(buffer, 0, minOf(buffer.size, 24 * 1024 - total))
+                        while (total < MAX_NATIVE_TOMBSTONE_BYTES) {
+                            val count = stream.read(buffer, 0, minOf(buffer.size, MAX_NATIVE_TOMBSTONE_BYTES - total))
                             if (count <= 0) break
                             output.write(buffer, 0, count)
                             total += count
@@ -111,6 +300,9 @@ object DiagnosticLogger {
                         output.toByteArray()
                     } ?: ByteArray(0)
                 }.getOrDefault(ByteArray(0))
+                val nativeTombstone = if (
+                    info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE && traceBytes.isNotEmpty()
+                ) parseNativeTombstone(traceBytes) else emptyMap()
                 val reasonName = when (info.reason) {
                     ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
                     ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
@@ -143,8 +335,11 @@ object DiagnosticLogger {
                     module = "DiagnosticLogger",
                     message = info.description.orEmpty().take(2000) +
                         if (traceText.isNotBlank()) "\nTRACE_TEXT_SANITIZED:\n$traceText"
+                        else if (nativeTombstone.isNotEmpty())
+                            "\nNATIVE_TOMBSTONE_PARSED signal=" + nativeTombstone["signalName"].orEmpty() +
+                                " abort=" + nativeTombstone["abortMessage"].orEmpty()
                         else if (info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE && traceBytes.isNotEmpty())
-                            "\nNATIVE_TOMBSTONE_CAPTURED_BUT_BINARY_CONTENT_OMITTED_FOR_SECRET_SAFETY"
+                            "\nNATIVE_TOMBSTONE_CAPTURED_BUT_PARSE_FAILED"
                         else "",
                     fields = mapOf(
                         "expectedProcessName" to expectedProcessName,
@@ -159,9 +354,10 @@ object DiagnosticLogger {
                         "exitTimestamp" to info.timestamp,
                         "traceAvailable" to traceBytes.isNotEmpty(),
                         "traceBytesCaptured" to traceBytes.size,
-                        "traceEncoding" to if (traceBytes.isEmpty()) "NONE" else if (traceIsText) "SANITIZED_UTF8_TEXT" else "PROTOBUF_OMITTED",
+                        "traceEncoding" to if (traceBytes.isEmpty()) "NONE" else if (traceIsText) "SANITIZED_UTF8_TEXT" else if (nativeTombstone.isNotEmpty()) "ANDROID_TOMBSTONE_PROTOBUF_PARSED" else "PROTOBUF_UNPARSED",
                         "traceSha256" to traceDigest,
-                        "traceTruncatedAtBytes" to (traceBytes.size == 24 * 1024)
+                        "traceTruncatedAtBytes" to (traceBytes.size == MAX_NATIVE_TOMBSTONE_BYTES),
+                        "nativeTombstone" to nativeTombstone
                     )
                 )
                 newest = maxOf(newest, info.timestamp)
