@@ -1658,9 +1658,27 @@ class XrayTestClient(
                     engine = "sing-box"
                 )
             } catch (error: Exception) {
+                val classification = EngineFailureClassifier.classify(error)
+                DiagnosticLogger.record(
+                    category = "ENGINE",
+                    event = "SINGBOX_FAILURE_CLASSIFIED",
+                    level = if (classification.fallbackEligible) "WARN" else "ERROR",
+                    module = "XrayTestClient",
+                    message = classification.evidence,
+                    fields = mapOf(
+                        "requestId" to requestId,
+                        "testType" to testType,
+                        "configFingerprint" to routeDecision.fingerprint,
+                        "engine" to "sing-box",
+                        "failureKind" to classification.kind.name,
+                        "fallbackEligible" to classification.fallbackEligible,
+                        "fallbackExecuted" to false,
+                        "routeReason" to routePlan.reason
+                    )
+                )
                 XrayTestResult(
                     status = "INCONCLUSIVE",
-                    reason = "sing-box test runner failed: ${error.javaClass.simpleName}: ${error.message.orEmpty()}",
+                    reason = "sing-box test runner failed [${classification.kind}]: ${error.message.orEmpty()}",
                     engine = "sing-box"
                 )
             } finally {

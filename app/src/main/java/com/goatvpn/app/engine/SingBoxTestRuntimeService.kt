@@ -125,12 +125,23 @@ class SingBoxTestRuntimeService : Service() {
             check(server == null) { "sing-box test runtime is already allocated" }
             ensureSetup()
             val next = Libbox.newCommandServer(commandHandler(host), platformInterface(host))
+            var startupStage = "COMMAND_SERVER_START"
             try {
                 Log.i(TAG, "SINGBOX_TEST_COMMAND_SERVER_START_BEGIN")
                 next.start()
+                startupStage = "CONFIG_CHECK"
                 Log.i(TAG, "SINGBOX_TEST_CONFIG_CHECK_BEGIN")
-                Libbox.checkConfig(configJson)
+                try {
+                    Libbox.checkConfig(configJson)
+                } catch (error: Throwable) {
+                    Log.e(TAG, "SINGBOX_STRUCTURAL_CONFIG_REJECTION stage=CONFIG_CHECK", error)
+                    throw IllegalStateException(
+                        "SINGBOX_STRUCTURAL_CONFIG_REJECTION: Libbox.checkConfig rejected the generated sing-box config",
+                        error
+                    )
+                }
                 Log.i(TAG, "SINGBOX_TEST_CONFIG_CHECK_OK version=${Libbox.version()}")
+                startupStage = "SERVICE_START"
                 val overrides = OverrideOptions().apply {
                     autoRedirect = false
                     includePackage = emptyStringIterator()
@@ -145,8 +156,13 @@ class SingBoxTestRuntimeService : Service() {
                 runCatching { next.close() }
                 running = false
                 server = null
-                Log.e(TAG, "SINGBOX_TEST_START_FAILED", error)
-                throw IllegalStateException("sing-box test runtime failed to start: ${error.message}", error)
+                Log.e(TAG, "SINGBOX_TEST_START_FAILED stage=$startupStage", error)
+                val prefix = if (startupStage == "CONFIG_CHECK") {
+                    "SINGBOX_STRUCTURAL_CONFIG_REJECTION"
+                } else {
+                    "SINGBOX_RUNTIME_START_FAILURE"
+                }
+                throw IllegalStateException("$prefix stage=$startupStage: ${error.message}", error)
             }
         }
     }
