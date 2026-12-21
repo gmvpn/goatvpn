@@ -13,7 +13,7 @@ class SharedEngineProtocolMatrixTest {
         for (index in 0 until fixtures.length()) {
             val fixture = fixtures.getJSONObject(index)
             val plan = EngineRoutePlanner.plan(fixture.getString("input"))
-            println("Protocol matrix fixture ${fixture.getString("id")}: expected=${fixture.getString("engine")} actual=${plan.engine} protocol=${plan.protocol} reason=${plan.reason}")
+            System.err.println("Protocol matrix fixture ${fixture.getString("id")}: expected=${fixture.getString("engine")} actual=${plan.engine} protocol=${plan.protocol} reason=${plan.reason}")
             val expectedEngine = when (fixture.getString("engine")) {
                 "sing-box" -> EngineRoutePlanner.Engine.SING_BOX
                 "xray" -> EngineRoutePlanner.Engine.XRAY
