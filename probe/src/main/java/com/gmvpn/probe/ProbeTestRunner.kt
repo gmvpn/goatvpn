@@ -705,9 +705,10 @@ class ProbeTestRunner(
                 "GM_ENGINE_RENDER status=RENDERED protocol=${d["protocol"]} engineVersion=1.14.9 " +
                     "realityKeyFingerprint=$realityKeyFingerprint realityShortIdLength=$realityShortIdLength"
             )
-            val runtime = singBoxCore.start(d)
-            val session = CoreSession(runtime.port, "sing-box", runtime)
+            var session: CoreSession? = null
             try {
+                val runtime = singBoxCore.start(d)
+                session = CoreSession(runtime.port, "sing-box", runtime)
                 ProbeCrashLog.mark(appContext, "CORE_START_REQUEST engine=sing-box port=${session.port} protocol=${d["protocol"]}")
                 val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
                 while (System.nanoTime() < deadline) {
@@ -720,11 +721,17 @@ class ProbeTestRunner(
                 }
                 throw IllegalStateException("sing-box did not open a working SOCKS5 listener on port ${session.port}")
             } catch (error: Exception) {
-                if (!stopCore(session)) {
+                if (session != null && !stopCore(session)) {
                     PROCESS_CORE_POISONED.set(true)
-                    throw IllegalStateException("sing-box startup failed and native shutdown is unconfirmed", error)
+                    throw IllegalStateException("sing-box startup failed and native shutdown is unconfirmed; Xray fallback is unsafe", error)
                 }
-                throw error
+                singBoxCapabilityFailure = "LIBBOX_RUNTIME_START_FAILED:" +
+                    error.javaClass.simpleName + ":" + (error.message ?: "no SOCKS listener").take(180)
+                ProbeCrashLog.mark(
+                    appContext,
+                    "ENGINE_RUNTIME_FALLBACK engine=sing-box status=FAILED cleanupVerified=${session == null || !isSocksReady(session.port)} " +
+                        "reason=${singBoxCapabilityFailure?.take(240)}"
+                )
             }
         }
 
