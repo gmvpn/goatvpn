@@ -36,6 +36,10 @@ class ProbeProtocolMatrixTest {
                         NativeConfigClassifier.Kind.SING_BOX
                     } else NativeConfigClassifier.Kind.XRAY
                     assertEquals(expectedKind, classified.kind)
+                    if (id == "native-singbox-policy-json") {
+                        assertNotNull(classified.config.optJSONObject("dns"))
+                        assertEquals("proxy", classified.config.getJSONObject("route").getString("final"))
+                    }
                 }
                 id.startsWith("clash-") -> {
                     val config = JSONObject(requireNotNull(ClashYamlParser.parse(input)))
