@@ -225,7 +225,7 @@ class SingBoxRuntimeService : Service() {
                 basePath = base.absolutePath
                 workingPath = work.absolutePath
                 tempPath = temp.absolutePath
-                fixAndroidStack = false
+                fixAndroidStack = true
                 commandServerListenPort = 0
                 commandServerSecret = ""
                 logMaxLines = 2000L
@@ -244,7 +244,9 @@ class SingBoxRuntimeService : Service() {
                 }.toString()
             }
             recordDiagnostic("SINGBOX_LIBBOX_SETUP_BEGIN", fields = mapOf(
-                "baseDirReady" to base.exists(), "workDirReady" to work.exists(), "tempDirReady" to temp.exists()
+                "baseDirReady" to base.exists(), "workDirReady" to work.exists(), "tempDirReady" to temp.exists(),
+                "fixAndroidStack" to true,
+                "fixAndroidStackReason" to "ENABLE_GO_ANDROID_STACK_WORKAROUND_FOR_RUNTIME_INTERFACE_CALLBACKS"
             ))
             try {
                 Libbox.setup(options)
@@ -509,10 +511,22 @@ class SingBoxRuntimeService : Service() {
                         val tun = host.duplicateTunFd()
                             ?: throw IllegalStateException("GoatVpnService did not provide an established TUN")
                         try {
+                            val fdBeforeDetach = tun.fd
+                            val validBeforeDetach = runCatching { tun.fileDescriptor.valid() }.getOrDefault(false)
                             val fd = tun.detachFd()
-                            recordDiagnostic("SINGBOX_OPEN_TUN_FD_RETURNED", fields = mapOf(
-                                "fdAvailable" to true, "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)
+                            recordDiagnostic("SINGBOX_OPEN_TUN_FD_DETACHED", fields = mapOf(
+                                "fdAvailable" to (fd >= 0),
+                                "detachedFd" to fd,
+                                "fdBeforeDetach" to fdBeforeDetach,
+                                "validBeforeDetach" to validBeforeDetach,
+                                "validAfterDetach" to runCatching { tun.fileDescriptor.valid() }.getOrDefault(false),
+                                "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)
                             ))
+                            recordDiagnostic("SINGBOX_OPEN_TUN_FD_RETURNED", fields = mapOf(
+                                "fdAvailable" to (fd >= 0), "detachedFd" to fd,
+                                "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)
+                            ))
+                            check(fd >= 0) { "Detached TUN file descriptor is invalid" }
                             Log.i(TAG, "SINGBOX_TUN_FD_RECEIVED")
                             fd
                         } finally { runCatching { tun.close() } }
