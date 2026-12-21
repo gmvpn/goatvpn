@@ -19,6 +19,7 @@ class ProbeProtocolMatrixTest {
             val id = fixture.getString("id")
             val input = fixture.getString("input")
             val expectedType = fixture.getString("type")
+            System.err.println("Probe protocol matrix fixture: $id")
             when {
                 id == "masque-xray" -> {
                     val config = JSONObject(requireNotNull(ExtendedXrayUriParser.parse(input)))
