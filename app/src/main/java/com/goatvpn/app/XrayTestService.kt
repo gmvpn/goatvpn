@@ -739,6 +739,7 @@ class XrayTestService : VpnService() {
                 network = network
             )
 
+
             totalBytesRead += measurement.bytesRead
             lastTtfbMs = measurement.ttfbMs
             lastTransferElapsedMs = measurement.transferElapsedMs
