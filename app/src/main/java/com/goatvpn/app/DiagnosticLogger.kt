@@ -1,12 +1,16 @@
 package com.goatvpn.app
 
 import android.content.Context
+import android.app.ActivityManager
+import android.app.ApplicationExitInfo
+import android.util.Base64
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
+import java.io.ByteArrayOutputStream
 import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -79,6 +83,99 @@ object DiagnosticLogger {
         val message: String,
         val rawJson: String
     )
+
+    fun recordHistoricalProcessExitInfo(context: Context, expectedProcessName: String) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        runCatching {
+            val preferences = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val key = "last_exit_timestamp_" + expectedProcessName.replace(Regex("[^A-Za-z0-9_]"), "_")
+            val lastRecorded = preferences.getLong(key, 0L)
+            val manager = context.getSystemService(ActivityManager::class.java) ?: return@runCatching
+            val exits = manager.getHistoricalProcessExitReasons(context.packageName, 0, 20)
+                .orEmpty()
+                .filter { it.processName == expectedProcessName && it.timestamp > lastRecorded }
+                .sortedBy { it.timestamp }
+            var newest = lastRecorded
+            for (info in exits) {
+                val traceBytes = runCatching {
+                    val input = info.traceInputStream ?: return@runCatching ByteArray(0)
+                    input.use { stream ->
+                        val output = ByteArrayOutputStream()
+                        val buffer = ByteArray(4096)
+                        var total = 0
+                        while (total < 24 * 1024) {
+                            val count = stream.read(buffer, 0, minOf(buffer.size, 24 * 1024 - total))
+                            if (count <= 0) break
+                            output.write(buffer, 0, count)
+                            total += count
+                        }
+                        output.toByteArray()
+                    }
+                }.getOrDefault(ByteArray(0))
+                val reasonName = when (info.reason) {
+                    ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
+                    ApplicationExitInfo.REASON_SIGNALED -> "SIGNALED"
+                    ApplicationExitInfo.REASON_LOW_MEMORY -> "LOW_MEMORY"
+                    ApplicationExitInfo.REASON_CRASH -> "JAVA_CRASH"
+                    ApplicationExitInfo.REASON_CRASH_NATIVE -> "NATIVE_CRASH"
+                    ApplicationExitInfo.REASON_ANR -> "ANR"
+                    ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> "INITIALIZATION_FAILURE"
+                    ApplicationExitInfo.REASON_PERMISSION_CHANGE -> "PERMISSION_CHANGE"
+                    ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "EXCESSIVE_RESOURCE_USAGE"
+                    ApplicationExitInfo.REASON_USER_REQUESTED -> "USER_REQUESTED"
+                    ApplicationExitInfo.REASON_USER_STOPPED -> "USER_STOPPED"
+                    ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "DEPENDENCY_DIED"
+                    else -> "UNKNOWN_OR_OTHER"
+                }
+                val traceIsText = info.reason != ApplicationExitInfo.REASON_CRASH_NATIVE
+                val tracePayload = if (traceBytes.isEmpty()) "" else if (traceIsText) {
+                    String(traceBytes, Charsets.UTF_8).take(12_000)
+                } else {
+                    Base64.encodeToString(traceBytes, Base64.NO_WRAP)
+                }
+                record(
+                    category = "PROCESS",
+                    event = "ANDROID_HISTORICAL_PROCESS_EXIT",
+                    level = if (info.reason in setOf(
+                        ApplicationExitInfo.REASON_CRASH,
+                        ApplicationExitInfo.REASON_CRASH_NATIVE,
+                        ApplicationExitInfo.REASON_ANR
+                    )) "ERROR" else "WARN",
+                    module = "DiagnosticLogger",
+                    message = info.description.orEmpty().take(2000) +
+                        if (tracePayload.isNotBlank()) {
+                            if (traceIsText) "\nTRACE_TEXT:\n$tracePayload"
+                            else "\nTRACE_PROTOBUF_BASE64:$tracePayload"
+                        } else "",
+                    fields = mapOf(
+                        "expectedProcessName" to expectedProcessName,
+                        "processName" to info.processName,
+                        "pid" to info.pid,
+                        "reasonCode" to info.reason,
+                        "reasonName" to reasonName,
+                        "status" to info.status,
+                        "importance" to info.importance,
+                        "pssKb" to info.pss,
+                        "rssKb" to info.rss,
+                        "exitTimestamp" to info.timestamp,
+                        "traceAvailable" to traceBytes.isNotEmpty(),
+                        "traceBytesCaptured" to traceBytes.size,
+                        "traceEncoding" to if (traceBytes.isEmpty()) "NONE" else if (traceIsText) "UTF8_TEXT" else "PROTOBUF_BASE64",
+                        "traceTruncatedAtBytes" to (traceBytes.size == 24 * 1024)
+                    )
+                )
+                newest = maxOf(newest, info.timestamp)
+            }
+            if (newest > lastRecorded) preferences.edit().putLong(key, newest).apply()
+        }.onFailure {
+            record(
+                category = "PROCESS", event = "ANDROID_HISTORICAL_PROCESS_EXIT_READ_FAILED",
+                level = "WARN", module = "DiagnosticLogger",
+                message = it.javaClass.simpleName + ": " + it.message.orEmpty(),
+                fields = mapOf("expectedProcessName" to expectedProcessName)
+            )
+        }
+    }
 
     fun initialize(context: Context) {
         try {
