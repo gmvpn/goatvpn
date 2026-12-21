@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.util.Log
+import com.goatvpn.app.DiagnosticLogger
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -27,6 +28,11 @@ class SingBoxReserveEngineClient(context: Context) {
     private var latch: CountDownLatch? = null
     private var bound = false
 
+    private fun recordDiagnostic(event: String, level: String = "INFO", fields: Map<String, Any?> = emptyMap(), error: Throwable? = null) {
+        DiagnosticLogger.record("ENGINE", event, level = level, module = "SingBoxReserveEngineClient",
+            fields = fields + mapOf("clientPid" to android.os.Process.myPid()), error = error)
+    }
+
     private fun service(): ISingBoxTestEngine {
         synchronized(lock) {
             remote?.let { return it }
@@ -37,29 +43,40 @@ class SingBoxReserveEngineClient(context: Context) {
                     override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                         remote = ISingBoxTestEngine.Stub.asInterface(binder)
                         ready.countDown()
+                        recordDiagnostic("SINGBOX_RESERVE_BIND_CONNECTED", fields = mapOf(
+                            "component" to name?.flattenToShortString(), "binderAlive" to (binder?.isBinderAlive == true),
+                            "binderPing" to runCatching { binder?.pingBinder() == true }.getOrDefault(false)
+                        ))
                         Log.i(TAG, "SINGBOX_RESERVE_BIND_CONNECTED component=$name")
                     }
                     override fun onServiceDisconnected(name: ComponentName?) {
                         remote = null
+                        recordDiagnostic("SINGBOX_RESERVE_BIND_DISCONNECTED", "ERROR", mapOf("component" to name?.flattenToShortString()))
+                        DiagnosticLogger.recordHistoricalProcessExitInfo(app, "${app.packageName}:singbox_reserve")
                         Log.w(TAG, "SINGBOX_RESERVE_BIND_DISCONNECTED component=$name")
                     }
                     override fun onBindingDied(name: ComponentName?) {
                         remote = null
                         ready.countDown()
+                        recordDiagnostic("SINGBOX_RESERVE_BIND_DIED", "ERROR", mapOf("component" to name?.flattenToShortString()))
+                        DiagnosticLogger.recordHistoricalProcessExitInfo(app, "${app.packageName}:singbox_reserve")
                         Log.e(TAG, "SINGBOX_RESERVE_BIND_DIED component=$name")
                     }
                     override fun onNullBinding(name: ComponentName?) {
                         remote = null
                         ready.countDown()
+                        recordDiagnostic("SINGBOX_RESERVE_NULL_BINDING", "ERROR", mapOf("component" to name?.flattenToShortString()))
                         Log.e(TAG, "SINGBOX_RESERVE_NULL_BINDING component=$name")
                     }
                 }
                 connection = next
+                recordDiagnostic("SINGBOX_RESERVE_BIND_REQUESTED")
                 bound = app.bindService(
                     Intent(app, SingBoxReserveRuntimeService::class.java),
                     next,
                     Context.BIND_AUTO_CREATE
                 )
+                recordDiagnostic("SINGBOX_RESERVE_BIND_RESULT", if (bound) "INFO" else "ERROR", mapOf("bound" to bound))
                 check(bound) { "Unable to bind isolated sing-box test runtime" }
             }
             val pending = latch
@@ -73,10 +90,25 @@ class SingBoxReserveEngineClient(context: Context) {
     }
 
     fun start(configJson: String, host: ISingBoxVpnHost): String {
-        val engine = service()
-        engine.startTest(configJson, host)
-        check(engine.isTestRunning()) { "sing-box test runtime did not report running" }
-        return engine.engineVersion()
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        recordDiagnostic("SINGBOX_RESERVE_CLIENT_START_BEGIN", fields = mapOf("configBytes" to configJson.toByteArray(Charsets.UTF_8).size))
+        try {
+            val engine = service()
+            engine.startTest(configJson, host)
+            val running = engine.isTestRunning()
+            recordDiagnostic("SINGBOX_RESERVE_CLIENT_START_RETURNED", fields = mapOf(
+                "running" to running, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt),
+                "binderAlive" to (remote?.asBinder()?.isBinderAlive == true)
+            ))
+            check(running) { "sing-box test runtime did not report running" }
+            return engine.engineVersion()
+        } catch (error: Throwable) {
+            recordDiagnostic("SINGBOX_RESERVE_CLIENT_START_FAILED", "ERROR", mapOf(
+                "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt),
+                "binderAlive" to (remote?.asBinder()?.isBinderAlive == true)
+            ), error)
+            throw error
+        }
     }
 
     fun isRunning(): Boolean {
