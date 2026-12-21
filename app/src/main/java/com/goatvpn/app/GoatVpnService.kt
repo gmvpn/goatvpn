@@ -389,6 +389,7 @@ class GoatVpnService : VpnService() {
         DiagnosticLogger.initialize(applicationContext)
         listOf(
             packageName, "$packageName:singbox_engine", "$packageName:singbox_test",
+            "$packageName:singbox_reserve", "$packageName:probe_xray_engine",
             "$packageName:xray_test", "$packageName:xray_health"
         ).forEach { DiagnosticLogger.recordHistoricalProcessExitInfo(applicationContext, it) }
         DiagnosticLogger.record(
