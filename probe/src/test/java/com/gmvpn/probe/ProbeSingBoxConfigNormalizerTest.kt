@@ -65,6 +65,12 @@ class ProbeSingBoxConfigNormalizerTest {
             config.getJSONObject("dns").getJSONArray("rules").getJSONObject(0)
                 .getJSONArray("inbound").getString(0)
         )
+        // A production VPN TUN profile must be converted to Probe's isolated
+        // SOCKS inbound; the Probe runtime must never request Android TUN.
+        val inbounds = config.getJSONArray("inbounds")
+        assertEquals(1, inbounds.length())
+        assertEquals("socks", inbounds.getJSONObject(0).getString("type"))
+        assertEquals(2080, inbounds.getJSONObject(0).getInt("listen_port"))
     }
 
     @Test
