@@ -202,7 +202,7 @@ class ProbeXrayService : Service() {
         ))
         val logDir = File(filesDir, "probe-xray").apply { mkdirs() }
         val log = config.optJSONObject("log") ?: JSONObject()
-        log.put("loglevel", log.optString("loglevel").ifBlank { "warning" })
+        log.put("loglevel", log.optString("loglevel").ifBlank { "info" })
         log.put("error", File(logDir, "error.log").absolutePath)
         log.put("access", File(logDir, "access.log").absolutePath)
         config.put("log", log)
@@ -244,20 +244,38 @@ class ProbeXrayService : Service() {
         }
     }
 
-    /** Return actionable, redacted native-core diagnostics to Probe. */
+    /** Return bounded, redacted diagnostics from both native Xray logs. */
     private fun readProbeXrayDiagnostics(): String {
-        val file = File(filesDir, "probe-xray/error.log")
-        if (!file.isFile()) return "error_log=missing"
+        val directory = File(filesDir, "probe-xray")
+        val files = listOf("error.log", "access.log").map { File(directory, it) }
+        val sensitivePatterns = listOf(
+            Regex("(?i)(password|passwd|uuid|user[_-]?id|private[_-]?key|public[_-]?key|short[_-]?id|obfs[_-]?password)\\s*[:=]\\s*[^,\\s]+"),
+            Regex("(?i)([?&](?:auth|token|key|password|uuid)=)[^&\\s]+")
+        )
         return runCatching {
-            val sensitive = Regex("(?i)(password|uuid|id|public[_-]?key|private[_-]?key|short[_-]?id)\\s*[:=]\\s*[^,\\s]+")
-            val lines = file.readLines().filter { line ->
-                val value = line.lowercase()
-                listOf("error", "failed", "timeout", "dial", "connect", "resolve", "dns", "tls", "reality", "proxy").any { value.contains(it) }
-            }.takeLast(30).map { line ->
-                sensitive.replace(line) { match -> match.groupValues[1] + "=[redacted]" }.take(500)
+            val output = mutableListOf<String>()
+            files.forEach { file ->
+                if (!file.isFile) {
+                    output += "${file.name}=missing"
+                } else {
+                    val lines = file.useLines { sequence -> sequence.toList().takeLast(80) }
+                    output += "${file.name}_bytes=${file.length()} lines=${lines.size}"
+                    lines.takeLast(30).forEach { raw ->
+                        var line = raw
+                        sensitivePatterns.forEach { pattern ->
+                            line = pattern.replace(line) { match ->
+                                if (match.groupValues.size > 1 && match.groupValues[1].isNotBlank())
+                                    match.groupValues[1] + "[redacted]"
+                                else "[redacted]"
+                            }
+                        }
+                        output += "${file.name}: ${line.take(700)}"
+                    }
+                    if (lines.isEmpty()) output += "${file.name}=empty"
+                }
             }
-            if (lines.isEmpty()) "error_log=no_actionable_lines" else lines.joinToString(" || ").take(6000)
-        }.getOrElse { error -> "error_log_read_failed=" + error.javaClass.simpleName }
+            output.joinToString(" || ").take(10000)
+        }.getOrElse { error -> "xray_log_read_failed=" + error.javaClass.simpleName }
     }
     private fun record(event: String, fields: Map<String, Any?>) {
         val entry = JSONObject().put("timestamp", System.currentTimeMillis()).put("event", event)
