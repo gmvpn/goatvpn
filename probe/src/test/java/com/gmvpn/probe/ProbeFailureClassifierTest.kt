@@ -11,6 +11,7 @@ class ProbeFailureClassifierTest {
     @Test fun connectTimeoutIsDistinct() = assertEquals("CONNECT_TIMEOUT", ProbeFailureClassifier.classify("Connect timed out"))
     @Test fun readTimeoutIsDistinct() = assertEquals("READ_TIMEOUT", ProbeFailureClassifier.classify("Read timed out"))
     @Test fun dnsFailureIsDistinct() = assertEquals("DNS_FAILURE", ProbeFailureClassifier.classify("UnknownHostException"))
+    @Test fun androidNetworkBindingEpermIsNotProtocolIncompatibility() = assertEquals("NETWORK_BINDING_PERMISSION", ProbeFailureClassifier.classify("Binding socket to network failed: EPERM (Operation not permitted)"))
     @Test fun localSocksFailureIsDistinct() = assertEquals("LOCAL_SOCKS_FAILURE", ProbeFailureClassifier.classify("SOCKS proxy connection failed"))
     @Test fun httpStatusIsDistinct() = assertEquals("HTTP_STATUS", ProbeFailureClassifier.classify("HTTP 403 status code"))
     @Test fun bodyTransferFailureIsDistinct() = assertEquals("BODY_TRANSFER", ProbeFailureClassifier.classify("unexpected end of stream"))
