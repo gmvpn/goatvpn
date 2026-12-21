@@ -14,38 +14,33 @@ object NativeConfigClassifier {
 
     data class Classified(val kind: Kind, val config: JSONObject)
 
+    private fun classifyOutbounds(outbounds: JSONArray): Kind? {
+        val kinds = mutableSetOf<Kind>()
+        for (index in 0 until outbounds.length()) {
+            val outbound = outbounds.optJSONObject(index) ?: continue
+            val hasSingBoxType = outbound.optString("type").isNotBlank()
+            val hasXrayProtocol = outbound.optString("protocol").isNotBlank()
+            if (hasSingBoxType && hasXrayProtocol) return null
+            if (hasSingBoxType) kinds += Kind.SING_BOX
+            if (hasXrayProtocol) kinds += Kind.XRAY
+        }
+        return kinds.singleOrNull()
+    }
+
     fun classify(raw: String): Classified? {
         val value = runCatching { JSONTokener(raw.trim()).nextValue() }.getOrNull() ?: return null
         return when (value) {
             is JSONArray -> {
                 val outbounds = value
                 if (outbounds.length() == 0) return null
-                val first = (0 until outbounds.length())
-                    .mapNotNull { outbounds.optJSONObject(it) }
-                    .firstOrNull { it.optString("type").isNotBlank() || it.optString("protocol").isNotBlank() }
-                    ?: return null
-                when {
-                    first.optString("type").isNotBlank() ->
-                        Classified(Kind.SING_BOX, JSONObject().put("outbounds", outbounds))
-                    first.optString("protocol").isNotBlank() ->
-                        Classified(Kind.XRAY, JSONObject().put("outbounds", outbounds))
-                    else -> null
-                }
+                val kind = classifyOutbounds(outbounds) ?: return null
+                Classified(kind, JSONObject().put("outbounds", outbounds))
             }
             is JSONObject -> {
                 val outbounds = value.optJSONArray("outbounds")
                 if (outbounds != null && outbounds.length() > 0) {
-                    val first = (0 until outbounds.length())
-                        .mapNotNull { outbounds.optJSONObject(it) }
-                        .firstOrNull { it.optString("type").isNotBlank() || it.optString("protocol").isNotBlank() }
-                        ?: return null
-                    when {
-                        first.optString("type").isNotBlank() ->
-                            Classified(Kind.SING_BOX, value)
-                        first.optString("protocol").isNotBlank() ->
-                            Classified(Kind.XRAY, value)
-                        else -> null
-                    }
+                    val kind = classifyOutbounds(outbounds) ?: return null
+                    Classified(kind, value)
                 } else if (value.optString("type").isNotBlank()) {
                     Classified(Kind.SING_BOX, JSONObject().put("outbounds", JSONArray().put(value)))
                 } else if (value.optString("protocol").isNotBlank()) {
