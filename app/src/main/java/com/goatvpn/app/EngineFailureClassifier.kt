@@ -26,7 +26,9 @@ internal object EngineFailureClassifier {
         val evidence = chain.joinToString(" | ") {
             "${it.javaClass.simpleName}: ${it.message.orEmpty()}"
         }.take(2000)
-        val messages = chain.map { it.message.orEmpty().lowercase() }
+        val messages = chain.map {
+            (it.javaClass.simpleName + " " + it.message.orEmpty()).lowercase()
+        }
         val joined = messages.joinToString(" ")
         return when {
             messages.any { it.contains("singbox_structural_config_rejection") } ->
