@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import com.goatvpn.app.DiagnosticLogger
 import android.util.Log
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
@@ -61,7 +63,29 @@ class SingBoxTestRuntimeService : Service() {
         override fun engineVersion(): String = runCatching { Libbox.version() }.getOrDefault(ENGINE_VERSION)
     }
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    override fun onCreate() {
+        super.onCreate()
+        DiagnosticLogger.initialize(applicationContext)
+        recordDiagnostic("SINGBOX_TEST_RUNTIME_PROCESS_CREATED", fields = mapOf(
+            "pid" to android.os.Process.myPid(), "sdk" to Build.VERSION.SDK_INT,
+            "androidRelease" to Build.VERSION.RELEASE, "manufacturer" to Build.MANUFACTURER,
+            "model" to Build.MODEL, "libboxExpectedVersion" to ENGINE_VERSION
+        ))
+    }
+
+    override fun onBind(intent: Intent?): IBinder {
+        recordDiagnostic("SINGBOX_TEST_RUNTIME_BIND_REQUESTED")
+        return binder
+    }
+
+    private fun recordDiagnostic(event: String, level: String = "INFO", message: String = "",
+        fields: Map<String, Any?> = emptyMap(), error: Throwable? = null) {
+        DiagnosticLogger.record("ENGINE", event, level = level, module = "SingBoxTestRuntimeService",
+            message = message, fields = fields + mapOf(
+                "runtimePid" to android.os.Process.myPid(), "runtimeProcess" to ":singbox_test",
+                "libboxVersion" to ENGINE_VERSION, "thread" to Thread.currentThread().name
+            ), error = error)
+    }
 
     private fun ensureSetup() {
         if (setupComplete) return
@@ -107,6 +131,12 @@ class SingBoxTestRuntimeService : Service() {
 
     private fun startRuntime(configJson: String, host: ISingBoxVpnHost) {
         require(configJson.isNotBlank()) { "sing-box test config is empty" }
+        val startRequestedAt = SystemClock.elapsedRealtime()
+        recordDiagnostic("SINGBOX_TEST_RUNTIME_START_REQUESTED", fields = mapOf(
+            "configBytes" to configJson.toByteArray(Charsets.UTF_8).size,
+            "inboundCount" to (runCatching { JSONObject(configJson).optJSONArray("inbounds")?.length() }.getOrNull() ?: -1),
+            "outboundCount" to (runCatching { JSONObject(configJson).optJSONArray("outbounds")?.length() }.getOrNull() ?: -1)
+        ))
         val config = JSONObject(configJson)
         val inbounds = config.optJSONArray("inbounds")
             ?: throw IllegalArgumentException("sing-box test config has no inbounds")
@@ -127,19 +157,23 @@ class SingBoxTestRuntimeService : Service() {
             val next = Libbox.newCommandServer(commandHandler(host), platformInterface(host))
             var startupStage = "COMMAND_SERVER_START"
             try {
+                recordDiagnostic("SINGBOX_TEST_COMMAND_SERVER_START_BEGIN")
                 Log.i(TAG, "SINGBOX_TEST_COMMAND_SERVER_START_BEGIN")
                 next.start()
+                recordDiagnostic("SINGBOX_TEST_COMMAND_SERVER_START_SUCCEEDED")
                 startupStage = "CONFIG_CHECK"
                 Log.i(TAG, "SINGBOX_TEST_CONFIG_CHECK_BEGIN")
                 try {
                     Libbox.checkConfig(configJson)
                 } catch (error: Throwable) {
+                    recordDiagnostic("SINGBOX_TEST_CONFIG_CHECK_FAILED", "ERROR", error.message.orEmpty(), error = error)
                     Log.e(TAG, "SINGBOX_STRUCTURAL_CONFIG_REJECTION stage=CONFIG_CHECK", error)
                     throw IllegalStateException(
                         "SINGBOX_STRUCTURAL_CONFIG_REJECTION: Libbox.checkConfig rejected the generated sing-box config",
                         error
                     )
                 }
+                recordDiagnostic("SINGBOX_TEST_CONFIG_CHECK_SUCCEEDED", fields = mapOf("version" to Libbox.version()))
                 Log.i(TAG, "SINGBOX_TEST_CONFIG_CHECK_OK version=${Libbox.version()}")
                 startupStage = "SERVICE_START"
                 val overrides = OverrideOptions().apply {
@@ -147,15 +181,24 @@ class SingBoxTestRuntimeService : Service() {
                     includePackage = emptyStringIterator()
                     excludePackage = emptyStringIterator()
                 }
+                recordDiagnostic("SINGBOX_TEST_SERVICE_START_BEGIN")
                 next.startOrReloadService(configJson, overrides)
                 server = next
                 running = true
+                recordDiagnostic("SINGBOX_TEST_RUNTIME_RUNNING", fields = mapOf(
+                    "version" to Libbox.version(), "elapsedMs" to (SystemClock.elapsedRealtime() - startRequestedAt)
+                ))
                 Log.i(TAG, "SINGBOX_TEST_RUNTIME_RUNNING version=${Libbox.version()}")
             } catch (error: Throwable) {
                 runCatching { next.closeService() }
                 runCatching { next.close() }
                 running = false
                 server = null
+                recordDiagnostic("SINGBOX_TEST_RUNTIME_START_FAILED", "ERROR", error.message.orEmpty(),
+                    fields = mapOf("startupStage" to startupStage,
+                        "closeServiceSucceeded" to runCatching { next.closeService() }.isSuccess,
+                        "closeServerSucceeded" to runCatching { next.close() }.isSuccess,
+                        "elapsedMs" to (SystemClock.elapsedRealtime() - startRequestedAt)), error = error)
                 Log.e(TAG, "SINGBOX_TEST_START_FAILED stage=$startupStage", error)
                 val prefix = if (startupStage == "CONFIG_CHECK") {
                     "SINGBOX_STRUCTURAL_CONFIG_REJECTION"
@@ -186,10 +229,14 @@ class SingBoxTestRuntimeService : Service() {
         if (serviceClosed && serverClosed) {
             server = null
             running = false
+            recordDiagnostic("SINGBOX_TEST_RUNTIME_STOP_CONFIRMED")
             Log.i(TAG, "SINGBOX_TEST_STOP_CONFIRMED")
             true
         } else {
             running = true
+            recordDiagnostic("SINGBOX_TEST_RUNTIME_STOP_UNCONFIRMED", "ERROR", fields = mapOf(
+                "closeServiceSucceeded" to serviceClosed, "closeServerSucceeded" to serverClosed
+            ))
             false
         }
     }
@@ -197,18 +244,33 @@ class SingBoxTestRuntimeService : Service() {
     private fun platformInterface(host: ISingBoxVpnHost): PlatformInterface {
         val handler = InvocationHandler { proxy, method, args ->
             when (method.name) {
-                "usePlatformAutoDetectInterfaceControl" -> true
+                "usePlatformAutoDetectInterfaceControl" -> {
+                    recordDiagnostic("SINGBOX_TEST_PLATFORM_PROTECT_CONTROL_QUERIED", fields = mapOf("enabled" to true))
+                    true
+                }
                 "autoDetectInterfaceControl" -> {
+                    val startedAt = SystemClock.elapsedRealtime()
                     val fd = (args?.firstOrNull() as? Number)?.toInt()
                         ?: throw IllegalStateException("sing-box protect callback omitted socket fd")
-                    val socket = ParcelFileDescriptor.fromFd(fd)
-                    val protected = try { host.protectSocket(socket) } finally {
-                        runCatching { socket.close() }
+                    recordDiagnostic("SINGBOX_TEST_SOCKET_PROTECT_BEGIN", fields = mapOf("fdAvailable" to true))
+                    try {
+                        val socket = ParcelFileDescriptor.fromFd(fd)
+                        val protected = try { host.protectSocket(socket) } finally { runCatching { socket.close() } }
+                        recordDiagnostic("SINGBOX_TEST_SOCKET_PROTECT_RESULT",
+                            level = if (protected) "INFO" else "ERROR",
+                            fields = mapOf("protected" to protected, "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)))
+                        if (!protected) throw IllegalStateException("VpnService.protect() rejected sing-box test socket")
+                        null
+                    } catch (error: Throwable) {
+                        recordDiagnostic("SINGBOX_TEST_SOCKET_PROTECT_FAILED", "ERROR", error.message.orEmpty(),
+                            fields = mapOf("elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)), error = error)
+                        throw error
                     }
-                    if (!protected) throw IllegalStateException("VpnService.protect() rejected sing-box test socket fd=$fd")
-                    null
                 }
-                "openTun" -> throw UnsupportedOperationException("sing-box test runtime must not open TUN")
+                "openTun" -> {
+                    recordDiagnostic("SINGBOX_TEST_UNEXPECTED_OPEN_TUN", "ERROR")
+                    throw UnsupportedOperationException("sing-box test runtime must not open TUN")
+                }
                 "getInterfaces" -> emptyNetworkInterfaceIterator()
                 "startDefaultInterfaceMonitor", "closeDefaultInterfaceMonitor", "clearDNSCache",
                 "registerMyInterface", "closeNeighborMonitor", "startNeighborMonitor",
@@ -301,6 +363,7 @@ class SingBoxTestRuntimeService : Service() {
     }
 
     override fun onDestroy() {
+        recordDiagnostic("SINGBOX_TEST_RUNTIME_SERVICE_DESTROYED", "WARN", fields = mapOf("running" to running))
         stopRuntime()
         super.onDestroy()
     }
