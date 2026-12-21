@@ -21,6 +21,7 @@ class ExtendedProtocolMatrixTest {
             val expectedEngine = fixture.getString("engine")
             val expectedType = fixture.getString("type")
 
+            System.err.println("Extended protocol matrix fixture: $id")
             when {
                 id == "masque-xray" -> {
                     val parsed = JSONObject(requireNotNull(ExtendedXrayUriParser.parse(input)))
