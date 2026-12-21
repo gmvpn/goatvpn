@@ -209,7 +209,7 @@ class EngineRoutePlannerTest {
         )
         assertEquals(EngineRoutePlanner.Engine.XRAY, plan.engine)
         assertTrue(plan.adapterRejections.isNotEmpty())
-        assertEquals("RENDER", plan.adapterRejections.first().stage)
+        assertEquals("PARSE", plan.adapterRejections.first().stage)
         assertEquals("UNSUPPORTED_FEATURE", plan.adapterRejections.first().code)
         assertEquals("transport", plan.adapterRejections.first().field)
     }
