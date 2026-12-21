@@ -134,11 +134,27 @@ object ClashYamlParser {
 
         val selectedTag: String
         if (groupDefinitions.isNotEmpty()) {
+            val membersByName = groupDefinitions.associate { it.name to it.members }
+            val visiting = linkedSetOf<String>()
+            val visited = linkedSetOf<String>()
+            fun visitGroup(name: String) {
+                require(name !in visiting) { "Clash proxy-group cycle detected at: $name" }
+                if (name in visited) return
+                visiting.add(name)
+                membersByName[name].orEmpty().forEach { member ->
+                    val nested = member?.toString()
+                    if (nested != null && nested in membersByName) visitGroup(nested)
+                }
+                visiting.remove(name)
+                visited.add(name)
+            }
+            membersByName.keys.forEach(::visitGroup)
+
             val roots = groupDefinitions.filter { it.name !in referencedGroups }
-            val rootGroup = roots.firstOrNull { it.name.equals("GLOBAL", true) }
-                ?: roots.firstOrNull()
-                ?: groupDefinitions.first()
-            selectedTag = rootGroup.tag
+            require(roots.size == 1) {
+                "Clash proxy-groups must form one rooted selector graph"
+            }
+            selectedTag = roots.single().tag
         } else {
             val members = nameToTag.values.toList()
             require(members.isNotEmpty()) { "Clash config has no supported proxy entries" }
