@@ -7,7 +7,7 @@ import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.telephony.TelephonyManager
 import android.telephony.SubscriptionManager
-import android.telephony.TelephonyNetworkSpecifier
+import android.net.TelephonyNetworkSpecifier
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
