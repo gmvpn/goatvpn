@@ -92,3 +92,11 @@ For each fixture, record each engine separately:
 13. Exact app/backend commit, core versions, device, Android version, carrier, and redacted diagnostics.
 
 Never convert a missing engine, unsupported feature, invalid fixture, direct network outage or test harness failure into a remote endpoint FAIL.
+
+## Shared native-core fixture matrix
+
+The canonical 18-entry fixture manifest is maintained in `gmvpn/gmvpn-engine/fixtures/extended-protocol-matrix.json`. GoatVPN, Probe and Backend carry byte-identical test copies; CI compares each copy to the canonical manifest before testing. GoatVPN tests both the shared `:gm-engine` adapters and Probe's compatibility facades against this matrix.
+
+Backend CI additionally converts each fixture through the same parser path used by production (extended adapter first, then the legacy canonical descriptor adapter) and validates the resulting configuration with the pinned sing-box 1.14.9 or Xray 26.10.31 executable. This is schema acceptance only; no live endpoint is contacted by CI.
+
+Clash YAML remains a deliberately bounded subset. Non-empty policy sections that are not converted losslessly (rules, rule-providers, proxy-providers, DNS, TUN, listeners, scripts and sub-rules), unsupported proxy-group types, unresolved group members and multiple groups are rejected. Native sing-box JSON/YAML is the path for full native sing-box semantics; a Clash document is not treated as equivalent to a native sing-box document.
