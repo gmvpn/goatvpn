@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ExtendedProtocolMatrixTest {
@@ -25,6 +26,12 @@ class ExtendedProtocolMatrixTest {
                     val parsed = JSONObject(requireNotNull(ExtendedXrayUriParser.parse(input)))
                     assertEquals("xray", expectedEngine)
                     assertEquals(expectedType, parsed.getJSONArray("outbounds").getJSONObject(0).getString("protocol"))
+                }
+                expectedEngine == "xray" -> {
+                    val plan = EngineRoutePlanner.plan(input)
+                    assertEquals(EngineRoutePlanner.Engine.XRAY, plan.engine)
+                    assertTrue(plan.singBoxFallbackEligible)
+                    assertEquals(expectedType, plan.protocol)
                 }
                 id == "native-singbox-json" || id == "native-xray-json" -> {
                     val classified = requireNotNull(NativeConfigClassifier.classify(input))
