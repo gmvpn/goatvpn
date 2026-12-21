@@ -15,6 +15,7 @@ import android.os.HandlerThread
 import android.system.OsConstants
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import com.goatvpn.app.DiagnosticLogger
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandClient
 import io.nekohasekai.libbox.CommandClientHandler
@@ -98,7 +99,96 @@ class SingBoxRuntimeService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    override fun onCreate() {
+        super.onCreate()
+        DiagnosticLogger.initialize(applicationContext)
+        recordDiagnostic("SINGBOX_RUNTIME_PROCESS_CREATED", fields = mapOf(
+            "pid" to android.os.Process.myPid(), "sdk" to Build.VERSION.SDK_INT,
+            "androidRelease" to Build.VERSION.RELEASE, "manufacturer" to Build.MANUFACTURER,
+            "model" to Build.MODEL, "libboxExpectedVersion" to ENGINE_VERSION
+        ))
+    }
+
+    override fun onBind(intent: Intent?): IBinder {
+        recordDiagnostic("SINGBOX_RUNTIME_BIND_REQUESTED", fields = mapOf("pid" to android.os.Process.myPid()))
+        return binder
+    }
+
+    private fun recordDiagnostic(
+        event: String, level: String = "INFO", message: String = "",
+        fields: Map<String, Any?> = emptyMap(), error: Throwable? = null
+    ) {
+        DiagnosticLogger.record(
+            category = "ENGINE", event = event, level = level,
+            module = "SingBoxRuntimeService", message = message,
+            fields = fields + mapOf(
+                "runtimePid" to android.os.Process.myPid(),
+                "runtimeProcess" to ":singbox_engine",
+                "libboxVersion" to ENGINE_VERSION,
+                "thread" to Thread.currentThread().name
+            ),
+            error = error
+        )
+    }
+
+    private fun configDiagnosticSummary(configJson: String): Map<String, Any?> {
+        val root = JSONObject(configJson)
+        fun summarize(key: String, outbound: Boolean): List<Map<String, Any?>> {
+            val array = root.optJSONArray(key) ?: return emptyList()
+            return (0 until array.length()).mapNotNull { index ->
+                val item = array.optJSONObject(index) ?: return@mapNotNull null
+                buildMap<String, Any?> {
+                    put("type", item.optString("type"))
+                    put("tag", item.optString("tag"))
+                    if (outbound) {
+                        if (item.has("server")) put("server", item.optString("server"))
+                        if (item.has("server_port")) put("serverPort", item.optInt("server_port"))
+                        item.optJSONObject("tls")?.let { put("tlsEnabled", it.optBoolean("enabled")) }
+                        item.optJSONObject("transport")?.let { put("transportType", it.optString("type")) }
+                    } else {
+                        if (item.has("listen")) put("listen", item.optString("listen"))
+                        if (item.has("listen_port")) put("listenPort", item.optInt("listen_port"))
+                        if (item.has("mtu")) put("mtu", item.optInt("mtu"))
+                        if (item.has("auto_route")) put("autoRoute", item.optBoolean("auto_route"))
+                        item.optJSONArray("address")?.let { put("addressCount", it.length()) }
+                    }
+                }
+            }
+        }
+        return mapOf(
+            "configBytes" to configJson.toByteArray(Charsets.UTF_8).size,
+            "inbounds" to summarize("inbounds", false),
+            "outbounds" to summarize("outbounds", true),
+            "dnsServerCount" to (root.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0),
+            "routeRuleCount" to (root.optJSONObject("route")?.optJSONArray("rules")?.length() ?: 0),
+            "routeFinal" to root.optJSONObject("route")?.optString("final").orEmpty()
+        )
+    }
+
+    private fun activeNetworkDiagnosticSnapshot(): Map<String, Any?> {
+        val network = runCatching { connectivity.activeNetwork }.getOrNull()
+        val caps = network?.let { runCatching { connectivity.getNetworkCapabilities(it) }.getOrNull() }
+        val link = network?.let { runCatching { connectivity.getLinkProperties(it) }.getOrNull() }
+        val transports = mutableListOf<String>()
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) transports += "CELLULAR"
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) transports += "WIFI"
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) transports += "ETHERNET"
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) transports += "VPN"
+        return mapOf(
+            "networkHandle" to network?.networkHandle, "transports" to transports,
+            "internet" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true),
+            "validated" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true),
+            "notVpn" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true),
+            "notMetered" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true),
+            "downstreamKbps" to caps?.linkDownstreamBandwidthKbps,
+            "upstreamKbps" to caps?.linkUpstreamBandwidthKbps,
+            "interfaceName" to link?.interfaceName,
+            "dnsServers" to link?.dnsServers?.mapNotNull { it.hostAddress },
+            "linkAddressCount" to link?.linkAddresses?.size,
+            "routeCount" to link?.routes?.size,
+            "proxyConfigured" to (link?.httpProxy != null)
+        )
+    }
 
     private fun ensureSetup() {
         if (setupComplete) return
