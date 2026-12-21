@@ -1643,11 +1643,42 @@ class XrayTestClient(
             val singBoxResult = try {
                 val measured = withTimeoutOrNull(timeoutMs) {
                     withContext(Dispatchers.IO) {
-                        if (routePlan.format == EngineRoutePlanner.InputFormat.SHARE_LINK) {
-                            runner.run(shareLink, slowThresholdKbps, timeoutMs)
-                        } else {
-                            val nativeConfig = buildSingBoxNativeTestConfig(shareLink, routePlan)
-                            runner.runNativeConfig(nativeConfig, slowThresholdKbps, timeoutMs)
+                        val trafficConfigId = coordinationConfigId
+                            ?.takeIf { it.isNotBlank() }
+                            ?: routeDecision.fingerprint
+                            ?: EngineCompatibilityStore.fingerprint(shareLink)
+                        val trafficLockKey = coordinationLockKey
+                            ?.takeIf { it.isNotBlank() }
+                            ?: trafficConfigId
+                        DiagnosticLogger.record(
+                            category = "SCHEDULER",
+                            event = "SINGBOX_FULL_TEST_TRAFFIC_LOCK_REQUESTED",
+                            module = "XrayTestClient",
+                            fields = mapOf(
+                                "requestId" to requestId,
+                                "testType" to testType,
+                                "configId" to trafficConfigId,
+                                "lockKey" to trafficLockKey
+                            )
+                        )
+                        ConfigTrafficGate.withLock(
+                            context = appContext,
+                            configId = trafficConfigId,
+                            owner = "SINGBOX_FULL_TEST_$testType",
+                            lockKey = trafficLockKey
+                        ) {
+                            if (activeHealthPending) {
+                                XrayTestResult(
+                                    status = "CANCELLED",
+                                    reason = "Active Health became pending before sing-box traffic test",
+                                    engine = "sing-box"
+                                )
+                            } else if (routePlan.format == EngineRoutePlanner.InputFormat.SHARE_LINK) {
+                                runner.run(shareLink, slowThresholdKbps, timeoutMs)
+                            } else {
+                                val nativeConfig = buildSingBoxNativeTestConfig(shareLink, routePlan)
+                                runner.runNativeConfig(nativeConfig, slowThresholdKbps, timeoutMs)
+                            }
                         }
                     }
                 }
