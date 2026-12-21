@@ -193,6 +193,26 @@ class LegacyVmessDecoderTest {
     }
 
     @Test
+    fun supportsSkipCertVerifyAliasAsAllowInsecure() {
+        val input = legacy(
+            """{"add":"edge.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"tcp","tls":"tls","skip-cert-verify":true}"""
+        )
+        val tls = LegacyVmessDecoder.buildLegacyVmessOutbound(input)!!
+            .getJSONObject("streamSettings").getJSONObject("tlsSettings")
+        assertTrue(tls.getBoolean("allowInsecure"))
+    }
+
+    @Test
+    fun prefersCanonicalPortWhenLegacyAliasAlsoExists() {
+        val input = legacy(
+            """{"add":"edge.example","port":443,"serverPort":8443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0}"""
+        )
+        val outbound = LegacyVmessDecoder.buildLegacyVmessOutbound(input)!!
+        val server = outbound.getJSONObject("settings").getJSONArray("vnext").getJSONObject(0)
+        assertEquals(443, server.getInt("port"))
+    }
+
+    @Test
     fun rejectsUnknownLegacyVmessFieldsInsteadOfSilentlyDroppingThem() {
         val input = legacy(
             """{"add":"edge.example","port":443,"id":"123e4567-e89b-12d3-a456-426614174000","aid":0,"net":"tcp","unknownTransportOption":"value"}"""

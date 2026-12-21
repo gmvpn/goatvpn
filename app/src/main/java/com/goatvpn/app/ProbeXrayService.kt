@@ -48,6 +48,7 @@ class ProbeXrayService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        record("XRAY_HELPER_ON_CREATE", mapOf("pid" to android.os.Process.myPid()))
         handlerThread = HandlerThread("Probe-Xray-IPC").apply { start() }
         messenger = Messenger(Handler(handlerThread.looper) { message ->
             val what = message.what
@@ -72,24 +73,28 @@ class ProbeXrayService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder = messenger.binder
+    override fun onBind(intent: Intent?): IBinder {
+        record("XRAY_HELPER_ON_BIND", mapOf("pid" to android.os.Process.myPid()))
+        return messenger.binder
+    }
 
     private fun handle(what: Int, data: Bundle, reply: Messenger) {
         val result = Bundle()
         try {
             check(initialized.get()) { "libXray helper process initialization failed" }
+            record("XRAY_IPC_REQUEST_RECEIVED", mapOf("what" to what, "pid" to android.os.Process.myPid()))
             when (what) {
                 MSG_START -> {
                     val link = data.getString("shareLink").orEmpty()
-                    val network = data.getParcelable<Network>("cellularNetwork")
-                        ?: throw IllegalStateException("Probe did not supply a cellular Network")
+                    val network = data.getParcelable<Network>("probeNetwork")
+                        ?: throw IllegalStateException("Probe did not supply a verified direct Network")
                     result.putInt("port", startXray(link, network))
                     result.putBoolean("success", true)
                 }
                 MSG_START_JSON -> {
                     val rawConfig = data.getString("xrayJson").orEmpty()
-                    val network = data.getParcelable<Network>("cellularNetwork")
-                        ?: throw IllegalStateException("Probe did not supply a cellular Network")
+                    val network = data.getParcelable<Network>("probeNetwork")
+                        ?: throw IllegalStateException("Probe did not supply a verified direct Network")
                     result.putInt("port", startXrayJson(rawConfig, network))
                     result.putBoolean("success", true)
                 }
@@ -176,9 +181,14 @@ class ProbeXrayService : Service() {
             "An Xray test is already active or its previous shutdown is unconfirmed"
         }
         val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        record("XRAY_HELPER_NETWORK_BIND_BEGIN", mapOf("network" to network.toString(), "source" to source))
         check(connectivity.bindProcessToNetwork(network)) {
-            "Unable to bind Xray helper process to Probe cellular Network"
+            "Unable to bind Xray helper process to Probe-selected direct Network"
         }
+        check(connectivity.boundNetworkForProcess == network) {
+            "Xray helper process binding to Probe-selected direct Network could not be verified"
+        }
+        record("XRAY_HELPER_NETWORK_BIND_OK", mapOf("network" to network.toString(), "source" to source))
 
         val port = ServerSocket(0).use { it.localPort }
         config.put("inbounds", JSONArray().put(
@@ -205,7 +215,15 @@ class ProbeXrayService : Service() {
             record("XRAY_START_OK", mapOf("source" to source, "port" to port))
             return port
         } catch (error: Throwable) {
-            record("XRAY_START_FAILED", mapOf("source" to source, "port" to port, "error" to error.toString()))
+            record("XRAY_START_FAILED", mapOf("source" to source, "port" to port, "errorType" to error.javaClass.simpleName, "message" to (error.message ?: "").take(240)))
+            val cleanup = runCatching { invoke("stopXray") }.isSuccess
+            if (cleanup) {
+                activePort = null
+                startAttempted = false
+                record("XRAY_START_FAILURE_CLEANUP_OK", mapOf("source" to source))
+            } else {
+                record("XRAY_START_FAILURE_CLEANUP_UNCONFIRMED", mapOf("source" to source))
+            }
             throw error
         }
     }

@@ -648,9 +648,14 @@ class ProbeTestRunner(
         var descriptor: Map<String, Any?>? = null
         var audit: ProbeEngineShadow.Audit? = null
         var singBoxCapabilityFailure: String? = null
+        // Keep the locally decoded VMess outbound for lossless Xray fallback.
+        val legacyVmessOutbound = runCatching {
+            LegacyVmessDecoder.buildLegacyVmessOutbound(normalizedShareText)
+        }.onFailure { error ->
+            ProbeCrashLog.mark(appContext, "LEGACY_VMESS_DECODE_FAILED type=${error.javaClass.simpleName} message=${(error.message ?: "").take(120)}")
+        }.getOrNull()
 
         try {
-            val legacyVmessOutbound = LegacyVmessDecoder.buildLegacyVmessOutbound(normalizedShareText)
             descriptor = if (legacyVmessOutbound != null) {
                 ProbeEngineShadow.descriptorFromParserOutbound(legacyVmessOutbound)
             } else {
@@ -731,7 +736,16 @@ class ProbeTestRunner(
         val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val boundNetwork = connectivity.boundNetworkForProcess
             ?: throw IllegalStateException("Probe has no process-bound direct Network for Xray fallback")
-        val xraySession = xrayProbeCore.start(normalizedShareText, boundNetwork)
+        val xraySession = if (legacyVmessOutbound != null) {
+            val rawXrayConfig = JSONObject()
+                .put("log", JSONObject().put("loglevel", "warning"))
+                .put("outbounds", org.json.JSONArray().put(legacyVmessOutbound))
+                .toString()
+            ProbeCrashLog.mark(appContext, "XRAY_FALLBACK_SOURCE local-legacy-vmess-json outboundCount=1")
+            xrayProbeCore.startRawConfig(rawXrayConfig, boundNetwork)
+        } else {
+            xrayProbeCore.start(normalizedShareText, boundNetwork)
+        }
         val session = CoreSession(xraySession.port, "xray")
         try {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)

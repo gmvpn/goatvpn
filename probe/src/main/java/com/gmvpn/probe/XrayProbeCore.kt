@@ -58,7 +58,8 @@ internal class XrayProbeCore(private val context: Context) {
             )
             connection = serviceConnection
             isBound = true
-            if (!connected.await(10, TimeUnit.SECONDS) || remote == null) {
+            ProbeCrashLog.mark(context, "XRAY_IPC_BIND_WAIT timeoutMs=30000")
+            if (!connected.await(30, TimeUnit.SECONDS) || remote == null) {
                 disconnect()
                 throw IllegalStateException("Timed out binding isolated Xray service")
             }
@@ -109,7 +110,7 @@ internal class XrayProbeCore(private val context: Context) {
         require(shareLink.isNotBlank()) { "Share link is empty" }
         val payload = Bundle().apply {
             putString("shareLink", shareLink)
-            putParcelable("cellularNetwork", network)
+            putParcelable("probeNetwork", network)
         }
         return try {
             val result = request(MSG_START, payload, keepBound = true)
@@ -126,7 +127,7 @@ internal class XrayProbeCore(private val context: Context) {
         require(rawConfig.isNotBlank()) { "Xray JSON config is empty" }
         val payload = Bundle().apply {
             putString("xrayJson", rawConfig)
-            putParcelable("cellularNetwork", network)
+            putParcelable("probeNetwork", network)
         }
         return try {
             val result = request(MSG_START_JSON, payload, keepBound = true)

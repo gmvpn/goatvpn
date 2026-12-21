@@ -192,7 +192,7 @@ internal object LegacyVmessDecoder {
             "add", "address", "server", "port", "serverport", "id", "uuid", "aid", "alterid",
             "scy", "cipher", "encryption", "net", "network", "transport", "type", "host", "path",
             "tls", "security", "sni", "servername", "alpn", "fp", "fingerprint",
-            "allowinsecure", "insecure", "packetencoding", "globalpadding", "authenticatedlength",
+            "allowinsecure", "insecure", "skipcertverify", "packetencoding", "globalpadding", "authenticatedlength",
             "ed", "eh", "maxearlydata", "earlydataheadername", "servicename", "authority",
             "multimode", "mode", "headertype"
         )
@@ -212,8 +212,8 @@ internal object LegacyVmessDecoder {
         val values = keys.asSequence().map { node.opt(it) }.filter {
             it != null && it != JSONObject.NULL && it != ""
         }.toList()
-        if (values.distinct().size > 1)
-            throw UnsupportedVmessFeatureException("Conflicting legacy VMess aliases: " + keys.joinToString())
+        // Legacy feeds may emit canonical fields alongside compatibility aliases.
+        // The ordered key list is authoritative: prefer its canonical value.
         return values.firstOrNull()
     }
 
@@ -265,7 +265,7 @@ internal object LegacyVmessDecoder {
             if (alpn.length() > 0) tls.put("alpn", alpn)
             val fingerprint = firstString(node, "fp", "fingerprint").lowercase()
             if (fingerprint.isNotEmpty()) tls.put("fingerprint", fingerprint)
-            if (firstBoolean(node, false, "allowInsecure", "allow_insecure", "insecure"))
+            if (firstBoolean(node, false, "allowInsecure", "allow_insecure", "insecure", "skip-cert-verify", "skipCertVerify"))
                 tls.put("allowInsecure", true)
             settings.put("security", "tls").put("tlsSettings", tls)
         }
