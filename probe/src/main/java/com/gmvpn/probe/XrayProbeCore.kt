@@ -141,7 +141,12 @@ internal class XrayProbeCore(private val context: Context) {
     }
 
     fun stop(): Boolean = try {
-        request(MSG_STOP, keepBound = false).getBoolean("stopped", false)
+        val result = request(MSG_STOP, keepBound = false)
+        val diagnostics = result.getString("diagnostics").orEmpty()
+        if (diagnostics.isNotBlank()) {
+            ProbeCrashLog.mark(context, "XRAY_NATIVE_DIAGNOSTICS " + diagnostics.take(6000))
+        }
+        result.getBoolean("stopped", false)
     } catch (error: Exception) {
         disconnect()
         throw error
