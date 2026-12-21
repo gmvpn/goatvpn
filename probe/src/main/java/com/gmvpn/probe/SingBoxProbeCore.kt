@@ -28,7 +28,7 @@ import java.net.NetworkInterface as JavaNetworkInterface
 
 /**
  * Real sing-box 1.14.9 runtime for Probe's local SOCKS-only measurements.
- * The Probe process is already bound to the verified cellular Network.
+ * The Probe process is already bound to the verified direct Wi-Fi/direct Wi-Fi/cellular Network.
  */
 internal class SingBoxProbeCore(context: Context) {
     private val app = context.applicationContext
@@ -100,7 +100,7 @@ internal class SingBoxProbeCore(context: Context) {
                     true
                 }
                 // The whole Probe process is already bound to the validated
-                // cellular Network; do not rebind native sockets to another net.
+                // selected direct Network; do not rebind native sockets to another net.
                 "autoDetectInterfaceControl", "clearDNSCache", "registerMyInterface",
                 "closeDefaultInterfaceMonitor", "startNeighborMonitor", "closeNeighborMonitor",
                 "sendNotification", "cancelNotification" -> null
@@ -440,9 +440,9 @@ internal class SingBoxProbeCore(context: Context) {
             ProbeCrashLog.mark(app, "SINGBOX_COMMAND_SERVER_STARTED")
             val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
             val physicalNetwork = boundNetwork()
-                ?: throw IllegalStateException("No verified cellular network for sing-box bootstrap DNS")
+                ?: throw IllegalStateException("No verified direct Wi-Fi/cellular network for sing-box bootstrap DNS")
             val pinResult = ProbeSingBoxConfigNormalizer.prepare(
-                config, "proxy", port, cellularDnsServers(), physicalNetwork
+                config, "proxy", port, directNetworkDnsServers(), physicalNetwork
             )
             ProbeCrashLog.mark(
                 app,
@@ -556,9 +556,9 @@ internal class SingBoxProbeCore(context: Context) {
 
         val port = ServerSocket(0).use { it.localPort }
         val physicalNetwork = boundNetwork()
-            ?: throw IllegalStateException("No verified cellular network for sing-box bootstrap DNS")
+            ?: throw IllegalStateException("No verified direct Wi-Fi/cellular network for sing-box bootstrap DNS")
         val pinResult = ProbeSingBoxConfigNormalizer.prepare(
-            config, finalTag, port, cellularDnsServers(), physicalNetwork
+            config, finalTag, port, directNetworkDnsServers(), physicalNetwork
         )
         ProbeCrashLog.mark(
             app,
