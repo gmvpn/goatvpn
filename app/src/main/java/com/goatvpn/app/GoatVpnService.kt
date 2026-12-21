@@ -1121,6 +1121,65 @@ class GoatVpnService : VpnService() {
         }
     }
 
+    private fun xrayOutboundDiagnosticSummary(root: JSONObject): List<Map<String, Any?>> {
+        val outbounds = root.optJSONArray("outbounds") ?: return emptyList()
+        return (0 until outbounds.length()).mapNotNull { index ->
+            val outbound = outbounds.optJSONObject(index) ?: return@mapNotNull null
+            val settings = outbound.optJSONObject("settings") ?: JSONObject()
+            val endpoints = mutableListOf<Map<String, Any?>>()
+            val vnext = settings.optJSONArray("vnext") ?: JSONArray()
+            for (i in 0 until vnext.length()) {
+                val server = vnext.optJSONObject(i) ?: continue
+                val users = server.optJSONArray("users") ?: JSONArray()
+                endpoints += mapOf(
+                    "address" to server.optString("address"),
+                    "port" to server.optInt("port"),
+                    "userCount" to users.length(),
+                    "flows" to (0 until users.length()).mapNotNull { users.optJSONObject(it)?.optString("flow")?.takeIf(String::isNotBlank) }
+                )
+            }
+            val servers = settings.optJSONArray("servers") ?: JSONArray()
+            for (i in 0 until servers.length()) {
+                val server = servers.optJSONObject(i) ?: continue
+                endpoints += mapOf(
+                    "address" to server.optString("address"),
+                    "port" to server.optInt("port"),
+                    "method" to server.optString("method")
+                )
+            }
+            val stream = outbound.optJSONObject("streamSettings") ?: JSONObject()
+            val tls = stream.optJSONObject("tlsSettings") ?: JSONObject()
+            val reality = stream.optJSONObject("realitySettings") ?: JSONObject()
+            val ws = stream.optJSONObject("wsSettings") ?: JSONObject()
+            val wsHeaders = ws.optJSONObject("headers") ?: JSONObject()
+            val grpc = stream.optJSONObject("grpcSettings") ?: JSONObject()
+            val tcpHeader = stream.optJSONObject("tcpSettings")?.optJSONObject("header") ?: JSONObject()
+            val sockopt = stream.optJSONObject("sockopt") ?: JSONObject()
+            mapOf(
+                "tag" to outbound.optString("tag"),
+                "protocol" to outbound.optString("protocol"),
+                "endpoints" to endpoints,
+                "network" to stream.optString("network"),
+                "security" to stream.optString("security"),
+                "tlsServerName" to tls.optString("serverName"),
+                "tlsAlpn" to (tls.optJSONArray("alpn")?.let { arr -> (0 until arr.length()).map { arr.optString(it) } } ?: emptyList<String>()),
+                "tlsAllowInsecure" to tls.optBoolean("allowInsecure"),
+                "tlsFingerprint" to tls.optString("fingerprint"),
+                "realityServerName" to reality.optString("serverName"),
+                "realityFingerprint" to reality.optString("fingerprint"),
+                "realityPublicKeyPresent" to reality.optString("publicKey").isNotBlank(),
+                "realityShortIdLength" to reality.optString("shortId").length,
+                "wsHost" to wsHeaders.optString("Host"),
+                "wsPathLength" to ws.optString("path").length,
+                "grpcServiceNameLength" to grpc.optString("serviceName").length,
+                "tcpHeaderType" to tcpHeader.optString("type"),
+                "socketMarkConfigured" to sockopt.has("mark"),
+                "socketInterfaceConfigured" to sockopt.has("interface"),
+                "udpEnabled" to settings.optBoolean("udp")
+            )
+        }
+    }
+
     private fun startXray(xrayJson: String) {
         val startedAt = SystemClock.elapsedRealtime()
         val configSummary = runCatching {
@@ -1131,6 +1190,7 @@ class GoatVpnService : VpnService() {
                 "inboundCount" to (root.optJSONArray("inbounds")?.length() ?: 0),
                 "outboundCount" to outbounds.length(),
                 "outboundTypes" to (0 until outbounds.length()).mapNotNull { outbounds.optJSONObject(it)?.optString("protocol") },
+                "outbounds" to xrayOutboundDiagnosticSummary(root),
                 "routingRuleCount" to (root.optJSONObject("routing")?.optJSONArray("rules")?.length() ?: 0),
                 "dnsConfigured" to root.has("dns"),
                 "tunFdConfigured" to root.optJSONObject("env")?.has("xray.tun.fd")
