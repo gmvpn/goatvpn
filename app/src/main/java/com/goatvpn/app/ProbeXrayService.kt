@@ -102,6 +102,7 @@ class ProbeXrayService : Service() {
                     val stopped = stopXray()
                     result.putBoolean("stopped", stopped)
                     result.putBoolean("success", stopped)
+                    result.putString("diagnostics", readProbeXrayDiagnostics())
                     if (!stopped) result.putString("error", "Xray stop could not be confirmed")
                 }
                 else -> throw IllegalArgumentException("Unknown Xray IPC operation")
@@ -243,6 +244,21 @@ class ProbeXrayService : Service() {
         }
     }
 
+    /** Return actionable, redacted native-core diagnostics to Probe. */
+    private fun readProbeXrayDiagnostics(): String {
+        val file = File(filesDir, "probe-xray/error.log")
+        if (!file.isFile()) return "error_log=missing"
+        return runCatching {
+            val sensitive = Regex("(?i)(password|uuid|id|public[_-]?key|private[_-]?key|short[_-]?id)\\s*[:=]\\s*[^,\\s]+")
+            val lines = file.readLines().filter { line ->
+                val value = line.lowercase()
+                listOf("error", "failed", "timeout", "dial", "connect", "resolve", "dns", "tls", "reality", "proxy").any { value.contains(it) }
+            }.takeLast(30).map { line ->
+                sensitive.replace(line) { match -> match.groupValues[1] + "=[redacted]" }.take(500)
+            }
+            if (lines.isEmpty()) "error_log=no_actionable_lines" else lines.joinToString(" || ").take(6000)
+        }.getOrElse { error -> "error_log_read_failed=" + error.javaClass.simpleName }
+    }
     private fun record(event: String, fields: Map<String, Any?>) {
         val entry = JSONObject().put("timestamp", System.currentTimeMillis()).put("event", event)
         fields.forEach { (key, value) -> entry.put(key, value ?: JSONObject.NULL) }
