@@ -2,7 +2,9 @@ package com.gmvpn.engine
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SingBoxSubscriptionAdapterTest {
@@ -17,6 +19,14 @@ class SingBoxSubscriptionAdapterTest {
         assertEquals("gm-sub-node-0-0", outbounds.getJSONObject(1).getString("tag"))
         assertEquals("gm-sub-node-1-0", outbounds.getJSONObject(2).getString("tag"))
         assertEquals("gm-subscription-selector", config.getJSONObject("route").getString("final"))
+        val tun = config.getJSONArray("inbounds").getJSONObject(0)
+        assertEquals("tun", tun.getString("type"))
+        assertEquals("gm-goatvpn-tun", tun.getString("tag"))
+        assertEquals(1300, tun.getInt("mtu"))
+        assertFalse(tun.getBoolean("auto_route"))
+        assertFalse(tun.getBoolean("strict_route"))
+        assertEquals("system", tun.getString("stack"))
+        assertTrue(tun.getJSONArray("address").length() >= 1)
     }
 
     @Test fun keepsWireGuardEndpointInSelector() {
@@ -26,6 +36,7 @@ class SingBoxSubscriptionAdapterTest {
         val config = JSONObject(configText!!)
         assertEquals("wireguard", config.getJSONArray("endpoints").getJSONObject(0).getString("type"))
         assertEquals("gm-sub-endpoint-0-0", config.getJSONArray("outbounds").getJSONObject(0).getJSONArray("outbounds").getString(0))
+        assertEquals("tun", config.getJSONArray("inbounds").getJSONObject(0).getString("type"))
     }
 
     @Test fun rejectsMixedSingBoxAndXraySubscriptionInsteadOfDroppingXrayNode() {
