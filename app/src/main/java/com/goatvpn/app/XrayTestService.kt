@@ -738,7 +738,12 @@ class XrayTestService : VpnService() {
                 urlString = DOWNLOAD_URL_CACHEFLY,
                 network = network
             )
-
+            scheduleTransportPhaseTrace(
+                urlString = DOWNLOAD_URL_CACHEFLY,
+                testId = -1L,
+                path = "DIRECT_CONTROL",
+                network = network
+            )
 
             totalBytesRead += measurement.bytesRead
             lastTtfbMs = measurement.ttfbMs
