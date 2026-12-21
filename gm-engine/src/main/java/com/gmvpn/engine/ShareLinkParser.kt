@@ -1,6 +1,7 @@
 package com.gmvpn.engine
 
 import java.net.URI
+import java.net.URLEncoder
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.util.Base64
@@ -145,9 +146,78 @@ object ShareLinkParser {
     }
 
     private fun parseVmess(uri: URI, q: Query): Map<String, Any?> {
+        if (uri.rawUserInfo.isNullOrBlank()) {
+            val payload = uri.rawSchemeSpecificPart.removePrefix("//").substringBefore('#')
+            val jsonText = decodeBase64(percentDecode(payload))
+                ?: throw ConversionException("INVALID_SHARE_LINK", "vmess_base64")
+            val json = try {
+                JSONObject(jsonText)
+            } catch (_: Exception) {
+                throw ConversionException("INVALID_SHARE_LINK", "vmess_json")
+            }
+            val allowedFields = setOf(
+                "v", "ps", "remark", "remarks", "name", "add", "port", "id", "aid", "scy",
+                "net", "type", "host", "path", "tls", "security", "sni", "alpn", "fp",
+                "fingerprint", "allowInsecure", "insecure", "encryption", "packetEncoding",
+                "globalPadding", "authenticatedLength", "serviceName", "headerType", "udp"
+            )
+            val unknownField = json.keys().asSequence().firstOrNull { it !in allowedFields }
+            if (unknownField != null) {
+                throw ConversionException("UNSUPPORTED_FEATURE", "vmess.$unknownField")
+            }
+            val host = json.optString("add").takeIf { it.isNotBlank() }
+                ?: throw ConversionException("INVALID_SHARE_LINK", "vmess_server")
+            val port = json.optString("port").toIntOrNull()
+                ?: throw ConversionException("INVALID_CONFIG", "port")
+            val uuid = json.optString("id").takeIf { it.isNotBlank() }
+                ?: throw ConversionException("INVALID_SHARE_LINK", "vmess_uuid")
+            val queryValues = linkedMapOf<String, String>()
+            fun copyField(source: String, target: String = source) {
+                if (!json.has(source) || json.isNull(source)) return
+                val value = json.opt(source)
+                val encoded = when (value) {
+                    is JSONArray -> (0 until value.length()).joinToString(",") { value.optString(it) }
+                    is Boolean -> value.toString()
+                    else -> value?.toString().orEmpty()
+                }
+                if (encoded.isNotBlank()) queryValues[target] = encoded
+            }
+            listOf(
+                "aid", "scy", "net", "type", "host", "path", "sni", "alpn",
+                "security", "encryption", "packetEncoding", "globalPadding",
+                "authenticatedLength", "serviceName", "headerType", "udp"
+            ).forEach { copyField(it) }
+            copyField("fp", "fp")
+            copyField("fingerprint", "fingerprint")
+            copyField("insecure", "insecure")
+            copyField("allowInsecure", "insecure")
+            val tlsValue = json.optString("tls").lowercase()
+            when (tlsValue) {
+                "tls" -> queryValues["tls"] = "tls"
+                "none", "" -> if (json.has("tls")) queryValues["tls"] = "none"
+                "reality" -> queryValues["security"] = "reality"
+                else -> throw ConversionException("UNSUPPORTED_FEATURE", "vmess.tls")
+            }
+            val vmessQuery = Query(
+                queryValues.entries.joinToString("&") { (key, value) ->
+                    URLEncoder.encode(key, StandardCharsets.UTF_8.name()) + "=" +
+                        URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+                }
+            )
+            return parseVmessFields(host, port, uuid, vmessQuery)
+        }
         val (host, port) = endpoint(uri, 443)
+        return parseVmessFields(host, port, requiredUserInfo(uri), q)
+    }
+
+    private fun parseVmessFields(
+        host: String,
+        port: Int,
+        uuid: String,
+        q: Query
+    ): Map<String, Any?> {
         val d = base("vmess", host, port)
-        d["uuid"] = requiredUserInfo(uri)
+        d["uuid"] = uuid
         val alterId = q.int("aid", "alterId") ?: 0
         if (alterId < 0) throw ConversionException("INVALID_CONFIG", "alterId")
         d["alterId"] = alterId
