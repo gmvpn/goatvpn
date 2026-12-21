@@ -132,6 +132,46 @@ class ClashYamlParserTest {
     }
 
     @Test(expected = IllegalArgumentException::class)
+    fun rejectsCyclicClashSelectorGroups() {
+        ClashYamlParser.parse(
+            """
+                proxies:
+                  - name: node
+                    type: socks5
+                    server: example.com
+                    port: 1080
+                proxy-groups:
+                  - name: first
+                    type: select
+                    proxies: [second]
+                  - name: second
+                    type: select
+                    proxies: [first]
+            """.trimIndent()
+        )
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun rejectsAmbiguousIndependentClashSelectorRoots() {
+        ClashYamlParser.parse(
+            """
+                proxies:
+                  - name: node
+                    type: socks5
+                    server: example.com
+                    port: 1080
+                proxy-groups:
+                  - name: first
+                    type: select
+                    proxies: [node]
+                  - name: second
+                    type: select
+                    proxies: [node]
+            """.trimIndent()
+        )
+    }
+
+    @Test(expected = IllegalArgumentException::class)
     fun rejectsUnmappedClashRuleTypesRatherThanDroppingThem() {
         ClashYamlParser.parse(
             """
