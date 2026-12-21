@@ -1,11 +1,56 @@
 [
-  {"id":"tuic-basic","engine":"sing-box","type":"tuic","uri":"tuic://00000000-0000-0000-0000-000000000001:fixture-pass@example.invalid:443?congestion_control=bbr&udp_relay_mode=native&sni=example.invalid"},
-  {"id":"anytls-basic","engine":"sing-box","type":"anytls","uri":"anytls://fixture-pass@example.invalid:443?sni=example.invalid"},
-  {"id":"hysteria1-basic","engine":"sing-box","type":"hysteria","uri":"hysteria://fixture-auth@example.invalid:443?upmbps=20&downmbps=100&sni=example.invalid"},
-  {"id":"hysteria2-basic","engine":"sing-box","type":"hysteria2","uri":"hysteria2://fixture-user:fixture-pass@example.invalid:443?sni=example.invalid"},
-  {"id":"shadowtls-v3","engine":"sing-box","type":"shadowtls","uri":"shadowtls://fixture-pass@example.invalid:443?version=3&sni=example.invalid"},
-  {"id":"socks5-auth","engine":"sing-box","type":"socks","uri":"socks5://fixture-user:fixture-pass@example.invalid:1080"},
-  {"id":"http-auth","engine":"sing-box","type":"http","uri":"http://fixture-user:fixture-pass@example.invalid:8080"},
-  {"id":"ssh-password","engine":"sing-box","type":"ssh","uri":"ssh://fixture-user:fixture-pass@example.invalid:22"},
-  {"id":"naive-https","engine":"sing-box","type":"naive","uri":"naive://fixture-user:fixture-pass@example.invalid:443"}
+  {
+    "id": "tuic-basic",
+    "engine": "sing-box",
+    "type": "tuic",
+    "uri": "tuic://00000000-0000-0000-0000-000000000001:fixture-pass@example.invalid:443?congestion_control=bbr&udp_relay_mode=native&sni=example.invalid"
+  },
+  {
+    "id": "anytls-basic",
+    "engine": "sing-box",
+    "type": "anytls",
+    "uri": "anytls://fixture-pass@example.invalid:443?sni=example.invalid"
+  },
+  {
+    "id": "hysteria1-basic",
+    "engine": "sing-box",
+    "type": "hysteria",
+    "uri": "hysteria://fixture-auth@example.invalid:443?upmbps=20&downmbps=100&sni=example.invalid"
+  },
+  {
+    "id": "hysteria2-basic",
+    "engine": "sing-box",
+    "type": "hysteria2",
+    "uri": "hysteria2://fixture-user:fixture-pass@example.invalid:443?sni=example.invalid"
+  },
+  {
+    "id": "shadowtls-v3",
+    "engine": "sing-box",
+    "type": "shadowtls",
+    "uri": "shadowtls://fixture-pass@example.invalid:443?version=3&sni=example.invalid"
+  },
+  {
+    "id": "socks5-auth",
+    "engine": "sing-box",
+    "type": "socks",
+    "uri": "socks5://fixture-user:fixture-pass@example.invalid:1080"
+  },
+  {
+    "id": "http-auth",
+    "engine": "sing-box",
+    "type": "http",
+    "uri": "http://fixture-user:fixture-pass@example.invalid:8080"
+  },
+  {
+    "id": "ssh-password",
+    "engine": "sing-box",
+    "type": "ssh",
+    "uri": "ssh://fixture-user:fixture-pass@example.invalid:22"
+  },
+  {
+    "id": "naive-https",
+    "engine": "sing-box",
+    "type": "naive",
+    "uri": "naive://fixture-user:fixture-pass@example.invalid:443"
+  }
 ]
