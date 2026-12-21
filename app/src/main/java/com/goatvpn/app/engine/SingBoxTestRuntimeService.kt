@@ -190,14 +190,14 @@ class SingBoxTestRuntimeService : Service() {
                 ))
                 Log.i(TAG, "SINGBOX_TEST_RUNTIME_RUNNING version=${Libbox.version()}")
             } catch (error: Throwable) {
-                runCatching { next.closeService() }
-                runCatching { next.close() }
+                val closeServiceResult = runCatching { next.closeService() }
+                val closeServerResult = runCatching { next.close() }
                 running = false
                 server = null
                 recordDiagnostic("SINGBOX_TEST_RUNTIME_START_FAILED", "ERROR", error.message.orEmpty(),
                     fields = mapOf("startupStage" to startupStage,
-                        "closeServiceSucceeded" to runCatching { next.closeService() }.isSuccess,
-                        "closeServerSucceeded" to runCatching { next.close() }.isSuccess,
+                        "closeServiceSucceeded" to closeServiceResult.isSuccess,
+                        "closeServerSucceeded" to closeServerResult.isSuccess,
                         "elapsedMs" to (SystemClock.elapsedRealtime() - startRequestedAt)), error = error)
                 Log.e(TAG, "SINGBOX_TEST_START_FAILED stage=$startupStage", error)
                 val prefix = if (startupStage == "CONFIG_CHECK") {
