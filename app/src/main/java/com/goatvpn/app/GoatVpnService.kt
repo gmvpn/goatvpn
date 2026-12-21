@@ -594,7 +594,12 @@ class GoatVpnService : VpnService() {
             category = "DNS",
             event = "PHYSICAL_NETWORK_SELECTED",
             module = "GoatVpnService",
-            fields = mapOf("transport" to transport, "networkChanged" to (previous != selected))
+            fields = mapOf(
+                "transport" to transport, "networkChanged" to (previous != selected),
+                "selectedNetworkHandle" to selected?.networkHandle,
+                "previousNetworkHandle" to previous?.networkHandle,
+                "networkSnapshot" to physicalNetworkDiagnosticSnapshot()
+            )
         )
     }
 
@@ -1730,27 +1735,45 @@ class GoatVpnService : VpnService() {
 
     private fun physicalNetworkDiagnosticSnapshot(): Map<String, Any?> {
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val network = manager.activeNetwork
-        val caps = network?.let { manager.getNetworkCapabilities(it) }
-        val link = network?.let { manager.getLinkProperties(it) }
-        val transports = mutableListOf<String>()
-        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) transports += "CELLULAR"
-        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) transports += "WIFI"
-        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) transports += "ETHERNET"
-        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) transports += "VPN"
+        val active = manager.activeNetwork
+        val preferred = preferredPhysicalNetwork
+        fun describe(network: Network?): Map<String, Any?> {
+            if (network == null) return mapOf("available" to false)
+            val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
+            val link = runCatching { manager.getLinkProperties(network) }.getOrNull()
+            val transports = mutableListOf<String>()
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) transports += "CELLULAR"
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) transports += "WIFI"
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) transports += "ETHERNET"
+            if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) transports += "VPN"
+            return mapOf(
+                "available" to true, "networkHandle" to network.networkHandle, "transports" to transports,
+                "internet" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true),
+                "validated" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true),
+                "notVpn" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true),
+                "notMetered" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true),
+                "notRoaming" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING) == true),
+                "downstreamKbps" to caps?.linkDownstreamBandwidthKbps,
+                "upstreamKbps" to caps?.linkUpstreamBandwidthKbps,
+                "interfaceName" to link?.interfaceName,
+                "dnsServers" to link?.dnsServers?.mapNotNull { it.hostAddress },
+                "linkAddressCount" to link?.linkAddresses?.size,
+                "routeCount" to link?.routes?.size,
+                "proxyConfigured" to (link?.httpProxy != null)
+            )
+        }
+        val physicalNetworks = manager.allNetworks.mapNotNull { network ->
+            val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull() ?: return@mapNotNull null
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
+            describe(network)
+        }
         return mapOf(
-            "networkHandle" to network?.networkHandle, "transports" to transports,
-            "internet" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true),
-            "validated" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true),
-            "notVpn" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true),
-            "notMetered" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true),
-            "downstreamKbps" to caps?.linkDownstreamBandwidthKbps,
-            "upstreamKbps" to caps?.linkUpstreamBandwidthKbps,
-            "interfaceName" to link?.interfaceName,
-            "dnsServers" to link?.dnsServers?.mapNotNull { it.hostAddress },
-            "linkAddressCount" to link?.linkAddresses?.size,
-            "routeCount" to link?.routes?.size,
-            "proxyConfigured" to (link?.httpProxy != null)
+            "activeNetwork" to describe(active),
+            "preferredPhysicalNetwork" to describe(preferred),
+            "physicalNetworkCount" to physicalNetworks.size,
+            "physicalNetworks" to physicalNetworks
         )
     }
 
