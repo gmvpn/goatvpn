@@ -153,6 +153,7 @@ object ClashYamlParser {
         }
 
         val routeRules = JSONArray()
+        var finalRouteOverride: String? = null
         val rawRules = when (val value = root["rules"]) {
             null -> emptyList<Any>()
             is List<*> -> value
@@ -166,8 +167,7 @@ object ClashYamlParser {
                 require(parts.size == 2 && ruleIndex == rawRules.lastIndex) {
                     "Clash MATCH/FINAL must be the final two-field rule"
                 }
-                val finalTag = resolveMember(parts[1])
-                routeRules.put(JSONObject().put("_gm_final_route", finalTag))
+                finalRouteOverride = resolveMember(parts[1])
                 return@forEachIndexed
             }
             require(parts.size >= 3) { "Invalid Clash rule at index $ruleIndex" }
@@ -209,15 +209,7 @@ object ClashYamlParser {
             )
         }
 
-        var finalTag = selectedTag
-        for (index in 0 until routeRules.length()) {
-            val marker = routeRules.optJSONObject(index)?.optString("_gm_final_route")
-            if (!marker.isNullOrBlank()) {
-                finalTag = marker
-                routeRules.remove(index)
-                break
-            }
-        }
+        val finalTag = finalRouteOverride ?: selectedTag
         if (directNeeded) outbounds.put(JSONObject().put("type", "direct").put("tag", directTag))
         if (blockNeeded) outbounds.put(JSONObject().put("type", "block").put("tag", blockTag))
 
