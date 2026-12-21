@@ -3,7 +3,9 @@ package com.goatvpn.app
 import android.content.Context
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
+import android.system.Os
 import java.security.MessageDigest
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
@@ -39,11 +41,23 @@ internal object EngineCompatibilityStore {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    fun get(context: Context, fingerprint: String): Record? = runCatching {
+    fun get(context: Context, fingerprint: String): Record? = try {
         withLock(context) {
             readAll(context).optJSONObject(fingerprint)?.let { json ->
                 val version = json.optInt("policyVersion", -1)
                 if (version != POLICY_VERSION || json.optString("status") != "VERIFIED") {
+                    DiagnosticLogger.record(
+                        category = "ENGINE",
+                        event = "ENGINE_COMPATIBILITY_RECORD_IGNORED",
+                        level = "WARN",
+                        module = "EngineCompatibilityStore",
+                        fields = mapOf(
+                            "configFingerprint" to fingerprint,
+                            "storedPolicyVersion" to version,
+                            "currentPolicyVersion" to POLICY_VERSION,
+                            "storedStatus" to json.optString("status")
+                        )
+                    )
                     null
                 } else {
                     Record(
@@ -58,7 +72,16 @@ internal object EngineCompatibilityStore {
                 }
             }
         }
-    }.getOrNull()
+    } catch (error: Exception) {
+        DiagnosticLogger.error(
+            category = "ENGINE",
+            event = "ENGINE_COMPATIBILITY_READ_FAILED",
+            module = "EngineCompatibilityStore",
+            error = error,
+            fields = mapOf("configFingerprint" to fingerprint)
+        )
+        null
+    }
 
     fun saveVerified(
         context: Context,
@@ -82,22 +105,52 @@ internal object EngineCompatibilityStore {
             )
             val file = dataFile(context)
             val temp = File(file.parentFile, "$FILE_NAME.tmp")
-            temp.writeText(all.toString(), Charsets.UTF_8)
-            if (file.exists() && !file.delete()) {
-                temp.delete()
-                throw IllegalStateException("Could not replace engine compatibility journal")
+            val payload = all.toString().toByteArray(Charsets.UTF_8)
+            FileOutputStream(temp, false).use { output ->
+                output.write(payload)
+                output.flush()
+                output.fd.sync()
             }
-            if (!temp.renameTo(file)) {
+            // rename(2) replaces the destination atomically on the same
+            // filesystem. Never delete the last valid journal before commit.
+            try {
+                Os.rename(temp.absolutePath, file.absolutePath)
+            } catch (error: Exception) {
                 temp.delete()
-                throw IllegalStateException("Could not commit engine compatibility journal")
+                throw IllegalStateException(
+                    "Could not atomically replace engine compatibility journal",
+                    error
+                )
             }
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = "ENGINE_COMPATIBILITY_PERSISTED",
+                module = "EngineCompatibilityStore",
+                fields = mapOf(
+                    "configFingerprint" to fingerprint,
+                    "engine" to engine,
+                    "policyVersion" to POLICY_VERSION,
+                    "recordCount" to all.length()
+                )
+            )
         }
     }
 
     private fun readAll(context: Context): JSONObject {
         val file = dataFile(context)
         if (!file.isFile) return JSONObject()
-        return runCatching { JSONObject(file.readText(Charsets.UTF_8)) }.getOrElse { JSONObject() }
+        return try {
+            JSONObject(file.readText(Charsets.UTF_8))
+        } catch (error: Exception) {
+            DiagnosticLogger.error(
+                category = "ENGINE",
+                event = "ENGINE_COMPATIBILITY_JOURNAL_CORRUPT",
+                module = "EngineCompatibilityStore",
+                error = error,
+                fields = mapOf("fileName" to FILE_NAME)
+            )
+            JSONObject()
+        }
     }
 
     private fun dataFile(context: Context) = File(context.filesDir, FILE_NAME)
