@@ -284,6 +284,27 @@ class ShareLinkParserTest {
         assertEquals(listOf("YWJjZGVmZ2hpamtsbW5vcA"), tls["certificate_public_key_sha256"])
     }
 
+    @Test fun acceptsAndValidatesUdpFlagWithoutChangingTcpProbeDescriptor() {
+        val enabled = ShareLinkParser.parseDescriptor(
+            "vless://00000000-0000-0000-0000-000000000001@edge.example?security=tls&udp=1"
+        )
+        val disabled = ShareLinkParser.parseDescriptor(
+            "vless://00000000-0000-0000-0000-000000000001@edge.example?security=tls&udp=0"
+        )
+        assertFalse(enabled.containsKey("udp"))
+        assertFalse(disabled.containsKey("udp"))
+        assertEquals("vless", SingBoxRenderer.renderOutbound(enabled)["type"])
+        assertEquals("vless", SingBoxRenderer.renderOutbound(disabled)["type"])
+    }
+
+    @Test fun rejectsInvalidUdpFlagInsteadOfSilentlyIgnoringIt() {
+        assertThrows(ConversionException::class.java) {
+            ShareLinkParser.parseDescriptor(
+                "vless://00000000-0000-0000-0000-000000000001@edge.example?security=tls&udp=sometimes"
+            )
+        }
+    }
+
     @Test fun rejectsUnknownQueryParametersInsteadOfSilentlyIgnoringThem() {
         val error = assertThrows(ConversionException::class.java) {
             ShareLinkParser.parseDescriptor(
