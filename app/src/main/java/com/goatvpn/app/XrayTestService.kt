@@ -429,7 +429,21 @@ class XrayTestService : VpnService() {
         // LibXray may invoke the registered controller asynchronously after
         // the worker finishes or this Service is destroyed. The process-scoped
         // BridgeConnectionManager keeps the socket-protection channel alive.
-        return BridgeConnectionManager.protect(fd)
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        return try {
+            val result = BridgeConnectionManager.protect(fd)
+            DiagnosticLogger.record("NETWORK", "XRAY_TEST_SOCKET_PROTECT_RESULT",
+                level = if (result) "INFO" else "ERROR", module = "XrayTestService",
+                fields = mapOf("protected" to result, "fdAvailable" to (fd >= 0L),
+                    "bridgeLeaseAcquired" to bridgeLeaseAcquired.get(),
+                    "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt)))
+            result
+        } catch (error: Throwable) {
+            DiagnosticLogger.error("NETWORK", "XRAY_TEST_SOCKET_PROTECT_FAILED", "XrayTestService", error,
+                mapOf("fdAvailable" to (fd >= 0L), "bridgeLeaseAcquired" to bridgeLeaseAcquired.get(),
+                    "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt)))
+            throw error
+        }
     }
 
     // ---------------------------------------------------------
@@ -3398,22 +3412,28 @@ class XrayTestService : VpnService() {
         payload: JSONObject = JSONObject()
     ): JSONObject {
 
+        val traceNativeCall = method in setOf("runXray", "stopXray", "setDNS", "resetDNS", "getFreePorts")
+        val nativeCallStartedAt = android.os.SystemClock.elapsedRealtime()
+        if (traceNativeCall) DiagnosticLogger.record("ENGINE", "XRAY_NATIVE_CALL_BEGIN", module = "XrayTestService",
+            fields = mapOf("method" to method, "payloadBytes" to payload.toString().toByteArray(Charsets.UTF_8).size))
         val request = JSONObject()
             .put("apiVersion", 3)
             .put("method", method)
             .put("payload", payload)
 
-        val response = JSONObject(
-            NativeXrayBridge.invokeNative(request.toString())
-        )
-
-        if (!response.optBoolean("success")) {
-            throw IllegalStateException(
-                response.optString("error", "$method failed")
-            )
+        try {
+            val response = JSONObject(NativeXrayBridge.invokeNative(request.toString()))
+            if (!response.optBoolean("success")) {
+                throw IllegalStateException(response.optString("error", "$method failed"))
+            }
+            if (traceNativeCall) DiagnosticLogger.record("ENGINE", "XRAY_NATIVE_CALL_SUCCEEDED", module = "XrayTestService",
+                fields = mapOf("method" to method, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - nativeCallStartedAt)))
+            return response
+        } catch (error: Throwable) {
+            if (traceNativeCall) DiagnosticLogger.error("ENGINE", "XRAY_NATIVE_CALL_FAILED", "XrayTestService", error,
+                mapOf("method" to method, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - nativeCallStartedAt)))
+            throw error
         }
-
-        return response
     }
 
     // ---------------------------------------------------------
@@ -3497,6 +3517,16 @@ class XrayTestService : VpnService() {
         }
 
         val selectedOutbound = NativeOutboundRoutingPolicy.ensureXrayFallback(xrayConfig, "socks-in")
+        DiagnosticLogger.record("ENGINE", "XRAY_TEST_CONFIG_READY", module = "XrayTestService",
+            fields = mapOf(
+                "socksPort" to port, "selectedOutboundTag" to selectedOutbound,
+                "inboundCount" to (xrayConfig.optJSONArray("inbounds")?.length() ?: 0),
+                "outboundCount" to (xrayConfig.optJSONArray("outbounds")?.length() ?: 0),
+                "routingRuleCount" to (xrayConfig.optJSONObject("routing")?.optJSONArray("rules")?.length() ?: 0),
+                "dnsConfigured" to xrayConfig.has("dns"),
+                "nativeConfigPresent" to (nativeConfig != null),
+                "errorLogReady" to errorLogFile.exists(), "accessLogReady" to accessLogFile.exists()
+            ))
         Log.i(TAG, "TEST_PROXY_OUTBOUND_SELECTED tag=$selectedOutbound")
 
         val payload = JSONObject()
@@ -3506,7 +3536,18 @@ class XrayTestService : VpnService() {
         Log.d(TAG, "Xray access log: $accessLogPath")
         Log.d(TAG, "Starting temporary Xray on port $port")
 
-        invokeLibXray("runXray", payload)
+        val startAt = android.os.SystemClock.elapsedRealtime()
+        DiagnosticLogger.record("ENGINE", "XRAY_TEST_START_REQUESTED", module = "XrayTestService",
+            fields = mapOf("socksPort" to port, "payloadBytes" to payload.toString().toByteArray(Charsets.UTF_8).size))
+        try {
+            invokeLibXray("runXray", payload)
+            DiagnosticLogger.record("ENGINE", "XRAY_TEST_START_SUCCEEDED", module = "XrayTestService",
+                fields = mapOf("socksPort" to port, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startAt)))
+        } catch (error: Throwable) {
+            DiagnosticLogger.error("ENGINE", "XRAY_TEST_START_FAILED", "XrayTestService", error,
+                mapOf("socksPort" to port, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startAt)))
+            throw error
+        }
 
         Log.d(TAG, "Temporary Xray started")
     }
