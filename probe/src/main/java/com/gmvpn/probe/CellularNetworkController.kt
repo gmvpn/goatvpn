@@ -93,7 +93,7 @@ class ProbeNetworkController(context: Context) {
         callback = networkCallback
         try {
             connectivity.requestNetwork(request, networkCallback, NETWORK_REQUEST_TIMEOUT_MS)
-            ProbeCrashLog.mark(appContext, "DIRECT_NETWORK_REQUESTED transports=WIFI,CELLULAR vpnExcluded=true")
+            ProbeCrashLog.mark(appContext, "DIRECT_NETWORK_REQUESTED transports=WIFI,CELLULAR vpnExcluded=true selection=active-default-then-first-stable")
         } catch (error: Exception) {
             callback = null
             ready = false
@@ -141,6 +141,30 @@ class ProbeNetworkController(context: Context) {
             return
         }
 
+        // NetworkRequest can report Wi-Fi and cellular concurrently. Pin the
+        // process to one stable physical network for the entire test; prefer
+        // Android's active default when it is an eligible direct network.
+        val existing = selectedNetwork
+        if (existing != null && existing != network && isBoundAndVerified()) {
+            ProbeCrashLog.mark(appContext, "DIRECT_NETWORK_CANDIDATE_IGNORED alreadySelected=$existing candidate=$network")
+            return
+        }
+        val preferred = connectivity.activeNetwork
+        if (selectedNetwork == null && preferred != null && preferred != network) {
+            val preferredCaps = connectivity.getNetworkCapabilities(preferred)
+            val preferredIsEligible = preferredCaps?.let {
+                (it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                    it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) &&
+                    it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                    it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+                    it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                    !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            } == true
+            if (preferredIsEligible) {
+                ProbeCrashLog.mark(appContext, "DIRECT_NETWORK_CANDIDATE_DEFERRED preferred=$preferred candidate=$network")
+                return
+            }
+        }
         val bound = synchronized(ProbeProcessOwnership.lock) {
             if (!ProbeProcessOwnership.isCurrent(ownershipToken)) false
             else connectivity.bindProcessToNetwork(network)

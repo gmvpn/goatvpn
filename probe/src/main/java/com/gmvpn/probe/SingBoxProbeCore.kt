@@ -155,17 +155,24 @@ internal class SingBoxProbeCore(context: Context) {
 
     private fun boundNetwork(): Network? = runCatching {
         val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val bound = connectivity.boundNetworkForProcess
-        val candidate = bound ?: connectivity.activeNetwork
+        val candidate = connectivity.boundNetworkForProcess ?: connectivity.activeNetwork
         val capabilities = candidate?.let { connectivity.getNetworkCapabilities(it) }
-        if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) candidate else null
+        val directTransport = capabilities?.let {
+            it.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ||
+                it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+        } == true
+        val verified = capabilities?.let {
+            it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                it.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+                it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+                !it.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        } == true
+        if (directTransport && verified) candidate else null
     }.getOrNull()
 
     /**
-     * Return DNS resolvers belonging to the selected cellular network only.
-     * Never fall back to Wi-Fi or the system loopback stub: native sing-box
-     * resolves proxy hostnames before a tunnel exists, so it needs a reachable
-     * resolver on the same cellular network.
+     * Return DNS resolvers belonging to the exact selected direct network
+     * (Wi-Fi or cellular). Bootstrap DNS must follow the process-bound route.
      */
     private fun logDnsNormalization(config: JSONObject, stage: String) {
         val dns = config.optJSONObject("dns") ?: JSONObject()
@@ -186,12 +193,12 @@ internal class SingBoxProbeCore(context: Context) {
         )
     }
 
-    private fun cellularDnsServers(): List<String> {
+    private fun directNetworkDnsServers(): List<String> {
         val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = boundNetwork()
         if (network == null) {
-            ProbeCrashLog.mark(app, "PROBE_CELLULAR_DNS_UNAVAILABLE reason=no-cellular-bound-network")
-            throw IllegalStateException("No verified cellular network is available for sing-box DNS bootstrap")
+            ProbeCrashLog.mark(app, "PROBE_DIRECT_DNS_UNAVAILABLE reason=no-verified-bound-network")
+            throw IllegalStateException("No verified direct Wi-Fi/cellular network is available for sing-box DNS bootstrap")
         }
         val linkProperties = runCatching { connectivity.getLinkProperties(network) }.getOrNull()
         val dnsServers = linkProperties?.dnsServers.orEmpty().mapNotNull { address ->
@@ -203,14 +210,25 @@ internal class SingBoxProbeCore(context: Context) {
         }.distinct()
         ProbeCrashLog.mark(
             app,
-            "PROBE_CELLULAR_DNS_RESOLVERS network=$network interface=${linkProperties?.interfaceName ?: "unknown"} " +
+            "PROBE_DIRECT_DNS_RESOLVERS network=$network interface=${linkProperties?.interfaceName ?: "unknown"} " +
                 "count=${dnsServers.size} resolvers=${dnsServers.joinToString(",").ifBlank { "none" }}"
         )
         if (dnsServers.isEmpty()) {
-            throw IllegalStateException("The selected cellular network did not expose a usable DNS resolver")
+            throw IllegalStateException("The selected direct network did not expose a usable DNS resolver")
         }
         return dnsServers
     }
+
+    private fun boundNetworkTransport(): String = runCatching {
+        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = connectivity.boundNetworkForProcess ?: connectivity.activeNetwork
+        val caps = network?.let { connectivity.getNetworkCapabilities(it) }
+        when {
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "CELLULAR"
+            caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> "WIFI"
+            else -> "UNKNOWN"
+        }
+    }.getOrDefault("UNKNOWN")
 
     private fun boundInterfaceName(): String? {
         val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
@@ -395,14 +413,14 @@ internal class SingBoxProbeCore(context: Context) {
         val port = ServerSocket(0).use { it.localPort }
         val config = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
         val physicalNetwork = boundNetwork()
-            ?: throw IllegalStateException("No verified cellular network for sing-box bootstrap DNS")
+            ?: throw IllegalStateException("No verified direct Wi-Fi/cellular network for sing-box bootstrap DNS")
         val pinResult = ProbeSingBoxConfigNormalizer.prepare(
-            config, "proxy", port, cellularDnsServers(), physicalNetwork
+            config, "proxy", port, directNetworkDnsServers(), physicalNetwork
         )
         ProbeCrashLog.mark(
             app,
             "SINGBOX_PROXY_HOSTS_PINNED resolved=${pinResult?.resolvedHostCount ?: 0} " +
-                "addresses=${pinResult?.pinnedAddressCount ?: 0} pinStatus=${when { pinResult == null -> "NOT_RUN"; pinResult?.resolvedHostCount == 0 -> "NO_HOSTNAME_CANDIDATES_TO_RESOLVE"; pinResult?.pinnedAddressCount == 0 -> "NO_ADDRESSES_PINNED"; else -> "PINNED" }} stage=capability-validation"
+                "addresses=${pinResult?.pinnedAddressCount ?: 0} pinStatus=${when { pinResult == null -> "NOT_RUN"; pinResult?.resolvedHostCount == 0 -> "NO_HOSTNAME_CANDIDATES_TO_RESOLVE"; pinResult?.pinnedAddressCount == 0 -> "NO_ADDRESSES_PINNED"; else -> "PINNED" }} stage=capability-validation transport=${boundNetworkTransport()}"
         )
         logDnsNormalization(config, "capability-validation")
         val configJson = config.toString()

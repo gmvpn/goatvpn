@@ -241,13 +241,18 @@ object ShareLinkParser {
         var auth: String? = uri.rawUserInfo?.let { percentDecode(it) }
 
         if (host.isNullOrBlank()) {
-            val payload = uri.rawSchemeSpecificPart.substringBefore('#').substringBefore('?')
+            // Legacy SIP002 feeds may percent-escape the Base64 payload or
+            // include padding/whitespace variants. Decode before splitting auth/host.
+            val payload = percentDecode(
+                uri.rawSchemeSpecificPart.substringBefore('#').substringBefore('?')
+                    .removePrefix("//")
+            ).trim()
             val decoded = decodeBase64(payload)
                 ?: throw ConversionException("INVALID_SHARE_LINK", "shadowsocks")
             val at = decoded.lastIndexOf('@')
             if (at <= 0) throw ConversionException("INVALID_SHARE_LINK", "shadowsocks.userinfo")
-            auth = decoded.substring(0, at)
-            val endpoint = parseAuthority(decoded.substring(at + 1), 443)
+            auth = decoded.substring(0, at).trim()
+            val endpoint = parseAuthority(decoded.substring(at + 1).trim(), 443)
             host = endpoint.first
             port = endpoint.second
         } else if (auth.isNullOrBlank()) {
@@ -536,12 +541,18 @@ object ShareLinkParser {
     private fun decodeBase64(value: String): String? {
         val normalized = value.trim().replace('-', '+').replace('_', '/')
         if (normalized.isEmpty()) return null
-        val padded = normalized + "=".repeat((4 - normalized.length % 4) % 4)
-        return try {
-            String(Base64.getDecoder().decode(padded), StandardCharsets.UTF_8)
-        } catch (_: Exception) {
-            try { String(Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8) }
-            catch (_: Exception) { null }
-        }
+        val compact = normalized.filterNot(Char::isWhitespace)
+        val padded = compact + "=".repeat((4 - compact.length % 4) % 4)
+        val decoded = sequenceOf(
+            { Base64.getDecoder().decode(padded) },
+            { Base64.getUrlDecoder().decode(compact) },
+            { Base64.getMimeDecoder().decode(compact) }
+        ).firstNotNullOfOrNull { decoder -> runCatching { decoder() }.getOrNull() } ?: return null
+        return runCatching {
+            StandardCharsets.UTF_8.newDecoder()
+                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(decoded)).toString()
+        }.getOrNull()
     }
 }

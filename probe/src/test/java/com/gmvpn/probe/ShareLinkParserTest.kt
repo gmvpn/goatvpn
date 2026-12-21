@@ -57,6 +57,29 @@ class ShareLinkParserTest {
         assertEquals("obfs=http", outbound["plugin_opts"])
     }
 
+    @Test fun parsesLegacyBase64ShadowsocksAuthorityWithPaddingAndWhitespace() {
+        val payload = java.util.Base64.getEncoder().encodeToString(
+            "aes-128-gcm:secret-pass@legacy.example:8388".toByteArray(Charsets.UTF_8)
+        )
+        val descriptor = ShareLinkParser.parseDescriptor("ss://$payload#legacy")
+        assertEquals("legacy.example", descriptor["server"])
+        assertEquals(8388, descriptor["port"])
+        assertEquals("aes-128-gcm", descriptor["method"])
+        assertEquals("secret-pass", descriptor["password"])
+        SingBoxRenderer.renderOutbound(descriptor)
+    }
+
+    @Test fun parsesPercentEscapedBase64ShadowsocksAuthority() {
+        val payload = java.net.URLEncoder.encode(
+            java.util.Base64.getEncoder().encodeToString(
+                "chacha20-ietf-poly1305:secret@legacy.example:443".toByteArray(Charsets.UTF_8)
+            ), "UTF-8"
+        )
+        val descriptor = ShareLinkParser.parseDescriptor("ss://$payload")
+        assertEquals("legacy.example", descriptor["server"])
+        assertEquals("chacha20-ietf-poly1305", descriptor["method"])
+    }
+
     @Test fun parsesHysteria2UserPassAndSalamanderObfs() {
         val descriptor = ShareLinkParser.parseDescriptor(
             "hysteria2://user:secret@edge.example:443?hostname=cdn.example&obfs=salamander" +
