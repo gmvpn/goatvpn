@@ -100,3 +100,27 @@ The canonical 18-entry fixture manifest is maintained in `gmvpn/gmvpn-engine/fix
 Backend CI additionally converts each fixture through the same parser path used by production (extended adapter first, then the legacy canonical descriptor adapter) and validates the resulting configuration with the pinned sing-box 1.14.9 or Xray 26.10.31 executable. This is schema acceptance only; no live endpoint is contacted by CI.
 
 Clash YAML remains a deliberately bounded subset. Non-empty policy sections that are not converted losslessly (rules, rule-providers, proxy-providers, DNS, TUN, listeners, scripts and sub-rules), unsupported proxy-group types, unresolved group members and multiple groups are rejected. Native sing-box JSON/YAML is the path for full native sing-box semantics; a Clash document is not treated as equivalent to a native sing-box document.
+
+## Cross-project conformance gate
+
+The canonical sanitized 18-case input matrix is maintained in
+`gmvpn/gmvpn-engine/fixtures/extended-protocol-matrix.json`. GoatVPN's
+`:gm-engine` tests, Probe tests, and GMVPN Backend tests consume byte-identical
+copies. Android CI compares both Android copies with the canonical fixture;
+Backend CI compares its copy with the same pinned revision.
+
+The matrix covers VLESS/VMess/Trojan/Shadowsocks, Hysteria v1/v2, TUIC,
+AnyTLS, ShadowTLS, SOCKS/HTTP, SSH, NaiveProxy, WireGuard endpoint, MASQUE
+(Xray auxiliary), a supported Clash selector, and native sing-box/Xray JSON.
+Backend CI validates the generated documents with the pinned sing-box 1.14.9
+and Xray Core 26.10.31 binaries. Android CI runs the parser and engine-routing
+unit tests and builds both APKs. These checks prove schema/adapter consistency,
+not connectivity to a live endpoint; device-level DNS, UDP/QUIC, TUN, network
+binding and lifecycle acceptance remains a separate required step.
+
+Clash YAML is intentionally not advertised as fully compatible: only the
+implemented proxy-node/single-selector subset is converted. Non-empty policy
+sections (rules, providers, DNS, TUN, listeners, scripts, sub-rules), multiple
+groups, unsupported group types and unresolved members are rejected rather
+than silently discarded. Full native sing-box JSON/YAML remains the preferred
+lossless format for sing-box-specific policy.
