@@ -1225,6 +1225,9 @@ class GoatVpnService : VpnService() {
                 var bytesRead = 0
                 var failure: String? = null
                 var failureKind = "UNKNOWN"
+                var httpStatus: Int? = null
+                var ttfbMs: Long? = null
+                val targetStartedAt = SystemClock.elapsedRealtime()
                 try {
                     val activeConnection =
                         vpnNetwork.openConnection(URL(address)) as HttpURLConnection
@@ -1240,6 +1243,8 @@ class GoatVpnService : VpnService() {
                     activeConnection.setRequestProperty("Connection", "close")
 
                     val statusCode = activeConnection.responseCode
+                    httpStatus = statusCode
+                    ttfbMs = SystemClock.elapsedRealtime() - targetStartedAt
                     if (statusCode !in 200..299) {
                         failure = "HTTP_$statusCode"
                     } else {
@@ -1265,6 +1270,9 @@ class GoatVpnService : VpnService() {
                                     "engine" to activeEngine,
                                     "target" to target,
                                     "bytesRead" to bytesRead,
+                                    "httpStatus" to httpStatus,
+                                    "ttfbMs" to ttfbMs,
+                                    "elapsedMs" to (SystemClock.elapsedRealtime() - targetStartedAt),
                                     "networkHandle" to vpnNetwork.networkHandle
                                 )
                             )
@@ -1296,6 +1304,9 @@ class GoatVpnService : VpnService() {
                         "engine" to activeEngine,
                         "target" to target,
                         "bytesRead" to bytesRead,
+                        "httpStatus" to httpStatus,
+                        "ttfbMs" to ttfbMs,
+                        "elapsedMs" to (SystemClock.elapsedRealtime() - targetStartedAt),
                         "failureKind" to failureKind,
                         "reason" to failure,
                         "networkHandle" to vpnNetwork.networkHandle
