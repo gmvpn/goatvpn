@@ -12,6 +12,7 @@ class SharedEngineProtocolMatrixTest {
         for (index in 0 until fixtures.length()) {
             val fixture = fixtures.getJSONObject(index)
             val plan = com.gmvpn.engine.EngineRoutePlanner.plan(fixture.getString("input"))
+            System.err.println("Probe route matrix fixture ${fixture.getString("id")}: expected=${fixture.getString("engine")} actual=${plan.engine} protocol=${plan.protocol} reason=${plan.reason}")
             val expectedEngine = when (fixture.getString("engine")) {
                 "sing-box" -> com.gmvpn.engine.EngineRoutePlanner.Engine.SING_BOX
                 "xray" -> com.gmvpn.engine.EngineRoutePlanner.Engine.XRAY
