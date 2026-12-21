@@ -12,7 +12,7 @@ class ExtendedProtocolMatrixTest {
     fun sharedProtocolFixturesAreRecognizedByTheExpectedNativeEngine() {
         val stream = requireNotNull(javaClass.classLoader.getResourceAsStream("extended-protocol-matrix.json"))
         val fixtures = JSONArray(stream.bufferedReader().use { it.readText() })
-        assertEquals("Fixture count changed; update all three consumers together", 20, fixtures.length())
+        assertEquals("Fixture count changed; update all three consumers together", 22, fixtures.length())
 
         for (index in 0 until fixtures.length()) {
             val fixture = fixtures.getJSONObject(index)
