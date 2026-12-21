@@ -146,11 +146,15 @@ class GoatVpnService : VpnService() {
             val fd = tunInterface?.fd
                 ?: throw IllegalStateException("GoatVpnService TUN is not established")
             return try {
-                ParcelFileDescriptor.fromFd(fd).also {
-                    DiagnosticLogger.record("NETWORK", "SINGBOX_HOST_TUN_FD_DUPLICATED", module = "GoatVpnService",
-                        fields = mapOf("fdAvailable" to true, "tunEstablished" to true,
-                            "callerPid" to android.os.Binder.getCallingPid()))
-                }
+                val duplicate = ParcelFileDescriptor.fromFd(fd)
+                DiagnosticLogger.record("NETWORK", "SINGBOX_HOST_TUN_FD_DUPLICATED", module = "GoatVpnService",
+                    fields = mapOf("fdAvailable" to duplicate.fileDescriptor.valid(),
+                        "sourceFd" to fd, "duplicateFd" to duplicate.fd,
+                        "tunEstablished" to true, "hostPid" to android.os.Process.myPid(),
+                        "callerPid" to android.os.Binder.getCallingPid(),
+                        "ownership" to "CALLER_RECEIVES_DUPLICATE_AND_MUST_DETACH_OR_CLOSE"))
+                duplicate
+            }
             } catch (error: Throwable) {
                 DiagnosticLogger.error("NETWORK", "SINGBOX_HOST_TUN_FD_DUPLICATION_FAILED", "GoatVpnService", error,
                     mapOf("tunEstablished" to (tunInterface != null), "callerPid" to android.os.Binder.getCallingPid()))
