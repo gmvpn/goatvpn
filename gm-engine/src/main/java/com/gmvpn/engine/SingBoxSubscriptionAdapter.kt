@@ -7,8 +7,15 @@ import org.json.JSONObject
  * Combines common and extended sing-box share links into one native config.
  * Each input node is retained; unsupported entries make the whole adapter
  * return null rather than silently producing a partial subscription.
+ *
+ * The returned config is a VPN-ready profile: the Android host owns the TUN
+ * descriptor, while libbox receives it through PlatformInterface.openTun.
+ * Probe replaces this inbound with its isolated SOCKS listener before testing.
  */
 object SingBoxSubscriptionAdapter {
+    private const val VPN_TUN_TAG = "gm-goatvpn-tun"
+    private const val VPN_TUN_MTU = 1300
+
     fun parse(rawText: String): String? {
         val normalized = SubscriptionTextNormalizer.decode(rawText)
         val lines = normalized.replace("\r\n", "\n").lineSequence()
@@ -64,10 +71,23 @@ object SingBoxSubscriptionAdapter {
         val orderedOutbounds = JSONArray().put(selector)
         for (index in 0 until outbounds.length()) orderedOutbounds.put(outbounds.get(index))
 
+        // auto_route remains false because Android VpnService owns routing.
+        // openTun() duplicates the established Android TUN FD from the host.
+        val tunInbound = JSONObject()
+            .put("type", "tun")
+            .put("tag", VPN_TUN_TAG)
+            .put("interface_name", "goatvpn")
+            .put("address", JSONArray().put("172.19.0.1/30").put("fdfe:dcba:9876::1/126"))
+            .put("mtu", VPN_TUN_MTU)
+            .put("auto_route", false)
+            .put("strict_route", false)
+            .put("stack", "system")
+
         val result = JSONObject()
             .put("log", JSONObject().put("disabled", false).put("level", "info").put("timestamp", true))
+            .put("inbounds", JSONArray().put(tunInbound))
             .put("outbounds", orderedOutbounds)
-            .put("route", JSONObject().put("final", selectorTag))
+            .put("route", JSONObject().put("final", selectorTag).put("auto_detect_interface", true))
         if (endpoints.length() > 0) result.put("endpoints", endpoints)
         return result.toString()
     }
