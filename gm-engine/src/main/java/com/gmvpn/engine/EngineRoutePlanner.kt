@@ -17,12 +17,21 @@ object EngineRoutePlanner {
     enum class Engine { SING_BOX, XRAY }
     enum class InputFormat { SHARE_LINK, SING_BOX_JSON, XRAY_JSON, OUTBOUND_ARRAY }
 
+    data class AdapterRejection(
+        val protocol: String,
+        val stage: String,
+        val exceptionType: String,
+        val code: String? = null,
+        val field: String? = null
+    )
+
     data class RoutePlan(
         val engine: Engine,
         val format: InputFormat,
         val protocol: String,
         val reason: String,
-        val singBoxFallbackEligible: Boolean
+        val singBoxFallbackEligible: Boolean,
+        val adapterRejections: List<AdapterRejection> = emptyList()
     )
 
     class RouteException(val code: String, message: String) : IllegalArgumentException(message)
@@ -81,13 +90,50 @@ object EngineRoutePlanner {
         // Legacy VMess Base64(JSON) and any unsupported feature force the
         // whole subscription through the Xray converter instead of dropping
         // only the incompatible node.
-        val singBoxConvertible = lines.all { line ->
+        val adapterRejections = mutableListOf<AdapterRejection>()
+        val singBoxConvertible = lines.map { line ->
             val scheme = line.substringBefore("://").lowercase()
-            scheme in singBoxShareSchemes && runCatching {
-                val descriptor = ShareLinkParser.parseDescriptor(line)
-                SingBoxRenderer.renderConfig(descriptor, 2080)
-            }.isSuccess
-        }
+            if (scheme !in singBoxShareSchemes) {
+                adapterRejections += AdapterRejection(
+                    protocol = scheme,
+                    stage = "PROTOCOL_GATE",
+                    exceptionType = "UnsupportedProtocol"
+                )
+                false
+            } else {
+                val descriptor = try {
+                    ShareLinkParser.parseDescriptor(line)
+                } catch (error: Exception) {
+                    val conversion = error as? ConversionException
+                    adapterRejections += AdapterRejection(
+                        protocol = scheme,
+                        stage = "PARSE",
+                        exceptionType = error.javaClass.simpleName,
+                        code = conversion?.code,
+                        field = conversion?.field
+                    )
+                    null
+                }
+                if (descriptor == null) {
+                    false
+                } else {
+                    try {
+                        SingBoxRenderer.renderConfig(descriptor, 2080)
+                        true
+                    } catch (error: Exception) {
+                        val conversion = error as? ConversionException
+                        adapterRejections += AdapterRejection(
+                            protocol = scheme,
+                            stage = "RENDER",
+                            exceptionType = error.javaClass.simpleName,
+                            code = conversion?.code,
+                            field = conversion?.field
+                        )
+                        false
+                    }
+                }
+            }
+        }.all { it }
         if (singBoxConvertible) {
             return RoutePlan(
                 Engine.SING_BOX, InputFormat.SHARE_LINK, unique.joinToString(","),
@@ -128,7 +174,8 @@ object EngineRoutePlanner {
             Engine.XRAY, InputFormat.SHARE_LINK, protocol,
             if (unique.size > 1) "MIXED_OR_UNSUPPORTED_SUBSCRIPTION_REQUIRES_XRAY_CONVERSION"
             else "SING_BOX_ADAPTER_UNSUPPORTED_XRAY_AUXILIARY_CANDIDATE",
-            true
+            true,
+            adapterRejections = adapterRejections
         )
     }
 

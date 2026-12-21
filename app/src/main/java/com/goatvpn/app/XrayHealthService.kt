@@ -541,19 +541,37 @@ class XrayHealthService : Service() {
                 )
 
                 for ((targetName, targetUrl) in targets) {
+                    val attemptStartedNs = System.nanoTime()
                     val measurement = download16KiB(
                         targetUrl,
                         network = network
                     )
+                    val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - attemptStartedNs)
                     totalBytes += measurement.bytes
+                    DiagnosticLogger.record(
+                        category = "HEALTH",
+                        event = "RESERVE_DIRECT_CONTROL_ATTEMPT",
+                        level = if (measurement.complete) "INFO" else "WARN",
+                        module = "XrayHealthService",
+                        message = measurement.reason.orEmpty(),
+                        fields = mapOf(
+                            "networkHandle" to network.networkHandle,
+                            "target" to targetName,
+                            "complete" to measurement.complete,
+                            "bytesRead" to measurement.bytes,
+                            "requiredBytes" to PROBE_BYTES,
+                            "elapsedMs" to elapsedMs,
+                            "reason" to measurement.reason
+                        )
+                    )
                     if (measurement.complete) {
                         Log.i(
                             TAG,
-                            "DIRECT_CONTROL_HEALTHY network=$network target=$targetName bytes=${measurement.bytes}"
+                            "DIRECT_CONTROL_HEALTHY network=$network target=$targetName bytes=${measurement.bytes} elapsedMs=$elapsedMs"
                         )
                         return Triple(true, totalBytes, null)
                     }
-                    failures += "network=$network target=$targetName reason=${measurement.reason}"
+                    failures += "network=$network target=$targetName bytes=${measurement.bytes}/$PROBE_BYTES elapsedMs=$elapsedMs reason=${measurement.reason}"
                 }
             }
 
@@ -663,6 +681,30 @@ class XrayHealthService : Service() {
             else -> Unit
         }
         if (desiredEngine !in setOf("XRAY", "SING_BOX")) desiredEngine = "XRAY"
+        DiagnosticLogger.record(
+            category = "ENGINE",
+            event = "ENGINE_ROUTE_DECISION",
+            module = "XrayHealthService",
+            message = routePlan?.reason.orEmpty(),
+            fields = mapOf(
+                "configId" to configId,
+                "configFingerprint" to fingerprint,
+                "inputFormat" to routePlan?.format?.name,
+                "protocol" to routePlan?.protocol,
+                "plannedEngine" to plannedEngine,
+                "selectedEngine" to desiredEngine,
+                "routeReason" to routePlan?.reason,
+                "adapterRejections" to routePlan?.adapterRejections?.map { rejection ->
+                    mapOf(
+                        "protocol" to rejection.protocol,
+                        "stage" to rejection.stage,
+                        "exceptionType" to rejection.exceptionType,
+                        "code" to rejection.code,
+                        "field" to rejection.field
+                    )
+                }.orEmpty()
+            )
+        )
         DiagnosticLogger.record(
             category = "ENGINE",
             event = "RESERVE_ENGINE_SELECTED",

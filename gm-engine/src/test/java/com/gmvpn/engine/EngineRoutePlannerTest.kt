@@ -203,4 +203,22 @@ class EngineRoutePlannerTest {
         }
     }
 
+    @Test fun unsupportedSingBoxTransportExposesExactAdapterRejectionStage() {
+        val plan = EngineRoutePlanner.plan(
+            "vless://11111111-1111-4111-8111-111111111111@example.com:443?type=xhttp&encryption=none"
+        )
+        assertEquals(EngineRoutePlanner.Engine.XRAY, plan.engine)
+        assertTrue(plan.adapterRejections.isNotEmpty())
+        assertEquals("RENDER", plan.adapterRejections.first().stage)
+        assertEquals("UNSUPPORTED_FEATURE", plan.adapterRejections.first().code)
+        assertEquals("transport", plan.adapterRejections.first().field)
+    }
+
+    @Test fun missingCredentialsExposeParserFailureWithoutLoggingLinkContents() {
+        val plan = EngineRoutePlanner.plan("vless://example.com:443?encryption=none")
+        assertEquals(EngineRoutePlanner.Engine.XRAY, plan.engine)
+        assertEquals("PARSE", plan.adapterRejections.first().stage)
+        assertEquals("INVALID_SHARE_LINK", plan.adapterRejections.first().code)
+    }
+
 }
