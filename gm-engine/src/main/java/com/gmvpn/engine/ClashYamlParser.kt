@@ -108,7 +108,7 @@ object ClashYamlParser {
             groupTags[name]?.let { return it }
             return when (name.uppercase()) {
                 "DIRECT" -> { directNeeded = true; directTag }
-                "REJECT", "REJECT-DROP", "BLOCK" -> { blockNeeded = true; blockTag }
+                "REJECT", "BLOCK" -> { blockNeeded = true; blockTag }
                 else -> throw IllegalArgumentException("Unsupported or unresolved Clash group/rule member: $name")
             }
         }
