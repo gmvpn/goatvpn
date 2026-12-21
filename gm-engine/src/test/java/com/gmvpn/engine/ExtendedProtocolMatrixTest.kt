@@ -40,7 +40,7 @@ class ExtendedProtocolMatrixTest {
                     val actualType = if (expectedEngine == "sing-box") outbound.getString("type") else outbound.getString("protocol")
                     assertEquals(expectedType, actualType)
                 }
-                id == "clash-socks5" -> {
+                id.startsWith("clash-") -> {
                     val parsed = JSONObject(requireNotNull(ClashYamlParser.parse(input)))
                     assertEquals("sing-box", expectedEngine)
                     assertEquals(expectedType, parsed.getJSONArray("outbounds").getJSONObject(0).getString("type"))
