@@ -33,7 +33,7 @@ class ExtendedProtocolMatrixTest {
                     assertTrue(plan.singBoxFallbackEligible)
                     assertEquals(expectedType, plan.protocol)
                 }
-                id == "native-singbox-json" || id == "native-xray-json" -> {
+                id.startsWith("native-") -> {
                     val classified = requireNotNull(NativeConfigClassifier.classify(input))
                     assertEquals(expectedEngine, if (classified.kind == NativeConfigClassifier.Kind.SING_BOX) "sing-box" else "xray")
                     val outbound = classified.config.getJSONArray("outbounds").getJSONObject(0)
