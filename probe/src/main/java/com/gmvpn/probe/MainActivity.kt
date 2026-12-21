@@ -48,7 +48,7 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         ProbeCrashLog.install(applicationContext)
         ProbeCrashLog.mark(this, "ACTIVITY_ON_CREATE")
-        requestNotificationPermissionIfNeeded()
+        requestRuntimePermissionsIfNeeded()
 
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -263,19 +263,24 @@ class MainActivity : Activity() {
         super.onStop()
     }
 
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
+    private fun requestRuntimePermissionsIfNeeded() {
+        val requested = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED
         ) {
-            requestPermissions(
-                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                REQUEST_NOTIFICATIONS
-            )
+            requested += Manifest.permission.READ_PHONE_STATE
+        }
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requested += Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (requested.isNotEmpty()) {
+            requestPermissions(requested.toTypedArray(), REQUEST_RUNTIME_PERMISSIONS)
         }
     }
 
     companion object {
-        private const val REQUEST_NOTIFICATIONS = 100
+        private const val REQUEST_RUNTIME_PERMISSIONS = 100
     }
 }
