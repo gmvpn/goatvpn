@@ -5,7 +5,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.LinkProperties
 import android.telephony.TelephonyManager
 import android.telephony.TelephonyNetworkSpecifier
 import android.Manifest
@@ -223,6 +222,7 @@ class ProbeNetworkController(context: Context) {
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+            (connectivity.activeNetwork == null || connectivity.activeNetwork == network || connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) &&
             connectivity.boundNetworkForProcess == network
         if (!valid) ready = false
         return valid && ready
