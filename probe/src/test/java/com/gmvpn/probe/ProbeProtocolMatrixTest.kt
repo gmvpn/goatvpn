@@ -30,7 +30,7 @@ class ProbeProtocolMatrixTest {
                     assertTrue(plan.singBoxFallbackEligible)
                     assertEquals(expectedType, plan.protocol)
                 }
-                id == "native-singbox-json" || id == "native-xray-json" -> {
+                id.startsWith("native-") -> {
                     val classified = requireNotNull(NativeConfigClassifier.classify(input))
                     val expectedKind = if (fixture.getString("engine") == "sing-box") {
                         NativeConfigClassifier.Kind.SING_BOX
