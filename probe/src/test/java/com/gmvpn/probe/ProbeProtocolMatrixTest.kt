@@ -4,6 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProbeProtocolMatrixTest {
@@ -22,6 +23,12 @@ class ProbeProtocolMatrixTest {
                 "masque-xray" -> {
                     val config = JSONObject(requireNotNull(ExtendedXrayUriParser.parse(input)))
                     assertEquals(expectedType, config.getJSONArray("outbounds").getJSONObject(0).getString("protocol"))
+                }
+                fixture.getString("engine") == "xray" -> {
+                    val plan = com.gmvpn.engine.EngineRoutePlanner.plan(input)
+                    assertEquals(com.gmvpn.engine.EngineRoutePlanner.Engine.XRAY, plan.engine)
+                    assertTrue(plan.singBoxFallbackEligible)
+                    assertEquals(expectedType, plan.protocol)
                 }
                 "native-singbox-json", "native-xray-json" -> {
                     val classified = requireNotNull(NativeConfigClassifier.classify(input))
