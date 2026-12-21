@@ -145,12 +145,34 @@ class GoatVpnService : VpnService() {
         override fun duplicateTunFd(): ParcelFileDescriptor {
             val fd = tunInterface?.fd
                 ?: throw IllegalStateException("GoatVpnService TUN is not established")
-            return ParcelFileDescriptor.fromFd(fd)
+            return try {
+                ParcelFileDescriptor.fromFd(fd).also {
+                    DiagnosticLogger.record("NETWORK", "SINGBOX_HOST_TUN_FD_DUPLICATED", module = "GoatVpnService",
+                        fields = mapOf("fdAvailable" to true, "tunEstablished" to true,
+                            "callerPid" to android.os.Binder.getCallingPid()))
+                }
+            } catch (error: Throwable) {
+                DiagnosticLogger.error("NETWORK", "SINGBOX_HOST_TUN_FD_DUPLICATION_FAILED", "GoatVpnService", error,
+                    mapOf("tunEstablished" to (tunInterface != null), "callerPid" to android.os.Binder.getCallingPid()))
+                throw error
+            }
         }
 
         override fun protectSocket(socket: ParcelFileDescriptor): Boolean {
+            val startedAt = SystemClock.elapsedRealtime()
             return try {
-                protect(socket.fd)
+                val result = protect(socket.fd)
+                DiagnosticLogger.record("NETWORK", "SINGBOX_HOST_SOCKET_PROTECT_RESULT",
+                    level = if (result) "INFO" else "ERROR", module = "GoatVpnService",
+                    fields = mapOf("protected" to result, "fdAvailable" to true,
+                        "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt),
+                        "callerPid" to android.os.Binder.getCallingPid()))
+                result
+            } catch (error: Throwable) {
+                DiagnosticLogger.error("NETWORK", "SINGBOX_HOST_SOCKET_PROTECT_FAILED", "GoatVpnService", error,
+                    mapOf("fdAvailable" to true, "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt),
+                        "callerPid" to android.os.Binder.getCallingPid()))
+                throw error
             } finally {
                 runCatching { socket.close() }
             }
@@ -172,7 +194,21 @@ class GoatVpnService : VpnService() {
     }
 
     private fun startSingBoxCore(configJson: String): String {
-        val version = singBoxEngineClient.start(configJson, singBoxHost)
+        val startedAt = SystemClock.elapsedRealtime()
+        DiagnosticLogger.record("ENGINE", "SINGBOX_MAIN_START_REQUESTED", module = "GoatVpnService",
+            fields = mapOf("configBytes" to configJson.toByteArray(Charsets.UTF_8).size,
+                "tunAvailable" to (tunInterface != null), "tunFdAvailable" to (tunInterface?.fd != null),
+                "network" to physicalNetworkDiagnosticSnapshot()))
+        val version = try {
+            singBoxEngineClient.start(configJson, singBoxHost)
+        } catch (error: Throwable) {
+            DiagnosticLogger.error("ENGINE", "SINGBOX_MAIN_START_FAILED", "GoatVpnService", error,
+                mapOf("elapsedMs" to (SystemClock.elapsedRealtime() - startedAt),
+                    "tunAvailable" to (tunInterface != null)))
+            throw error
+        }
+        DiagnosticLogger.record("ENGINE", "SINGBOX_MAIN_START_SUCCEEDED", module = "GoatVpnService",
+            fields = mapOf("version" to version, "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)))
         DiagnosticLogger.record(
             category = "ENGINE",
             event = "SINGBOX_CORE_STARTED",
@@ -329,7 +365,22 @@ class GoatVpnService : VpnService() {
 
     private val dialerController = object : NativeXrayProtectCallback {
         override fun protectFd(fd: Long): Boolean {
-            return protect(fd.toInt())
+            val startedAt = SystemClock.elapsedRealtime()
+            return try {
+                val result = protect(fd.toInt())
+                DiagnosticLogger.record(
+                    category = "NETWORK", event = "XRAY_MAIN_SOCKET_PROTECT_RESULT",
+                    level = if (result) "INFO" else "ERROR", module = "GoatVpnService",
+                    fields = mapOf("protected" to result, "fdAvailable" to (fd >= 0L),
+                        "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt),
+                        "vpnActive" to (activeInstance != null))
+                )
+                result
+            } catch (error: Throwable) {
+                DiagnosticLogger.error("NETWORK", "XRAY_MAIN_SOCKET_PROTECT_FAILED", "GoatVpnService", error,
+                    mapOf("fdAvailable" to (fd >= 0L), "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)))
+                throw error
+            }
         }
     }
 
@@ -1056,6 +1107,23 @@ class GoatVpnService : VpnService() {
     }
 
     private fun startXray(xrayJson: String) {
+        val startedAt = SystemClock.elapsedRealtime()
+        val configSummary = runCatching {
+            val root = JSONObject(xrayJson)
+            val outbounds = root.optJSONArray("outbounds") ?: JSONArray()
+            mapOf(
+                "configBytes" to xrayJson.toByteArray(Charsets.UTF_8).size,
+                "inboundCount" to (root.optJSONArray("inbounds")?.length() ?: 0),
+                "outboundCount" to outbounds.length(),
+                "outboundTypes" to (0 until outbounds.length()).mapNotNull { outbounds.optJSONObject(it)?.optString("protocol") },
+                "routingRuleCount" to (root.optJSONObject("routing")?.optJSONArray("rules")?.length() ?: 0),
+                "dnsConfigured" to root.has("dns"),
+                "tunFdConfigured" to root.optJSONObject("env")?.has("xray.tun.fd")
+            )
+        }.getOrElse { mapOf("configSummaryError" to it.javaClass.simpleName) }
+        DiagnosticLogger.record("ENGINE", "XRAY_MAIN_START_REQUESTED", module = "GoatVpnService",
+            fields = configSummary + mapOf("tunAvailable" to (tunInterface != null),
+                "network" to physicalNetworkDiagnosticSnapshot()))
         xrayMetricsReadyLogged = false
 
         // Each Core instance starts with a clean log so exported diagnostics
@@ -1078,10 +1146,15 @@ class GoatVpnService : VpnService() {
         val payload = JSONObject()
             .put("xrayJson", xrayJson)
 
-        invokeLibXray(
-            method = "runXray",
-            payload = payload
-        )
+        try {
+            invokeLibXray(method = "runXray", payload = payload)
+            DiagnosticLogger.record("ENGINE", "XRAY_MAIN_START_SUCCEEDED", module = "GoatVpnService",
+                fields = mapOf("elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)))
+        } catch (error: Throwable) {
+            DiagnosticLogger.error("ENGINE", "XRAY_MAIN_START_FAILED", "GoatVpnService", error,
+                mapOf("elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)))
+            throw error
+        }
     }
 
     private fun getSingBoxTrafficSnapshot(): XrayTrafficSnapshot {
@@ -1655,11 +1728,41 @@ class GoatVpnService : VpnService() {
             ?: throw IllegalStateException("Unable to convert IPv6 address")
     }
 
+    private fun physicalNetworkDiagnosticSnapshot(): Map<String, Any?> {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = manager.activeNetwork
+        val caps = network?.let { manager.getNetworkCapabilities(it) }
+        val link = network?.let { manager.getLinkProperties(it) }
+        val transports = mutableListOf<String>()
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) transports += "CELLULAR"
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) transports += "WIFI"
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) transports += "ETHERNET"
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) transports += "VPN"
+        return mapOf(
+            "networkHandle" to network?.networkHandle, "transports" to transports,
+            "internet" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true),
+            "validated" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true),
+            "notVpn" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true),
+            "notMetered" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true),
+            "downstreamKbps" to caps?.linkDownstreamBandwidthKbps,
+            "upstreamKbps" to caps?.linkUpstreamBandwidthKbps,
+            "interfaceName" to link?.interfaceName,
+            "dnsServers" to link?.dnsServers?.mapNotNull { it.hostAddress },
+            "linkAddressCount" to link?.linkAddresses?.size,
+            "routeCount" to link?.routes?.size,
+            "proxyConfigured" to (link?.httpProxy != null)
+        )
+    }
+
     // ---------------------------------------------------------
     // ساخت TUN
     // ---------------------------------------------------------
 
     private fun createTunInterface(): Boolean {
+        DiagnosticLogger.record("NETWORK", "ANDROID_TUN_CREATE_BEGIN", module = "GoatVpnService",
+            fields = mapOf("ipv4Address" to "10.0.0.1/30", "ipv6Address" to "fd00:676f:6174::1/126",
+                "mtu" to 1300, "dnsServers" to listOf("1.1.1.1", "8.8.8.8"),
+                "network" to physicalNetworkDiagnosticSnapshot()))
         val builder = Builder()
 
         builder.setSession("GoatVPN")
@@ -1749,7 +1852,11 @@ class GoatVpnService : VpnService() {
                 "mtu" to 1300,
                 "ipv4Enabled" to true,
                 "ipv6Enabled" to true,
-                "excludedAppCount" to selectedApps.size
+                "excludedAppCount" to selectedApps.size,
+                "ipv4Address" to "10.0.0.1/30",
+                "ipv6Address" to "fd00:676f:6174::1/126",
+                "dnsServers" to listOf("1.1.1.1", "8.8.8.8"),
+                "network" to physicalNetworkDiagnosticSnapshot()
             )
         )
 
