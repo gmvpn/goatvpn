@@ -5,6 +5,12 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.net.LinkProperties
+import android.telephony.TelephonyManager
+import android.telephony.TelephonyNetworkSpecifier
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import org.json.JSONObject
 
@@ -24,9 +30,14 @@ class ProbeNetworkController(context: Context) {
     @Volatile private var selectedNetwork: Network? = null
     @Volatile private var ready = false
     @Volatile private var callback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var defaultCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var stateListener: ((Boolean, String) -> Unit)? = null
+    @Volatile private var selectionGeneration: Long = 0L
 
     @Synchronized
     fun requestNetwork(onState: (Boolean, String) -> Unit) {
+        stateListener = onState
+        registerDefaultNetworkMonitor()
         if (!ProbeProcessOwnership.isCurrent(ownershipToken)) {
             ProbeCrashLog.mark(appContext, "NETWORK_REQUEST_IGNORED_STALE_OWNER token=$ownershipToken")
             onState(false, "Network request belongs to an obsolete Probe service instance")
@@ -93,7 +104,7 @@ class ProbeNetworkController(context: Context) {
         callback = networkCallback
         try {
             connectivity.requestNetwork(request, networkCallback, NETWORK_REQUEST_TIMEOUT_MS)
-            ProbeCrashLog.mark(appContext, "DIRECT_NETWORK_REQUESTED transports=WIFI,CELLULAR vpnExcluded=true selection=active-default-then-first-stable")
+            ProbeCrashLog.mark(appContext, "DIRECT_NETWORK_REQUESTED transports=WIFI,CELLULAR vpnExcluded=true selection=android-default-network-followed")
         } catch (error: Exception) {
             callback = null
             ready = false
@@ -182,6 +193,10 @@ class ProbeNetworkController(context: Context) {
             return
         }
 
+        if (selectedNetwork != network) {
+            selectionGeneration += 1L
+            ProbeCrashLog.mark(appContext, "DIRECT_NETWORK_SELECTION_CHANGED generation=" + selectionGeneration + " previous=" + (selectedNetwork ?: "none") + " selected=" + network + " transport=" + transportName(caps))
+        }
         selectedNetwork = network
         ready = true
         val message = readyMessage()
@@ -213,22 +228,93 @@ class ProbeNetworkController(context: Context) {
         return valid && ready
     }
 
-    /** Network evidence persisted with each Probe result for Backend validation. */
+    /** Immutable evidence for the exact physical network selected by this controller. */
     fun networkMetadataJson(): JSONObject {
         val network = selectedNetwork
         val caps = network?.let { connectivity.getNetworkCapabilities(it) }
+        val link = network?.let { connectivity.getLinkProperties(it) }
         val transport = if (caps == null) "UNKNOWN" else transportName(caps)
         val processBound = network != null && connectivity.boundNetworkForProcess == network
-        val vpnBypassed = caps != null &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
-            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        val vpnBypassed = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        val subId = subscriptionId(caps)
         return JSONObject()
             .put("transport", transport)
             .put("process_bound", processBound)
             .put("vpn_bypassed", vpnBypassed)
             .put("internet_validated", caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
+            .put("network_id", network?.toString() ?: JSONObject.NULL)
+            .put("interface_name", link?.interfaceName ?: JSONObject.NULL)
+            .put("metered", caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true)
+            .put("subscription_id", subId ?: JSONObject.NULL)
+            .put("carrier_name", carrierName(subId) ?: JSONObject.NULL)
+            .put("selection_generation", selectionGeneration)
     }
 
+    fun isSameNetwork(snapshot: JSONObject): Boolean {
+        if (!isReady()) return false
+        val now = networkMetadataJson()
+        return snapshot.optLong("selection_generation", -1L) == now.optLong("selection_generation", -2L) &&
+            snapshot.optString("network_id") == now.optString("network_id") &&
+            snapshot.optString("transport") == now.optString("transport") &&
+            snapshot.optInt("subscription_id", -1) == now.optInt("subscription_id", -1)
+    }
+
+    private fun subscriptionId(caps: NetworkCapabilities?): Int? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return null
+        return (caps.networkSpecifier as? TelephonyNetworkSpecifier)?.subscriptionId?.takeIf { it >= 0 }
+    }
+
+    private fun carrierName(subscriptionId: Int?): String? {
+        if (subscriptionId == null || appContext.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return null
+        return runCatching {
+            val telephony = appContext.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
+            telephony.createForSubscriptionId(subscriptionId).simOperatorName?.trim()?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    private fun registerDefaultNetworkMonitor() {
+        if (defaultCallback != null) return
+        val monitor = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) { handleDefaultNetwork(network, "onAvailable") }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) { handleDefaultNetwork(network, "onCapabilitiesChanged", caps) }
+            override fun onLost(network: Network) {
+                if (selectedNetwork == network) invalidateForDefaultHandover("Android default network was lost: " + network)
+            }
+        }
+        defaultCallback = monitor
+        try {
+            connectivity.registerDefaultNetworkCallback(monitor)
+            ProbeCrashLog.mark(appContext, "DEFAULT_NETWORK_MONITOR_REGISTERED")
+        } catch (error: Exception) {
+            defaultCallback = null
+            ProbeCrashLog.recordException(appContext, "DEFAULT_NETWORK_MONITOR_REGISTER_FAILED", error)
+        }
+    }
+
+    private fun handleDefaultNetwork(network: Network, event: String, suppliedCaps: NetworkCapabilities? = null) {
+        if (!ProbeProcessOwnership.isCurrent(ownershipToken)) return
+        val caps = suppliedCaps ?: connectivity.getNetworkCapabilities(network) ?: return
+        val direct = (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        if (!direct) return
+        val selected = selectedNetwork
+        if (selected != null && selected != network) {
+            ProbeCrashLog.mark(appContext, "DEFAULT_NETWORK_HANDOVER event=" + event + " previous=" + selected + " current=" + network + " transport=" + transportName(caps))
+            invalidateForDefaultHandover("Android default Internet changed from " + selected + " to " + network)
+        }
+    }
+
+    @Synchronized private fun invalidateForDefaultHandover(reason: String) {
+        if (!ProbeProcessOwnership.isCurrent(ownershipToken)) return
+        ready = false
+        val previous = selectedNetwork
+        selectedNetwork = null
+        selectionGeneration += 1L
+        clearCallback()
+        ProbeCrashLog.mark(appContext, "DIRECT_NETWORK_INVALIDATED generation=" + selectionGeneration + " previous=" + (previous ?: "none") + " reason=" + reason)
+        stateListener?.invoke(false, reason + "; reacquiring current default Internet network")
+    }
     private fun readyMessage(): String {
         val caps = selectedNetwork?.let { connectivity.getNetworkCapabilities(it) }
         return "Direct ${if (caps == null) "Internet" else transportName(caps)} verified; Probe process bound to non-VPN network"
@@ -252,6 +338,9 @@ class ProbeNetworkController(context: Context) {
         val previousNetwork = selectedNetwork
         selectedNetwork = null
         clearCallback()
+        defaultCallback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
+        defaultCallback = null
+        stateListener = null
         // Serialize release with a new controller's ownership claim. A stale
         // shutdown thread must never clear a newer service's process binding.
         synchronized(ProbeProcessOwnership.lock) {
