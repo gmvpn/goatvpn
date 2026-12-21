@@ -1146,6 +1146,7 @@ class GoatVpnService : VpnService() {
                 var connection: HttpURLConnection? = null
                 var bytesRead = 0
                 var failure: String? = null
+                var failureKind = "UNKNOWN"
                 try {
                     val activeConnection =
                         vpnNetwork.openConnection(URL(address)) as HttpURLConnection
@@ -1194,11 +1195,19 @@ class GoatVpnService : VpnService() {
                         failure = "INCOMPLETE_BODY_$bytesRead/16384"
                     }
                 } catch (error: Exception) {
+                    failureKind = when (error) {
+                        is java.net.UnknownHostException -> "DNS_FAILURE"
+                        is java.net.SocketTimeoutException -> "NETWORK_TIMEOUT"
+                        is java.net.ConnectException -> "NETWORK_CONNECT_FAILURE"
+                        is java.net.NoRouteToHostException -> "NETWORK_ROUTE_FAILURE"
+                        is SecurityException -> "SOCKET_BINDING_PERMISSION"
+                        else -> "HTTPS_SMOKE_EXCEPTION"
+                    }
                     failure = error.javaClass.simpleName + ": " + error.message.orEmpty()
                 } finally {
                     runCatching { connection?.disconnect() }
                 }
-                failures += "$target=$failure"
+                failures += "$target=$failureKind:$failure"
                 DiagnosticLogger.record(
                     category = "ACTIVE",
                     event = "ACTIVE_CORE_SMOKE_TARGET_FAILED",
@@ -1209,6 +1218,7 @@ class GoatVpnService : VpnService() {
                         "engine" to activeEngine,
                         "target" to target,
                         "bytesRead" to bytesRead,
+                        "failureKind" to failureKind,
                         "reason" to failure,
                         "networkHandle" to vpnNetwork.networkHandle
                     )
