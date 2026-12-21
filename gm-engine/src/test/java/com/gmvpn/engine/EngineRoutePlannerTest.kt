@@ -189,10 +189,11 @@ class EngineRoutePlannerTest {
         }
     }
 
-    @Test fun legacyVmessBase64IsDelegatedToXrayAdapter() {
+    @Test fun standardVmessBase64IsHandledBySingBoxAdapter() {
         val plan = EngineRoutePlanner.plan("vmess://eyJhZGQiOiJleGFtcGxlLmNvbSIsInBvcnQiOiI0NDMiLCJpZCI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsImFpZCI6MCwibmV0IjoidGNwIn0=")
-        assertEquals(EngineRoutePlanner.Engine.XRAY, plan.engine)
-        assertTrue(plan.singBoxFallbackEligible)
+        assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
+        assertEquals("vmess", plan.protocol)
+        assertTrue(!plan.singBoxFallbackEligible)
     }
     @Test fun unconvertibleSingBoxOnlyLinkIsRejectedInsteadOfBecomingXrayCandidate() {
         try {
