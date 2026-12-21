@@ -1943,10 +1943,39 @@ class GoatVpnService : VpnService() {
         preferredEngine: CoreEngine? = null
     ): PreparedCoreConfig {
         val plan = EngineRoutePlanner.plan(rawConfig)
-        val selectedEngine = preferredEngine ?: when (plan.engine) {
-            EngineRoutePlanner.Engine.SING_BOX -> CoreEngine.SING_BOX
-            EngineRoutePlanner.Engine.XRAY -> CoreEngine.XRAY
+        val fingerprint = EngineCompatibilityStore.fingerprint(rawConfig)
+        val savedCompatibility = EngineCompatibilityStore.get(this, fingerprint)
+        val savedEngine = savedCompatibility?.engine?.let {
+            runCatching { CoreEngine.valueOf(it) }.getOrNull()
         }
+        val savedEngineCanHandleFormat = plan.format == EngineRoutePlanner.InputFormat.SHARE_LINK ||
+            (plan.format == EngineRoutePlanner.InputFormat.XRAY_JSON && savedEngine == CoreEngine.XRAY) ||
+            (plan.format == EngineRoutePlanner.InputFormat.SING_BOX_JSON && savedEngine == CoreEngine.SING_BOX) ||
+            (plan.format == EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY && savedEngine ==
+                if (plan.engine == EngineRoutePlanner.Engine.SING_BOX) CoreEngine.SING_BOX else CoreEngine.XRAY)
+        val plannedEngine = if (plan.engine == EngineRoutePlanner.Engine.SING_BOX) CoreEngine.SING_BOX else CoreEngine.XRAY
+        val selectedEngine = preferredEngine ?: if (savedEngineCanHandleFormat) savedEngine!! else plannedEngine
+        DiagnosticLogger.record(
+            category = "ENGINE",
+            event = "VPN_ENGINE_SELECTION",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "configFingerprint" to fingerprint,
+                "configId" to fingerprint,
+                "engine" to selectedEngine.name,
+                "plannerEngine" to plannedEngine.name,
+                "savedEngine" to savedCompatibility?.engine,
+                "compatibilityStatus" to savedCompatibility?.status,
+                "selectionSource" to when {
+                    preferredEngine != null -> "ROLLBACK_PREFERRED_ENGINE"
+                    savedEngineCanHandleFormat -> "PERSISTED_VERIFIED_COMPATIBILITY"
+                    else -> "ROUTE_PLANNER"
+                },
+                "routeReason" to plan.reason,
+                "protocol" to plan.protocol,
+                "inputFormat" to plan.format.name
+            )
+        )
         return when (selectedEngine) {
             CoreEngine.SING_BOX -> {
                 val json = when (plan.format) {

@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import java.security.MessageDigest
 import org.json.JSONObject
 import org.json.JSONArray
 import org.json.JSONTokener
@@ -1305,7 +1306,9 @@ class XrayTestClient(
     private data class TestEngineRouteDecision(
         val plan: EngineRoutePlanner.RoutePlan? = null,
         val errorCode: String? = null,
-        val errorMessage: String? = null
+        val errorMessage: String? = null,
+        val fingerprint: String? = null,
+        val compatibilitySource: String = "ROUTE_PLANNER"
     )
 
     /**
@@ -1314,17 +1317,40 @@ class XrayTestClient(
      * Xray can hide conversion bugs and produce misleading speed-test results.
      */
     private fun resolveTestEngineRoute(shareLink: String): TestEngineRouteDecision {
+        val fingerprint = EngineCompatibilityStore.fingerprint(shareLink)
         return try {
-            TestEngineRouteDecision(plan = EngineRoutePlanner.plan(shareLink))
+            val planned = EngineRoutePlanner.plan(shareLink)
+            val saved = EngineCompatibilityStore.get(appContext, fingerprint)
+            val savedEngine = saved?.engine?.let {
+                runCatching { EngineRoutePlanner.Engine.valueOf(it) }.getOrNull()
+            }
+            val canReuseSavedEngine = savedEngine != null &&
+                (planned.format == EngineRoutePlanner.InputFormat.SHARE_LINK ||
+                    (planned.format == EngineRoutePlanner.InputFormat.XRAY_JSON && savedEngine == EngineRoutePlanner.Engine.XRAY) ||
+                    (planned.format == EngineRoutePlanner.InputFormat.SING_BOX_JSON && savedEngine == EngineRoutePlanner.Engine.SING_BOX) ||
+                    (planned.format == EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY && savedEngine == planned.engine))
+            val effectivePlan = if (canReuseSavedEngine && savedEngine != planned.engine) {
+                planned.copy(
+                    engine = savedEngine!!,
+                    reason = "PERSISTED_ENGINE_COMPATIBILITY_VERIFIED"
+                )
+            } else planned
+            TestEngineRouteDecision(
+                plan = effectivePlan,
+                fingerprint = fingerprint,
+                compatibilitySource = if (canReuseSavedEngine) "PERSISTED_VERIFIED" else "ROUTE_PLANNER"
+            )
         } catch (error: EngineRoutePlanner.RouteException) {
             TestEngineRouteDecision(
                 errorCode = error.code,
-                errorMessage = error.message ?: error.javaClass.simpleName
+                errorMessage = error.message ?: error.javaClass.simpleName,
+                fingerprint = fingerprint
             )
         } catch (error: Exception) {
             TestEngineRouteDecision(
                 errorCode = "ROUTE_PLANNER_INTERNAL_ERROR",
-                errorMessage = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+                errorMessage = "${error.javaClass.simpleName}: ${error.message.orEmpty()}",
+                fingerprint = fingerprint
             )
         }
     }
@@ -1345,6 +1371,7 @@ class XrayTestClient(
             fields = mapOf(
                 "requestId" to requestId,
                 "testType" to testType,
+                "configFingerprint" to decision.fingerprint,
                 "errorCode" to decision.errorCode
             )
         )
@@ -1354,13 +1381,16 @@ class XrayTestClient(
         plan: EngineRoutePlanner.RoutePlan,
         testType: String,
         requestId: Long,
-        isRetry: Boolean
+        isRetry: Boolean,
+        configFingerprint: String? = null,
+        compatibilitySource: String = "ROUTE_PLANNER"
     ) {
         Log.i(
             TAG,
             "ENGINE_ROUTE_DECISION requestId=$requestId type=$testType engine=${plan.engine} " +
                 "protocol=${plan.protocol} format=${plan.format} reason=${plan.reason} " +
-                "singBoxFallbackEligible=${plan.singBoxFallbackEligible}"
+                "singBoxFallbackEligible=${plan.singBoxFallbackEligible} fingerprint=$configFingerprint " +
+                "compatibilitySource=$compatibilitySource"
         )
         DiagnosticLogger.record(
             category = "ENGINE",
@@ -1376,6 +1406,8 @@ class XrayTestClient(
                 "inputFormat" to plan.format.name,
                 "selectionReason" to plan.reason,
                 "singBoxFallbackEligible" to plan.singBoxFallbackEligible,
+                "configFingerprint" to configFingerprint,
+                "compatibilitySource" to compatibilitySource,
                 "isRetry" to isRetry
             )
         )
@@ -1387,8 +1419,53 @@ class XrayTestClient(
         result: XrayTestResult,
         testType: String,
         requestId: Long,
-        routePlan: EngineRoutePlanner.RoutePlan
+        routePlan: EngineRoutePlanner.RoutePlan,
+        configFingerprint: String? = null
     ) {
+        val engineVerified = (result.isPassed || result.isSlow) &&
+            result.downloadSpeedKbps?.let { it.isFinite() && it > 0.0 } == true &&
+            result.directHealthy != false
+        if (configFingerprint != null) {
+            if (engineVerified) {
+                runCatching {
+                    EngineCompatibilityStore.saveVerified(
+                        context = appContext,
+                        fingerprint = configFingerprint,
+                        engine = routePlan.engine.name,
+                        protocol = routePlan.protocol,
+                        reason = routePlan.reason
+                    )
+                }.onFailure { error ->
+                    DiagnosticLogger.error(
+                        category = "ENGINE",
+                        event = "ENGINE_COMPATIBILITY_PERSIST_FAILED",
+                        module = "XrayTestClient",
+                        error = error,
+                        fields = mapOf(
+                            "configFingerprint" to configFingerprint,
+                            "engine" to routePlan.engine.name
+                        )
+                    )
+                }
+            }
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = if (engineVerified) "ENGINE_COMPATIBILITY_VERIFIED" else "ENGINE_COMPATIBILITY_NOT_VERIFIED",
+                level = if (engineVerified) "INFO" else "WARN",
+                module = "XrayTestClient",
+                message = result.reason.orEmpty(),
+                fields = mapOf(
+                    "configFingerprint" to configFingerprint,
+                    "engine" to routePlan.engine.name,
+                    "testType" to testType,
+                    "status" to result.status,
+                    "engineVerified" to engineVerified,
+                    "downloadSpeedKbps" to result.downloadSpeedKbps,
+                    "directHealthy" to result.directHealthy,
+                    "selectionReason" to routePlan.reason
+                )
+            )
+        }
         DiagnosticLogger.record(
             category = "TEST",
             event = event,
@@ -1412,6 +1489,7 @@ class XrayTestClient(
                 "target1TtfbMs" to result.target1TtfbMs,
                 "target2TtfbMs" to result.target2TtfbMs,
                 "routeReason" to routePlan.reason,
+                "configFingerprint" to configFingerprint,
                 "protocol" to routePlan.protocol,
                 "inputFormat" to routePlan.format.name,
                 "resultReason" to result.reason
@@ -1536,7 +1614,7 @@ class XrayTestClient(
             )
         }
 
-        recordEngineRouteDecision(routePlan, testType, requestId, isRetry)
+        recordEngineRouteDecision(routePlan, testType, requestId, isRetry, routeDecision.fingerprint, routeDecision.compatibilitySource)
 
         if (routePlan.engine == EngineRoutePlanner.Engine.SING_BOX) {
             val runner = SingBoxAutomatedTestRunner(appContext)
@@ -1602,7 +1680,8 @@ class XrayTestClient(
                 result = singBoxResult,
                 testType = testType,
                 requestId = requestId,
-                routePlan = routePlan
+                routePlan = routePlan,
+                configFingerprint = routeDecision.fingerprint
             )
             return singBoxResult
         }
@@ -1668,7 +1747,8 @@ class XrayTestClient(
                 result = timeoutResult,
                 testType = testType,
                 requestId = requestId,
-                routePlan = routePlan
+                routePlan = routePlan,
+                configFingerprint = routeDecision.fingerprint
             )
             return timeoutResult
         }
@@ -1679,7 +1759,8 @@ class XrayTestClient(
             result = result,
             testType = testType,
             requestId = requestId,
-            routePlan = routePlan
+            routePlan = routePlan,
+            configFingerprint = routeDecision.fingerprint
         )
         return result.copy(engine = "xray")
     }
@@ -1800,7 +1881,7 @@ class XrayTestClient(
             "IPV6_TEST_SLOT_ACQUIRED " +
                 "requestId=$requestId timeout=${timeoutMs}ms"
         )
-        recordEngineRouteDecision(ipv6RoutePlan, "IPV6", requestId, isRetry = false)
+        recordEngineRouteDecision(ipv6RoutePlan, "IPV6", requestId, isRetry = false, configFingerprint = ipv6RouteDecision.fingerprint, compatibilitySource = ipv6RouteDecision.compatibilitySource)
 
         val result = withTimeoutOrNull(timeoutMs) {
 

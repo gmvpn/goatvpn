@@ -50,11 +50,10 @@ class EngineRoutePlannerTest {
         assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
     }
 
-    @Test fun plainShadowsocksShareLinkUsesXrayPrimary() {
+    @Test fun plainShadowsocksShareLinkUsesSingBoxPrimary() {
         val plan = EngineRoutePlanner.plan("ss://YWVzLTI1Ni1nY206cGFzcw@example.net:8388")
-        assertEquals(EngineRoutePlanner.Engine.XRAY, plan.engine)
-        assertEquals(EngineRoutePlanner.InputFormat.SHARE_LINK, plan.format)
-        assertEquals("XRAY_SHADOWSOCKS_PRIMARY", plan.reason)
+        assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
+        assertEquals("SING_BOX_SUBSCRIPTION_ADAPTER", plan.reason)
     }
 
     @Test fun singBoxEndpointOnlyJsonUsesSingBox() {
