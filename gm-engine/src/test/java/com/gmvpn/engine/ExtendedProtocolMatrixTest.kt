@@ -63,6 +63,16 @@ class ExtendedProtocolMatrixTest {
                             .map { outbounds.getJSONObject(it) }
                             .firstOrNull { it.optString("type") == expectedType }
                         assertNotNull("$id did not produce $expectedType", matching)
+                        if (id == "vmess-ws-tls") {
+                            val vmess = requireNotNull(matching)
+                            assertEquals("11111111-1111-4111-8111-111111111111", vmess.getString("uuid"))
+                            assertEquals(0, vmess.getInt("alter_id"))
+                            assertEquals("example.com", vmess.getJSONObject("tls").getString("server_name"))
+                            val transport = vmess.getJSONObject("transport")
+                            assertEquals("ws", transport.getString("type"))
+                            assertEquals("/ws", transport.getString("path"))
+                            assertEquals("cdn.example.com", transport.getJSONObject("headers").getString("Host"))
+                        }
                     }
                 }
             }
