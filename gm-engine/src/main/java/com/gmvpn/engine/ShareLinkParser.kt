@@ -240,13 +240,16 @@ object ShareLinkParser {
         var port = uri.port
         var auth: String? = uri.rawUserInfo?.let { percentDecode(it) }
 
-        if (host.isNullOrBlank()) {
-            // Legacy SIP002 feeds may percent-escape the Base64 payload or
-            // include padding/whitespace variants. Decode before splitting auth/host.
-            val payload = percentDecode(
-                uri.rawSchemeSpecificPart.substringBefore('#').substringBefore('?')
-                    .removePrefix("//")
-            ).trim()
+        // Legacy SIP002 form is ss://BASE64(method:password@host:port).
+        // java.net.URI may parse that Base64 token as a hostname, so host is
+        // non-empty even though credentials and endpoint are still encoded.
+        if (host.isNullOrBlank() || (auth.isNullOrBlank() && port == -1)) {
+            val rawPayload = if (host.isNullOrBlank()) {
+                uri.rawSchemeSpecificPart.substringBefore('#').substringBefore('?').removePrefix("//")
+            } else {
+                uri.rawAuthority?.substringBefore('#') ?: host.orEmpty()
+            }
+            val payload = percentDecode(rawPayload).trim()
             val decoded = decodeBase64(payload)
                 ?: throw ConversionException("INVALID_SHARE_LINK", "shadowsocks")
             val at = decoded.lastIndexOf('@')
