@@ -3,7 +3,7 @@ package com.goatvpn.app
 import com.goatvpn.app.engine.NativeXrayBridge
 import com.goatvpn.app.engine.NativeXrayProtectCallback
 import com.goatvpn.app.engine.ISingBoxVpnHost
-import com.goatvpn.app.engine.SingBoxTestEngineClient
+import com.goatvpn.app.engine.SingBoxReserveEngineClient
 import com.gmvpn.engine.EngineRoutePlanner
 import com.gmvpn.engine.SubscriptionTextNormalizer
 import com.gmvpn.engine.ShareLinkParser
@@ -126,7 +126,7 @@ class XrayHealthService : Service() {
     @Volatile private var reserveNetworkHandle: Long? = null
     @Volatile private var reserveShareLinkHash: Int? = null
     @Volatile private var reserveEngine: String? = null
-    @Volatile private var reserveSingBoxClient: SingBoxTestEngineClient? = null
+    @Volatile private var reserveSingBoxClient: SingBoxReserveEngineClient? = null
     @Volatile private var libXrayInitialized = false
     private val libXrayInitLock = Any()
 
@@ -861,7 +861,7 @@ class XrayHealthService : Service() {
             ensureDnsHijack = false
         )
 
-        val client = SingBoxTestEngineClient(applicationContext)
+        val client = SingBoxReserveEngineClient(applicationContext)
         reserveSingBoxClient = client
         reserveCoreRunning = true
         reserveEngine = "SING_BOX"

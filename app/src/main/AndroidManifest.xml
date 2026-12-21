@@ -59,6 +59,10 @@
             android:process=":singbox_test"
             android:exported="false" />
         <service
+            android:name=".engine.SingBoxReserveRuntimeService"
+            android:process=":singbox_reserve"
+            android:exported="false" />
+        <service
             android:name=".BridgeService"
             android:exported="false" />
         <service
