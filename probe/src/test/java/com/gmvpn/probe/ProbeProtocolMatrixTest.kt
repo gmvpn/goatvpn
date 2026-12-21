@@ -19,8 +19,8 @@ class ProbeProtocolMatrixTest {
             val id = fixture.getString("id")
             val input = fixture.getString("input")
             val expectedType = fixture.getString("type")
-            when (id) {
-                "masque-xray" -> {
+            when {
+                id == "masque-xray" -> {
                     val config = JSONObject(requireNotNull(ExtendedXrayUriParser.parse(input)))
                     assertEquals(expectedType, config.getJSONArray("outbounds").getJSONObject(0).getString("protocol"))
                 }
@@ -30,14 +30,14 @@ class ProbeProtocolMatrixTest {
                     assertTrue(plan.singBoxFallbackEligible)
                     assertEquals(expectedType, plan.protocol)
                 }
-                "native-singbox-json", "native-xray-json" -> {
+                id == "native-singbox-json" || id == "native-xray-json" -> {
                     val classified = requireNotNull(NativeConfigClassifier.classify(input))
                     val expectedKind = if (fixture.getString("engine") == "sing-box") {
                         NativeConfigClassifier.Kind.SING_BOX
                     } else NativeConfigClassifier.Kind.XRAY
                     assertEquals(expectedKind, classified.kind)
                 }
-                "clash-socks5" -> {
+                id == "clash-socks5" -> {
                     val config = JSONObject(requireNotNull(ClashYamlParser.parse(input)))
                     assertEquals(expectedType, config.getJSONArray("outbounds").getJSONObject(0).getString("type"))
                 }
