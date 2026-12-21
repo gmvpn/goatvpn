@@ -291,6 +291,8 @@ class ProbeForegroundService : Service() {
                         ProbeCrashLog.mark(this, "PROBE_CONFIG_STARTED batch=${job.batchId} index=${nextIndex + 1}/${job.configs.size} jobId=${config.jobId}")
                         val queueWaitMs = (System.currentTimeMillis() - job.queuedAtEpochMs).coerceAtLeast(0L)
                         val deadlineNs = started + TimeUnit.SECONDS.toNanos(120)
+                        val networkSnapshot = controller.networkMetadataJson()
+                        ProbeCrashLog.mark(this, "PROBE_CONFIG_NETWORK_SNAPSHOT batch=${job.batchId} jobId=${config.jobId} network=$networkSnapshot")
                         var health: ProbeTestRunner.Result? = null
                         var speed: ProbeTestRunner.Result? = null
                         var healthDurationMs: Long? = null
@@ -308,7 +310,7 @@ class ProbeForegroundService : Service() {
                             speed = combined.speed
                             healthDurationMs = combined.healthDurationMs
                             speedDurationMs = combined.speedDurationMs
-                            healthProcessBound = controller.isReady()
+                            healthProcessBound = controller.isSameNetwork(networkSnapshot)
                             if (!healthProcessBound) {
                                 // A proxy measurement made while the verified
                                 // network binding is lost cannot be published as
@@ -359,7 +361,7 @@ class ProbeForegroundService : Service() {
                             .put("speed_duration_ms", speedDurationMs ?: JSONObject.NULL)
                             .put("duration_ms", duration)
                             .put("failure_reason", if (failureReason.isBlank()) JSONObject.NULL else failureReason)
-                            .put("network", controller.networkMetadataJson())
+                            .put("network", networkSnapshot)
                             .put("submitted_at", isoTime(System.currentTimeMillis()))
                         results.put(result)
                         nextIndex += 1
@@ -481,7 +483,9 @@ class ProbeForegroundService : Service() {
                 ProbeCrashLog.mark(this, "MANUAL_TEST_REQUEUED requestId=${request.requestId} reason=DIRECT_NETWORK_CHANGED_BEFORE_START")
                 break
             }
-            val result = try {
+            val networkSnapshot = controller.networkMetadataJson()
+            ProbeCrashLog.mark(this, "MANUAL_TEST_NETWORK_SNAPSHOT requestId=${request.requestId} network=$networkSnapshot")
+            val measuredResult = try {
                 runner?.run(request.type, request.shareLink)
                     ?: ProbeTestRunner.Result(request.type, "INCONCLUSIVE", null, null, null, null,
                         null, null, 0, null, "Probe runner is unavailable")
@@ -491,6 +495,12 @@ class ProbeForegroundService : Service() {
                 ProbeTestRunner.Result(request.type, "INCONCLUSIVE", null, null, null, null,
                     null, null, 0, null, "${error.javaClass.simpleName}: ${error.message.orEmpty()}")
             }
+            val sameNetwork = controller.isSameNetwork(networkSnapshot)
+            val result = if (sameNetwork) measuredResult else measuredResult.copy(
+                status = "INCONCLUSIVE",
+                reason = listOfNotNull(measuredResult.reason, "Default network changed during manual test; result discarded").joinToString("; ")
+            )
+            ProbeCrashLog.mark(this, "MANUAL_TEST_NETWORK_VALIDATION requestId=${request.requestId} sameNetwork=$sameNetwork startNetwork=$networkSnapshot")
             ProbeCrashLog.mark(this, "MANUAL_TEST_FINISHED requestId=${request.requestId} result=${result.toJson()}")
             broadcastResult(result)
             updateNotification("Manual ${result.type}: ${result.status}")
