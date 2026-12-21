@@ -1184,7 +1184,21 @@ class XrayHealthService : Service() {
         // Native Core callbacks can arrive after this Service starts teardown.
         // Use the process-scoped bridge directly rather than this instance's
         // lease flag; the manager retains the binding for late callbacks.
-        return BridgeConnectionManager.protect(fd)
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        return try {
+            val result = BridgeConnectionManager.protect(fd)
+            DiagnosticLogger.record("NETWORK", "XRAY_HEALTH_SOCKET_PROTECT_RESULT",
+                level = if (result) "INFO" else "ERROR", module = "XrayHealthService",
+                fields = mapOf("protected" to result, "fdAvailable" to (fd >= 0L),
+                    "bridgeLeaseAcquired" to bridgeLeaseAcquired.get(),
+                    "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt)))
+            result
+        } catch (error: Throwable) {
+            DiagnosticLogger.error("NETWORK", "XRAY_HEALTH_SOCKET_PROTECT_FAILED", "XrayHealthService", error,
+                mapOf("fdAvailable" to (fd >= 0L), "bridgeLeaseAcquired" to bridgeLeaseAcquired.get(),
+                    "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt)))
+            throw error
+        }
     }
 
 
