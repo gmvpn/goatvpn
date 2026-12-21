@@ -111,8 +111,9 @@ copies. Android CI compares both Android copies with the canonical fixture;
 Backend CI compares its copy with the same pinned revision.
 
 The matrix covers VLESS/VMess/Trojan/Shadowsocks, Hysteria v1/v2, TUIC,
-AnyTLS, ShadowTLS, SOCKS/HTTP, SSH, NaiveProxy, WireGuard endpoint, MASQUE
-(Xray auxiliary), a supported Clash selector, and native sing-box/Xray JSON.
+AnyTLS, ShadowTLS, SOCKS/HTTP, SSH, NaiveProxy, WireGuard endpoint, MASQUE,
+XHTTP, KCP, Reality spiderX, HTTPUpgrade, nested Clash selectors/rules, and
+native sing-box/Xray JSON.
 Backend CI validates the generated documents with the pinned sing-box 1.14.9
 and Xray Core 26.10.31 binaries. Android CI runs the parser and engine-routing
 unit tests and builds both APKs. These checks prove schema/adapter consistency,
