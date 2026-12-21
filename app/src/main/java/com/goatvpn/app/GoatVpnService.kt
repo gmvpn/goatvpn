@@ -154,7 +154,6 @@ class GoatVpnService : VpnService() {
                         "callerPid" to android.os.Binder.getCallingPid(),
                         "ownership" to "CALLER_RECEIVES_DUPLICATE_AND_MUST_DETACH_OR_CLOSE"))
                 duplicate
-            }
             } catch (error: Throwable) {
                 DiagnosticLogger.error("NETWORK", "SINGBOX_HOST_TUN_FD_DUPLICATION_FAILED", "GoatVpnService", error,
                     mapOf("tunEstablished" to (tunInterface != null), "callerPid" to android.os.Binder.getCallingPid()))
