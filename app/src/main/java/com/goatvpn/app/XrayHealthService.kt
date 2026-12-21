@@ -9,6 +9,7 @@ import com.gmvpn.engine.SubscriptionTextNormalizer
 import com.gmvpn.engine.ShareLinkParser
 import com.gmvpn.engine.SingBoxRenderer
 import com.gmvpn.engine.SingBoxDnsNormalizer
+import com.gmvpn.engine.NativeOutboundRoutingPolicy
 
 import android.content.Context
 import android.content.Intent
@@ -653,9 +654,14 @@ class XrayHealthService : Service() {
         val shareLinkHash = shareLink.hashCode()
         val fingerprint = EngineCompatibilityStore.fingerprint(shareLink)
         val savedEngine = EngineCompatibilityStore.get(applicationContext, fingerprint)?.engine
-        val plannedEngine = runCatching { EngineRoutePlanner.plan(shareLink).engine.name }
-            .getOrDefault("XRAY")
+        val routePlan = runCatching { EngineRoutePlanner.plan(shareLink) }.getOrNull()
+        val plannedEngine = routePlan?.engine?.name ?: "XRAY"
         var desiredEngine = savedEngine ?: plannedEngine
+        when (routePlan?.format) {
+            EngineRoutePlanner.InputFormat.XRAY_JSON -> desiredEngine = "XRAY"
+            EngineRoutePlanner.InputFormat.SING_BOX_JSON -> desiredEngine = "SING_BOX"
+            else -> Unit
+        }
         if (desiredEngine !in setOf("XRAY", "SING_BOX")) desiredEngine = "XRAY"
         DiagnosticLogger.record(
             category = "ENGINE",
@@ -667,7 +673,11 @@ class XrayHealthService : Service() {
                 "savedEngine" to savedEngine,
                 "plannedEngine" to plannedEngine,
                 "selectedEngine" to desiredEngine,
-                "selectionSource" to if (savedEngine != null) "PERSISTED_VERIFIED_COMPATIBILITY" else "ROUTE_PLANNER"
+                "selectionSource" to when (routePlan?.format) {
+                    EngineRoutePlanner.InputFormat.XRAY_JSON,
+                    EngineRoutePlanner.InputFormat.SING_BOX_JSON -> "INPUT_FORMAT_REQUIRED"
+                    else -> if (savedEngine != null) "PERSISTED_VERIFIED_COMPATIBILITY" else "ROUTE_PLANNER"
+                }
             )
         )
 
@@ -814,7 +824,12 @@ class XrayHealthService : Service() {
                 category = "HEALTH",
                 event = "RESERVE_HEALTH_CORE_STARTED",
                 module = "XrayHealthService",
-                fields = mapOf("configId" to configId, "socksPort" to port)
+                fields = mapOf(
+                    "configId" to configId,
+                    "engine" to "XRAY",
+                    "socksPort" to port,
+                    "networkHandle" to networkHandle
+                )
             )
         } catch (error: Exception) {
             val stopped = stopReserveCore()
@@ -832,11 +847,28 @@ class XrayHealthService : Service() {
         networkHandle: Long?,
         shareLinkHash: Int
     ) {
-        val descriptors = ShareLinkParser.parseSubscriptionDescriptors(
-            SubscriptionTextNormalizer.decode(shareLink)
-        )
-        require(descriptors.isNotEmpty()) { "Reserve sing-box adapter produced no outbounds" }
-        val root = JSONObject(SingBoxRenderer.renderVpnConfig(descriptors))
+        val normalizedInput = SubscriptionTextNormalizer.decode(shareLink).trim()
+        val plan = EngineRoutePlanner.plan(shareLink)
+        val root = when (plan.format) {
+            EngineRoutePlanner.InputFormat.SHARE_LINK -> {
+                val descriptors = ShareLinkParser.parseSubscriptionDescriptors(normalizedInput)
+                require(descriptors.isNotEmpty()) { "Reserve sing-box adapter produced no outbounds" }
+                JSONObject(SingBoxRenderer.renderVpnConfig(descriptors))
+            }
+            EngineRoutePlanner.InputFormat.SING_BOX_JSON -> JSONObject(normalizedInput)
+            EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY ->
+                JSONObject().put("outbounds", JSONArray(normalizedInput))
+            else -> throw IllegalArgumentException(
+                "Reserve sing-box runtime cannot represent ${plan.format}"
+            )
+        }
+        val outbounds = root.optJSONArray("outbounds")
+            ?: throw IllegalArgumentException("Reserve sing-box config has no outbounds")
+        NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds)
+        val endpointTags = root.optJSONArray("endpoints")?.let { endpoints ->
+            (0 until endpoints.length()).mapNotNull { endpoints.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }.toSet()
+        }.orEmpty()
+        val selectedTag = NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTags)
         val port = ServerSocket(0).use { it.localPort }
         root.put(
             "inbounds",
@@ -849,12 +881,12 @@ class XrayHealthService : Service() {
             )
         )
         val route = root.optJSONObject("route") ?: JSONObject().also { root.put("route", it) }
-        route.put("final", "proxy")
+        NativeOutboundRoutingPolicy.setSingBoxFinal(route, selectedTag, outbounds)
         route.put("auto_detect_interface", false)
         route.put("rules", JSONArray())
         SingBoxDnsNormalizer.normalize(
             root,
-            remoteDnsDetour = "proxy",
+            remoteDnsDetour = selectedTag,
             addRemoteDnsWhenMissing = true,
             bootstrapDnsEndpoint = dnsEndpoint,
             ipFamily = "AUTO",
