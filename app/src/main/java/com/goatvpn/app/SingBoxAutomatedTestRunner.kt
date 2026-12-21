@@ -237,12 +237,19 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             port = try { portSocket.localPort } finally { portSocket.close() }
             val config = configFactory(port)
             ensureNotInterrupted()
+            DiagnosticLogger.record("ENGINE", "SINGBOX_AUTO_TEST_START_BEGIN", module = "SingBoxAutomatedTestRunner",
+                fields = mapOf("socksPort" to port, "thresholdKbps" to thresholdKbps, "timeoutMs" to timeoutMs,
+                    "ipFamily" to "AUTO", "configBytes" to config.toByteArray(Charsets.UTF_8).size))
+            val startAt = SystemClock.elapsedRealtime()
             val version = synchronized(engineStopLock) {
                 ensureNotInterrupted()
                 engineStopConfirmed = false
                 engine.start(config, hostBinder())
             }
             started = true
+            DiagnosticLogger.record("ENGINE", "SINGBOX_AUTO_TEST_START_SUCCEEDED", module = "SingBoxAutomatedTestRunner",
+                fields = mapOf("version" to version, "socksPort" to port,
+                    "elapsedMs" to (SystemClock.elapsedRealtime() - startAt)))
             Log.i(TAG, "SINGBOX_AUTO_TEST_STARTED engine=sing-box version=$version socksPort=$port")
 
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(1L))
@@ -263,12 +270,20 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 HEALTH_URL, Proxy.NO_PROXY, 8L * 1024L, deadline,
                 expect204 = true, network = directNetwork
             )
+            DiagnosticLogger.record("NETWORK", "SINGBOX_AUTO_TEST_DIRECT_HEALTH_RESULT",
+                level = if (directHealth.ok) "INFO" else "WARN", module = "SingBoxAutomatedTestRunner",
+                fields = mapOf("ok" to directHealth.ok, "ttfbMs" to directHealth.ttfbMs,
+                    "reason" to directHealth.reason, "directNetwork" to networkSnapshot(directNetwork)))
             if (!directHealth.ok) {
                 return inconclusive("direct health control failed: ${directHealth.reason}; proxy result cannot be attributed")
             }
 
             val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
             val health = request(HEALTH_URL, proxy, 8L * 1024L, deadline, expect204 = true)
+            DiagnosticLogger.record("NETWORK", "SINGBOX_AUTO_TEST_PROXY_HEALTH_RESULT",
+                level = if (health.ok) "INFO" else "WARN", module = "SingBoxAutomatedTestRunner",
+                fields = mapOf("ok" to health.ok, "ttfbMs" to health.ttfbMs, "reason" to health.reason,
+                    "proxyType" to "LOOPBACK_SOCKS", "socksPort" to port))
             if (!health.ok) {
                 return XrayTestResult(
                     status = "FAIL",
@@ -284,6 +299,15 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             val secondary = if (System.nanoTime() < deadline) {
                 request(DOWNLOAD_SECONDARY, proxy, MAX_BYTES, deadline)
             } else null
+            DiagnosticLogger.record("NETWORK", "SINGBOX_AUTO_TEST_DOWNLOAD_RESULTS", module = "SingBoxAutomatedTestRunner",
+                fields = mapOf(
+                    "primaryOk" to primary.ok, "primaryBytes" to primary.bytes,
+                    "primarySpeedKbps" to primary.speedKbps, "primaryTtfbMs" to primary.ttfbMs,
+                    "primaryReason" to primary.reason,
+                    "secondaryAttempted" to (secondary != null), "secondaryOk" to secondary?.ok,
+                    "secondaryBytes" to secondary?.bytes, "secondarySpeedKbps" to secondary?.speedKbps,
+                    "secondaryTtfbMs" to secondary?.ttfbMs, "secondaryReason" to secondary?.reason,
+                    "directNetwork" to networkSnapshot(directNetwork)))
             val measurements = listOfNotNull(primary, secondary)
                 .filter { it.bytes > 0L && it.speedKbps != null }
             val bestMeasured = measurements.maxByOrNull { it.speedKbps ?: 0.0 }
@@ -339,6 +363,8 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             Thread.currentThread().interrupt()
             return XrayTestResult(status = "CANCELLED", reason = "sing-box test cancelled", engine = "sing-box")
         } catch (error: Throwable) {
+            DiagnosticLogger.error("ENGINE", "SINGBOX_AUTO_TEST_EXCEPTION", "SingBoxAutomatedTestRunner", error,
+                mapOf("started" to started, "socksPort" to port, "engineStopConfirmed" to engineStopConfirmed))
             Log.e(TAG, "SINGBOX_AUTO_TEST_ERROR", error)
             return inconclusive("sing-box test setup/runtime error: ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
         } finally {
@@ -437,6 +463,27 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         DirectDnsResolver.select(linkProperties.dnsServers)?.endpoint
     }.getOrNull()
 
+    private fun networkSnapshot(network: Network): Map<String, Any?> {
+        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = connectivity.getNetworkCapabilities(network)
+        val link = connectivity.getLinkProperties(network)
+        val transports = mutableListOf<String>()
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) transports += "CELLULAR"
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) transports += "WIFI"
+        if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) transports += "ETHERNET"
+        return mapOf("networkHandle" to network.networkHandle, "transports" to transports,
+            "internet" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true),
+            "validated" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true),
+            "notVpn" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true),
+            "notMetered" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == true),
+            "downstreamKbps" to caps?.linkDownstreamBandwidthKbps,
+            "upstreamKbps" to caps?.linkUpstreamBandwidthKbps,
+            "interfaceName" to link?.interfaceName,
+            "dnsServers" to link?.dnsServers?.mapNotNull { it.hostAddress },
+            "routeCount" to link?.routes?.size,
+            "linkAddressCount" to link?.linkAddresses?.size)
+    }
+
     private fun selectDirectNetwork(): Network? = runCatching {
         val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         connectivity.allNetworks
@@ -455,7 +502,13 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 network to priority
             }
             .minByOrNull { it.second }
-            ?.first
+            ?.first.also { selected ->
+                DiagnosticLogger.record("NETWORK", "SINGBOX_AUTO_TEST_DIRECT_NETWORK_SELECTED",
+                    level = if (selected != null) "INFO" else "WARN", module = "SingBoxAutomatedTestRunner",
+                    fields = mapOf("selected" to (selected != null),
+                        "network" to selected?.let(::networkSnapshot),
+                        "availableNetworkCount" to connectivity.allNetworks.size))
+            }
     }.getOrNull()
 
     private fun isSocksReady(port: Int): Boolean = runCatching {
@@ -477,8 +530,18 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             throw UnsupportedOperationException("sing-box test runtime must not request a TUN")
         }
         override fun protectSocket(socket: ParcelFileDescriptor): Boolean {
+            val startedAt = SystemClock.elapsedRealtime()
             return try {
-                GoatVpnService.protectSocket(socket.fd)
+                val result = GoatVpnService.protectSocket(socket.fd)
+                DiagnosticLogger.record("NETWORK", "SINGBOX_TEST_SOCKET_PROTECT_RESULT",
+                    level = if (result) "INFO" else "ERROR", module = "SingBoxAutomatedTestRunner",
+                    fields = mapOf("protected" to result, "fdAvailable" to true,
+                        "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)))
+                result
+            } catch (error: Throwable) {
+                DiagnosticLogger.error("NETWORK", "SINGBOX_TEST_SOCKET_PROTECT_FAILED", "SingBoxAutomatedTestRunner", error,
+                    mapOf("fdAvailable" to true, "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)))
+                throw error
             } finally {
                 runCatching { socket.close() }
             }
