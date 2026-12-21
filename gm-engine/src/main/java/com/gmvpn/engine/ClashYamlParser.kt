@@ -117,7 +117,7 @@ object ClashYamlParser {
         val referencedGroups = linkedSetOf<String>()
         groupDefinitions.forEach { group ->
             val members = group.members.map(::resolveMember).distinct()
-            group.members.mapNotNull { it?.toString() }.filter { it in groupTags }.forEach(referencedGroups::add)
+            group.members.mapNotNull { it?.toString() }.filter { it in groupTags }.forEach { referencedGroups.add(it) }
             val selectedName = text(group.source, "selected")
             val defaultTag = if (selectedName != null) resolveMember(selectedName) else members.first()
             require(defaultTag in members) {
