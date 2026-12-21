@@ -60,6 +60,7 @@ class SingBoxEngineClient(context: Context) {
                             "component" to name?.flattenToShortString(), "boundFlag" to bound,
                             "reason" to "SERVICE_PROCESS_OR_BINDER_DISCONNECTED"
                         ))
+                        DiagnosticLogger.recordHistoricalProcessExitInfo(app, "${app.packageName}:singbox_engine")
                         Log.w(TAG, "SINGBOX_BIND_DISCONNECTED component=" + name)
                     }
 
@@ -69,6 +70,7 @@ class SingBoxEngineClient(context: Context) {
                         recordDiagnostic("SINGBOX_BIND_DIED", "ERROR", mapOf(
                             "component" to name?.flattenToShortString(), "boundFlag" to bound
                         ))
+                        DiagnosticLogger.recordHistoricalProcessExitInfo(app, "${app.packageName}:singbox_engine")
                         Log.e(TAG, "SINGBOX_BIND_DIED component=" + name)
                     }
 
