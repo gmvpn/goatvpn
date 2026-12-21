@@ -59,6 +59,7 @@ Adapter, Render, or CI native validation alone do not prove live-server connecti
 - The shared extended sing-box adapter now combines standard VLESS/VMess/Trojan/Shadowsocks/Hysteria2 descriptors with TUIC, AnyTLS, ShadowTLS, Hysteria v1, SOCKS, HTTP(S), SSH, NaiveProxy and WireGuard URI entries into one selector config. Probe uses the same standard descriptor renderer for mixed subscriptions rather than failing the whole subscription after the first non-standard URI.
 - The `shadowsocks://` alias is normalized to the canonical `ss://` form at ingestion and in Android subscription normalization; payload data is preserved.
 - The exact Core version/adapter acceptance is not proof of every option combination or live endpoint. Protocol fixture coverage and physical Redmi Note 9S / Irancell acceptance remain required.
+- XHTTP and KCP/mKCP-style links that are not representable by sing-box 1.14.9 are routed to the pinned Xray auxiliary path where the exact transport parameters are accepted; this is covered by shared XHTTP/KCP fallback fixtures. Do not infer support for other KCP header variants or arbitrary Xray transport fields without native-core validation.
 - Separate IPv4/IPv6 capability comparison and switching still require independent end-to-end device validation.
 
 ### Probe
