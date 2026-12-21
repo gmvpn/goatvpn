@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.os.IBinder
 import android.util.Log
+import com.goatvpn.app.DiagnosticLogger
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -26,6 +27,14 @@ class SingBoxEngineClient(context: Context) {
     private var bindLatch: CountDownLatch? = null
     private var bound = false
 
+    private fun recordDiagnostic(event: String, level: String = "INFO", fields: Map<String, Any?> = emptyMap(), error: Throwable? = null) {
+        DiagnosticLogger.record(
+            category = "ENGINE", event = event, level = level, module = "SingBoxEngineClient",
+            fields = fields + mapOf("clientPid" to android.os.Process.myPid(), "thread" to Thread.currentThread().name),
+            error = error
+        )
+    }
+
     private fun service(): ISingBoxEngine {
         synchronized(lock) {
             remote?.let { return it }
@@ -36,32 +45,48 @@ class SingBoxEngineClient(context: Context) {
                     override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                         remote = ISingBoxEngine.Stub.asInterface(binder)
                         latch.countDown()
+                        recordDiagnostic("SINGBOX_BIND_CONNECTED", fields = mapOf(
+                            "component" to name?.flattenToShortString(),
+                            "binderPresent" to (binder != null),
+                            "binderAlive" to (binder?.isBinderAlive == true),
+                            "binderPing" to runCatching { binder?.pingBinder() == true }.getOrDefault(false)
+                        ))
                         Log.i(TAG, "SINGBOX_BIND_CONNECTED component=" + name)
                     }
 
                     override fun onServiceDisconnected(name: ComponentName?) {
                         remote = null
+                        recordDiagnostic("SINGBOX_BIND_DISCONNECTED", "ERROR", mapOf(
+                            "component" to name?.flattenToShortString(), "boundFlag" to bound,
+                            "reason" to "SERVICE_PROCESS_OR_BINDER_DISCONNECTED"
+                        ))
                         Log.w(TAG, "SINGBOX_BIND_DISCONNECTED component=" + name)
                     }
 
                     override fun onBindingDied(name: ComponentName?) {
                         remote = null
                         latch.countDown()
+                        recordDiagnostic("SINGBOX_BIND_DIED", "ERROR", mapOf(
+                            "component" to name?.flattenToShortString(), "boundFlag" to bound
+                        ))
                         Log.e(TAG, "SINGBOX_BIND_DIED component=" + name)
                     }
 
                     override fun onNullBinding(name: ComponentName?) {
                         remote = null
                         latch.countDown()
+                        recordDiagnostic("SINGBOX_NULL_BINDING", "ERROR", mapOf("component" to name?.flattenToShortString()))
                         Log.e(TAG, "SINGBOX_NULL_BINDING component=" + name)
                     }
                 }
                 connection = nextConnection
+                recordDiagnostic("SINGBOX_BIND_REQUESTED", fields = mapOf("component" to SingBoxRuntimeService::class.java.name))
                 bound = app.bindService(
                     Intent(app, SingBoxRuntimeService::class.java),
                     nextConnection,
                     Context.BIND_AUTO_CREATE
                 )
+                recordDiagnostic("SINGBOX_BIND_RESULT", level = if (bound) "INFO" else "ERROR", fields = mapOf("bound" to bound))
                 check(bound) { "Unable to bind isolated sing-box runtime service" }
             }
             val latch = bindLatch
@@ -75,10 +100,26 @@ class SingBoxEngineClient(context: Context) {
     }
 
     fun start(configJson: String, host: ISingBoxVpnHost): String {
-        val engine = service()
-        engine.start(configJson, host)
-        check(engine.isRunning()) { "sing-box did not report a running service after start" }
-        return engine.engineVersion()
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        recordDiagnostic("SINGBOX_CLIENT_START_BEGIN", fields = mapOf("configBytes" to configJson.toByteArray(Charsets.UTF_8).size))
+        try {
+            val engine = service()
+            engine.start(configJson, host)
+            val isRunning = engine.isRunning()
+            recordDiagnostic("SINGBOX_CLIENT_START_RETURNED", fields = mapOf(
+                "isRunning" to isRunning, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt),
+                "binderAlive" to (remote?.asBinder()?.isBinderAlive == true)
+            ))
+            check(isRunning) { "sing-box did not report a running service after start" }
+            return engine.engineVersion()
+        } catch (error: Throwable) {
+            recordDiagnostic("SINGBOX_CLIENT_START_FAILED", "ERROR", mapOf(
+                "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt),
+                "errorType" to error.javaClass.name, "binderPresent" to (remote != null),
+                "binderAlive" to (remote?.asBinder()?.isBinderAlive == true)
+            ), error)
+            throw error
+        }
     }
 
     fun isRunning(): Boolean {
@@ -95,10 +136,22 @@ class SingBoxEngineClient(context: Context) {
         .getOrDefault(LongArray(5))
 
     fun stop(): Boolean {
-        val engine = remote ?: return !synchronized(lock) { bound }
+        val engine = remote ?: run {
+            val result = !synchronized(lock) { bound }
+            recordDiagnostic("SINGBOX_CLIENT_STOP_WITHOUT_REMOTE", level = if (result) "INFO" else "ERROR",
+                fields = mapOf("boundFlag" to synchronized(lock) { bound }, "result" to result))
+            return result
+        }
         val stopped = runCatching { engine.stop() }
-            .onFailure { Log.e(TAG, "SINGBOX_REMOTE_STOP_FAILED", it) }
+            .onFailure {
+                recordDiagnostic("SINGBOX_CLIENT_REMOTE_STOP_FAILED", "ERROR", mapOf(
+                    "binderAlive" to (remote?.asBinder()?.isBinderAlive == true)
+                ), it)
+                Log.e(TAG, "SINGBOX_REMOTE_STOP_FAILED", it)
+            }
             .getOrDefault(false)
+        recordDiagnostic("SINGBOX_CLIENT_STOP_RESULT", level = if (stopped) "INFO" else "ERROR",
+            fields = mapOf("stopped" to stopped, "binderAlive" to (remote?.asBinder()?.isBinderAlive == true)))
         if (stopped) unbindRuntimeService()
         return stopped
     }
