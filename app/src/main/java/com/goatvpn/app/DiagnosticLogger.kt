@@ -3,7 +3,6 @@ package com.goatvpn.app
 import android.content.Context
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
-import android.util.Base64
 import android.os.Build
 import android.os.Process
 import android.os.SystemClock
@@ -11,6 +10,7 @@ import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -127,11 +127,11 @@ object DiagnosticLogger {
                     else -> "UNKNOWN_OR_OTHER"
                 }
                 val traceIsText = info.reason != ApplicationExitInfo.REASON_CRASH_NATIVE
-                val tracePayload = if (traceBytes.isEmpty()) "" else if (traceIsText) {
-                    String(traceBytes, Charsets.UTF_8).take(12_000)
-                } else {
-                    Base64.encodeToString(traceBytes, Base64.NO_WRAP)
-                }
+                val traceText = if (traceIsText && traceBytes.isNotEmpty()) {
+                    sanitizeXrayLogLine(String(traceBytes, Charsets.UTF_8)).take(6000)
+                } else ""
+                val traceDigest = if (traceBytes.isEmpty()) "" else MessageDigest.getInstance("SHA-256")
+                    .digest(traceBytes).joinToString("") { "%02x".format(it) }
                 record(
                     category = "PROCESS",
                     event = "ANDROID_HISTORICAL_PROCESS_EXIT",
@@ -142,10 +142,10 @@ object DiagnosticLogger {
                     )) "ERROR" else "WARN",
                     module = "DiagnosticLogger",
                     message = info.description.orEmpty().take(2000) +
-                        if (tracePayload.isNotBlank()) {
-                            if (traceIsText) "\nTRACE_TEXT:\n$tracePayload"
-                            else "\nTRACE_PROTOBUF_BASE64:$tracePayload"
-                        } else "",
+                        if (traceText.isNotBlank()) "\nTRACE_TEXT_SANITIZED:\n$traceText"
+                        else if (info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE && traceBytes.isNotEmpty())
+                            "\nNATIVE_TOMBSTONE_CAPTURED_BUT_BINARY_CONTENT_OMITTED_FOR_SECRET_SAFETY"
+                        else "",
                     fields = mapOf(
                         "expectedProcessName" to expectedProcessName,
                         "processName" to info.processName,
@@ -159,7 +159,8 @@ object DiagnosticLogger {
                         "exitTimestamp" to info.timestamp,
                         "traceAvailable" to traceBytes.isNotEmpty(),
                         "traceBytesCaptured" to traceBytes.size,
-                        "traceEncoding" to if (traceBytes.isEmpty()) "NONE" else if (traceIsText) "UTF8_TEXT" else "PROTOBUF_BASE64",
+                        "traceEncoding" to if (traceBytes.isEmpty()) "NONE" else if (traceIsText) "SANITIZED_UTF8_TEXT" else "PROTOBUF_OMITTED",
+                        "traceSha256" to traceDigest,
                         "traceTruncatedAtBytes" to (traceBytes.size == 24 * 1024)
                     )
                 )
