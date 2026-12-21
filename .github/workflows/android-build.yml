@@ -36,6 +36,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Checkout canonical GMVPN protocol fixtures
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-engine
+          ref: 9241adaec68fe571d9c0f513796369a632031098
+          path: shared-engine
+
+      - name: Verify Android and Probe fixtures match the canonical matrix
+        run: |
+          set -euo pipefail
+          cmp shared-engine/fixtures/protocol-uris.json gm-engine/src/test/resources/protocol-uris.json
+          cmp shared-engine/fixtures/protocol-uris.json probe/src/test/resources/protocol-uris.json
+
       - name: Checkout pinned libXray source
         uses: actions/checkout@v4
         with:
