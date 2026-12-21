@@ -1956,30 +1956,6 @@ class XrayTestClient(
                 reason = "IPv6 engine route rejected [${ipv6RouteDecision.errorCode}]: ${ipv6RouteDecision.errorMessage}"
             )
         }
-        if (ipv6RoutePlan.engine != EngineRoutePlanner.Engine.XRAY) {
-            Log.i(TAG, "IPV6_TEST_SKIPPED engine=${ipv6RoutePlan.engine} reason=${ipv6RoutePlan.reason}")
-            DiagnosticLogger.record(
-                category = "ENGINE",
-                event = "ENGINE_ROUTE_DECISION",
-                level = "INFO",
-                module = "XrayTestClient",
-                message = "IPv6 test currently uses Xray service only; skipped for non-Xray route",
-                fields = mapOf(
-                    "testType" to "IPV6",
-                    "engine" to ipv6RoutePlan.engine.name.lowercase(),
-                    "protocol" to ipv6RoutePlan.protocol,
-                    "inputFormat" to ipv6RoutePlan.format.name,
-                    "selectionReason" to ipv6RoutePlan.reason,
-                    "decision" to "SKIPPED_UNSUPPORTED_BY_IPV6_TEST_PATH"
-                )
-            )
-            return XrayTestResult(
-                status = "INCONCLUSIVE",
-                reason = "IPv6 test path supports Xray only; selected engine=${ipv6RoutePlan.engine}; ${ipv6RoutePlan.reason}",
-                engine = ipv6RoutePlan.engine.name.lowercase()
-            )
-        }
-
         if (activeHealthPending) {
 
             Log.i(
@@ -2031,6 +2007,98 @@ class XrayTestClient(
                 "requestId=$requestId timeout=${timeoutMs}ms"
         )
         recordEngineRouteDecision(ipv6RoutePlan, "IPV6", requestId, isRetry = false, configFingerprint = ipv6RouteDecision.fingerprint, compatibilitySource = ipv6RouteDecision.compatibilitySource)
+
+        if (ipv6RoutePlan.engine == EngineRoutePlanner.Engine.SING_BOX) {
+            val runner = SingBoxAutomatedTestRunner(appContext)
+            activeSingBoxRunner = runner
+            var completed = false
+            val measured = try {
+                withTimeoutOrNull(timeoutMs) {
+                    withContext(Dispatchers.IO) {
+                        val configId = ipv6RouteDecision.fingerprint
+                            ?: EngineCompatibilityStore.fingerprint(shareLink)
+                        ConfigTrafficGate.withRoleAndConfigLocks(
+                            context = appContext,
+                            configId = configId,
+                            owner = "SINGBOX_IPV6_TEST",
+                            roleLockKey = configId
+                        ) {
+                            if (ipv6RoutePlan.format == EngineRoutePlanner.InputFormat.SHARE_LINK) {
+                                runner.run(
+                                    shareLink = shareLink,
+                                    thresholdKbps = 0.0,
+                                    timeoutMs = timeoutMs,
+                                    ipFamily = "IPV6"
+                                )
+                            } else {
+                                val nativeConfig = buildSingBoxNativeTestConfig(shareLink, ipv6RoutePlan)
+                                runner.runNativeConfig(
+                                    configJson = nativeConfig,
+                                    thresholdKbps = 0.0,
+                                    timeoutMs = timeoutMs,
+                                    ipFamily = "IPV6"
+                                )
+                            }
+                        }
+                    }
+                }.also { completed = it != null }
+            } catch (error: Exception) {
+                val classification = EngineFailureClassifier.classify(error)
+                DiagnosticLogger.record(
+                    category = "ENGINE",
+                    event = "SINGBOX_IPV6_FAILURE_CLASSIFIED",
+                    level = "WARN",
+                    module = "XrayTestClient",
+                    message = classification.evidence,
+                    fields = mapOf(
+                        "requestId" to requestId,
+                        "configFingerprint" to ipv6RouteDecision.fingerprint,
+                        "failureKind" to classification.kind.name,
+                        "fallbackEligible" to classification.fallbackEligible
+                    )
+                )
+                XrayTestResult(
+                    status = "INCONCLUSIVE",
+                    reason = "sing-box IPv6 test failed [${classification.kind}]: ${error.message.orEmpty()}",
+                    engine = "sing-box"
+                )
+            } finally {
+                if (!completed) runner.cancel()
+                activeSingBoxRunner = null
+                releaseTestSlotIfOwned(requestId)
+            }
+            val ipv6Result = when {
+                measured == null -> XrayTestResult(
+                    status = "INCONCLUSIVE",
+                    reason = "sing-box IPv6 test timed out after ${timeoutMs}ms",
+                    engine = "sing-box"
+                )
+                measured.status == "PASS" || measured.status == "SLOW" ->
+                    measured.copy(status = "SUPPORTED", engine = "sing-box")
+                else -> measured.copy(
+                    status = "INCONCLUSIVE",
+                    reason = "IPv6 capability was not proven; ${measured.reason.orEmpty()}",
+                    engine = "sing-box"
+                )
+            }
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = "SINGBOX_IPV6_TEST_RESULT",
+                level = if (ipv6Result.status == "SUPPORTED") "INFO" else "WARN",
+                module = "XrayTestClient",
+                message = ipv6Result.reason.orEmpty(),
+                fields = mapOf(
+                    "requestId" to requestId,
+                    "configFingerprint" to ipv6RouteDecision.fingerprint,
+                    "engine" to "sing-box",
+                    "ipFamily" to "IPV6",
+                    "status" to ipv6Result.status,
+                    "downloadSpeedKbps" to ipv6Result.downloadSpeedKbps,
+                    "proxyBytesRead" to ipv6Result.proxyBytesRead
+                )
+            )
+            return ipv6Result
+        }
 
         val result = withTimeoutOrNull(timeoutMs) {
 

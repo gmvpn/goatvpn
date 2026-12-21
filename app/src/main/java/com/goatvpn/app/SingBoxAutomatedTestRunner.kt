@@ -78,9 +78,11 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     fun run(
         shareLink: String,
         thresholdKbps: Double,
-        timeoutMs: Long = 120_000L
+        timeoutMs: Long = 120_000L,
+        ipFamily: String = "AUTO"
     ): XrayTestResult {
         require(shareLink.isNotBlank()) { "empty sing-box share link" }
+        require(ipFamily.uppercase() in setOf("AUTO", "IPV4", "IPV6")) { "invalid sing-box test IP family: $ipFamily" }
         return runWithConfig(thresholdKbps, timeoutMs) { port ->
             val descriptor = ShareLinkParser.parseDescriptor(shareLink)
             val root = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
@@ -89,6 +91,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 remoteDnsDetour = "proxy",
                 addRemoteDnsWhenMissing = true,
                 bootstrapDnsEndpoint = selectBootstrapDnsEndpoint(),
+                ipFamily = ipFamily,
                 ensureDnsHijack = false
             )
             root.toString()
@@ -98,9 +101,11 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     fun runNativeConfig(
         configJson: String,
         thresholdKbps: Double,
-        timeoutMs: Long = 120_000L
+        timeoutMs: Long = 120_000L,
+        ipFamily: String = "AUTO"
     ): XrayTestResult {
         require(configJson.isNotBlank()) { "empty sing-box native config" }
+        require(ipFamily.uppercase() in setOf("AUTO", "IPV4", "IPV6")) { "invalid sing-box test IP family: $ipFamily" }
         return runWithConfig(thresholdKbps, timeoutMs) { port ->
             val root = JSONObject(configJson)
             val inbounds = org.json.JSONArray().put(
@@ -203,6 +208,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 remoteDnsDetour = effectiveSelectedTag,
                 addRemoteDnsWhenMissing = dnsServerCount == 0,
                 bootstrapDnsEndpoint = bootstrapDnsEndpoint,
+                ipFamily = ipFamily,
                 ensureDnsHijack = false
             )
             Log.i(

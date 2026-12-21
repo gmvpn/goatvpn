@@ -150,17 +150,28 @@ class SingBoxRuntimeService : Service() {
             statusClientConnected = false
             trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
             val server = Libbox.newCommandServer(commandHandler(host), platformInterface(host))
+            var startupStage = "COMMAND_SERVER_START"
             try {
                 Log.i(TAG, "SINGBOX_COMMAND_SERVER_START_BEGIN")
                 server.start()
+                startupStage = "CONFIG_CHECK"
                 Log.i(TAG, "SINGBOX_CONFIG_CHECK_BEGIN")
-                Libbox.checkConfig(configJson)
+                try {
+                    Libbox.checkConfig(configJson)
+                } catch (error: Throwable) {
+                    Log.e(TAG, "SINGBOX_STRUCTURAL_CONFIG_REJECTION stage=CONFIG_CHECK", error)
+                    throw IllegalStateException(
+                        "SINGBOX_STRUCTURAL_CONFIG_REJECTION: Libbox.checkConfig rejected the VPN config",
+                        error
+                    )
+                }
                 Log.i(TAG, "SINGBOX_CONFIG_CHECK_OK version=" + Libbox.version())
                 val overrides = OverrideOptions().apply {
                     autoRedirect = false
                     includePackage = emptyStringIterator()
                     excludePackage = emptyStringIterator()
                 }
+                startupStage = "SERVICE_START"
                 Log.i(TAG, "SINGBOX_SERVICE_START_BEGIN")
                 server.startOrReloadService(configJson, overrides)
                 commandServer = server
@@ -177,7 +188,15 @@ class SingBoxRuntimeService : Service() {
                 runCatching { server.closeService() }
                 runCatching { server.close() }
                 Log.e(TAG, "SINGBOX_START_FAILED type=" + error.javaClass.simpleName, error)
-                throw IllegalStateException("sing-box failed to start: " + (error.message ?: error.javaClass.simpleName), error)
+                val failurePrefix = if (startupStage == "CONFIG_CHECK") {
+                    "SINGBOX_STRUCTURAL_CONFIG_REJECTION"
+                } else {
+                    "SINGBOX_RUNTIME_START_FAILURE"
+                }
+                throw IllegalStateException(
+                    "$failurePrefix stage=$startupStage: " + (error.message ?: error.javaClass.simpleName),
+                    error
+                )
             }
         }
         // CommandClient.connect() performs a blocking local handshake. Run it

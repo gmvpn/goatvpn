@@ -2573,6 +2573,8 @@ class GoatVpnService : VpnService() {
             return@withLock false
         }
 
+        var selectedPreparedCore = newPreparedCore
+
         // Prepare the previous engine/config rollback before stopping the old core.
         val rollbackPreparedCore = try {
             oldConfig?.let {
@@ -2594,15 +2596,15 @@ class GoatVpnService : VpnService() {
 
         Log.i(
             "GoatVPN",
-            "SWITCH_START mode=$switchMode oldEngine=$oldEngine newEngine=${newPreparedCore.engine} " +
+            "SWITCH_START mode=$switchMode oldEngine=$oldEngine newEngine=${selectedPreparedCore.engine} " +
                 "old=${oldConfig?.id} new=${latestConfig.id}"
         )
         DiagnosticLogger.record(
             category = "ENGINE", event = "ENGINE_ROUTE_SELECTED",
             module = "GoatVpnService",
             fields = mapOf(
-                "engine" to newPreparedCore.engine,
-                "protocol" to newPreparedCore.protocol,
+                "engine" to selectedPreparedCore.engine,
+                "protocol" to selectedPreparedCore.protocol,
                 "configId" to latestConfig.id,
                 "reason" to EngineRoutePlanner.plan(latestConfig.config).reason
             )
@@ -2636,22 +2638,72 @@ class GoatVpnService : VpnService() {
                         "INITIAL_BOOTSTRAP_SWITCH_NO_EXISTING_CORE_TO_STOP"
                     )
                 }
-                if (oldEngine == CoreEngine.XRAY && newPreparedCore.engine == CoreEngine.SING_BOX) {
+                if (oldEngine == CoreEngine.XRAY && selectedPreparedCore.engine == CoreEngine.SING_BOX) {
                     resetXrayDnsResolverSafely()
                 }
 
                 replacementStartAttempted = true
-                startCore(newPreparedCore.engine, newPreparedCore.json)
+                try {
+                    startCore(selectedPreparedCore.engine, selectedPreparedCore.json)
+                } catch (startError: Exception) {
+                    val classification = EngineFailureClassifier.classify(startError)
+                    val routePlan = EngineRoutePlanner.plan(latestConfig.config)
+                    val fallbackProtocols = setOf("vless", "vmess", "trojan", "shadowsocks", "ss", "socks")
+                    val protocols = routePlan.protocol.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+                    val canFallbackToXray = selectedPreparedCore.engine == CoreEngine.SING_BOX &&
+                        classification.fallbackEligible &&
+                        routePlan.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
+                        protocols.isNotEmpty() && protocols.all { it in fallbackProtocols }
+                    DiagnosticLogger.record(
+                        category = "ENGINE",
+                        event = if (canFallbackToXray) "VPN_SINGBOX_XRAY_FALLBACK_REQUESTED" else "VPN_SINGBOX_FALLBACK_REJECTED",
+                        level = if (canFallbackToXray) "WARN" else "ERROR",
+                        module = "GoatVpnService",
+                        message = classification.evidence,
+                        fields = mapOf(
+                            "configId" to latestConfig.id,
+                            "configFingerprint" to EngineCompatibilityStore.fingerprint(latestConfig.config),
+                            "selectedEngine" to selectedPreparedCore.engine.name,
+                            "failureKind" to classification.kind.name,
+                            "fallbackEligible" to classification.fallbackEligible,
+                            "fallbackAllowedForProtocol" to (routePlan.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
+                                protocols.isNotEmpty() && protocols.all { it in fallbackProtocols }),
+                            "protocol" to routePlan.protocol
+                        ),
+                        error = startError
+                    )
+                    if (!canFallbackToXray) throw startError
+                    val xrayPrepared = prepareCoreConfig(
+                        fd = fd,
+                        rawConfig = latestConfig.config,
+                        ipFamily = initialIpFamily,
+                        preferredEngine = CoreEngine.XRAY
+                    )
+                    selectedPreparedCore = xrayPrepared
+                    DiagnosticLogger.record(
+                        category = "ENGINE",
+                        event = "VPN_SINGBOX_XRAY_FALLBACK_STARTING",
+                        level = "WARN",
+                        module = "GoatVpnService",
+                        fields = mapOf(
+                            "configId" to latestConfig.id,
+                            "configFingerprint" to EngineCompatibilityStore.fingerprint(latestConfig.config),
+                            "fallbackEngine" to xrayPrepared.engine.name,
+                            "protocol" to xrayPrepared.protocol
+                        )
+                    )
+                    startCore(xrayPrepared.engine, xrayPrepared.json)
+                }
 
-                if (!isCoreRunning(newPreparedCore.engine)) {
+                if (!isCoreRunning(selectedPreparedCore.engine)) {
                     throw IllegalStateException(
-                        "Replacement " + newPreparedCore.engine + " engine is not running"
+                        "Replacement " + selectedPreparedCore.engine + " engine is not running"
                     )
                 }
 
                 activeConfig = latestConfig
                 activeConfigId = latestConfig.id
-                activeEngine = newPreparedCore.engine
+                activeEngine = selectedPreparedCore.engine
                 // A running native process is not enough: verify that a real
                 // 16 KiB HTTPS response traverses Android's VPN Network before
                 // persisting or publishing this config as Active.
@@ -2743,9 +2795,9 @@ class GoatVpnService : VpnService() {
                     )
                 )
 
-                val replacementStopped = stopCoreSafely(newPreparedCore.engine)
+                val replacementStopped = stopCoreSafely(selectedPreparedCore.engine)
                 if (replacementStopped &&
-                    newPreparedCore.engine == CoreEngine.XRAY &&
+                    selectedPreparedCore.engine == CoreEngine.XRAY &&
                     oldEngine == CoreEngine.SING_BOX
                 ) {
                     resetXrayDnsResolverSafely()
@@ -2754,7 +2806,7 @@ class GoatVpnService : VpnService() {
                     // Do not launch the old Core while the failed replacement
                     // may still be alive. Keep the runtime pointer aligned with
                     // the Core that is actually reported as running.
-                    val observedCoreRunning = runCatching { isCoreRunning(newPreparedCore.engine) }.getOrNull()
+                    val observedCoreRunning = runCatching { isCoreRunning(selectedPreparedCore.engine) }.getOrNull()
                     when (observedCoreRunning) {
                         true -> {
                             val runningConfig = if (replacementStartAttempted) {
@@ -2764,12 +2816,12 @@ class GoatVpnService : VpnService() {
                             }
                             activeConfig = runningConfig
                             activeConfigId = runningConfig?.id
-                            activeEngine = if (replacementStartAttempted) newPreparedCore.engine else oldEngine
+                            activeEngine = if (replacementStartAttempted) selectedPreparedCore.engine else oldEngine
                         }
                         false, null -> {
                             activeConfig = null
                             activeConfigId = null
-                            activeEngine = newPreparedCore.engine
+                            activeEngine = selectedPreparedCore.engine
                         }
                     }
                     broadcastStatus(STATUS_FAILED)
