@@ -107,7 +107,7 @@ class SingBoxReserveRuntimeService : Service() {
                 basePath = base.absolutePath
                 workingPath = work.absolutePath
                 tempPath = temp.absolutePath
-                fixAndroidStack = false
+                fixAndroidStack = true
                 commandServerListenPort = 0
                 commandServerSecret = ""
                 logMaxLines = 1500L
