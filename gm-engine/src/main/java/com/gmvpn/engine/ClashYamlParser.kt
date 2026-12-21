@@ -75,7 +75,11 @@ object ClashYamlParser {
             val source: Map<*, *>,
             val members: List<*>
         )
-        val rawGroups = root["proxy-groups"] as? List<*> ?: emptyList<Any>()
+        val rawGroups = when (val value = root["proxy-groups"]) {
+            null -> emptyList<Any>()
+            is List<*> -> value
+            else -> throw IllegalArgumentException("Clash proxy-groups must be a list")
+        }
         val groupTags = linkedMapOf<String, String>()
         val groupDefinitions = mutableListOf<GroupDefinition>()
         rawGroups.forEachIndexed { index, value ->
@@ -149,7 +153,11 @@ object ClashYamlParser {
         }
 
         val routeRules = JSONArray()
-        val rawRules = root["rules"] as? List<*> ?: emptyList<Any>()
+        val rawRules = when (val value = root["rules"]) {
+            null -> emptyList<Any>()
+            is List<*> -> value
+            else -> throw IllegalArgumentException("Clash rules must be a list")
+        }
         rawRules.forEachIndexed { ruleIndex, rawRule ->
             val ruleText = rawRule?.toString() ?: throw IllegalArgumentException("Invalid Clash rule at index $ruleIndex")
             val parts = ruleText.split(',').map { it.trim() }
