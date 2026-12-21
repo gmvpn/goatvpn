@@ -98,8 +98,7 @@ object DiagnosticLogger {
             var newest = lastRecorded
             for (info in exits) {
                 val traceBytes = runCatching {
-                    val input = info.traceInputStream ?: return@runCatching ByteArray(0)
-                    input.use { stream ->
+                    info.traceInputStream?.use { stream ->
                         val output = ByteArrayOutputStream()
                         val buffer = ByteArray(4096)
                         var total = 0
@@ -110,7 +109,7 @@ object DiagnosticLogger {
                             total += count
                         }
                         output.toByteArray()
-                    }
+                    } ?: ByteArray(0)
                 }.getOrDefault(ByteArray(0))
                 val reasonName = when (info.reason) {
                     ApplicationExitInfo.REASON_EXIT_SELF -> "EXIT_SELF"
