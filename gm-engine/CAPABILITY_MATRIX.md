@@ -115,7 +115,8 @@ AnyTLS, ShadowTLS, SOCKS/HTTP, SSH, NaiveProxy, WireGuard endpoint, MASQUE,
 XHTTP, KCP, Reality spiderX, HTTPUpgrade, nested Clash selectors/rules, and
 native sing-box/Xray JSON.
 Backend CI validates the generated documents with the pinned sing-box 1.14.9
-and Xray Core 26.10.31 binaries. Android CI runs the parser and engine-routing
+and Xray Core 26.10.31 binaries (18 sing-box and 5 Xray cases in the latest
+successful run; 222 backend tests passed). Android CI runs the parser and engine-routing
 unit tests and builds both APKs. These checks prove schema/adapter consistency,
 not connectivity to a live endpoint; device-level DNS, UDP/QUIC, TUN, network
 binding and lifecycle acceptance remains a separate required step.
