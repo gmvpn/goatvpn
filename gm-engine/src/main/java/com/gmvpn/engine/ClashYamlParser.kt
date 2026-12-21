@@ -171,7 +171,10 @@ object ClashYamlParser {
                 return@forEachIndexed
             }
             require(parts.size >= 3) { "Invalid Clash rule at index $ruleIndex" }
-            val target = resolveMember(parts.last())
+            val ipRule = kind in setOf("IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR")
+            if (!ipRule) require(parts.size == 3) { "Unsupported Clash rule option: $ruleText" }
+            val targetIndex = if (ipRule) 2 else parts.lastIndex
+            val target = resolveMember(parts[targetIndex])
             val value = parts[1]
             val field = when (kind) {
                 "DOMAIN" -> "domain"
@@ -190,13 +193,11 @@ object ClashYamlParser {
                     ?: throw IllegalArgumentException("Unsupported Clash port rule: $ruleText")
                 values = JSONArray().put(port)
             } else {
-                if (kind in setOf("IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR")) {
-                    val flags = parts.subList(2, parts.lastIndex)
+                if (ipRule) {
+                    val flags = parts.drop(3)
                     require(flags.all { it.equals("no-resolve", true) }) {
                         "Unsupported Clash IP rule option: $ruleText"
                     }
-                } else {
-                    require(parts.size == 3) { "Unsupported Clash rule option: $ruleText" }
                 }
                 values = JSONArray().put(value)
             }
