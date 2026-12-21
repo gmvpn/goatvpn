@@ -1640,6 +1640,7 @@ class XrayTestClient(
                 )
             )
             var completed = false
+            var singBoxFailure: Throwable? = null
             val singBoxResult = try {
                 val measured = withTimeoutOrNull(timeoutMs) {
                     withContext(Dispatchers.IO) {
@@ -1689,6 +1690,7 @@ class XrayTestClient(
                     engine = "sing-box"
                 )
             } catch (error: Exception) {
+                singBoxFailure = error
                 val classification = EngineFailureClassifier.classify(error)
                 DiagnosticLogger.record(
                     category = "ENGINE",
@@ -1732,6 +1734,104 @@ class XrayTestClient(
                 routePlan = routePlan,
                 configFingerprint = routeDecision.fingerprint
             )
+            val failureClassification = EngineFailureClassifier.classify(singBoxFailure)
+            val xrayCompatibleProtocols = setOf("vless", "vmess", "trojan", "shadowsocks", "ss", "socks")
+            val protocolParts = routePlan.protocol.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+            val xrayCanRepresentInput = routePlan.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
+                protocolParts.isNotEmpty() && protocolParts.all { it in xrayCompatibleProtocols }
+            if (failureClassification.fallbackEligible && xrayCanRepresentInput && !activeHealthPending) {
+                DiagnosticLogger.record(
+                    category = "ENGINE",
+                    event = "SINGBOX_TO_XRAY_FALLBACK_REQUESTED",
+                    level = "WARN",
+                    module = "XrayTestClient",
+                    message = failureClassification.evidence,
+                    fields = mapOf(
+                        "requestId" to requestId,
+                        "testType" to testType,
+                        "configFingerprint" to routeDecision.fingerprint,
+                        "fromEngine" to "sing-box",
+                        "toEngine" to "xray",
+                        "fallbackReason" to failureClassification.kind.name,
+                        "protocol" to routePlan.protocol
+                    )
+                )
+                val fallbackRequestId = acquireTestSlot(timeoutMs)
+                if (fallbackRequestId != null && !activeHealthPending) {
+                    val fallbackPlan = routePlan.copy(
+                        engine = EngineRoutePlanner.Engine.XRAY,
+                        reason = "SING_BOX_STRUCTURAL_REJECTION_XRAY_FALLBACK",
+                        singBoxFallbackEligible = false
+                    )
+                    recordEngineRouteDecision(
+                        fallbackPlan,
+                        "$testType-XRAY-FALLBACK",
+                        fallbackRequestId,
+                        isRetry = true,
+                        configFingerprint = routeDecision.fingerprint,
+                        compatibilitySource = "STRUCTURAL_SING_BOX_REJECTION"
+                    )
+                    val fallbackResult = withTimeoutOrNull(timeoutMs) {
+                        suspendCancellableCoroutine<XrayTestResult> { continuation ->
+                            continuation.invokeOnCancellation {
+                                cancelServiceTest(fallbackRequestId, "SINGBOX_STRUCTURAL_FALLBACK_CANCELLED")
+                            }
+                            startTestWithReservedSlot(
+                                requestId = fallbackRequestId,
+                                shareLink = shareLink,
+                                testType = "$testType-XRAY-FALLBACK",
+                                isRetry = true,
+                                slowThresholdKbps = slowThresholdKbps,
+                                coordinationConfigId = coordinationConfigId,
+                                coordinationLockKey = coordinationLockKey,
+                                diagnosticRunId = diagnosticRunId
+                            ) { result ->
+                                if (continuation.isActive) continuation.resume(result)
+                            }
+                        }
+                    } ?: XrayTestResult(
+                        status = "INCONCLUSIVE",
+                        reason = "Xray fallback response timed out after structural sing-box rejection",
+                        engine = "xray"
+                    )
+                    recordEngineTestResult(
+                        event = "XRAY_STRUCTURAL_FALLBACK_RESULT",
+                        engine = "xray",
+                        result = fallbackResult,
+                        testType = "$testType-XRAY-FALLBACK",
+                        requestId = fallbackRequestId,
+                        routePlan = fallbackPlan,
+                        configFingerprint = routeDecision.fingerprint
+                    )
+                    DiagnosticLogger.record(
+                        category = "ENGINE",
+                        event = "SINGBOX_TO_XRAY_FALLBACK_COMPLETED",
+                        level = if (fallbackResult.status == "PASS") "INFO" else "WARN",
+                        module = "XrayTestClient",
+                        message = fallbackResult.reason.orEmpty(),
+                        fields = mapOf(
+                            "requestId" to fallbackRequestId,
+                            "originalRequestId" to requestId,
+                            "configFingerprint" to routeDecision.fingerprint,
+                            "fallbackStatus" to fallbackResult.status,
+                            "fallbackSpeedKbps" to fallbackResult.downloadSpeedKbps
+                        )
+                    )
+                    return fallbackResult.copy(engine = "xray")
+                }
+                DiagnosticLogger.record(
+                    category = "ENGINE",
+                    event = "SINGBOX_TO_XRAY_FALLBACK_SKIPPED",
+                    level = "WARN",
+                    module = "XrayTestClient",
+                    message = if (activeHealthPending) "Active Health has priority" else "Fallback test slot unavailable",
+                    fields = mapOf(
+                        "requestId" to requestId,
+                        "configFingerprint" to routeDecision.fingerprint,
+                        "fallbackEligible" to true
+                    )
+                )
+            }
             return singBoxResult
         }
 
