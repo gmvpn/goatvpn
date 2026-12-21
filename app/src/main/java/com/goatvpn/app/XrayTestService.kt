@@ -546,6 +546,8 @@ class XrayTestService : VpnService() {
             .sortedBy { it.second }
 
         if (candidates.isEmpty()) {
+            DiagnosticLogger.record("NETWORK", "XRAY_TEST_DIRECT_NETWORK_UNAVAILABLE", level = "WARN",
+                module = "XrayTestService", fields = mapOf("availableNetworkCount" to connectivityManager.allNetworks.size))
             return DirectNetworkInfo(
                 network = null,
                 dnsServer = null,
@@ -554,7 +556,7 @@ class XrayTestService : VpnService() {
         }
 
         val rejectedDnsServers = mutableListOf<String>()
-        for ((network, _, _) in candidates) {
+        for ((network, _, capabilities) in candidates) {
             ensureTestNotCancelled()
 
             val linkProperties = connectivityManager.getLinkProperties(network)
@@ -577,6 +579,24 @@ class XrayTestService : VpnService() {
                 module = TAG,
                 fields = mapOf(
                     "network" to network.toString(),
+                    "networkHandle" to network.networkHandle,
+                    "transport" to when {
+                        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WIFI"
+                        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "CELLULAR"
+                        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ETHERNET"
+                        else -> "OTHER"
+                    },
+                    "internet" to capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                    "validated" to capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    "notVpn" to capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
+                    "notMetered" to capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                    "downstreamKbps" to capabilities.linkDownstreamBandwidthKbps,
+                    "upstreamKbps" to capabilities.linkUpstreamBandwidthKbps,
+                    "interfaceName" to linkProperties?.interfaceName,
+                    "dnsServers" to dnsServers.mapNotNull { it.hostAddress },
+                    "linkAddressCount" to linkProperties?.linkAddresses?.size,
+                    "routeCount" to linkProperties?.routes?.size,
+                    "proxyConfigured" to (linkProperties?.httpProxy != null),
                     "dnsEndpoint" to selection.endpoint,
                     "dnsSource" to selection.source,
                     "rejectedDnsServers" to allRejected,
@@ -609,6 +629,16 @@ class XrayTestService : VpnService() {
                 module = TAG,
                 fields = mapOf(
                     "network" to fallbackNetwork.toString(),
+                    "networkHandle" to fallbackNetwork.networkHandle,
+                    "transport" to candidates.firstOrNull()?.third?.let { caps ->
+                        when {
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "WIFI"
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "CELLULAR"
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ETHERNET"
+                            else -> "OTHER"
+                        }
+                    },
+                    "dnsServersRejected" to rejectedDnsServers,
                     "dnsEndpoint" to fallback.endpoint,
                     "dnsSource" to fallback.source,
                     "rejectedDnsServers" to fallback.rejectedServers
