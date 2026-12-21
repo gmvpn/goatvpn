@@ -71,6 +71,15 @@ class NativeConfigClassifierTest {
     }
 
     @Test
+    fun rejectsMixedSingBoxAndXrayOutboundArrays() {
+        assertNull(
+            NativeConfigClassifier.classify(
+                """{"outbounds":[{"type":"vless","tag":"singbox"},{"protocol":"vless","tag":"xray"}]}"""
+            )
+        )
+    }
+
+    @Test
     fun rejectsUnrecognizedJson() {
         assertNull(NativeConfigClassifier.classify("""{"hello":"world"}"""))
         assertNull(NativeConfigClassifier.classify("""not json"""))
