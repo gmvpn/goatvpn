@@ -336,8 +336,8 @@ object DiagnosticLogger {
                     message = info.description.orEmpty().take(2000) +
                         if (traceText.isNotBlank()) "\nTRACE_TEXT_SANITIZED:\n$traceText"
                         else if (nativeTombstone.isNotEmpty())
-                            "\nNATIVE_TOMBSTONE_PARSED signal=" + nativeTombstone["signalName"].orEmpty() +
-                                " abort=" + nativeTombstone["abortMessage"].orEmpty()
+                            "\nNATIVE_TOMBSTONE_PARSED signal=" + (nativeTombstone["signalName"] as? String).orEmpty() +
+                                " abort=" + (nativeTombstone["abortMessage"] as? String).orEmpty()
                         else if (info.reason == ApplicationExitInfo.REASON_CRASH_NATIVE && traceBytes.isNotEmpty())
                             "\nNATIVE_TOMBSTONE_CAPTURED_BUT_PARSE_FAILED"
                         else "",
