@@ -846,24 +846,29 @@ class GoatVpnService : VpnService() {
         payload: JSONObject = JSONObject()
     ): JSONObject {
 
+        val startedAt = SystemClock.elapsedRealtime()
+        val trace = method in setOf("runXray", "stopXray", "setDNS", "resetDNS", "getFreePorts")
+        if (trace) DiagnosticLogger.record("ENGINE", "XRAY_MAIN_NATIVE_CALL_BEGIN", module = "GoatVpnService",
+            fields = mapOf("method" to method, "payloadBytes" to payload.toString().toByteArray(Charsets.UTF_8).size))
         val request = JSONObject()
             .put("apiVersion", 3)
             .put("method", method)
             .put("payload", payload)
 
-        val responseText = NativeXrayBridge.invokeNative(request.toString())
-        val response = JSONObject(responseText)
-
-        if (!response.optBoolean("success")) {
-            throw IllegalStateException(
-                response.optString(
-                    "error",
-                    "Xray operation failed"
-                )
-            )
+        try {
+            val responseText = NativeXrayBridge.invokeNative(request.toString())
+            val response = JSONObject(responseText)
+            if (!response.optBoolean("success")) {
+                throw IllegalStateException(response.optString("error", "Xray operation failed"))
+            }
+            if (trace) DiagnosticLogger.record("ENGINE", "XRAY_MAIN_NATIVE_CALL_SUCCEEDED", module = "GoatVpnService",
+                fields = mapOf("method" to method, "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)))
+            return response
+        } catch (error: Throwable) {
+            if (trace) DiagnosticLogger.error("ENGINE", "XRAY_MAIN_NATIVE_CALL_FAILED", "GoatVpnService", error,
+                mapOf("method" to method, "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)))
+            throw error
         }
-
-        return response
     }
 
     /**
