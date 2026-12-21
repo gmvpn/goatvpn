@@ -37,7 +37,7 @@ class ProbeProtocolMatrixTest {
                     } else NativeConfigClassifier.Kind.XRAY
                     assertEquals(expectedKind, classified.kind)
                 }
-                id == id.startsWith("clash-") -> {
+                id.startsWith("clash-") -> {
                     val config = JSONObject(requireNotNull(ClashYamlParser.parse(input)))
                     assertEquals(expectedType, config.getJSONArray("outbounds").getJSONObject(0).getString("type"))
                 }
