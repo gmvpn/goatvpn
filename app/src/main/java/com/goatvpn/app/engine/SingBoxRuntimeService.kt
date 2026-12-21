@@ -456,37 +456,67 @@ class SingBoxRuntimeService : Service() {
     private fun platformInterface(host: ISingBoxVpnHost): PlatformInterface {
         val handler = InvocationHandler { proxy, method, args ->
             when (method.name) {
-                "usePlatformAutoDetectInterfaceControl" -> true
+                "usePlatformAutoDetectInterfaceControl" -> {
+                    recordDiagnostic("SINGBOX_PLATFORM_PROTECT_CONTROL_QUERIED", fields = mapOf("enabled" to true))
+                    true
+                }
                 "autoDetectInterfaceControl" -> {
+                    val startedAt = SystemClock.elapsedRealtime()
                     val fd = (args?.firstOrNull() as? Number)?.toInt()
                         ?: throw IllegalStateException("sing-box protect callback did not include a socket fd")
-                    val socket = ParcelFileDescriptor.fromFd(fd)
-                    val protected = try {
-                        host.protectSocket(socket)
-                    } finally {
-                        runCatching { socket.close() }
+                    recordDiagnostic("SINGBOX_SOCKET_PROTECT_BEGIN", fields = mapOf("fdAvailable" to true))
+                    try {
+                        val socket = ParcelFileDescriptor.fromFd(fd)
+                        val protected = try { host.protectSocket(socket) } finally { runCatching { socket.close() } }
+                        recordDiagnostic("SINGBOX_SOCKET_PROTECT_RESULT",
+                            level = if (protected) "INFO" else "ERROR",
+                            fields = mapOf("protected" to protected, "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)))
+                        if (!protected) throw IllegalStateException("VpnService.protect() rejected sing-box socket")
+                        null
+                    } catch (error: Throwable) {
+                        recordDiagnostic("SINGBOX_SOCKET_PROTECT_FAILED", "ERROR", error.message.orEmpty(),
+                            fields = mapOf("elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)), error = error)
+                        throw error
                     }
-                    if (!protected) throw IllegalStateException("VpnService.protect() rejected sing-box socket fd=" + fd)
-                    null
                 }
                 "openTun" -> {
+                    val startedAt = SystemClock.elapsedRealtime()
                     val options = args?.firstOrNull() as? TunOptions
                         ?: throw IllegalStateException("sing-box openTun callback omitted TunOptions")
-                    check(!options.autoRoute) { "sing-box requested auto_route, but GoatVpnService owns Android routes" }
-                    check(options.mtu == 1300) { "sing-box TUN MTU mismatch: " + options.mtu }
-                    val tun = host.duplicateTunFd()
-                        ?: throw IllegalStateException("GoatVpnService did not provide an established TUN")
+                    recordDiagnostic("SINGBOX_OPEN_TUN_CALLBACK_ENTERED", fields = mapOf(
+                        "autoRoute" to options.autoRoute, "mtu" to options.mtu
+                    ))
                     try {
-                        val fd = tun.detachFd()
-                        Log.i(TAG, "SINGBOX_TUN_FD_RECEIVED fd=" + fd)
-                        fd
-                    } finally {
-                        runCatching { tun.close() }
+                        check(!options.autoRoute) { "sing-box requested auto_route, but GoatVpnService owns Android routes" }
+                        check(options.mtu == 1300) { "sing-box TUN MTU mismatch: " + options.mtu }
+                        val tun = host.duplicateTunFd()
+                            ?: throw IllegalStateException("GoatVpnService did not provide an established TUN")
+                        try {
+                            val fd = tun.detachFd()
+                            recordDiagnostic("SINGBOX_OPEN_TUN_FD_RETURNED", fields = mapOf(
+                                "fdAvailable" to true, "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)
+                            ))
+                            Log.i(TAG, "SINGBOX_TUN_FD_RECEIVED")
+                            fd
+                        } finally { runCatching { tun.close() } }
+                    } catch (error: Throwable) {
+                        recordDiagnostic("SINGBOX_OPEN_TUN_FAILED", "ERROR", error.message.orEmpty(),
+                            fields = mapOf("elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)), error = error)
+                        throw error
                     }
                 }
-                "getInterfaces" -> networkInterfaceIterator()
+                "getInterfaces" -> {
+                    val snapshot = buildNetworkInterfaces()
+                    recordDiagnostic("SINGBOX_PLATFORM_GET_INTERFACES", fields = mapOf(
+                        "interfaceCount" to snapshot.size,
+                        "interfaces" to snapshot.map { mapOf("name" to it.name, "index" to it.index, "type" to it.type, "mtu" to it.mtu, "metered" to it.metered) },
+                        "network" to activeNetworkDiagnosticSnapshot()
+                    ))
+                    networkInterfaceIterator(snapshot)
+                }
                 "startDefaultInterfaceMonitor" -> {
                     val listener = args?.firstOrNull() as? InterfaceUpdateListener
+                    recordDiagnostic("SINGBOX_DEFAULT_INTERFACE_MONITOR_REQUESTED", fields = mapOf("listenerAvailable" to (listener != null)))
                     if (listener != null) startDefaultInterfaceMonitor(listener)
                     null
                 }
@@ -609,6 +639,7 @@ class SingBoxRuntimeService : Service() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
                 connectivity.activeNetwork?.let { updateDefaultInterface(it, listener) }
             }
+            recordDiagnostic("SINGBOX_DEFAULT_INTERFACE_MONITOR_STARTED", fields = activeNetworkDiagnosticSnapshot())
             Log.i(TAG, "SINGBOX_DEFAULT_INTERFACE_MONITOR_STARTED sdk=\${Build.VERSION.SDK_INT}")
         } catch (error: Throwable) {
             runCatching { connectivity.unregisterNetworkCallback(callback) }
@@ -622,6 +653,7 @@ class SingBoxRuntimeService : Service() {
             networkMonitorThread?.quitSafely()
             networkMonitorThread = null
             networkMonitorHandler = null
+            recordDiagnostic("SINGBOX_DEFAULT_INTERFACE_MONITOR_START_FAILED", "ERROR", error.message.orEmpty(), error = error)
             Log.e(TAG, "SINGBOX_DEFAULT_INTERFACE_MONITOR_START_FAILED", error)
         }
     }
@@ -678,8 +710,12 @@ class SingBoxRuntimeService : Service() {
                 }
             }
             if (shouldClear) {
+                recordDiagnostic("SINGBOX_DEFAULT_INTERFACE_CLEARED", "WARN", fields = activeNetworkDiagnosticSnapshot())
                 runCatching { listener.updateDefaultInterface("", -1, false, false) }
-                    .onFailure { Log.e(TAG, "SINGBOX_DEFAULT_INTERFACE_CLEAR_FAILED", it) }
+                    .onFailure {
+                        recordDiagnostic("SINGBOX_DEFAULT_INTERFACE_CLEAR_FAILED", "ERROR", it.message.orEmpty(), error = it)
+                        Log.e(TAG, "SINGBOX_DEFAULT_INTERFACE_CLEAR_FAILED", it)
+                    }
             }
             return
         }
@@ -712,8 +748,15 @@ class SingBoxRuntimeService : Service() {
                         }
                     }
                     if (shouldUpdate) {
+                        recordDiagnostic("SINGBOX_DEFAULT_INTERFACE_UPDATED", fields = mapOf(
+                            "interfaceName" to interfaceName, "interfaceIndex" to index,
+                            "network" to activeNetworkDiagnosticSnapshot()
+                        ))
                         runCatching { listener.updateDefaultInterface(interfaceName, index, false, false) }
-                            .onFailure { Log.e(TAG, "SINGBOX_DEFAULT_INTERFACE_UPDATE_FAILED", it) }
+                            .onFailure {
+                                recordDiagnostic("SINGBOX_DEFAULT_INTERFACE_UPDATE_FAILED", "ERROR", it.message.orEmpty(), error = it)
+                                Log.e(TAG, "SINGBOX_DEFAULT_INTERFACE_UPDATE_FAILED", it)
+                            }
                         Log.i(TAG, "SINGBOX_DEFAULT_INTERFACE_UPDATED name=$interfaceName index=$index")
                     }
                     return@Thread
@@ -729,8 +772,7 @@ class SingBoxRuntimeService : Service() {
         }, "GoatVPN-SingBox-DefaultInterface").apply { isDaemon = true }.start()
     }
 
-    private fun networkInterfaceIterator(): NetworkInterfaceIterator {
-        val interfaces = buildNetworkInterfaces()
+    private fun networkInterfaceIterator(interfaces: List<LibboxNetworkInterface> = buildNetworkInterfaces()): NetworkInterfaceIterator {
         var index = 0
         val handler = InvocationHandler { proxy, method, args ->
             when (method.name) {
