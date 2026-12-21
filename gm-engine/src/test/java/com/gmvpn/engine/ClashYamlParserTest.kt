@@ -126,8 +126,8 @@ class ClashYamlParserTest {
         assertEquals("gm-probe-clash-group-1", config.getJSONObject("route").getString("final"))
         val rules = config.getJSONObject("route").getJSONArray("rules")
         assertEquals(2, rules.length())
-        assertEquals("domain_suffix", rules.getJSONObject(0).getJSONArray("domain_suffix").getString(0))
-        assertEquals("ip_cidr", rules.getJSONObject(1).getJSONArray("ip_cidr").getString(0))
+        assertEquals("example.com", rules.getJSONObject(0).getJSONArray("domain_suffix").getString(0))
+        assertEquals("192.0.2.0/24", rules.getJSONObject(1).getJSONArray("ip_cidr").getString(0))
         assertEquals(NativeConfigClassifier.Kind.SING_BOX, NativeConfigClassifier.classify(config.toString())!!.kind)
     }
 
