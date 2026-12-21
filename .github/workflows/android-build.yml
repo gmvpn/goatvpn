@@ -49,6 +49,18 @@ jobs:
           cmp shared-engine/fixtures/protocol-uris.json gm-engine/src/test/resources/protocol-uris.json
           cmp shared-engine/fixtures/protocol-uris.json probe/src/test/resources/protocol-uris.json
 
+      - name: Checkout canonical GMVPN protocol fixtures
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-engine
+          ref: 2cd5ce591668f5b00399a5550d7076263b5a2a72
+          path: shared-engine
+
+      - name: Verify shared protocol fixture parity
+        run: |
+          set -euo pipefail
+          cmp shared-engine/fixtures/extended-protocol-matrix.json gm-engine/src/test/resources/extended-protocol-matrix.json
+
       - name: Checkout pinned libXray source
         uses: actions/checkout@v4
         with:
