@@ -1980,11 +1980,15 @@ class GoatVpnService : VpnService() {
             CoreEngine.SING_BOX -> {
                 val json = when (plan.format) {
                     EngineRoutePlanner.InputFormat.SHARE_LINK -> {
-                        val descriptors = ShareLinkParser.parseSubscriptionDescriptors(SubscriptionTextNormalizer.decode(rawConfig))
-                        val config = JSONObject(SingBoxRenderer.renderVpnConfig(descriptors))
+                        val subscriptionConfig = SingBoxSubscriptionAdapter.parse(rawConfig)
+                            ?: throw IllegalArgumentException("Sing-box adapter could not preserve every share-link entry")
+                        val config = JSONObject(subscriptionConfig)
+                        val selectedProxyTag = config.optJSONObject("route")?.optString("final")
+                            ?.takeIf(String::isNotBlank)
+                            ?: throw IllegalArgumentException("Sing-box subscription has no selected proxy route")
                         val pinResult = SingBoxDnsNormalizer.pinProxyHostnames(
                             config,
-                            selectedTag = "proxy",
+                            selectedTag = selectedProxyTag,
                             ipFamily = ipFamily,
                             resolveHost = ::resolveProxyHostOnPhysicalNetwork
                         )
@@ -1995,7 +1999,7 @@ class GoatVpnService : VpnService() {
                             fields = mapOf(
                                 "resolvedHostCount" to pinResult.resolvedHostCount,
                                 "pinnedAddressCount" to pinResult.pinnedAddressCount,
-                                "selectedTag" to "proxy"
+                                "selectedTag" to selectedProxyTag
                             )
                         )
                         val (selectedDnsEndpoint, dnsSource) = selectMainCoreDnsEndpoint()
