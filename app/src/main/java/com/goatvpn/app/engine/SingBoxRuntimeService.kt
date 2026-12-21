@@ -226,35 +226,61 @@ class SingBoxRuntimeService : Service() {
                     put("device", Build.MANUFACTURER + "/" + Build.MODEL)
                 }.toString()
             }
-            Libbox.setup(options)
-            setupComplete = true
-            Log.i(TAG, "LIBBOX_SETUP_OK version=" + ENGINE_VERSION + " pid=" + android.os.Process.myPid())
+            recordDiagnostic("SINGBOX_LIBBOX_SETUP_BEGIN", fields = mapOf(
+                "baseDirReady" to base.exists(), "workDirReady" to work.exists(), "tempDirReady" to temp.exists()
+            ))
+            try {
+                Libbox.setup(options)
+                setupComplete = true
+                recordDiagnostic("SINGBOX_LIBBOX_SETUP_SUCCEEDED")
+                Log.i(TAG, "LIBBOX_SETUP_OK version=" + ENGINE_VERSION + " pid=" + android.os.Process.myPid())
+            } catch (error: Throwable) {
+                recordDiagnostic("SINGBOX_LIBBOX_SETUP_FAILED", "ERROR", error.message.orEmpty(), error = error)
+                throw error
+            }
         }
     }
 
     private fun startRuntime(configJson: String, host: ISingBoxVpnHost) {
         require(configJson.isNotBlank()) { "sing-box config is empty" }
+        recordDiagnostic("SINGBOX_RUNTIME_START_REQUESTED", fields =
+            runCatching { configDiagnosticSummary(configJson) }.getOrElse { mapOf("configSummaryError" to it.javaClass.simpleName) } +
+                activeNetworkDiagnosticSnapshot()
+        )
         synchronized(lock) {
             check(commandServer == null) { "sing-box runtime is already allocated" }
             ensureSetup()
             statusClientConnected = false
             trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
-            val server = Libbox.newCommandServer(commandHandler(host), platformInterface(host))
+            recordDiagnostic("SINGBOX_COMMAND_SERVER_CREATE_BEGIN")
+            val server = try {
+                Libbox.newCommandServer(commandHandler(host), platformInterface(host)).also {
+                    recordDiagnostic("SINGBOX_COMMAND_SERVER_CREATED")
+                }
+            } catch (error: Throwable) {
+                recordDiagnostic("SINGBOX_COMMAND_SERVER_CREATE_FAILED", "ERROR", error.message.orEmpty(), error = error)
+                throw error
+            }
             var startupStage = "COMMAND_SERVER_START"
             try {
+                recordDiagnostic("SINGBOX_COMMAND_SERVER_START_BEGIN")
                 Log.i(TAG, "SINGBOX_COMMAND_SERVER_START_BEGIN")
                 server.start()
+                recordDiagnostic("SINGBOX_COMMAND_SERVER_START_SUCCEEDED")
                 startupStage = "CONFIG_CHECK"
                 Log.i(TAG, "SINGBOX_CONFIG_CHECK_BEGIN")
                 try {
                     Libbox.checkConfig(configJson)
                 } catch (error: Throwable) {
+                    recordDiagnostic("SINGBOX_CONFIG_CHECK_FAILED", "ERROR", error.message.orEmpty(),
+                        fields = mapOf("startupStage" to startupStage), error = error)
                     Log.e(TAG, "SINGBOX_STRUCTURAL_CONFIG_REJECTION stage=CONFIG_CHECK", error)
                     throw IllegalStateException(
                         "SINGBOX_STRUCTURAL_CONFIG_REJECTION: Libbox.checkConfig rejected the VPN config",
                         error
                     )
                 }
+                recordDiagnostic("SINGBOX_CONFIG_CHECK_SUCCEEDED", fields = mapOf("version" to Libbox.version()))
                 Log.i(TAG, "SINGBOX_CONFIG_CHECK_OK version=" + Libbox.version())
                 val overrides = OverrideOptions().apply {
                     autoRedirect = false
@@ -262,10 +288,15 @@ class SingBoxRuntimeService : Service() {
                     excludePackage = emptyStringIterator()
                 }
                 startupStage = "SERVICE_START"
+                recordDiagnostic("SINGBOX_SERVICE_START_BEGIN", fields = mapOf("startupStage" to startupStage))
                 Log.i(TAG, "SINGBOX_SERVICE_START_BEGIN")
                 server.startOrReloadService(configJson, overrides)
+                recordDiagnostic("SINGBOX_SERVICE_START_SUCCEEDED")
                 commandServer = server
                 running = true
+                recordDiagnostic("SINGBOX_RUNTIME_RUNNING", fields = mapOf(
+                    "version" to Libbox.version(), "network" to activeNetworkDiagnosticSnapshot()
+                ))
                 Log.i(TAG, "SINGBOX_SERVICE_RUNNING version=" + Libbox.version())
             } catch (error: Throwable) {
                 val failedClient = statusClient
@@ -275,8 +306,16 @@ class SingBoxRuntimeService : Service() {
                 }
                 commandServer = null
                 running = false
-                runCatching { server.closeService() }
-                runCatching { server.close() }
+                val closeServiceResult = runCatching { server.closeService() }
+                val closeServerResult = runCatching { server.close() }
+                recordDiagnostic("SINGBOX_RUNTIME_START_FAILED", "ERROR", error.message.orEmpty(),
+                    fields = mapOf(
+                        "startupStage" to startupStage,
+                        "closeServiceSucceeded" to closeServiceResult.isSuccess,
+                        "closeServerSucceeded" to closeServerResult.isSuccess,
+                        "closeServiceError" to closeServiceResult.exceptionOrNull()?.javaClass?.simpleName,
+                        "closeServerError" to closeServerResult.exceptionOrNull()?.javaClass?.simpleName
+                    ), error = error)
                 Log.e(TAG, "SINGBOX_START_FAILED type=" + error.javaClass.simpleName, error)
                 val failurePrefix = if (startupStage == "CONFIG_CHECK") {
                     "SINGBOX_STRUCTURAL_CONFIG_REJECTION"
@@ -318,6 +357,7 @@ class SingBoxRuntimeService : Service() {
                 }
                 "connected" -> {
                     synchronized(lock) { statusClientConnected = true }
+                    recordDiagnostic("SINGBOX_STATUS_CLIENT_CONNECTED_CALLBACK")
                     Log.i(TAG, "SINGBOX_STATUS_CLIENT_CONNECTED_CALLBACK")
                     null
                 }
@@ -326,6 +366,7 @@ class SingBoxRuntimeService : Service() {
                         statusClientConnected = false
                         trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
                     }
+                    recordDiagnostic("SINGBOX_STATUS_CLIENT_DISCONNECTED_CALLBACK", "WARN")
                     Log.w(TAG, "SINGBOX_STATUS_CLIENT_DISCONNECTED_CALLBACK")
                     null
                 }
@@ -348,7 +389,9 @@ class SingBoxRuntimeService : Service() {
         statusClient = client
         Thread({
             try {
+                recordDiagnostic("SINGBOX_STATUS_CLIENT_CONNECT_BEGIN")
                 client.connect()
+                recordDiagnostic("SINGBOX_STATUS_CLIENT_CONNECT_RETURNED")
                 Log.i(TAG, "SINGBOX_STATUS_CLIENT_CONNECTED")
             } catch (error: Throwable) {
                 synchronized(lock) {
@@ -356,12 +399,16 @@ class SingBoxRuntimeService : Service() {
                     statusClientConnected = false
                     trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
                 }
+                recordDiagnostic("SINGBOX_STATUS_CLIENT_CONNECT_FAILED", "ERROR", error.message.orEmpty(), error = error)
                 Log.e(TAG, "SINGBOX_STATUS_CLIENT_CONNECT_FAILED", error)
             }
         }, "GoatVPN-SingBox-Status").start()
     }
 
     private fun stopRuntime(): Boolean = synchronized(lock) {
+        recordDiagnostic("SINGBOX_RUNTIME_STOP_REQUESTED", fields = mapOf(
+            "running" to running, "commandServerPresent" to (commandServer != null)
+        ))
         val server = commandServer ?: run {
             closeDefaultInterfaceMonitor(null)
             statusClientConnected = false
@@ -394,10 +441,14 @@ class SingBoxRuntimeService : Service() {
             trafficSnapshot = longArrayOf(0L, 0L, 0L, 0L, 0L)
             statusClientConnected = false
             running = false
+            recordDiagnostic("SINGBOX_RUNTIME_STOP_CONFIRMED")
             Log.i(TAG, "SINGBOX_STOP_CONFIRMED")
             true
         } else {
             running = true
+            recordDiagnostic("SINGBOX_RUNTIME_STOP_UNCONFIRMED", "ERROR", fields = mapOf(
+                "closeServiceSucceeded" to serviceClosed, "closeServerSucceeded" to serverClosed
+            ))
             false
         }
     }
@@ -779,6 +830,7 @@ class SingBoxRuntimeService : Service() {
     }
 
     override fun onDestroy() {
+        recordDiagnostic("SINGBOX_RUNTIME_SERVICE_DESTROYED", "WARN", fields = mapOf("running" to running))
         closeDefaultInterfaceMonitor(null)
         stopRuntime()
         super.onDestroy()
