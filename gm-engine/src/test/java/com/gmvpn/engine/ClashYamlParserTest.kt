@@ -172,6 +172,21 @@ class ClashYamlParserTest {
     }
 
     @Test(expected = IllegalArgumentException::class)
+    fun rejectsClashRejectDropUntilDropSemanticsAreMapped() {
+        ClashYamlParser.parse(
+            """
+                proxies:
+                  - name: node
+                    type: socks5
+                    server: example.com
+                    port: 1080
+                rules:
+                  - MATCH,REJECT-DROP
+            """.trimIndent()
+        )
+    }
+
+    @Test(expected = IllegalArgumentException::class)
     fun rejectsUnmappedClashRuleTypesRatherThanDroppingThem() {
         ClashYamlParser.parse(
             """
