@@ -6,6 +6,7 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.telephony.TelephonyManager
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyNetworkSpecifier
 import android.Manifest
 import android.content.pm.PackageManager
@@ -261,7 +262,8 @@ class ProbeNetworkController(context: Context) {
 
     private fun subscriptionId(caps: NetworkCapabilities?): Int? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return null
-        return (caps.networkSpecifier as? TelephonyNetworkSpecifier)?.subscriptionId?.takeIf { it >= 0 }
+        val specified = (caps.networkSpecifier as? TelephonyNetworkSpecifier)?.subscriptionId?.takeIf { it >= 0 }
+        return specified ?: SubscriptionManager.getDefaultDataSubscriptionId().takeIf { it >= 0 }
     }
 
     private fun carrierName(subscriptionId: Int?): String? {
