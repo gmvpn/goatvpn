@@ -737,9 +737,16 @@ class ProbeTestRunner(
         val boundNetwork = connectivity.boundNetworkForProcess
             ?: throw IllegalStateException("Probe has no process-bound direct Network for Xray fallback")
         val xraySession = if (legacyVmessOutbound != null) {
+            // The local decoder carries two Probe-only adapter hints which
+            // are not fields in native Xray JSON. Strip them before handing
+            // the outbound to libXray; preserve all protocol settings.
+            val nativeXrayOutbound = JSONObject(legacyVmessOutbound.toString()).apply {
+                remove("transportAlpnOverride")
+                remove("transportHttpMethod")
+            }
             val rawXrayConfig = JSONObject()
                 .put("log", JSONObject().put("loglevel", "warning"))
-                .put("outbounds", org.json.JSONArray().put(legacyVmessOutbound))
+                .put("outbounds", org.json.JSONArray().put(nativeXrayOutbound))
                 .toString()
             ProbeCrashLog.mark(appContext, "XRAY_FALLBACK_SOURCE local-legacy-vmess-json outboundCount=1")
             xrayProbeCore.startRawConfig(rawXrayConfig, boundNetwork)
