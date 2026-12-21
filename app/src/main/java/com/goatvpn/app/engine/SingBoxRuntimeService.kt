@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.system.OsConstants
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Log
 import com.goatvpn.app.DiagnosticLogger
 import io.nekohasekai.libbox.CommandServer
