@@ -75,6 +75,11 @@ object ShareLinkParser {
         }
         val scheme = uri.scheme?.lowercase() ?: throw ConversionException("INVALID_SHARE_LINK", "scheme")
         val query = Query(uri.rawQuery)
+        // Xray-compatible share links commonly include udp=1. Probe measures
+        // TCP HTTP health and download traffic only; the flag does not alter
+        // those checks, so validate it but do not leak it into the sing-box
+        // outbound descriptor as an unsupported engine field.
+        query.bool("udp")
         val descriptor = when (scheme) {
             "vless" -> parseVless(uri, query)
             "vmess" -> parseVmess(uri, query)
@@ -117,7 +122,7 @@ object ShareLinkParser {
                 "obfsminpacketsize", "obfsmaxpacketsize")
             else -> emptySet()
         }
-        val allowed = common + transportKeys + protocolKeys
+        val allowed = common + transportKeys + protocolKeys + setOf("udp")
         q.keys().firstOrNull { it !in allowed }?.let {
             throw ConversionException("UNSUPPORTED_FEATURE", it)
         }
