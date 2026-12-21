@@ -12,7 +12,7 @@ class ProbeProtocolMatrixTest {
     fun probeFacadesUseTheSameProtocolMatrixAsGoatVpn() {
         val stream = requireNotNull(javaClass.classLoader.getResourceAsStream("extended-protocol-matrix.json"))
         val fixtures = JSONArray(stream.bufferedReader().use { it.readText() })
-        assertEquals(23, fixtures.length())
+        assertEquals(24, fixtures.length())
 
         for (index in 0 until fixtures.length()) {
             val fixture = fixtures.getJSONObject(index)
