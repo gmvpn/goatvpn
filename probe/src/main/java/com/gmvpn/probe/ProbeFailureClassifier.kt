@@ -10,6 +10,8 @@ internal object ProbeFailureClassifier {
             "unsupported" in value && ("transport" in value || "feature" in value) -> "UNSUPPORTED_TRANSPORT"
             "unsupported" in value -> "UNSUPPORTED_FEATURE"
             "cellular binding" in value || "network is no longer bound" in value || "irancell" in value -> "CELLULAR_BINDING_LOST"
+            "eperm" in value || "operation not permitted" in value ||
+                "binding socket to network" in value -> "NETWORK_BINDING_PERMISSION"
             "sslhandshakeexception" in value || "tls handshake" in value ||
                 ("tls" in value && ("certificate" in value || "alert" in value)) -> "TLS_HANDSHAKE"
             "unknownhostexception" in value || "no address associated with hostname" in value ||
