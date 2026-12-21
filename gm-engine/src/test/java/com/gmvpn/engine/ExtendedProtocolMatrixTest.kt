@@ -46,7 +46,9 @@ class ExtendedProtocolMatrixTest {
                     assertEquals(expectedType, parsed.getJSONArray("outbounds").getJSONObject(0).getString("type"))
                 }
                 else -> {
-                    val parsed = JSONObject(requireNotNull(SingBoxSubscriptionAdapter.parse(input)))
+                    val parsedText = SingBoxSubscriptionAdapter.parse(input)
+                    assertNotNull("$id adapter returned null", parsedText)
+                    val parsed = JSONObject(parsedText!!)
                     assertEquals("sing-box", expectedEngine)
                     if (fixture.getString("kind") == "endpoint") {
                         assertEquals(expectedType, parsed.getJSONArray("endpoints").getJSONObject(0).getString("type"))
