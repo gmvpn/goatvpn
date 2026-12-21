@@ -1661,11 +1661,11 @@ class XrayTestClient(
                                 "lockKey" to trafficLockKey
                             )
                         )
-                        ConfigTrafficGate.withLock(
+                        ConfigTrafficGate.withRoleAndConfigLocks(
                             context = appContext,
                             configId = trafficConfigId,
                             owner = "SINGBOX_FULL_TEST_$testType",
-                            lockKey = trafficLockKey
+                            roleLockKey = trafficLockKey
                         ) {
                             if (activeHealthPending) {
                                 XrayTestResult(
