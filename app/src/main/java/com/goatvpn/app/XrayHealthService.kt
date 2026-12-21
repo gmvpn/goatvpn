@@ -876,10 +876,16 @@ class XrayHealthService : Service() {
             reserveDnsServer = dns
             reserveNetworkHandle = networkHandle
             reserveShareLinkHash = shareLinkHash
-            invokeLibXray(
-                "runXray",
-                JSONObject().put("xrayJson", xrayJson.toString())
-            )
+            DiagnosticLogger.record("ENGINE", "XRAY_RESERVE_START_REQUESTED", module = "XrayHealthService",
+                fields = mapOf("configId" to configId, "socksPort" to port,
+                    "outboundCount" to (xrayJson.optJSONArray("outbounds")?.length() ?: 0),
+                    "inboundCount" to (xrayJson.optJSONArray("inbounds")?.length() ?: 0),
+                    "dnsConfigured" to xrayJson.has("dns"), "networkHandle" to networkHandle))
+            val nativeStartAt = android.os.SystemClock.elapsedRealtime()
+            invokeLibXray("runXray", JSONObject().put("xrayJson", xrayJson.toString()))
+            DiagnosticLogger.record("ENGINE", "XRAY_RESERVE_START_NATIVE_RETURNED", module = "XrayHealthService",
+                fields = mapOf("configId" to configId, "socksPort" to port,
+                    "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - nativeStartAt)))
 
             val readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             var socksReady = false
@@ -1153,15 +1159,25 @@ class XrayHealthService : Service() {
     }
 
     private fun invokeLibXray(method: String, payload: JSONObject = JSONObject()): JSONObject {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val trace = method in setOf("runXray", "stopXray", "setDNS", "resetDNS", "getFreePorts")
+        if (trace) DiagnosticLogger.record("ENGINE", "XRAY_HEALTH_NATIVE_CALL_BEGIN", module = "XrayHealthService",
+            fields = mapOf("method" to method, "payloadBytes" to payload.toString().toByteArray(Charsets.UTF_8).size))
         val request = JSONObject()
             .put("apiVersion", 3)
             .put("method", method)
             .put("payload", payload)
-        val response = JSONObject(NativeXrayBridge.invokeNative(request.toString()))
-        if (!response.optBoolean("success")) {
-            throw IllegalStateException(response.optString("error", "$method failed"))
+        try {
+            val response = JSONObject(NativeXrayBridge.invokeNative(request.toString()))
+            if (!response.optBoolean("success")) throw IllegalStateException(response.optString("error", "$method failed"))
+            if (trace) DiagnosticLogger.record("ENGINE", "XRAY_HEALTH_NATIVE_CALL_SUCCEEDED", module = "XrayHealthService",
+                fields = mapOf("method" to method, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt)))
+            return response
+        } catch (error: Throwable) {
+            if (trace) DiagnosticLogger.error("ENGINE", "XRAY_HEALTH_NATIVE_CALL_FAILED", "XrayHealthService", error,
+                mapOf("method" to method, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt)))
+            throw error
         }
-        return response
     }
 
     private fun ensureLibXrayInitialized() {
