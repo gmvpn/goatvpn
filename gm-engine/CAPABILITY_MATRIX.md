@@ -100,7 +100,7 @@ The canonical 18-entry fixture manifest is maintained in `gmvpn/gmvpn-engine/fix
 
 Backend CI additionally converts each fixture through the same parser path used by production (extended adapter first, then the legacy canonical descriptor adapter) and validates the resulting configuration with the pinned sing-box 1.14.9 or Xray 26.10.31 executable. This is schema acceptance only; no live endpoint is contacted by CI.
 
-Clash YAML remains a deliberately bounded subset. Non-empty policy sections that are not converted losslessly (rules, rule-providers, proxy-providers, DNS, TUN, listeners, scripts and sub-rules), unsupported proxy-group types, unresolved group members and multiple groups are rejected. Native sing-box JSON/YAML is the path for full native sing-box semantics; a Clash document is not treated as equivalent to a native sing-box document.
+Clash YAML remains a deliberately bounded subset. The converter supports nested `select` groups and ordered `DOMAIN`, `DOMAIN-SUFFIX`, `DOMAIN-KEYWORD`, `IP-CIDR`, `IP-CIDR6`, `SRC-IP-CIDR`, `NETWORK`, `DST-PORT`, `SRC-PORT`, and final `MATCH/FINAL` rules. Unsupported group types/rules, providers, DNS, TUN, listeners, scripts and sub-rules fail closed. Native sing-box JSON/YAML remains the path for full native sing-box semantics.
 
 ## Cross-project conformance gate
 
