@@ -120,9 +120,4 @@ unit tests and builds both APKs. These checks prove schema/adapter consistency,
 not connectivity to a live endpoint; device-level DNS, UDP/QUIC, TUN, network
 binding and lifecycle acceptance remains a separate required step.
 
-Clash YAML is intentionally not advertised as fully compatible: only the
-implemented proxy-node/single-selector subset is converted. Non-empty policy
-sections (rules, providers, DNS, TUN, listeners, scripts, sub-rules), multiple
-groups, unsupported group types and unresolved members are rejected rather
-than silently discarded. Full native sing-box JSON/YAML remains the preferred
-lossless format for sing-box-specific policy.
+Clash YAML is still not full Clash/Mihomo parity. The current converter preserves nested select-group graphs and the common domain/IP/network/port rule subset listed above. It rejects unsupported rule types (including GEOIP/GEOSITE/RULE-SET), provider sections, DNS, TUN, listeners, scripts, sub-rules, unsupported group types and unresolved members rather than silently discarding them. Full native sing-box JSON/YAML remains the preferred lossless format for sing-box-specific policy.
