@@ -28,7 +28,7 @@ import java.net.NetworkInterface as JavaNetworkInterface
 
 /**
  * Real sing-box 1.14.9 runtime for Probe's local SOCKS-only measurements.
- * The Probe process is already bound to the verified direct Wi-Fi/direct Wi-Fi/cellular Network.
+ * The Probe process is already bound to the verified direct Wi-Fi or cellular Network.
  */
 internal class SingBoxProbeCore(context: Context) {
     private val app = context.applicationContext
