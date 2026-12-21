@@ -24,7 +24,7 @@ class ProbeProtocolMatrixTest {
                     val config = JSONObject(requireNotNull(ExtendedXrayUriParser.parse(input)))
                     assertEquals(expectedType, config.getJSONArray("outbounds").getJSONObject(0).getString("protocol"))
                 }
-                id == "vless-xhttp-xray" || id == "vless-kcp-xray" -> {
+                id == "vless-xhttp-xray" || id == "vless-kcp-xray" || id == "vless-reality-vision" -> {
                     val plan = com.gmvpn.engine.EngineRoutePlanner.plan(input)
                     assertEquals(com.gmvpn.engine.EngineRoutePlanner.Engine.XRAY, plan.engine)
                     assertTrue(plan.singBoxFallbackEligible)
