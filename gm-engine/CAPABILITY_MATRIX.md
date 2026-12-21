@@ -104,7 +104,7 @@ Clash YAML remains a deliberately bounded subset. The converter supports nested 
 
 ## Cross-project conformance gate
 
-The canonical sanitized 23-case input matrix is maintained in
+The canonical sanitized 24-case input matrix is maintained in
 `gmvpn/gmvpn-engine/fixtures/extended-protocol-matrix.json`. GoatVPN's
 `:gm-engine` tests, Probe tests, and GMVPN Backend tests consume byte-identical
 copies. Android CI compares both Android copies with the canonical fixture;
