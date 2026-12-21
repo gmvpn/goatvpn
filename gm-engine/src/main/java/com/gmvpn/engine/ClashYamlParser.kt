@@ -36,7 +36,7 @@ object ClashYamlParser {
         } else return null
         val root = parsed as Map<*, *>
         val unsupportedSections = setOf(
-            "rules", "rule-providers", "proxy-providers", "dns", "tun",
+            "rule-providers", "proxy-providers", "dns", "tun",
             "listeners", "script", "sub-rules"
         ).filter { key ->
             when (val value = root[key]) {
@@ -60,6 +60,7 @@ object ClashYamlParser {
         proxies.forEachIndexed { index, value ->
             val proxy = value as? Map<*, *> ?: throw IllegalArgumentException("Invalid Clash proxy at index $index")
             val name = text(proxy, "name") ?: "proxy-$index"
+            require(name !in nameToTag) { "Duplicate Clash proxy name: $name" }
             val type = text(proxy, "type")?.lowercase()
                 ?: throw IllegalArgumentException("Clash proxy '$name' has no type")
             val tag = "clash-$index"
@@ -68,45 +69,157 @@ object ClashYamlParser {
             nameToTag[name] = tag
         }
 
-        val groups = (root["proxy-groups"] as? List<*>)
-            ?.mapNotNull { it as? Map<*, *> }
-            ?.filter { (it["proxies"] as? List<*>)?.isNotEmpty() == true }
-            .orEmpty()
-        require(groups.size <= 1) { "Multiple Clash proxy-groups require lossless native conversion" }
-        val group = groups.firstOrNull()
-        val groupType = group?.get("type")?.toString()?.lowercase()
-        if (groupType != null && groupType !in setOf("select", "selector")) {
-            throw IllegalArgumentException("Unsupported Clash proxy-group type: " + groupType)
-        }
-        val groupNames = (group?.get("proxies") as? List<*>)
-            ?.map { it?.toString() ?: throw IllegalArgumentException("Null Clash proxy-group member") }
-            ?.map { name ->
-                nameToTag[name] ?: when (name.uppercase()) {
-                    "DIRECT" -> "clash-direct"
-                    "REJECT", "REJECT-DROP", "BLOCK" -> "clash-block"
-                    else -> throw IllegalArgumentException("Unsupported or unresolved Clash group member: " + name)
-                }
+        data class GroupDefinition(
+            val name: String,
+            val tag: String,
+            val source: Map<*, *>,
+            val members: List<*>
+        )
+        val rawGroups = root["proxy-groups"] as? List<*> ?: emptyList<Any>()
+        val groupTags = linkedMapOf<String, String>()
+        val groupDefinitions = mutableListOf<GroupDefinition>()
+        rawGroups.forEachIndexed { index, value ->
+            val group = value as? Map<*, *> ?: throw IllegalArgumentException("Invalid Clash proxy-group entry")
+            val name = text(group, "name") ?: "group-$index"
+            require(name !in nameToTag && name !in groupTags) { "Duplicate Clash proxy-group name: $name" }
+            val groupType = text(group, "type")?.lowercase()
+            if (groupType !in setOf("select", "selector")) {
+                throw IllegalArgumentException("Unsupported Clash proxy-group type: " + (groupType ?: "missing"))
             }
-            ?.distinct()
-            .orEmpty()
-        if ("clash-direct" in groupNames) outbounds.put(JSONObject().put("type", "direct").put("tag", "clash-direct"))
-        if ("clash-block" in groupNames) outbounds.put(JSONObject().put("type", "block").put("tag", "clash-block"))
-        val members = if (groupNames.isNotEmpty()) groupNames else nameToTag.values.toList()
-        require(members.isNotEmpty()) { "Clash config has no supported proxy entries" }
+            val members = group["proxies"] as? List<*>
+                ?: throw IllegalArgumentException("Clash proxy-group '${name}' has no members")
+            require(members.isNotEmpty()) { "Clash proxy-group '${name}' has no members" }
+            val tag = "gm-probe-clash-group-$index"
+            groupTags[name] = tag
+            groupDefinitions += GroupDefinition(name, tag, group, members)
+        }
 
-        val selectorTag = "gm-probe-clash-selector"
-        val selector = JSONObject()
-            .put("type", "selector")
-            .put("tag", selectorTag)
-            .put("outbounds", JSONArray(members))
-            .put("default", members.first())
-        val orderedOutbounds = JSONArray().put(selector)
+        val directTag = "clash-direct"
+        val blockTag = "clash-block"
+        var directNeeded = false
+        var blockNeeded = false
+        fun resolveMember(rawName: Any?): String {
+            val name = rawName?.toString() ?: throw IllegalArgumentException("Null Clash group member")
+            nameToTag[name]?.let { return it }
+            groupTags[name]?.let { return it }
+            return when (name.uppercase()) {
+                "DIRECT" -> { directNeeded = true; directTag }
+                "REJECT", "REJECT-DROP", "BLOCK" -> { blockNeeded = true; blockTag }
+                else -> throw IllegalArgumentException("Unsupported or unresolved Clash group/rule member: $name")
+            }
+        }
+
+        val groupOutbounds = JSONArray()
+        val referencedGroups = linkedSetOf<String>()
+        groupDefinitions.forEach { group ->
+            val members = group.members.map(::resolveMember).distinct()
+            group.members.mapNotNull { it?.toString() }.filter { it in groupTags }.forEach(referencedGroups::add)
+            val selectedName = text(group.source, "selected")
+            val defaultTag = if (selectedName != null) resolveMember(selectedName) else members.first()
+            require(defaultTag in members) {
+                "Clash proxy-group '${group.name}' selected member is not in its member list"
+            }
+            groupOutbounds.put(
+                JSONObject()
+                    .put("type", "selector")
+                    .put("tag", group.tag)
+                    .put("outbounds", JSONArray(members))
+                    .put("default", defaultTag)
+            )
+        }
+
+        val selectedTag: String
+        if (groupDefinitions.isNotEmpty()) {
+            val roots = groupDefinitions.filter { it.name !in referencedGroups }
+            val rootGroup = roots.firstOrNull { it.name.equals("GLOBAL", true) }
+                ?: roots.firstOrNull()
+                ?: groupDefinitions.first()
+            selectedTag = rootGroup.tag
+        } else {
+            val members = nameToTag.values.toList()
+            require(members.isNotEmpty()) { "Clash config has no supported proxy entries" }
+            selectedTag = "gm-probe-clash-selector"
+            groupOutbounds.put(
+                JSONObject()
+                    .put("type", "selector")
+                    .put("tag", selectedTag)
+                    .put("outbounds", JSONArray(members))
+                    .put("default", members.first())
+            )
+        }
+
+        val routeRules = JSONArray()
+        val rawRules = root["rules"] as? List<*> ?: emptyList<Any>()
+        rawRules.forEachIndexed { ruleIndex, rawRule ->
+            val ruleText = rawRule?.toString() ?: throw IllegalArgumentException("Invalid Clash rule at index $ruleIndex")
+            val parts = ruleText.split(',').map { it.trim() }
+            val kind = parts.firstOrNull()?.uppercase().orEmpty()
+            if (kind in setOf("MATCH", "FINAL")) {
+                require(parts.size == 2 && ruleIndex == rawRules.lastIndex) {
+                    "Clash MATCH/FINAL must be the final two-field rule"
+                }
+                val finalTag = resolveMember(parts[1])
+                routeRules.put(JSONObject().put("_gm_final_route", finalTag))
+                return@forEachIndexed
+            }
+            require(parts.size >= 3) { "Invalid Clash rule at index $ruleIndex" }
+            val target = resolveMember(parts.last())
+            val value = parts[1]
+            val field = when (kind) {
+                "DOMAIN" -> "domain"
+                "DOMAIN-SUFFIX" -> "domain_suffix"
+                "DOMAIN-KEYWORD" -> "domain_keyword"
+                "IP-CIDR", "IP-CIDR6" -> "ip_cidr"
+                "SRC-IP-CIDR" -> "source_ip_cidr"
+                "NETWORK" -> "network"
+                "DST-PORT" -> "port"
+                "SRC-PORT" -> "source_port"
+                else -> throw IllegalArgumentException("Unsupported Clash rule type: $kind")
+            }
+            val values: JSONArray
+            if (field == "port" || field == "source_port") {
+                val port = value.toIntOrNull()?.takeIf { it in 1..65535 }
+                    ?: throw IllegalArgumentException("Unsupported Clash port rule: $ruleText")
+                values = JSONArray().put(port)
+            } else {
+                if (kind in setOf("IP-CIDR", "IP-CIDR6", "SRC-IP-CIDR")) {
+                    val flags = parts.subList(2, parts.lastIndex)
+                    require(flags.all { it.equals("no-resolve", true) }) {
+                        "Unsupported Clash IP rule option: $ruleText"
+                    }
+                } else {
+                    require(parts.size == 3) { "Unsupported Clash rule option: $ruleText" }
+                }
+                values = JSONArray().put(value)
+            }
+            routeRules.put(
+                JSONObject()
+                    .put("action", "route")
+                    .put("outbound", target)
+                    .put(field, values)
+            )
+        }
+
+        var finalTag = selectedTag
+        for (index in 0 until routeRules.length()) {
+            val marker = routeRules.optJSONObject(index)?.optString("_gm_final_route")
+            if (!marker.isNullOrBlank()) {
+                finalTag = marker
+                routeRules.remove(index)
+                break
+            }
+        }
+        if (directNeeded) outbounds.put(JSONObject().put("type", "direct").put("tag", directTag))
+        if (blockNeeded) outbounds.put(JSONObject().put("type", "block").put("tag", blockTag))
+
+        val orderedOutbounds = groupOutbounds
         for (index in 0 until outbounds.length()) orderedOutbounds.put(outbounds.get(index))
-
+        val route = JSONObject().put("final", finalTag)
+        if (routeRules.length() > 0) route.put("rules", routeRules)
         val config = JSONObject()
             .put("log", JSONObject().put("disabled", false).put("level", "warn").put("timestamp", true))
             .put("outbounds", orderedOutbounds)
-            .put("route", JSONObject().put("final", selectorTag))
+            .put("route", route)
         if (endpoints.length() > 0) config.put("endpoints", endpoints)
         return config.toString()
     }
