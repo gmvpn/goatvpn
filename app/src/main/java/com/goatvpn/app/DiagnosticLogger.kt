@@ -189,6 +189,19 @@ object DiagnosticLogger {
                 }
             processLabel = resolveProcessName(application)
             diagnosticsDirectory(application).mkdirs()
+            if (processLabel == application.packageName) {
+                listOf(
+                    application.packageName,
+                    "${application.packageName}:singbox_engine",
+                    "${application.packageName}:singbox_test",
+                    "${application.packageName}:singbox_reserve",
+                    "${application.packageName}:probe_xray_engine",
+                    "${application.packageName}:xray_test",
+                    "${application.packageName}:xray_health"
+                ).forEach { expected ->
+                    recordHistoricalProcessExitInfo(application, expected)
+                }
+            }
         } catch (_: Exception) {
             // Diagnostics must never interfere with application startup.
         }
