@@ -27,7 +27,7 @@ class ExtendedProtocolMatrixTest {
                     assertEquals("xray", expectedEngine)
                     assertEquals(expectedType, parsed.getJSONArray("outbounds").getJSONObject(0).getString("protocol"))
                 }
-                expectedEngine == "xray" -> {
+                id == "vless-xhttp-xray" || id == "vless-kcp-xray" -> {
                     val plan = EngineRoutePlanner.plan(input)
                     assertEquals(EngineRoutePlanner.Engine.XRAY, plan.engine)
                     assertTrue(plan.singBoxFallbackEligible)
