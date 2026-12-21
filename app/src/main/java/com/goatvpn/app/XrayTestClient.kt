@@ -1335,10 +1335,41 @@ class XrayTestClient(
                     reason = "PERSISTED_ENGINE_COMPATIBILITY_VERIFIED"
                 )
             } else planned
+            val compatibilitySource = if (canReuseSavedEngine) "PERSISTED_VERIFIED" else "ROUTE_PLANNER"
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = "ENGINE_ROUTE_RESOLUTION",
+                level = if (effectivePlan.engine == EngineRoutePlanner.Engine.XRAY && planned.adapterRejections.isNotEmpty()) "WARN" else "INFO",
+                module = "XrayTestClient",
+                message = effectivePlan.reason,
+                fields = mapOf(
+                    "configFingerprint" to fingerprint,
+                    "inputFormat" to planned.format.name,
+                    "protocol" to planned.protocol,
+                    "plannedEngine" to planned.engine.name,
+                    "savedEngine" to savedEngine?.name,
+                    "effectiveEngine" to effectivePlan.engine.name,
+                    "compatibilitySource" to compatibilitySource,
+                    "canReuseSavedEngine" to canReuseSavedEngine,
+                    "plannerReason" to planned.reason,
+                    "effectiveReason" to effectivePlan.reason,
+                    "singBoxFallbackEligible" to effectivePlan.singBoxFallbackEligible,
+                    "adapterRejectionCount" to planned.adapterRejections.size,
+                    "adapterRejections" to planned.adapterRejections.map { rejection ->
+                        mapOf(
+                            "protocol" to rejection.protocol,
+                            "stage" to rejection.stage,
+                            "exceptionType" to rejection.exceptionType,
+                            "code" to rejection.code,
+                            "field" to rejection.field
+                        )
+                    }
+                )
+            )
             TestEngineRouteDecision(
                 plan = effectivePlan,
                 fingerprint = fingerprint,
-                compatibilitySource = if (canReuseSavedEngine) "PERSISTED_VERIFIED" else "ROUTE_PLANNER"
+                compatibilitySource = compatibilitySource
             )
         } catch (error: EngineRoutePlanner.RouteException) {
             TestEngineRouteDecision(
@@ -1390,7 +1421,7 @@ class XrayTestClient(
             "ENGINE_ROUTE_DECISION requestId=$requestId type=$testType engine=${plan.engine} " +
                 "protocol=${plan.protocol} format=${plan.format} reason=${plan.reason} " +
                 "singBoxFallbackEligible=${plan.singBoxFallbackEligible} fingerprint=$configFingerprint " +
-                "compatibilitySource=$compatibilitySource"
+                "compatibilitySource=$compatibilitySource adapterRejections=${plan.adapterRejections}"
         )
         DiagnosticLogger.record(
             category = "ENGINE",
@@ -1408,7 +1439,17 @@ class XrayTestClient(
                 "singBoxFallbackEligible" to plan.singBoxFallbackEligible,
                 "configFingerprint" to configFingerprint,
                 "compatibilitySource" to compatibilitySource,
-                "isRetry" to isRetry
+                "isRetry" to isRetry,
+                "adapterRejectionCount" to plan.adapterRejections.size,
+                "adapterRejections" to plan.adapterRejections.map { rejection ->
+                    mapOf(
+                        "protocol" to rejection.protocol,
+                        "stage" to rejection.stage,
+                        "exceptionType" to rejection.exceptionType,
+                        "code" to rejection.code,
+                        "field" to rejection.field
+                    )
+                }
             )
         )
     }

@@ -40,6 +40,7 @@ import java.nio.charset.StandardCharsets
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HttpsURLConnection
@@ -81,6 +82,10 @@ class XrayTestService : VpnService() {
     // سوکت مستقل تست IPv6 برای امکان لغو فوری توسط Active Health
     private val activeIpv6Socket =
         AtomicReference<Socket?>(null)
+
+    // Bounded, asynchronous transport tracing runs only after a failed download
+    // or a failed direct-control measurement. It never changes test verdicts.
+    private val transportTraceBudget = AtomicInteger(24)
 
     companion object {
 
@@ -777,6 +782,12 @@ class XrayTestService : VpnService() {
                 TAG,
                 "DIRECT_DOWNLOAD_INCOMPLETE network=$network reason=$lastReason"
             )
+            scheduleTransportPhaseTrace(
+                urlString = DOWNLOAD_URL_CACHEFLY,
+                testId = -1L,
+                path = "DIRECT_CONTROL",
+                network = network
+            )
         }
 
         return DirectTestResult(
@@ -817,6 +828,152 @@ class XrayTestService : VpnService() {
     // ---------------------------------------------------------
     // Download measurement
     // ---------------------------------------------------------
+
+    private fun scheduleTransportPhaseTrace(
+        urlString: String,
+        testId: Long,
+        path: String,
+        network: Network? = null,
+        proxy: Proxy? = null
+    ) {
+        if (network == null && proxy == null) return
+        if (transportTraceBudget.getAndDecrement() <= 0) return
+        Thread(
+            {
+                recordTransportPhaseTrace(
+                    urlString = urlString,
+                    testId = testId,
+                    path = path,
+                    network = network,
+                    proxy = proxy
+                )
+            },
+            "GoatVPN-TransportTrace"
+        ).apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    /**
+     * Diagnostic-only connection that measures transport setup separately.
+     * Direct Network traces expose DNS/TCP/TLS individually. SOCKS traces
+     * cannot observe remote DNS inside Xray, so SOCKS connect is reported as
+     * remote-DNS-plus-TCP rather than mislabelled as a local DNS measurement.
+     */
+    private fun recordTransportPhaseTrace(
+        urlString: String,
+        testId: Long,
+        path: String,
+        network: Network?,
+        proxy: Proxy?
+    ) {
+        val url = runCatching { java.net.URL(urlString) }.getOrNull() ?: return
+        val host = url.host
+        val port = if (url.port > 0) url.port else 443
+        val startedNs = System.nanoTime()
+        var dnsMs: Long? = null
+        var connectMs: Long? = null
+        var tlsMs: Long? = null
+        var firstByteMs: Long? = null
+        var httpStatus: Int? = null
+        var failureStage = if (proxy != null) "SOCKS_REMOTE_DNS_OR_TCP" else "DNS"
+        var failure: Throwable? = null
+        var rawSocket: Socket? = null
+        var sslSocket: SSLSocket? = null
+        try {
+            ensureTestNotCancelled()
+            val addresses = if (proxy == null && network != null) {
+                val dnsStart = System.nanoTime()
+                val resolved = network.getAllByName(host)
+                dnsMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - dnsStart)
+                if (resolved.isEmpty()) throw UnknownHostException("No addresses returned for $host")
+                resolved
+            } else {
+                emptyArray()
+            }
+
+            failureStage = if (proxy != null) "SOCKS_REMOTE_DNS_OR_TCP" else "TCP"
+            val connectStart = System.nanoTime()
+            rawSocket = if (proxy != null) {
+                if (proxy.type() != Proxy.Type.SOCKS) {
+                    throw IllegalArgumentException("Transport trace only supports SOCKS proxies")
+                }
+                Socket(proxy).apply {
+                    connect(InetSocketAddress.createUnresolved(host, port), 2_500)
+                }
+            } else {
+                val target = addresses.firstOrNull()
+                    ?: throw UnknownHostException("No resolved address for $host")
+                (network?.socketFactory?.createSocket() ?: Socket()).apply {
+                    connect(InetSocketAddress(target, port), 2_500)
+                }
+            }
+            rawSocket.soTimeout = 2_500
+            connectMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - connectStart)
+
+            failureStage = "TLS_HANDSHAKE"
+            val tlsStart = System.nanoTime()
+            sslSocket = (SSLSocketFactory.getDefault() as SSLSocketFactory)
+                .createSocket(rawSocket, host, port, true) as SSLSocket
+            sslSocket.soTimeout = 2_500
+            sslSocket.startHandshake()
+            val hostnameVerified = HttpsURLConnection.getDefaultHostnameVerifier()
+                .verify(host, sslSocket.session)
+            if (!hostnameVerified) throw SSLPeerUnverifiedException("TLS hostname verification failed for $host")
+            tlsMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - tlsStart)
+
+            failureStage = "HTTP_FIRST_BYTE"
+            val requestPath = (url.file?.takeIf { it.isNotBlank() } ?: "/")
+            val requestStart = System.nanoTime()
+            val writer = BufferedWriter(OutputStreamWriter(sslSocket.outputStream, StandardCharsets.ISO_8859_1))
+            writer.write("GET $requestPath HTTP/1.1\r\n")
+            writer.write("Host: $host\r\n")
+            writer.write("User-Agent: GoatVPN-Transport-Diagnostic/1.0\r\n")
+            writer.write("Accept: */*\r\n")
+            writer.write("Connection: close\r\n\r\n")
+            writer.flush()
+            val statusLine = BufferedReader(InputStreamReader(sslSocket.inputStream, StandardCharsets.ISO_8859_1)).readLine()
+                ?: throw java.io.EOFException("No HTTP status line returned")
+            firstByteMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - requestStart)
+            httpStatus = statusLine.trim().split(Regex("\\s+")).getOrNull(1)?.toIntOrNull()
+            if (httpStatus == null) throw java.io.IOException("Invalid HTTP status line: $statusLine")
+            failureStage = "COMPLETE"
+        } catch (error: Throwable) {
+            failure = error
+        } finally {
+            runCatching { sslSocket?.close() }
+            if (sslSocket == null) runCatching { rawSocket?.close() }
+        }
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+        DiagnosticLogger.record(
+            category = "TRANSPORT",
+            event = "TRANSPORT_PHASE_TRACE",
+            level = if (failure == null) "INFO" else "WARN",
+            module = "XrayTestService",
+            message = failure?.let { "${it.javaClass.simpleName}: ${it.message.orEmpty()}" }.orEmpty(),
+            fields = mapOf(
+                "testId" to testId,
+                "testType" to activeTestType,
+                "path" to path,
+                "host" to host,
+                "port" to port,
+                "dnsMs" to dnsMs,
+                "connectMs" to connectMs,
+                "connectMeaning" to if (proxy != null) "SOCKS_REMOTE_DNS_PLUS_TCP" else "TCP_CONNECT",
+                "tlsHandshakeMs" to tlsMs,
+                "firstByteMs" to firstByteMs,
+                "httpStatus" to httpStatus,
+                "failureStage" to failureStage,
+                "success" to (failure == null),
+                "elapsedMs" to elapsedMs,
+                "networkHandle" to network?.networkHandle,
+                "proxyType" to proxy?.type()?.name,
+                "remoteDnsDelegatedToProxy" to (proxy != null),
+                "diagnosticOnly" to true
+            )
+        )
+    }
 
     private fun downloadSpeed(
         urlString: String,
@@ -1776,6 +1933,20 @@ class XrayTestService : VpnService() {
             )
         }
 
+        scheduleTransportPhaseTrace(
+            urlString = DOWNLOAD_URL_TARGET_1,
+            testId = testId,
+            path = if (proxy != null) "PROXY_SOCKS" else "VPN_NETWORK",
+            network = vpnNetwork,
+            proxy = proxy
+        )
+        scheduleTransportPhaseTrace(
+            urlString = DOWNLOAD_URL_TARGET_2,
+            testId = testId,
+            path = if (proxy != null) "PROXY_SOCKS" else "VPN_NETWORK",
+            network = vpnNetwork,
+            proxy = proxy
+        )
         return ProxyDownloadEvaluation(
             status = "INCONCLUSIVE",
             selectedSpeedKbps = null,

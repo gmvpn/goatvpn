@@ -927,9 +927,42 @@ class BootstrapManager(
             if (!existingReserve.isNullOrBlank()) add(existingReserve)
             addAll(excludedIds)
         }
+        val candidates = rankedCandidates(exclusions, includeFailed = true)
+        var attemptedCandidates = 0
+        var healthyCandidates = 0
+        var failedCandidates = 0
+        var inconclusiveCandidates = 0
+        DiagnosticLogger.record(
+            category = "RESERVE",
+            event = "RESERVE_DISCOVERY_SNAPSHOT",
+            module = "BootstrapManager",
+            fields = mapOf(
+                "activeId" to activeId,
+                "existingReserveId" to existingReserve,
+                "candidateCount" to candidates.size,
+                "excludedCount" to exclusions.size,
+                "directNetworkFingerprint" to directNetworkFingerprint()
+            )
+        )
 
-        for (candidate in rankedCandidates(exclusions, includeFailed = true)) {
+        for ((candidateIndex, candidate) in candidates.withIndex()) {
+            attemptedCandidates++
             val comparisonNetworkBefore = directNetworkFingerprint()
+            DiagnosticLogger.record(
+                category = "RESERVE",
+                event = "RESERVE_CANDIDATE_TEST_STARTED",
+                module = "BootstrapManager",
+                fields = mapOf(
+                    "candidateId" to candidate.id,
+                    "candidatePosition" to candidateIndex + 1,
+                    "candidateCount" to candidates.size,
+                    "activeId" to activeId,
+                    "comparisonNetworkFingerprint" to comparisonNetworkBefore,
+                    "previousOverallStatus" to candidate.lastOverallTestStatus,
+                    "previousTestedAt" to candidate.lastTestedAt,
+                    "previousSpeedKbps" to candidate.downloadSpeedKbps
+                )
+            )
             val candidateResult = testConfigWithBoundedRetry(
                 candidate,
                 testType = TEST_TYPE_RESERVE_DISCOVERY,
@@ -939,23 +972,48 @@ class BootstrapManager(
             if (candidateResult.isCancelled) throw CancellationException(candidateResult.reason)
             if (isNetworkUnavailable(candidateResult)) {
                 Log.w(TAG, "RESERVE_DISCOVERY_PAUSED networkUnavailable=true candidate=${candidate.id}")
+                DiagnosticLogger.record(
+                    category = "RESERVE",
+                    event = "RESERVE_DISCOVERY_PAUSED",
+                    level = "WARN",
+                    module = "BootstrapManager",
+                    message = candidateResult.reason.orEmpty(),
+                    fields = mapOf(
+                        "candidateId" to candidate.id,
+                        "status" to candidateResult.status,
+                        "directHealthy" to candidateResult.directHealthy,
+                        "attemptedCandidates" to attemptedCandidates,
+                        "candidateCount" to candidates.size
+                    )
+                )
                 return false
             }
 
             persistLocalOutcome(candidate.id, candidateResult)
+            val candidateHealthy = isHealthy(candidateResult)
+            if (candidateHealthy) healthyCandidates++ else if (candidateResult.isFailed) failedCandidates++ else inconclusiveCandidates++
             DiagnosticLogger.record(
                 category = "RESERVE", event = "RESERVE_CANDIDATE_RESULT",
-                level = if (isHealthy(candidateResult)) "INFO" else "WARN",
+                level = if (candidateHealthy) "INFO" else "WARN",
                 module = "BootstrapManager", message = candidateResult.reason.orEmpty(),
                 fields = mapOf(
                     "candidateId" to candidate.id,
+                    "candidatePosition" to candidateIndex + 1,
                     "status" to candidateResult.status,
                     "speedKbps" to candidateResult.downloadSpeedKbps,
-                    "healthy" to isHealthy(candidateResult),
-                    "directHealthy" to candidateResult.directHealthy
+                    "healthy" to candidateHealthy,
+                    "directHealthy" to candidateResult.directHealthy,
+                    "directSpeedKbps" to candidateResult.directSpeedKbps,
+                    "proxyBytesRead" to candidateResult.proxyBytesRead,
+                    "target1SpeedKbps" to candidateResult.target1SpeedKbps,
+                    "target2SpeedKbps" to candidateResult.target2SpeedKbps,
+                    "target1TtfbMs" to candidateResult.target1TtfbMs,
+                    "target2TtfbMs" to candidateResult.target2TtfbMs,
+                    "engine" to candidateResult.engine,
+                    "reason" to candidateResult.reason
                 )
             )
-            if (!isHealthy(candidateResult)) continue
+            if (!candidateHealthy) continue
 
             val networkAfterCandidate = directNetworkFingerprint()
             if (
@@ -964,6 +1022,19 @@ class BootstrapManager(
                 comparisonNetworkBefore != networkAfterCandidate
             ) {
                 repository.setBootstrapRoles(activeId, candidate.id)
+                DiagnosticLogger.record(
+                    category = "RESERVE",
+                    event = "RESERVE_ROLE_ASSIGNED",
+                    module = "BootstrapManager",
+                    fields = mapOf(
+                        "activeId" to activeId,
+                        "reserveId" to candidate.id,
+                        "candidateSpeedKbps" to candidateResult.downloadSpeedKbps,
+                        "assignmentReason" to "CANDIDATE_HEALTHY_NETWORK_CHANGED_OR_UNKNOWN",
+                        "networkBefore" to comparisonNetworkBefore,
+                        "networkAfter" to networkAfterCandidate
+                    )
+                )
                 Log.w(
                     TAG,
                     "RESERVE_COMPARISON_INVALID afterCandidateNetworkChangedOrUnknown=true " +
@@ -983,6 +1054,17 @@ class BootstrapManager(
             if (isNetworkUnavailable(activeResult)) {
                 // The candidate is valid, but the comparison cannot be trusted.
                 repository.setBootstrapRoles(activeId, candidate.id)
+                DiagnosticLogger.record(
+                    category = "RESERVE",
+                    event = "RESERVE_ROLE_ASSIGNED",
+                    module = "BootstrapManager",
+                    fields = mapOf(
+                        "activeId" to activeId,
+                        "reserveId" to candidate.id,
+                        "candidateSpeedKbps" to candidateResult.downloadSpeedKbps,
+                        "assignmentReason" to "ACTIVE_COMPARISON_NETWORK_UNAVAILABLE"
+                    )
+                )
                 Log.w(TAG, "RESERVE_ASSIGNED_WITHOUT_PROMOTION comparisonNetworkUnknown=true id=${candidate.id}")
                 return true
             }
@@ -1000,6 +1082,19 @@ class BootstrapManager(
                 comparisonNetworkBefore != comparisonNetworkAfter
             ) {
                 repository.setBootstrapRoles(activeId, candidate.id)
+                DiagnosticLogger.record(
+                    category = "RESERVE",
+                    event = "RESERVE_ROLE_ASSIGNED",
+                    module = "BootstrapManager",
+                    fields = mapOf(
+                        "activeId" to activeId,
+                        "reserveId" to candidate.id,
+                        "candidateSpeedKbps" to candidateResult.downloadSpeedKbps,
+                        "assignmentReason" to "NETWORK_CHANGED_DURING_ACTIVE_COMPARISON",
+                        "networkBefore" to comparisonNetworkBefore,
+                        "networkAfter" to comparisonNetworkAfter
+                    )
+                )
                 Log.w(
                     TAG,
                     "RESERVE_COMPARISON_INVALID networkChangedOrUnknown=true " +
@@ -1017,16 +1112,58 @@ class BootstrapManager(
 
                 if (switched != SwitchOutcome.FAILED) {
                     repository.setBootstrapRoles(candidate.id, currentActive.id)
+                    DiagnosticLogger.record(
+                        category = "RESERVE",
+                        event = "RESERVE_ROLES_UPDATED",
+                        module = "BootstrapManager",
+                        fields = mapOf(
+                            "activeId" to candidate.id,
+                            "reserveId" to currentActive.id,
+                            "promoted" to true,
+                            "candidateSpeedKbps" to candidateResult.downloadSpeedKbps,
+                            "previousActiveSpeedKbps" to activeResult.downloadSpeedKbps,
+                            "promotionMarginPercent" to 10.0,
+                            "assignmentReason" to "CANDIDATE_MORE_THAN_TEN_PERCENT_FASTER"
+                        )
+                    )
                     Log.i(TAG, "BETTER_CANDIDATE_PROMOTED active=${candidate.id} reserve=${currentActive.id}")
                     return true
                 }
             }
 
             repository.setBootstrapRoles(activeId, candidate.id)
+            DiagnosticLogger.record(
+                category = "RESERVE",
+                event = "RESERVE_ROLES_UPDATED",
+                module = "BootstrapManager",
+                fields = mapOf(
+                    "activeId" to activeId,
+                    "reserveId" to candidate.id,
+                    "promoted" to false,
+                    "candidateSpeedKbps" to candidateResult.downloadSpeedKbps,
+                    "activeComparisonSpeedKbps" to activeResult.downloadSpeedKbps,
+                    "assignmentReason" to "HEALTHY_CANDIDATE_ASSIGNED_AS_RESERVE"
+                )
+            )
             Log.i(TAG, "RESERVE_DISCOVERED active=$activeId reserve=${candidate.id}")
             return true
         }
 
+        DiagnosticLogger.record(
+            category = "RESERVE",
+            event = "RESERVE_DISCOVERY_EXHAUSTED",
+            level = "WARN",
+            module = "BootstrapManager",
+            fields = mapOf(
+                "activeId" to activeId,
+                "candidateCount" to candidates.size,
+                "attemptedCandidates" to attemptedCandidates,
+                "healthyCandidates" to healthyCandidates,
+                "failedCandidates" to failedCandidates,
+                "inconclusiveCandidates" to inconclusiveCandidates,
+                "reserveAssigned" to false
+            )
+        )
         Log.w(TAG, "RESERVE_DISCOVERY_EXHAUSTED active=$activeId")
         return false
     }

@@ -709,17 +709,46 @@ class XrayHealthService : Service() {
             category = "ENGINE",
             event = "RESERVE_ENGINE_SELECTED",
             module = "XrayHealthService",
+            message = routePlan?.reason.orEmpty(),
             fields = mapOf(
                 "configId" to configId,
                 "configFingerprint" to fingerprint,
                 "savedEngine" to savedEngine,
                 "plannedEngine" to plannedEngine,
                 "selectedEngine" to desiredEngine,
+                "inputFormat" to routePlan?.format?.name,
+                "protocol" to routePlan?.protocol,
+                "routeReason" to routePlan?.reason,
+                "adapterRejectionCount" to routePlan?.adapterRejections?.size,
+                "adapterRejections" to routePlan?.adapterRejections?.map { rejection ->
+                    mapOf(
+                        "protocol" to rejection.protocol,
+                        "stage" to rejection.stage,
+                        "exceptionType" to rejection.exceptionType,
+                        "code" to rejection.code,
+                        "field" to rejection.field
+                    )
+                }.orEmpty(),
                 "selectionSource" to when (routePlan?.format) {
                     EngineRoutePlanner.InputFormat.XRAY_JSON,
                     EngineRoutePlanner.InputFormat.SING_BOX_JSON -> "INPUT_FORMAT_REQUIRED"
                     else -> if (savedEngine != null) "PERSISTED_VERIFIED_COMPATIBILITY" else "ROUTE_PLANNER"
-                }
+                },
+                "directNetworkHandle" to networkHandle,
+                "directDnsServer" to dns
+            )
+        )
+        DiagnosticLogger.record(
+            category = "HEALTH",
+            event = "RESERVE_CORE_START_ATTEMPT",
+            module = "XrayHealthService",
+            fields = mapOf(
+                "configId" to configId,
+                "configFingerprint" to fingerprint,
+                "engine" to desiredEngine,
+                "networkHandle" to networkHandle,
+                "dnsServer" to dns,
+                "reusingExistingCore" to (reserveCoreRunning && reserveConfigId == configId)
             )
         )
 
@@ -874,6 +903,19 @@ class XrayHealthService : Service() {
                 )
             )
         } catch (error: Exception) {
+            DiagnosticLogger.error(
+                category = "HEALTH",
+                event = "RESERVE_CORE_START_FAILED",
+                module = "XrayHealthService",
+                error = error,
+                fields = mapOf(
+                    "configId" to configId,
+                    "configFingerprint" to fingerprint,
+                    "attemptedEngine" to desiredEngine,
+                    "networkHandle" to networkHandle,
+                    "dnsServer" to dns
+                )
+            )
             val stopped = stopReserveCore()
             if (!stopped) {
                 Log.e(TAG, "RESERVE_CORE_START_FAILURE_CLEANUP_UNCONFIRMED; future starts must remain blocked")
