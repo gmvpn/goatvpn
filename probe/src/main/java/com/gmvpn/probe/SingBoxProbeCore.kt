@@ -133,7 +133,10 @@ internal class SingBoxProbeCore(context: Context) {
                 "usePlatformShell", "usePlatformBridge" -> false
                 "readWIFIState" -> Libbox.newWIFIState("", "")
                 "localDNSTransport" -> {
-                    ProbeCrashLog.mark(app, "SINGBOX_PLATFORM_CALLBACK name=localDNSTransport enabled=false reason=explicit-cellular-dns-configured")
+                    // Probe resolves proxy bootstrap hosts against DNS servers from
+                    // the selected Network's LinkProperties before starting libbox.
+                    // No carrier-specific local DNS transport is installed here.
+                    ProbeCrashLog.mark(app, "SINGBOX_PLATFORM_CALLBACK name=localDNSTransport enabled=false reason=probe_uses_selected_network_linkproperties_dns")
                     null
                 }
                 "tailscaleHostname" -> "GMVPN-Probe"
@@ -241,7 +244,21 @@ internal class SingBoxProbeCore(context: Context) {
         val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = boundNetwork()
         val linkProperties = network?.let { runCatching { connectivity.getLinkProperties(it) }.getOrNull() }
+        val capabilities = network?.let { runCatching { connectivity.getNetworkCapabilities(it) }.getOrNull() }
         val selectedName = linkProperties?.interfaceName
+        val selectedType = when {
+            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true -> 0 // InterfaceTypeWIFI
+            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true -> 1 // InterfaceTypeCellular
+            capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true -> 2 // InterfaceTypeEthernet
+            else -> 3 // InterfaceTypeOther
+        }
+        val selectedMetered = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true
+        ProbeCrashLog.mark(
+            app,
+            "SINGBOX_BOUND_INTERFACE network=$network name=${selectedName ?: "unknown"} " +
+                "androidTransport=${boundNetworkTransport()} libboxType=$selectedType metered=$selectedMetered " +
+                "notMeteredCapability=${capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)}"
+        )
         val dnsServers = linkProperties?.dnsServers.orEmpty().mapNotNull { it.hostAddress?.substringBefore('%') }
         val gateways = linkProperties?.routes.orEmpty()
             .filter { it.isDefaultRoute }
@@ -270,10 +287,10 @@ internal class SingBoxProbeCore(context: Context) {
                 name = item.name,
                 addresses = addresses,
                 flags = flags,
-                type = if (item.name == selectedName) 1 else 3,
+                type = if (item.name == selectedName) selectedType else 3,
                 dnsServers = if (item.name == selectedName) dnsServers else emptyList(),
                 gateways = if (item.name == selectedName) gateways else emptyList(),
-                metered = item.name == selectedName
+                metered = if (item.name == selectedName) selectedMetered else false
             )
             if (nativeInterface != null) result += nativeInterface
         }
