@@ -66,6 +66,7 @@ class SingBoxTestRuntimeService : Service() {
     override fun onCreate() {
         super.onCreate()
         DiagnosticLogger.initialize(applicationContext)
+        DiagnosticLogger.recordHistoricalProcessExitInfo(applicationContext, "$packageName:singbox_test")
         recordDiagnostic("SINGBOX_TEST_RUNTIME_PROCESS_CREATED", fields = mapOf(
             "pid" to android.os.Process.myPid(), "sdk" to Build.VERSION.SDK_INT,
             "androidRelease" to Build.VERSION.RELEASE, "manufacturer" to Build.MANUFACTURER,
