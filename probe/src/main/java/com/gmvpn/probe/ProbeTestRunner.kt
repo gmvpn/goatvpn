@@ -591,7 +591,7 @@ class ProbeTestRunner(
         val wireGuardConfig = WireGuardConfigParser.parse(normalizedShareText)
         val yamlOrClashConfig = if (wireGuardConfig == null) ClashYamlParser.parse(normalizedShareText) else null
         val extendedSingBoxConfig = if (wireGuardConfig == null && yamlOrClashConfig == null)
-            ExtendedSingBoxUriParser.parse(normalizedShareText) else null
+            com.gmvpn.engine.SingBoxSubscriptionAdapter.parse(normalizedShareText) else null
         val extendedXrayConfig = if (wireGuardConfig == null && yamlOrClashConfig == null && extendedSingBoxConfig == null)
             ExtendedXrayUriParser.parse(normalizedShareText) else null
         val nativeConfigText = wireGuardConfig ?: yamlOrClashConfig ?: extendedSingBoxConfig ?: extendedXrayConfig ?: normalizedShareText
