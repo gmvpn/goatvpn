@@ -111,6 +111,34 @@ class ClashYamlParserTest {
         )
     }
 
+    @Test
+    fun rejectsEveryUnmappedClashPolicySectionInsteadOfDroppingIt() {
+        val base = """
+            proxies:
+              - name: node
+                type: socks5
+                server: example.com
+                port: 1080
+        """.trimIndent()
+        val sections = listOf(
+            "dns:\n  enable: true",
+            "tun:\n  enable: true",
+            "listeners:\n  - name: inbound",
+            "rule-providers:\n  ads: {}",
+            "proxy-providers:\n  nodes: {}",
+            "script:\n  shortcuts: {}",
+            "sub-rules:\n  ads: []"
+        )
+        sections.forEach { section ->
+            try {
+                ClashYamlParser.parse(base + "\n" + section)
+                throw AssertionError("Expected explicit rejection for " + section.substringBefore(':'))
+            } catch (expected: IllegalArgumentException) {
+                // Expected: the current adapter must not silently drop policy.
+            }
+        }
+    }
+
     @Test(expected = IllegalArgumentException::class)
     fun rejectsUnsupportedProxyGroupTypes() {
         ClashYamlParser.parse(
