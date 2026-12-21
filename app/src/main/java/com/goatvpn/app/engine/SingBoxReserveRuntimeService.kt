@@ -139,12 +139,12 @@ class SingBoxReserveRuntimeService : Service() {
     private fun startRuntime(configJson: String, host: ISingBoxVpnHost) {
         require(configJson.isNotBlank()) { "sing-box test config is empty" }
         val startAt = SystemClock.elapsedRealtime()
+        val config = JSONObject(configJson)
         recordDiagnostic("SINGBOX_RESERVE_START_REQUESTED", fields = mapOf(
             "configBytes" to configJson.toByteArray(Charsets.UTF_8).size,
             "inboundCount" to (config.optJSONArray("inbounds")?.length() ?: 0),
             "outboundCount" to (config.optJSONArray("outbounds")?.length() ?: 0)
         ))
-        val config = JSONObject(configJson)
         val inbounds = config.optJSONArray("inbounds")
             ?: throw IllegalArgumentException("sing-box test config has no inbounds")
         val hasLoopbackSocks = (0 until inbounds.length()).any { index ->
