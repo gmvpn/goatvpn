@@ -6,6 +6,8 @@ import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import android.os.SystemClock
+import com.goatvpn.app.DiagnosticLogger
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.Libbox
@@ -61,7 +63,29 @@ class SingBoxReserveRuntimeService : Service() {
         override fun engineVersion(): String = runCatching { Libbox.version() }.getOrDefault(ENGINE_VERSION)
     }
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    override fun onCreate() {
+        super.onCreate()
+        DiagnosticLogger.initialize(applicationContext)
+        DiagnosticLogger.recordHistoricalProcessExitInfo(applicationContext, "$packageName:singbox_reserve")
+        recordDiagnostic("SINGBOX_RESERVE_PROCESS_CREATED", fields = mapOf(
+            "pid" to android.os.Process.myPid(), "sdk" to Build.VERSION.SDK_INT,
+            "release" to Build.VERSION.RELEASE, "manufacturer" to Build.MANUFACTURER, "model" to Build.MODEL
+        ))
+    }
+
+    override fun onBind(intent: Intent?): IBinder {
+        recordDiagnostic("SINGBOX_RESERVE_BIND_REQUESTED")
+        return binder
+    }
+
+    private fun recordDiagnostic(event: String, level: String = "INFO", message: String = "",
+        fields: Map<String, Any?> = emptyMap(), error: Throwable? = null) {
+        DiagnosticLogger.record("ENGINE", event, level = level, module = "SingBoxReserveRuntimeService",
+            message = message, fields = fields + mapOf(
+                "runtimePid" to android.os.Process.myPid(), "runtimeProcess" to ":singbox_reserve",
+                "libboxVersion" to ENGINE_VERSION, "thread" to Thread.currentThread().name
+            ), error = error)
+    }
 
     private fun ensureSetup() {
         if (setupComplete) return
@@ -77,7 +101,9 @@ class SingBoxReserveRuntimeService : Service() {
                 packageManager.getPackageInfo(packageName, 0)
             }
             val version = info.versionName ?: "1.0"
-            Libbox.setup(SetupOptions().apply {
+            recordDiagnostic("SINGBOX_RESERVE_SETUP_BEGIN")
+            try {
+                Libbox.setup(SetupOptions().apply {
                 basePath = base.absolutePath
                 workingPath = work.absolutePath
                 tempPath = temp.absolutePath
@@ -99,14 +125,25 @@ class SingBoxReserveRuntimeService : Service() {
                     put("device", Build.MANUFACTURER + "/" + Build.MODEL)
                     put("role", "isolated-reserve-health")
                 }.toString()
-            })
-            setupComplete = true
-            Log.i(TAG, "SINGBOX_RESERVE_SETUP_OK version=$ENGINE_VERSION pid=${android.os.Process.myPid()}")
+                })
+                setupComplete = true
+                recordDiagnostic("SINGBOX_RESERVE_SETUP_SUCCEEDED")
+                Log.i(TAG, "SINGBOX_RESERVE_SETUP_OK version=$ENGINE_VERSION pid=${android.os.Process.myPid()}")
+            } catch (error: Throwable) {
+                recordDiagnostic("SINGBOX_RESERVE_SETUP_FAILED", "ERROR", error.message.orEmpty(), error = error)
+                throw error
+            }
         }
     }
 
     private fun startRuntime(configJson: String, host: ISingBoxVpnHost) {
         require(configJson.isNotBlank()) { "sing-box test config is empty" }
+        val startAt = SystemClock.elapsedRealtime()
+        recordDiagnostic("SINGBOX_RESERVE_START_REQUESTED", fields = mapOf(
+            "configBytes" to configJson.toByteArray(Charsets.UTF_8).size,
+            "inboundCount" to (config.optJSONArray("inbounds")?.length() ?: 0),
+            "outboundCount" to (config.optJSONArray("outbounds")?.length() ?: 0)
+        ))
         val config = JSONObject(configJson)
         val inbounds = config.optJSONArray("inbounds")
             ?: throw IllegalArgumentException("sing-box test config has no inbounds")
@@ -127,19 +164,23 @@ class SingBoxReserveRuntimeService : Service() {
             val next = Libbox.newCommandServer(commandHandler(host), platformInterface(host))
             var startupStage = "COMMAND_SERVER_START"
             try {
+                recordDiagnostic("SINGBOX_RESERVE_COMMAND_SERVER_START_BEGIN")
                 Log.i(TAG, "SINGBOX_RESERVE_COMMAND_SERVER_START_BEGIN")
                 next.start()
+                recordDiagnostic("SINGBOX_RESERVE_COMMAND_SERVER_START_SUCCEEDED")
                 startupStage = "CONFIG_CHECK"
                 Log.i(TAG, "SINGBOX_RESERVE_CONFIG_CHECK_BEGIN")
                 try {
                     Libbox.checkConfig(configJson)
                 } catch (error: Throwable) {
+                    recordDiagnostic("SINGBOX_RESERVE_CONFIG_CHECK_FAILED", "ERROR", error.message.orEmpty(), error = error)
                     Log.e(TAG, "SINGBOX_STRUCTURAL_CONFIG_REJECTION stage=CONFIG_CHECK", error)
                     throw IllegalStateException(
                         "SINGBOX_STRUCTURAL_CONFIG_REJECTION: Libbox.checkConfig rejected the generated sing-box config",
                         error
                     )
                 }
+                recordDiagnostic("SINGBOX_RESERVE_CONFIG_CHECK_SUCCEEDED", fields = mapOf("version" to Libbox.version()))
                 Log.i(TAG, "SINGBOX_RESERVE_CONFIG_CHECK_OK version=${Libbox.version()}")
                 startupStage = "SERVICE_START"
                 val overrides = OverrideOptions().apply {
@@ -147,15 +188,24 @@ class SingBoxReserveRuntimeService : Service() {
                     includePackage = emptyStringIterator()
                     excludePackage = emptyStringIterator()
                 }
+                recordDiagnostic("SINGBOX_RESERVE_SERVICE_START_BEGIN")
                 next.startOrReloadService(configJson, overrides)
                 server = next
                 running = true
+                recordDiagnostic("SINGBOX_RESERVE_RUNTIME_RUNNING", fields = mapOf(
+                    "version" to Libbox.version(), "elapsedMs" to (SystemClock.elapsedRealtime() - startAt)
+                ))
                 Log.i(TAG, "SINGBOX_RESERVE_RUNTIME_RUNNING version=${Libbox.version()}")
             } catch (error: Throwable) {
-                runCatching { next.closeService() }
-                runCatching { next.close() }
+                val closeServiceResult = runCatching { next.closeService() }
+                val closeServerResult = runCatching { next.close() }
                 running = false
                 server = null
+                recordDiagnostic("SINGBOX_RESERVE_START_FAILED", "ERROR", error.message.orEmpty(),
+                    fields = mapOf("startupStage" to startupStage,
+                        "closeServiceSucceeded" to closeServiceResult.isSuccess,
+                        "closeServerSucceeded" to closeServerResult.isSuccess,
+                        "elapsedMs" to (SystemClock.elapsedRealtime() - startAt)), error = error)
                 Log.e(TAG, "SINGBOX_RESERVE_START_FAILED stage=$startupStage", error)
                 val prefix = if (startupStage == "CONFIG_CHECK") {
                     "SINGBOX_STRUCTURAL_CONFIG_REJECTION"
@@ -186,10 +236,14 @@ class SingBoxReserveRuntimeService : Service() {
         if (serviceClosed && serverClosed) {
             server = null
             running = false
+            recordDiagnostic("SINGBOX_RESERVE_STOP_CONFIRMED")
             Log.i(TAG, "SINGBOX_RESERVE_STOP_CONFIRMED")
             true
         } else {
             running = true
+            recordDiagnostic("SINGBOX_RESERVE_STOP_UNCONFIRMED", "ERROR", fields = mapOf(
+                "closeServiceSucceeded" to serviceClosed, "closeServerSucceeded" to serverClosed
+            ))
             false
         }
     }
@@ -197,18 +251,33 @@ class SingBoxReserveRuntimeService : Service() {
     private fun platformInterface(host: ISingBoxVpnHost): PlatformInterface {
         val handler = InvocationHandler { proxy, method, args ->
             when (method.name) {
-                "usePlatformAutoDetectInterfaceControl" -> true
+                "usePlatformAutoDetectInterfaceControl" -> {
+                    recordDiagnostic("SINGBOX_RESERVE_PROTECT_CONTROL_QUERIED", fields = mapOf("enabled" to true))
+                    true
+                }
                 "autoDetectInterfaceControl" -> {
+                    val callbackAt = SystemClock.elapsedRealtime()
                     val fd = (args?.firstOrNull() as? Number)?.toInt()
                         ?: throw IllegalStateException("sing-box protect callback omitted socket fd")
-                    val socket = ParcelFileDescriptor.fromFd(fd)
-                    val protected = try { host.protectSocket(socket) } finally {
-                        runCatching { socket.close() }
+                    recordDiagnostic("SINGBOX_RESERVE_SOCKET_PROTECT_BEGIN", fields = mapOf("fdAvailable" to true))
+                    try {
+                        val socket = ParcelFileDescriptor.fromFd(fd)
+                        val protected = try { host.protectSocket(socket) } finally { runCatching { socket.close() } }
+                        recordDiagnostic("SINGBOX_RESERVE_SOCKET_PROTECT_RESULT",
+                            level = if (protected) "INFO" else "ERROR",
+                            fields = mapOf("protected" to protected, "elapsedMs" to (SystemClock.elapsedRealtime() - callbackAt)))
+                        if (!protected) throw IllegalStateException("VpnService.protect() rejected sing-box test socket")
+                        null
+                    } catch (error: Throwable) {
+                        recordDiagnostic("SINGBOX_RESERVE_SOCKET_PROTECT_FAILED", "ERROR", error.message.orEmpty(),
+                            fields = mapOf("elapsedMs" to (SystemClock.elapsedRealtime() - callbackAt)), error = error)
+                        throw error
                     }
-                    if (!protected) throw IllegalStateException("VpnService.protect() rejected sing-box test socket fd=$fd")
-                    null
                 }
-                "openTun" -> throw UnsupportedOperationException("sing-box test runtime must not open TUN")
+                "openTun" -> {
+                    recordDiagnostic("SINGBOX_RESERVE_UNEXPECTED_OPEN_TUN", "ERROR")
+                    throw UnsupportedOperationException("sing-box test runtime must not open TUN")
+                }
                 "getInterfaces" -> emptyNetworkInterfaceIterator()
                 "startDefaultInterfaceMonitor", "closeDefaultInterfaceMonitor", "clearDNSCache",
                 "registerMyInterface", "closeNeighborMonitor", "startNeighborMonitor",
@@ -301,6 +370,7 @@ class SingBoxReserveRuntimeService : Service() {
     }
 
     override fun onDestroy() {
+        recordDiagnostic("SINGBOX_RESERVE_SERVICE_DESTROYED", "WARN", fields = mapOf("running" to running))
         stopRuntime()
         super.onDestroy()
     }
