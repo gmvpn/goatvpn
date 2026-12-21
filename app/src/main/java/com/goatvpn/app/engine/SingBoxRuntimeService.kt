@@ -145,8 +145,23 @@ class SingBoxRuntimeService : Service() {
                     if (outbound) {
                         if (item.has("server")) put("server", item.optString("server"))
                         if (item.has("server_port")) put("serverPort", item.optInt("server_port"))
-                        item.optJSONObject("tls")?.let { put("tlsEnabled", it.optBoolean("enabled")) }
-                        item.optJSONObject("transport")?.let { put("transportType", it.optString("type")) }
+                        if (item.has("network")) put("network", item.optString("network"))
+                        if (item.has("bind_interface")) put("bindInterface", item.optString("bind_interface"))
+                        if (item.has("udp_over_tcp")) put("udpOverTcp", item.opt("udp_over_tcp"))
+                        item.optJSONObject("tls")?.let { tls ->
+                            put("tlsEnabled", tls.optBoolean("enabled"))
+                            put("tlsServerName", tls.optString("server_name"))
+                            put("tlsInsecure", tls.optBoolean("insecure"))
+                            put("tlsAlpn", tls.optJSONArray("alpn")?.let { arr -> (0 until arr.length()).map { arr.optString(it) } } ?: emptyList<String>())
+                        }
+                        item.optJSONObject("transport")?.let { transport ->
+                            put("transportType", transport.optString("type"))
+                            put("transportHost", transport.optString("host"))
+                            put("transportPathLength", transport.optString("path").length)
+                            put("transportServiceNameLength", transport.optString("service_name").length)
+                        }
+                        item.optJSONObject("multiplex")?.let { put("multiplexEnabled", it.optBoolean("enabled")) }
+                        item.optJSONObject("domain_resolver")?.let { put("domainResolverTag", it.optString("server")) }
                     } else {
                         if (item.has("listen")) put("listen", item.optString("listen"))
                         if (item.has("listen_port")) put("listenPort", item.optInt("listen_port"))
