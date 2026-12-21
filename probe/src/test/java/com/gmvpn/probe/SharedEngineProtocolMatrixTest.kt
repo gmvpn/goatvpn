@@ -18,10 +18,16 @@ class SharedEngineProtocolMatrixTest {
                 else -> throw AssertionError("Unknown fixture engine")
             }
             assertEquals("Probe engine mismatch for ${fixture.getString("id")}", expectedEngine, plan.engine)
-            if (fixture.getString("type") != "selector") {
-                assertEquals("Probe protocol mismatch for ${fixture.getString("id")}", fixture.getString("type"), plan.protocol)
-            } else {
-                assertEquals("CLASH_YAML_TO_SING_BOX", plan.reason)
+            when (fixture.getString("kind")) {
+                "endpoint" -> {
+                    val config = org.json.JSONObject(requireNotNull(ExtendedSingBoxUriParser.parse(fixture.getString("input"))))
+                    assertEquals(fixture.getString("type"), config.getJSONArray("endpoints").getJSONObject(0).getString("type"))
+                }
+                else -> if (fixture.getString("type") != "selector") {
+                    assertEquals("Probe protocol mismatch for ${fixture.getString("id")}", fixture.getString("type"), plan.protocol)
+                } else {
+                    assertEquals("CLASH_YAML_TO_SING_BOX", plan.reason)
+                }
             }
         }
     }
