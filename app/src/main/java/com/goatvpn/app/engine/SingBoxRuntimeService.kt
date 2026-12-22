@@ -538,13 +538,29 @@ class SingBoxRuntimeService : Service() {
                     }
                 }
                 "getInterfaces" -> {
-                    val snapshot = buildNetworkInterfaces()
-                    recordDiagnostic("SINGBOX_PLATFORM_GET_INTERFACES", fields = mapOf(
-                        "interfaceCount" to snapshot.size,
-                        "interfaces" to snapshot.map { mapOf("name" to it.name, "index" to it.index, "type" to it.type, "mtu" to it.mtu, "metered" to it.metered) },
-                        "network" to activeNetworkDiagnosticSnapshot()
+                    val callbackStartedAt = SystemClock.elapsedRealtime()
+                    recordDiagnostic("SINGBOX_PLATFORM_GET_INTERFACES_BEGIN", fields = mapOf(
+                        "callbackThread" to Thread.currentThread().name,
+                        "callbackArgsCount" to (args?.size ?: 0),
+                        "monitorListenerAvailable" to synchronized(networkMonitorLock) { defaultInterfaceListener != null }
                     ))
-                    networkInterfaceIterator(snapshot)
+                    try {
+                        val snapshot = buildNetworkInterfaces()
+                        recordDiagnostic("SINGBOX_PLATFORM_GET_INTERFACES", fields = mapOf(
+                            "interfaceCount" to snapshot.size,
+                            "interfaces" to snapshot.map { mapOf("name" to it.name, "index" to it.index, "type" to it.type, "mtu" to it.mtu, "metered" to it.metered) },
+                            "network" to activeNetworkDiagnosticSnapshot(),
+                            "elapsedMs" to (SystemClock.elapsedRealtime() - callbackStartedAt)
+                        ))
+                        networkInterfaceIterator(snapshot)
+                    } catch (error: Throwable) {
+                        recordDiagnostic("SINGBOX_PLATFORM_GET_INTERFACES_FAILED", "ERROR",
+                            error.message.orEmpty(), fields = mapOf(
+                                "elapsedMs" to (SystemClock.elapsedRealtime() - callbackStartedAt),
+                                "callbackThread" to Thread.currentThread().name
+                            ), error = error)
+                        throw error
+                    }
                 }
                 "startDefaultInterfaceMonitor" -> {
                     val listener = args?.firstOrNull() as? InterfaceUpdateListener
@@ -554,6 +570,11 @@ class SingBoxRuntimeService : Service() {
                 }
                 "closeDefaultInterfaceMonitor" -> {
                     val listener = args?.firstOrNull() as? InterfaceUpdateListener
+                    recordDiagnostic("SINGBOX_DEFAULT_INTERFACE_MONITOR_CLOSE_REQUESTED", fields = mapOf(
+                        "listenerAvailable" to (listener != null),
+                        "listenerIdentity" to (listener?.let { System.identityHashCode(it) }),
+                        "callbackThread" to Thread.currentThread().name
+                    ))
                     closeDefaultInterfaceMonitor(listener)
                     null
                 }
@@ -612,6 +633,12 @@ class SingBoxRuntimeService : Service() {
     }
 
     private fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListener) {
+        val monitorStartedAt = SystemClock.elapsedRealtime()
+        recordDiagnostic("SINGBOX_DEFAULT_INTERFACE_MONITOR_START_BEGIN", fields = mapOf(
+            "listenerIdentity" to System.identityHashCode(listener),
+            "callbackThread" to Thread.currentThread().name,
+            "sdk" to Build.VERSION.SDK_INT
+        ))
         closeDefaultInterfaceMonitor(null)
         synchronized(networkMonitorLock) {
             defaultInterfaceListener = listener
@@ -671,7 +698,11 @@ class SingBoxRuntimeService : Service() {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
                 connectivity.activeNetwork?.let { updateDefaultInterface(it, listener) }
             }
-            recordDiagnostic("SINGBOX_DEFAULT_INTERFACE_MONITOR_STARTED", fields = activeNetworkDiagnosticSnapshot())
+            recordDiagnostic("SINGBOX_DEFAULT_INTERFACE_MONITOR_STARTED", fields = activeNetworkDiagnosticSnapshot() + mapOf(
+                "elapsedMs" to (SystemClock.elapsedRealtime() - monitorStartedAt),
+                "listenerIdentity" to System.identityHashCode(listener),
+                "callbackRegistered" to true
+            ))
             Log.i(TAG, "SINGBOX_DEFAULT_INTERFACE_MONITOR_STARTED sdk=\${Build.VERSION.SDK_INT}")
         } catch (error: Throwable) {
             runCatching { connectivity.unregisterNetworkCallback(callback) }
@@ -699,6 +730,7 @@ class SingBoxRuntimeService : Service() {
     }
 
     private fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListener?) {
+        val closeStartedAt = SystemClock.elapsedRealtime()
         val cleanup = synchronized(networkMonitorLock) {
             if (listener != null && defaultInterfaceListener !== listener) return
             defaultInterfaceListener = null
@@ -720,6 +752,13 @@ class SingBoxRuntimeService : Service() {
                 .onFailure { Log.w(TAG, "SINGBOX_DEFAULT_INTERFACE_MONITOR_CLOSE_FAILED", it) }
         }
         cleanup.second?.quitSafely()
+        recordDiagnostic("SINGBOX_DEFAULT_INTERFACE_MONITOR_CLOSED", fields = mapOf(
+            "callbackWasRegistered" to (callback != null),
+            "threadWasRunning" to (cleanup.second != null),
+            "requestedListenerAvailable" to (listener != null),
+            "elapsedMs" to (SystemClock.elapsedRealtime() - closeStartedAt),
+            "callbackThread" to Thread.currentThread().name
+        ))
     }
 
     private fun updateDefaultInterface(network: Network?, listener: InterfaceUpdateListener) {
