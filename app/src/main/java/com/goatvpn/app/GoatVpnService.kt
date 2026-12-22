@@ -2965,10 +2965,17 @@ class GoatVpnService : VpnService() {
                     val routePlan = EngineRoutePlanner.plan(latestConfig.config)
                     val fallbackProtocols = setOf("vless", "vmess", "trojan", "shadowsocks", "ss", "socks")
                     val protocols = routePlan.protocol.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+                    val xrayShareLinkCompatible =
+                        routePlan.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
+                            protocols.isNotEmpty() && protocols.all { it in fallbackProtocols }
+                    val xrayNativeShadowsocksCompatible =
+                        routePlan.format == EngineRoutePlanner.InputFormat.SING_BOX_JSON &&
+                            protocols == listOf("shadowsocks")
+                    val fallbackAllowedForProtocol =
+                        xrayShareLinkCompatible || xrayNativeShadowsocksCompatible
                     val canFallbackToXray = selectedPreparedCore.engine == CoreEngine.SING_BOX &&
                         classification.fallbackEligible &&
-                        routePlan.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
-                        protocols.isNotEmpty() && protocols.all { it in fallbackProtocols }
+                        fallbackAllowedForProtocol
                     DiagnosticLogger.record(
                         category = "ENGINE",
                         event = if (canFallbackToXray) "VPN_SINGBOX_XRAY_FALLBACK_REQUESTED" else "VPN_SINGBOX_FALLBACK_REJECTED",
@@ -2981,8 +2988,12 @@ class GoatVpnService : VpnService() {
                             "selectedEngine" to selectedPreparedCore.engine.name,
                             "failureKind" to classification.kind.name,
                             "fallbackEligible" to classification.fallbackEligible,
-                            "fallbackAllowedForProtocol" to (routePlan.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
-                                protocols.isNotEmpty() && protocols.all { it in fallbackProtocols }),
+                            "fallbackAllowedForProtocol" to fallbackAllowedForProtocol,
+                            "fallbackCompatibilityPath" to when {
+                                xrayShareLinkCompatible -> "XRAY_SHARE_LINK_CONVERTER"
+                                xrayNativeShadowsocksCompatible -> "SINGBOX_SHADOWSOCKS_NATIVE_ADAPTER"
+                                else -> "NONE"
+                            },
                             "protocol" to routePlan.protocol
                         ),
                         error = startError
