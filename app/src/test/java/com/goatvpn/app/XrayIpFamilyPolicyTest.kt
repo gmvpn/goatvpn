@@ -49,6 +49,8 @@ class XrayIpFamilyPolicyTest {
         val ipv6Mapped = ipv6.dnsHosts.getJSONArray("node.example.com")
         assertEquals("2001:db8:0:0:0:0:0:10", ipv6Mapped.getString(0))
         assertEquals("198.51.100.10", ipv6Mapped.getString(1))
+        assertEquals(1, ipv6.ipv4AddressCount)
+        assertEquals(1, ipv6.ipv6AddressCount)
         assertTrue(ipv6Outbound.getJSONObject(0).getJSONObject("streamSettings")
             .getJSONObject("sockopt").getJSONObject("happyEyeballs").getBoolean("prioritizeIPv6"))
         assertEquals("UseIP", XrayIpFamilyPolicy.dnsQueryStrategy(XrayIpFamilyPolicy.IPV6))
