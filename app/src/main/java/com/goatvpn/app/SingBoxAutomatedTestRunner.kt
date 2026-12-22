@@ -310,7 +310,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             DiagnosticLogger.record("ENGINE", "SINGBOX_TEST_MEMORY_ADMISSION",
                 level = if (memory["admitted"] == true) "INFO" else "WARN",
                 module = "SingBoxAutomatedTestRunner", fields = memory + mapOf(
-                    "thresholdKbps" to thresholdKbps, "minimumPolicyKbps" to 40.0))
+                    "thresholdKbps" to thresholdKbps, "minimumPolicyKbps" to TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS))
             if (memory["admitted"] == false) {
                 return inconclusive("device is under memory pressure; sing-box test deferred to avoid native runtime instability")
             }
