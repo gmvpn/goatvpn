@@ -550,7 +550,7 @@ class SingBoxRuntimeService : Service() {
                         while (aliases.hasMoreElements()) {
                             val certificate = store.getCertificate(aliases.nextElement()) ?: continue
                             val encoded = android.util.Base64.encodeToString(certificate.encoded, android.util.Base64.NO_WRAP)
-                            values += "-----BEGIN CERTIFICATE-----\\n$encoded\\n-----END CERTIFICATE-----"
+                            values += "-----BEGIN CERTIFICATE-----\n$encoded\n-----END CERTIFICATE-----"
                         }
                         values
                     }.onFailure { error ->

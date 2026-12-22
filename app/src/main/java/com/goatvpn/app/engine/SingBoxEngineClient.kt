@@ -36,6 +36,37 @@ class SingBoxEngineClient(context: Context) {
         )
     }
 
+    private fun isDeadRuntimeError(error: Throwable): Boolean =
+        generateSequence(error) { it.cause }.any { cause ->
+            cause is android.os.DeadObjectException ||
+                (cause is android.os.RemoteException &&
+                    remote?.let { runCatching { it.asBinder().isBinderAlive }.getOrDefault(false) } != true)
+        }
+
+    /**
+     * A dead isolated process is already stopped by Android. Drop the stale
+     * ServiceConnection immediately so the next start obtains a fresh Binder
+     * generation instead of retaining a dead remote reference.
+     */
+    private fun invalidateRuntimeBinding(reason: String) {
+        val staleConnection = synchronized(lock) {
+            remote = null
+            bound = false
+            bindLatch?.countDown()
+            bindLatch = null
+            bindingGeneration++
+            connection.also { connection = null }
+        }
+        if (staleConnection != null) {
+            runCatching { app.unbindService(staleConnection) }
+                .onFailure { Log.w(TAG, "SINGBOX_STALE_BINDING_UNBIND_FAILED", it) }
+        }
+        recordDiagnostic("SINGBOX_BIND_INVALIDATED", "WARN", mapOf(
+            "reason" to reason,
+            "hadConnection" to (staleConnection != null)
+        ))
+    }
+
     private fun service(): ISingBoxEngine {
         val deadline = android.os.SystemClock.elapsedRealtime() +
             TimeUnit.SECONDS.toMillis(BIND_TIMEOUT_SECONDS)
@@ -194,11 +225,14 @@ class SingBoxEngineClient(context: Context) {
             check(isRunning) { "sing-box did not report a running service after start" }
             return engine.engineVersion()
         } catch (error: Throwable) {
+            val deadRuntime = isDeadRuntimeError(error)
             recordDiagnostic("SINGBOX_CLIENT_START_FAILED", "ERROR", mapOf(
                 "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt),
                 "errorType" to error.javaClass.name, "binderPresent" to (remote != null),
-                "binderAlive" to (remote?.asBinder()?.isBinderAlive == true)
+                "binderAlive" to (remote?.asBinder()?.isBinderAlive == true),
+                "deadRuntimeInvalidated" to deadRuntime
             ), error)
+            if (deadRuntime) invalidateRuntimeBinding("START_FAILED_DEAD_OBJECT")
             throw error
         }
     }
@@ -223,14 +257,20 @@ class SingBoxEngineClient(context: Context) {
                 fields = mapOf("boundFlag" to synchronized(lock) { bound }, "result" to result))
             return result
         }
-        val stopped = runCatching { engine.stop() }
-            .onFailure {
-                recordDiagnostic("SINGBOX_CLIENT_REMOTE_STOP_FAILED", "ERROR", mapOf(
-                    "binderAlive" to (remote?.asBinder()?.isBinderAlive == true)
-                ), it)
-                Log.e(TAG, "SINGBOX_REMOTE_STOP_FAILED", it)
-            }
-            .getOrDefault(false)
+        val stopResult = runCatching { engine.stop() }
+        val stopError = stopResult.exceptionOrNull()
+        if (stopError != null && isDeadRuntimeError(stopError)) {
+            recordDiagnostic("SINGBOX_CLIENT_REMOTE_PROCESS_ALREADY_DEAD", "WARN", error = stopError)
+            invalidateRuntimeBinding("STOP_CONFIRMED_BY_DEAD_REMOTE_PROCESS")
+            return true
+        }
+        if (stopError != null) {
+            recordDiagnostic("SINGBOX_CLIENT_REMOTE_STOP_FAILED", "ERROR", mapOf(
+                "binderAlive" to (remote?.asBinder()?.isBinderAlive == true)
+            ), stopError)
+            Log.e(TAG, "SINGBOX_REMOTE_STOP_FAILED", stopError)
+        }
+        val stopped = stopResult.getOrDefault(false)
         recordDiagnostic("SINGBOX_CLIENT_STOP_RESULT", level = if (stopped) "INFO" else "ERROR",
             fields = mapOf("stopped" to stopped, "binderAlive" to (remote?.asBinder()?.isBinderAlive == true)))
         if (stopped) unbindRuntimeService()
