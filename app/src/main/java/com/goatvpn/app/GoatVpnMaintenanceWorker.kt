@@ -1048,7 +1048,7 @@ class GoatVpnMaintenanceWorker(
         dao: ConfigDao
     ): Double {
         // Keep VPN-off tests on exactly the same health threshold as foreground.
-        Log.d(TAG, "FIXED_SLOW_THRESHOLD_OFFLINE id=${config.id} threshold=$TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS")
+        Log.d(TAG, "FIXED_SLOW_THRESHOLD_OFFLINE id=${config.id} threshold=${TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS}")
         return TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS
     }
 
