@@ -102,6 +102,7 @@ class SingBoxTestRuntimeService : Service() {
                 packageManager.getPackageInfo(packageName, 0)
             }
             val version = info.versionName ?: "1.0"
+            DiagnosticLogger.collectSingBoxCrashReports(applicationContext, "singbox-test-work", "GoatVPN-SingBox-Test")
             Libbox.setup(SetupOptions().apply {
                 basePath = base.absolutePath
                 workingPath = work.absolutePath
