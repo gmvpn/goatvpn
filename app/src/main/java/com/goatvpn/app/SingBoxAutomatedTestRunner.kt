@@ -304,7 +304,20 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         cancelled = false
         activeWorker = Thread.currentThread()
         try {
-            check(!PROCESS_POISONED.get()) { "previous sing-box test shutdown was unconfirmed; test process is poisoned" }
+            if (PROCESS_POISONED.get()) {
+                val recovered = engine.recoverAfterUnconfirmedStop()
+                if (!recovered) {
+                    throw IllegalStateException(
+                        "previous sing-box test shutdown remains unconfirmed; isolated runtime is still active or its state is unknown"
+                    )
+                }
+                PROCESS_POISONED.set(false)
+                DiagnosticLogger.record(
+                    category = "ENGINE", event = "SINGBOX_TEST_PROCESS_POISON_CLEARED",
+                    module = "SingBoxAutomatedTestRunner",
+                    fields = mapOf("recoveryEvidence" to "BINDER_DEAD_OR_RUNTIME_STOPPED")
+                )
+            }
             require(thresholdKbps.isFinite() && thresholdKbps >= 0.0) { "invalid speed threshold" }
             val memory = memoryAdmissionSnapshot()
             DiagnosticLogger.record("ENGINE", "SINGBOX_TEST_MEMORY_ADMISSION",
