@@ -248,6 +248,7 @@ class SingBoxRuntimeService : Service() {
                 "fixAndroidStack" to true,
                 "fixAndroidStackReason" to "ENABLE_GO_ANDROID_STACK_WORKAROUND_FOR_RUNTIME_INTERFACE_CALLBACKS"
             ))
+            DiagnosticLogger.collectSingBoxCrashReports(applicationContext, "singbox-work", "GoatVPN")
             try {
                 Libbox.setup(options)
                 setupComplete = true
