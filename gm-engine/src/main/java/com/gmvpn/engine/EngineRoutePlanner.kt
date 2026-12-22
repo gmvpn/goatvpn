@@ -135,9 +135,30 @@ object EngineRoutePlanner {
             }
         }.all { it }
         if (singBoxConvertible) {
-            return RoutePlan(
-                Engine.SING_BOX, InputFormat.SHARE_LINK, unique.joinToString(","),
-                "SING_BOX_PRIMARY_ADAPTER_ACCEPTED", false
+            // Every individual node rendered, but the complete production
+            // subscription adapter rejected the assembled profile above.
+            // Never let the test runner validate a per-node shortcut that the
+            // VPN runtime cannot start. Xray is a valid alternate only when it
+            // can represent every protocol in the subscription.
+            val xrayCompatibleProtocols = setOf("vless", "vmess", "trojan", "ss")
+            if (unique.all { it in xrayCompatibleProtocols }) {
+                val assemblyRejection = AdapterRejection(
+                    protocol = unique.joinToString(","),
+                    stage = "SUBSCRIPTION_ASSEMBLY",
+                    exceptionType = "SingBoxSubscriptionAssemblyRejected"
+                )
+                return RoutePlan(
+                    Engine.XRAY,
+                    InputFormat.SHARE_LINK,
+                    unique.joinToString(","),
+                    "SING_BOX_SUBSCRIPTION_ASSEMBLY_REJECTED_XRAY_CANDIDATE",
+                    true,
+                    adapterRejections = adapterRejections + assemblyRejection
+                )
+            }
+            throw RouteException(
+                "SING_BOX_SUBSCRIPTION_ASSEMBLY_REJECTED",
+                "Individual nodes are sing-box renderable, but the complete production subscription profile could not be assembled"
             )
         }
 

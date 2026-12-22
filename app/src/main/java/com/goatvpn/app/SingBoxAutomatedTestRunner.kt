@@ -10,9 +10,8 @@ import android.os.SystemClock
 import android.util.Log
 import com.goatvpn.app.engine.ISingBoxVpnHost
 import com.goatvpn.app.engine.SingBoxTestEngineClient
-import com.gmvpn.engine.ShareLinkParser
-import com.gmvpn.engine.SingBoxRenderer
 import com.gmvpn.engine.SingBoxDnsNormalizer
+import com.gmvpn.engine.SingBoxSubscriptionAdapter
 import com.gmvpn.engine.NativeOutboundRoutingPolicy
 import org.json.JSONArray
 import org.json.JSONObject
@@ -94,23 +93,20 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     ): XrayTestResult {
         require(shareLink.isNotBlank()) { "empty sing-box share link" }
         require(ipFamily.uppercase() in setOf("AUTO", "IPV4", "IPV6")) { "invalid sing-box test IP family: $ipFamily" }
-        return runWithConfig(thresholdKbps, timeoutMs) { port, network ->
-            val descriptor = ShareLinkParser.parseDescriptor(shareLink)
-            val root = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
-            SingBoxDnsNormalizer.normalize(
-                root,
-                remoteDnsDetour = "proxy",
-                addRemoteDnsWhenMissing = true,
-                bootstrapDnsEndpoint = selectBootstrapDnsEndpoint(network),
-                ipFamily = ipFamily,
-                ensureDnsHijack = false
+        // Use the exact production subscription adapter before adding test-only
+        // SOCKS/DNS/network policy. This prevents a single-link test from taking
+        // a shortcut through ShareLinkParser/Renderer while VPN startup uses
+        // SingBoxSubscriptionAdapter (selector, endpoint and tag assembly).
+        val productionProfile = SingBoxSubscriptionAdapter.parse(shareLink)
+            ?: throw IllegalArgumentException(
+                "Sing-box production subscription adapter rejected the share link"
             )
-            val route = root.optJSONObject("route") ?: JSONObject().also { root.put("route", it) }
-            route.put("auto_detect_interface", true)
-            val selectedTag = route.optString("final").ifBlank { "proxy" }
-            recordPinnedProxyHosts(root, selectedTag, ipFamily, network)
-            root.toString()
-        }
+        return runNativeConfig(
+            configJson = productionProfile,
+            thresholdKbps = thresholdKbps,
+            timeoutMs = timeoutMs,
+            ipFamily = ipFamily
+        )
     }
 
     fun runNativeConfig(

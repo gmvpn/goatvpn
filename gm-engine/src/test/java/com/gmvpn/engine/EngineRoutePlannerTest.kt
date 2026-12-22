@@ -10,6 +10,8 @@ class EngineRoutePlannerTest {
         val plan = EngineRoutePlanner.plan("vless://11111111-1111-4111-8111-111111111111@example.com:443?encryption=none&security=tls&sni=example.com")
         assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)
         assertEquals("vless", plan.protocol)
+        assertEquals(EngineRoutePlanner.InputFormat.SING_BOX_JSON, plan.format)
+        assertEquals("SING_BOX_SUBSCRIPTION_ADAPTER", plan.reason)
         assertFalse(plan.singBoxFallbackEligible)
     }
 
