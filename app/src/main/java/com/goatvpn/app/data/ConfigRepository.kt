@@ -1006,17 +1006,18 @@ class ConfigRepository(context: Context) {
             } ?: true
             val directBelowFailureFloor = measuredDirectSpeed?.let {
                 !it.isFinite() || it < MINIMUM_DIRECT_SPEED_FOR_FAILURE_KBPS
-            } ?: true
+            } ?: false
+            val directBaselineUnavailable = measuredDirectSpeed == null
 
             if (
                 !result.isPassed &&
                 !result.isInconclusive &&
                 proxyBelowAcceptanceFloor &&
-                directBelowFailureFloor
+                (directBelowFailureFloor || directBaselineUnavailable)
             ) {
                 Log.w(
                     TAG,
-                    "TEST_RESULT_IGNORED_DIRECT_TOO_SLOW id=$configId " +
+                    "TEST_RESULT_NOT_PERSISTED_WITHOUT_VALID_DIRECT_BASELINE id=$configId " +
                         "status=${result.status} proxySpeed=$measuredProxySpeed " +
                         "directSpeed=$measuredDirectSpeed " +
                         "proxyFloor=${MINIMUM_ACTIVE_SPEED_KBPS}KB/s " +
@@ -1025,7 +1026,8 @@ class ConfigRepository(context: Context) {
                 )
                 DiagnosticLogger.record(
                     category = if (isGeneralTest) "GENERAL" else "TEST",
-                    event = "TEST_RESULT_IGNORED_DIRECT_TOO_SLOW",
+                    event = if (directBaselineUnavailable) "TEST_RESULT_IGNORED_DIRECT_BASELINE_UNAVAILABLE"
+                        else "TEST_RESULT_IGNORED_DIRECT_TOO_SLOW",
                     level = "WARN",
                     module = "ConfigRepository",
                     fields = mapOf(
