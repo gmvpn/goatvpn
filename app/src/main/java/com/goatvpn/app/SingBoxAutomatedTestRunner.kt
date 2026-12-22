@@ -234,6 +234,11 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                         "type" to outbound.optString("type"),
                         "server" to outbound.optString("server").takeIf(String::isNotBlank),
                         "serverPort" to outbound.opt("server_port"),
+                        "members" to outbound.optJSONArray("outbounds")?.let { members ->
+                            (0 until members.length()).map { members.optString(it) }
+                        },
+                        "defaultMember" to outbound.optString("default").takeIf(String::isNotBlank),
+                        "url" to outbound.optString("url").takeIf(String::isNotBlank),
                         "detour" to outbound.optString("detour").takeIf(String::isNotBlank),
                         "domainResolver" to outbound.opt("domain_resolver")?.let { resolver ->
                             when (resolver) {
@@ -340,7 +345,27 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 fields = mapOf("ok" to directHealth.ok, "ttfbMs" to directHealth.ttfbMs,
                     "reason" to directHealth.reason, "directNetwork" to networkSnapshot(directNetwork)))
             if (!directHealth.ok) {
+                DiagnosticLogger.record("NETWORK", "SINGBOX_DIRECT_BASELINE_UNAVAILABLE",
+                    level = "WARN", module = "SingBoxAutomatedTestRunner",
+                    fields = mapOf("stage" to "HEALTH", "reason" to directHealth.reason,
+                        "network" to networkSnapshot(directNetwork)))
                 return inconclusive("direct health control failed: ${directHealth.reason}; proxy result cannot be attributed")
+            }
+
+            // Independent physical throughput control (same 128 KiB class as Xray).
+            val directDownload = request(
+                DOWNLOAD_PRIMARY, Proxy.NO_PROXY, 128L * 1024L, deadline,
+                network = directNetwork
+            )
+            val directSpeedKbps = directDownload.speedKbps
+            DiagnosticLogger.record("NETWORK", "SINGBOX_AUTO_TEST_DIRECT_THROUGHPUT_RESULT",
+                level = if (directDownload.ok && directSpeedKbps != null) "INFO" else "WARN",
+                module = "SingBoxAutomatedTestRunner",
+                fields = mapOf("ok" to directDownload.ok, "bytes" to directDownload.bytes,
+                    "speedKbps" to directSpeedKbps, "ttfbMs" to directDownload.ttfbMs,
+                    "reason" to directDownload.reason, "network" to networkSnapshot(directNetwork)))
+            if (directSpeedKbps == null || !directSpeedKbps.isFinite() || directSpeedKbps <= 0.0) {
+                return inconclusive("direct throughput baseline unavailable: ${directDownload.reason ?: "no bytes received"}")
             }
 
             val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
@@ -353,6 +378,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 return XrayTestResult(
                     status = "FAIL",
                     directHealthy = true,
+                    directSpeedKbps = directSpeedKbps,
                     directTtfbMs = directHealth.ttfbMs,
                     pingMs = health.ttfbMs,
                     reason = "engine=sing-box; directHealth=PASS; proxiedHealth=FAIL; ${health.reason}",
@@ -385,6 +411,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 return XrayTestResult(
                     status = "FAIL",
                     directHealthy = true,
+                    directSpeedKbps = directSpeedKbps,
                     directTtfbMs = directHealth.ttfbMs,
                     pingMs = health.ttfbMs,
                     target1SpeedKbps = primary.speedKbps,
@@ -407,6 +434,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 status = status,
                 pingMs = health.ttfbMs,
                 directHealthy = true,
+                directSpeedKbps = directSpeedKbps,
                 directTtfbMs = directHealth.ttfbMs,
                 downloadSpeedKbps = speed,
                 target1SpeedKbps = primary.speedKbps,
