@@ -102,6 +102,7 @@ class SingBoxReserveRuntimeService : Service() {
             }
             val version = info.versionName ?: "1.0"
             recordDiagnostic("SINGBOX_RESERVE_SETUP_BEGIN")
+            DiagnosticLogger.collectSingBoxCrashReports(applicationContext, "singbox-reserve-work", "GoatVPN-SingBox-Reserve")
             try {
                 Libbox.setup(SetupOptions().apply {
                 basePath = base.absolutePath
