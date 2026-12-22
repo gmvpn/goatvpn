@@ -537,6 +537,32 @@ class SingBoxRuntimeService : Service() {
                         throw error
                     }
                 }
+                "usePlatformInterfaceGetter" -> {
+                    recordDiagnostic("SINGBOX_PLATFORM_INTERFACE_GETTER_ENABLED", fields = mapOf("enabled" to true))
+                    true
+                }
+                "systemCertificates" -> {
+                    val startedAt = SystemClock.elapsedRealtime()
+                    val certificates = runCatching {
+                        val store = java.security.KeyStore.getInstance("AndroidCAStore").apply { load(null, null) }
+                        val values = mutableListOf<String>()
+                        val aliases = store.aliases()
+                        while (aliases.hasMoreElements()) {
+                            val certificate = store.getCertificate(aliases.nextElement()) ?: continue
+                            val encoded = android.util.Base64.encodeToString(certificate.encoded, android.util.Base64.NO_WRAP)
+                            values += "-----BEGIN CERTIFICATE-----\\n$encoded\\n-----END CERTIFICATE-----"
+                        }
+                        values
+                    }.onFailure { error ->
+                        recordDiagnostic("SINGBOX_SYSTEM_CERTIFICATES_READ_FAILED", "WARN",
+                            error.message.orEmpty(), error = error)
+                    }.getOrDefault(emptyList())
+                    recordDiagnostic("SINGBOX_SYSTEM_CERTIFICATES_READY", fields = mapOf(
+                        "count" to certificates.size,
+                        "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)
+                    ))
+                    stringIterator(certificates)
+                }
                 "getInterfaces" -> {
                     val callbackStartedAt = SystemClock.elapsedRealtime()
                     recordDiagnostic("SINGBOX_PLATFORM_GET_INTERFACES_BEGIN", fields = mapOf(
@@ -939,8 +965,9 @@ class SingBoxRuntimeService : Service() {
                 this.name = name
                 this.index = javaInterface.index
                 this.dnsServer = stringIterator(link.dnsServers.mapNotNull { it.hostAddress })
-                // Match Hiddify's Android PlatformInterface: gateway is an empty, non-null iterator.
-                // The generated libbox binding must never receive a null iterator from this callback.
+                // All collection-valued fields crossing the gomobile boundary must be non-null.
+                // Hiddify's Android implementation explicitly supplies empty lists for both fields.
+                this.dnsSearchDomain = emptyStringIterator()
                 this.gateway = emptyStringIterator()
                 this.addresses = stringIterator(javaInterface.interfaceAddresses.mapNotNull { address ->
                     val host = if (address.address is Inet6Address) {
