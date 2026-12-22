@@ -23,6 +23,7 @@ import java.net.URL
 import java.net.HttpURLConnection
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * First production test path for sing-box-native share links.
@@ -42,6 +43,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         private const val READ_TIMEOUT_MS = 12_000
         private const val MAX_BYTES = 512L * 1024L
         private val PROCESS_POISONED = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val NETWORK_ROTATION = AtomicInteger(0)
     }
 
     private val app = context.applicationContext
@@ -64,9 +66,15 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         cancelled = true
         activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
         activeWorker?.interrupt()
-        // Serialize cancellation shutdown with the worker's finally block.
-        // Concurrent native stop calls can race the engine's own teardown.
-        Thread({ runCatching { stopEngineSafely() } }, "GoatVPN-SingBoxTest-Cancel").start()
+        // Native shutdown belongs exclusively to runWithConfig.finally.
+        // Calling stop from a second thread while the worker is unwinding can
+        // race libbox's active callbacks and make shutdown unverifiable.
+        DiagnosticLogger.record(
+            category = "ENGINE", event = "SINGBOX_AUTO_TEST_CANCEL_REQUESTED",
+            level = "WARN", module = "SingBoxAutomatedTestRunner",
+            fields = mapOf("workerPresent" to (activeWorker != null),
+                "shutdownOwner" to "WORKER_FINALLY")
+        )
     }
 
     private data class Measurement(
@@ -292,6 +300,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         var port = -1
         var started = false
         val began = System.nanoTime()
+        cancelled = false
         activeWorker = Thread.currentThread()
         try {
             check(!PROCESS_POISONED.get()) { "previous sing-box test shutdown was unconfirmed; test process is poisoned" }
@@ -634,14 +643,23 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 "activeNetwork" to connectivity.activeNetwork?.let(::networkSnapshot),
                 "candidates" to candidates.map { networkSnapshot(it.first) }
             ))
-        candidates.minByOrNull { it.second }?.first.also { selected ->
-            DiagnosticLogger.record("NETWORK", "SINGBOX_AUTO_TEST_DIRECT_NETWORK_SELECTED",
-                level = if (selected != null) "INFO" else "WARN", module = "SingBoxAutomatedTestRunner",
-                fields = mapOf("selected" to (selected != null),
-                    "selectionPolicy" to "CELLULAR_THEN_WIFI",
-                    "network" to selected?.let(::networkSnapshot),
-                    "availableNetworkCount" to allNetworks.size))
-        }
+        // Rotate across every currently eligible physical Network instead
+        // of permanently pinning all tests to the first cellular path. This
+        // covers both SIM-backed Network objects when Android exposes them,
+        // and Wi-Fi whenever it is concurrently available.
+        val ordered = candidates.sortedBy { it.second }
+        val selectedIndex = if (ordered.isEmpty()) -1
+            else Math.floorMod(NETWORK_ROTATION.getAndIncrement(), ordered.size)
+        val selected = ordered.getOrNull(selectedIndex)?.first
+        DiagnosticLogger.record("NETWORK", "SINGBOX_AUTO_TEST_DIRECT_NETWORK_SELECTED",
+            level = if (selected != null) "INFO" else "WARN", module = "SingBoxAutomatedTestRunner",
+            fields = mapOf("selected" to (selected != null),
+                "selectionPolicy" to "ROUND_ROBIN_PHYSICAL_NETWORKS_CELLULAR_WIFI_ETHERNET",
+                "selectedCandidateIndex" to selectedIndex,
+                "candidateNetworkHandles" to ordered.map { it.first.networkHandle },
+                "network" to selected?.let(::networkSnapshot),
+                "availableNetworkCount" to allNetworks.size))
+        selected
     }.getOrNull()
 
     private fun isSocksReady(port: Int): Boolean = runCatching {
