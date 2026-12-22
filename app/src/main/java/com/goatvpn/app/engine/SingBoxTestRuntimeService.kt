@@ -1,11 +1,13 @@
 package com.goatvpn.app.engine
 
+import android.app.ActivityManager
 import android.app.Service
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.os.Debug
 import com.goatvpn.app.DiagnosticLogger
 import android.util.Log
 import io.nekohasekai.libbox.CommandServer
@@ -88,6 +90,22 @@ class SingBoxTestRuntimeService : Service() {
             ), error = error)
     }
 
+    private fun memorySnapshot(): Map<String, Any?> = runCatching {
+        val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(info)
+        val runtime = Runtime.getRuntime()
+        val usedBytes = runtime.totalMemory() - runtime.freeMemory()
+        mapOf(
+            "pssKb" to Debug.getPss(),
+            "runtimeUsedMb" to (usedBytes / (1024L * 1024L)),
+            "runtimeMaxMb" to (runtime.maxMemory() / (1024L * 1024L)),
+            "systemAvailableMb" to (info.availMem / (1024L * 1024L)),
+            "systemLowMemory" to info.lowMemory,
+            "systemThresholdMb" to (info.threshold / (1024L * 1024L))
+        )
+    }.getOrDefault(emptyMap())
+
     private fun ensureSetup() {
         if (setupComplete) return
         synchronized(setupLock) {
@@ -138,7 +156,8 @@ class SingBoxTestRuntimeService : Service() {
         recordDiagnostic("SINGBOX_TEST_RUNTIME_START_REQUESTED", fields = mapOf(
             "configBytes" to configJson.toByteArray(Charsets.UTF_8).size,
             "inboundCount" to (runCatching { JSONObject(configJson).optJSONArray("inbounds")?.length() }.getOrNull() ?: -1),
-            "outboundCount" to (runCatching { JSONObject(configJson).optJSONArray("outbounds")?.length() }.getOrNull() ?: -1)
+            "outboundCount" to (runCatching { JSONObject(configJson).optJSONArray("outbounds")?.length() }.getOrNull() ?: -1),
+            "memory" to memorySnapshot()
         ))
         val config = JSONObject(configJson)
         val inbounds = config.optJSONArray("inbounds")
@@ -232,7 +251,7 @@ class SingBoxTestRuntimeService : Service() {
         if (serviceClosed && serverClosed) {
             server = null
             running = false
-            recordDiagnostic("SINGBOX_TEST_RUNTIME_STOP_CONFIRMED")
+            recordDiagnostic("SINGBOX_TEST_RUNTIME_STOP_CONFIRMED", fields = mapOf("memory" to memorySnapshot()))
             Log.i(TAG, "SINGBOX_TEST_STOP_CONFIRMED")
             true
         } else {
