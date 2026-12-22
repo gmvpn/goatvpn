@@ -156,14 +156,17 @@ object SingBoxDnsNormalizer {
                 .filter { address ->
                     val correctFamily = when (family) {
                         "IPV4" -> address is Inet4Address
-                        "IPV6" -> address is Inet6Address
-                        else -> address is Inet4Address || address is Inet6Address
+                        "IPV6", "AUTO" -> address is Inet4Address || address is Inet6Address
+                        else -> false
                     }
                     correctFamily && isUsableProxyAddress(address)
                 }
                 .let { addresses ->
-                    if (family == "AUTO") addresses.sortedBy { if (it is Inet4Address) 0 else 1 }
-                    else addresses
+                    when (family) {
+                        "AUTO" -> addresses.sortedBy { if (it is Inet4Address) 0 else 1 }
+                        "IPV6" -> addresses.sortedBy { if (it is Inet6Address) 0 else 1 }
+                        else -> addresses
+                    }
                 }
             require(usable.isNotEmpty()) {
                 "No usable $family address for sing-box proxy hostname: $hostname"
@@ -215,9 +218,11 @@ object SingBoxDnsNormalizer {
         // App DNS remains IPv4-only in AUTO, matching Hiddify's safe default.
         // The upstream libbox 1.14.9 used by GoatVPN lacks Hiddify's
         // ipv6_by_outbound / route.ipv6_fallback router extensions.
+        // AUTO mirrors Hiddify's safe ipv4_only default for app DNS.
+        // IPV6 is a preference, not an exclusive family: keep A records as fallback.
         val domainStrategy = when (normalizedIpFamily) {
             "IPV4" -> "ipv4_only"
-            "IPV6" -> "ipv6_only"
+            "IPV6" -> "prefer_ipv6"
             "AUTO" -> "prefer_ipv4"
             else -> throw IllegalArgumentException("Unsupported sing-box IP family: $ipFamily")
         }
@@ -416,7 +421,7 @@ object SingBoxDnsNormalizer {
         normalizeDomainResolverReferences(config.optJSONArray("endpoints"), existingTags, resolverTag, domainStrategy, true)
         validateDnsRuleServerReferences(dns, existingTags)
         if (effectiveDnsInboundTag != null) {
-            val clientDnsStrategy = if (normalizedIpFamily == "IPV6") "ipv6_only" else "ipv4_only"
+            val clientDnsStrategy = if (normalizedIpFamily == "IPV6") "prefer_ipv6" else "ipv4_only"
             // sing-box 1.14 moved DNS address strategy to the top-level DNS
             // options; the legacy per-rule action strategy is rejected.
             dns.put("strategy", clientDnsStrategy)
