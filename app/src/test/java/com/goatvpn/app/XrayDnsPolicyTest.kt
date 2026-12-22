@@ -638,4 +638,29 @@ class XrayDnsPolicyTest {
         assertEquals("53", rules.getJSONObject(0).getString("port"))
         assertEquals("direct", rules.getJSONObject(1).getString("outboundTag"))
     }
+
+    @Test
+    fun ipv6PreferredCustomDnsBootstrapKeepsBothFamiliesInPreferenceOrder() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("protocol", "vless").put("tag", "node-proxy")
+            ))
+            .put("dns", JSONObject().put("servers", JSONArray().put(
+                "https://resolver.example/dns-query"
+            )))
+
+        XrayDnsPolicy.apply(config, XrayIpFamilyPolicy.IPV6) { hostname, family ->
+            assertEquals("resolver.example", hostname)
+            assertEquals(XrayIpFamilyPolicy.IPV6, family)
+            listOf(
+                java.net.InetAddress.getByName("203.0.113.53"),
+                java.net.InetAddress.getByName("2001:db8::53")
+            )
+        }
+
+        val mapped = config.getJSONObject("dns").getJSONObject("hosts")
+            .getJSONArray("resolver.example")
+        assertEquals("2001:db8:0:0:0:0:0:53", mapped.getString(0))
+        assertEquals("203.0.113.53", mapped.getString(1))
+    }
 }
