@@ -2941,6 +2941,13 @@ class GoatVpnService : VpnService() {
                         "Replacement Core started but the VPN data plane failed its HTTPS smoke test"
                     )
                 }
+                EngineCompatibilityStore.saveVpnRuntimeVerified(
+                    context = this@GoatVpnService,
+                    fingerprint = EngineCompatibilityStore.fingerprint(latestConfig.config),
+                    engine = selectedPreparedCore.engine.name,
+                    protocol = selectedPreparedCore.protocol,
+                    reason = "PRODUCTION_VPN_RUNTIME_STARTED_AND_HTTPS_DATA_PLANE_VERIFIED"
+                )
 
                 /*
                  * Persist the new Active only after the Core is running and the
