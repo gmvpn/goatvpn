@@ -54,7 +54,11 @@ class ProbeTestRunner(
         val target2SpeedKbps: Double?,
         val bytesRead: Long,
         val ttfbMs: Long?,
-        val reason: String?
+        val reason: String?,
+        val healthStatus: String? = null,
+        val speedStatus: String? = null,
+        val healthDurationMs: Long? = null,
+        val speedDurationMs: Long? = null
     ) {
         fun toJson(): String = JSONObject().apply {
             put("type", type)
@@ -68,6 +72,10 @@ class ProbeTestRunner(
             put("bytesRead", bytesRead)
             put("ttfbMs", ttfbMs ?: JSONObject.NULL)
             put("reason", reason ?: JSONObject.NULL)
+            put("healthStatus", healthStatus ?: JSONObject.NULL)
+            put("speedStatus", speedStatus ?: JSONObject.NULL)
+            put("healthDurationMs", healthDurationMs ?: JSONObject.NULL)
+            put("speedDurationMs", speedDurationMs ?: JSONObject.NULL)
         }.toString()
     }
 
@@ -194,6 +202,7 @@ class ProbeTestRunner(
         timeoutMillis: Long
     ): CombinedResult {
         val diagnosticId = java.util.UUID.randomUUID().toString()
+        ProbeCrashLog.recordEnvironment(appContext, "TEST_START id=$diagnosticId mode=combined")
         ProbeCrashLog.mark(appContext, "DIAGNOSTIC_RUN_START id=$diagnosticId type=HEALTH mode=combined")
         require(shareLink.isNotBlank()) { "Paste a proxy share link first" }
         val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
@@ -322,6 +331,7 @@ class ProbeTestRunner(
     private fun runInternal(type: String, shareLink: String): Result {
         val normalizedType = type.uppercase()
         val diagnosticId = java.util.UUID.randomUUID().toString()
+        ProbeCrashLog.recordEnvironment(appContext, "TEST_START id=$diagnosticId type=$normalizedType")
         ProbeCrashLog.mark(appContext, "DIAGNOSTIC_RUN_START id=$diagnosticId type=$normalizedType mode=single")
         require(normalizedType == "HEALTH" || normalizedType == "SPEED") {
             "Unsupported Probe test type: $type"
@@ -587,6 +597,9 @@ class ProbeTestRunner(
      */
     private fun startCore(shareLink: String): CoreSession {
         requireNetworkReady()
+        val inputHash = MessageDigest.getInstance("SHA-256")
+            .digest(shareLink.toByteArray()).joinToString("") { "%02x".format(it) }
+        ProbeCrashLog.mark(appContext, "CORE_INPUT_ANALYSIS_BEGIN chars=${shareLink.length} sha256=$inputHash")
 
         // Native JSON is classified by its outbound schema, not by filename
         // or a brittle first-field assumption. Both full configs and single
@@ -600,6 +613,11 @@ class ProbeTestRunner(
             ExtendedXrayUriParser.parse(normalizedShareText) else null
         val nativeConfigText = wireGuardConfig ?: yamlOrClashConfig ?: extendedSingBoxConfig ?: extendedXrayConfig ?: normalizedShareText
         val nativeConfig = NativeConfigClassifier.classify(nativeConfigText)
+        ProbeCrashLog.mark(
+            appContext,
+            "CORE_INPUT_CLASSIFIED decodedChars=${normalizedShareText.length} wireGuard=${wireGuardConfig != null} yamlOrClash=${yamlOrClashConfig != null} " +
+                "singBoxAdapter=${extendedSingBoxConfig != null} xrayAdapter=${extendedXrayConfig != null} nativeKind=${nativeConfig?.kind ?: "SHARE_URI_OR_UNKNOWN"}"
+        )
         if (nativeConfig?.kind == NativeConfigClassifier.Kind.SING_BOX) {
             ProbeCrashLog.mark(appContext, "ENGINE_ROUTE selected=sing-box mode=native-json")
             val runtime = singBoxCore.startRawConfig(nativeConfigText)

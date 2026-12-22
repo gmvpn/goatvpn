@@ -45,7 +45,12 @@ class ProbeForegroundService : Service() {
     @Volatile private var networkRetryAttempt = 0
 
     private val pendingManualTests = ConcurrentLinkedQueue<PendingTest>()
-    private data class PendingTest(val type: String, val shareLink: String, val requestId: String = java.util.UUID.randomUUID().toString())
+    private data class PendingTest(
+        val type: String,
+        val shareLink: String,
+        val requestId: String = java.util.UUID.randomUUID().toString(),
+        val combined: Boolean = false
+    )
 
     override fun onCreate() {
         super.onCreate()
@@ -101,12 +106,16 @@ class ProbeForegroundService : Service() {
                     )
                     return START_STICKY
                 }
-                val request = PendingTest(type, shareLink)
+                val requestId = intent?.getStringExtra(EXTRA_REQUEST_ID)?.takeIf { it.isNotBlank() }
+                    ?: java.util.UUID.randomUUID().toString()
+                val combined = intent?.getBooleanExtra(EXTRA_COMBINED_TEST, false) ?: false
+                val request = PendingTest(type, shareLink, requestId, combined)
                 pendingManualTests.offer(request)
-                ProbeCrashLog.mark(this, "MANUAL_TEST_QUEUED requestId=${request.requestId} type=$type queueDepth=${pendingManualTests.size} automaticRunning=${testRunning.get()}")
+                ProbeCrashLog.mark(this, "MANUAL_TEST_QUEUED requestId=${request.requestId} type=$type combined=$combined queueDepth=${pendingManualTests.size} automaticRunning=${testRunning.get()} networkReady=${networkController?.isReady() == true}")
                 broadcastStatus(networkController?.isReady() == true,
                     if (testRunning.get()) "Manual $type test queued; it will run between automatic config tests"
-                    else "Manual $type test queued; waiting for direct Wi-Fi/mobile Internet and sing-box")
+                    else "Manual $type test queued; waiting for direct Wi-Fi/mobile Internet and sing-box",
+                    requestId)
                 ensureNetwork()
             }
             else -> ensureNetwork()
@@ -484,11 +493,38 @@ class ProbeForegroundService : Service() {
                 break
             }
             val networkSnapshot = controller.networkMetadataJson()
-            ProbeCrashLog.mark(this, "MANUAL_TEST_NETWORK_SNAPSHOT requestId=${request.requestId} network=$networkSnapshot")
+            ProbeCrashLog.recordEnvironment(this, "MANUAL_TEST_START requestId=${request.requestId}")
+            ProbeCrashLog.mark(this, "MANUAL_TEST_NETWORK_SNAPSHOT requestId=${request.requestId} network=$networkSnapshot combined=${request.combined}")
             val measuredResult = try {
-                runner?.run(request.type, request.shareLink)
-                    ?: ProbeTestRunner.Result(request.type, "INCONCLUSIVE", null, null, null, null,
+                val activeRunner = runner
+                if (activeRunner == null) {
+                    ProbeTestRunner.Result(request.type, "INCONCLUSIVE", null, null, null, null,
                         null, null, 0, null, "Probe runner is unavailable")
+                } else if (request.combined) {
+                    val combined = activeRunner.runHealthAndSpeed(request.shareLink)
+                    val speedStatus = ProbeVerdict.speed(combined.health.status, combined.speed?.status)
+                    val overallStatus = ProbeVerdict.overall(combined.health.status, speedStatus)
+                    val speedResult = combined.speed
+                    ProbeTestRunner.Result(
+                        type = request.type,
+                        status = overallStatus,
+                        directHealthy = combined.health.directHealthy,
+                        selectedTarget = speedResult?.selectedTarget ?: combined.health.selectedTarget,
+                        speedKbps = speedResult?.speedKbps,
+                        directSpeedKbps = speedResult?.directSpeedKbps,
+                        target1SpeedKbps = speedResult?.target1SpeedKbps,
+                        target2SpeedKbps = speedResult?.target2SpeedKbps,
+                        bytesRead = combined.health.bytesRead + (speedResult?.bytesRead ?: 0L),
+                        ttfbMs = speedResult?.ttfbMs ?: combined.health.ttfbMs,
+                        reason = "HEALTH=${combined.health.status}: ${combined.health.reason ?: "—"}; SPEED=$speedStatus: ${speedResult?.reason ?: "no speed result"}",
+                        healthStatus = combined.health.status,
+                        speedStatus = speedStatus,
+                        healthDurationMs = combined.healthDurationMs,
+                        speedDurationMs = combined.speedDurationMs
+                    )
+                } else {
+                    activeRunner.run(request.type, request.shareLink)
+                }
             } catch (error: Exception) {
                 Log.e(TAG, "MANUAL_TEST_FAILED requestId=${request.requestId}", error)
                 ProbeCrashLog.mark(this, "MANUAL_TEST_FAILED requestId=${request.requestId} error=${error.javaClass.simpleName} message=${error.message.orEmpty().replace(request.shareLink, "[redacted]").take(400)}")
@@ -502,7 +538,7 @@ class ProbeForegroundService : Service() {
             )
             ProbeCrashLog.mark(this, "MANUAL_TEST_NETWORK_VALIDATION requestId=${request.requestId} sameNetwork=$sameNetwork startNetwork=$networkSnapshot")
             ProbeCrashLog.mark(this, "MANUAL_TEST_FINISHED requestId=${request.requestId} result=${result.toJson()}")
-            broadcastResult(result)
+            broadcastResult(result, request.requestId)
             updateNotification("Manual ${result.type}: ${result.status}")
             Log.i(TAG, "PROBE_MANUAL_TEST_FINISHED requestId=${request.requestId} ${result.toJson()}")
         }
@@ -613,28 +649,36 @@ class ProbeForegroundService : Service() {
             .notify(NOTIFICATION_ID, buildNotification(message))
     }
 
-    private fun broadcastStatus(ready: Boolean, message: String) {
-        uiSnapshot = UiSnapshot(ready, message, null)
+    private fun broadcastStatus(ready: Boolean, message: String, requestId: String? = null) {
+        uiSnapshot = UiSnapshot(ready, message, null, requestId)
         sendBroadcast(
             Intent(ACTION_STATUS)
                 .setPackage(packageName)
                 .putExtra(EXTRA_READY, ready)
                 .putExtra(EXTRA_MESSAGE, message)
+                .putExtra(EXTRA_REQUEST_ID, requestId)
         )
     }
 
-    private fun broadcastResult(result: ProbeTestRunner.Result) {
-        uiSnapshot = UiSnapshot(networkController?.isReady() == true, "${result.type}: ${result.status}", result.toJson())
+    private fun broadcastResult(result: ProbeTestRunner.Result, requestId: String? = null) {
+        val message = "${result.type}: ${result.status}"
+        uiSnapshot = UiSnapshot(networkController?.isReady() == true, message, result.toJson(), requestId)
         sendBroadcast(
             Intent(ACTION_STATUS)
                 .setPackage(packageName)
                 .putExtra(EXTRA_READY, networkController?.isReady() == true)
-                .putExtra(EXTRA_MESSAGE, "${result.type}: ${result.status}")
+                .putExtra(EXTRA_MESSAGE, message)
                 .putExtra(EXTRA_RESULT, result.toJson())
+                .putExtra(EXTRA_REQUEST_ID, requestId)
         )
     }
 
-    data class UiSnapshot(val ready: Boolean, val message: String, val resultJson: String?)
+    data class UiSnapshot(
+        val ready: Boolean,
+        val message: String,
+        val resultJson: String?,
+        val requestId: String? = null
+    )
 
     companion object {
         @Volatile private var uiSnapshot = UiSnapshot(false, "Probe service has not reported status", null)
@@ -650,6 +694,8 @@ class ProbeForegroundService : Service() {
         const val EXTRA_READY = "ready"
         const val EXTRA_MESSAGE = "message"
         const val EXTRA_RESULT = "result"
+        const val EXTRA_REQUEST_ID = "request_id"
+        const val EXTRA_COMBINED_TEST = "combined_test"
         private const val CHANNEL_ID = "gmvpn_probe_service"
         private const val NOTIFICATION_ID = 2101
         private const val TAG = "GMVPNProbeService"

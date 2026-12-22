@@ -34,32 +34,31 @@ class ManualTestActivity : Activity() {
     private lateinit var result: TextView
     private lateinit var diagnostics: TextView
     private var receiverRegistered = false
+    private var pendingRequestId: String? = null
 
     private val statusReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            val eventRequestId = intent?.getStringExtra(ProbeForegroundService.EXTRA_REQUEST_ID)
+            if (pendingRequestId != null && eventRequestId != pendingRequestId) return
             val resultJson = intent?.getStringExtra(ProbeForegroundService.EXTRA_RESULT)
             if (!resultJson.isNullOrBlank()) {
                 status.text = "Test finished"
                 result.text = renderResult(resultJson)
+                pendingRequestId = null
                 testButton.isEnabled = true
                 testButton.text = "Test again"
                 refreshDiagnostics()
                 return
             }
-
-            val ready = intent?.getBooleanExtra(ProbeForegroundService.EXTRA_READY, false) ?: false
             val message = intent?.getStringExtra(ProbeForegroundService.EXTRA_MESSAGE).orEmpty()
-            if (message.isNotBlank()) {
-                status.text = message
-            } else if (ready && status.text.toString().startsWith("Waiting")) {
-                status.text = "IranCell verified. Starting test…"
-            }
+            if (message.isNotBlank()) status.text = message
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         ProbeCrashLog.install(applicationContext)
+        pendingRequestId = savedInstanceState?.getString(STATE_REQUEST_ID)
         ProbeCrashLog.mark(this, "MANUAL_TEST_ACTIVITY_ON_CREATE")
 
         val content = LinearLayout(this).apply {
@@ -72,7 +71,7 @@ class ManualTestActivity : Activity() {
             setPadding(0, 0, 0, 18)
         }
         val description = TextView(this).apply {
-            text = "Paste a VLESS, VMess, Trojan, Shadowsocks or Hysteria2 share URL. Health and Download run through the Probe sing-box engine."
+            text = "Paste a VLESS, VMess, Trojan, Shadowsocks or Hysteria2 share URL. Health and Download run through one embedded core session; both results are shown separately."
             textSize = 14f
             setPadding(0, 0, 0, 16)
         }
@@ -153,15 +152,11 @@ class ManualTestActivity : Activity() {
             return
         }
 
-        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) !=
-            PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.READ_PHONE_STATE), REQUEST_PHONE_STATE)
-            status.text = "Grant Phone permission, then press Test again."
-            return
-        }
-
-        ProbeCrashLog.mark(this, "MANUAL_TEST_UI_REQUEST type=SPEED")
+        // Phone-state permission is only used for optional carrier metadata;
+        // it must not block a user-requested proxy test.
+        val requestId = java.util.UUID.randomUUID().toString()
+        pendingRequestId = requestId
+        ProbeCrashLog.mark(this, "MANUAL_TEST_UI_REQUEST requestId=$requestId type=SPEED combined=true")
         testButton.isEnabled = false
         testButton.text = "Testing…"
         status.text = "Queued. If an automatic config is running, this test will start after that config finishes."
@@ -171,6 +166,8 @@ class ManualTestActivity : Activity() {
         val serviceIntent = Intent(this, ProbeForegroundService::class.java)
             .setAction(ProbeForegroundService.ACTION_TEST_SPEED)
             .putExtra(ProbeForegroundService.EXTRA_CONFIG, shareLink)
+            .putExtra(ProbeForegroundService.EXTRA_REQUEST_ID, requestId)
+            .putExtra(ProbeForegroundService.EXTRA_COMBINED_TEST, true)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(serviceIntent)
@@ -180,6 +177,7 @@ class ManualTestActivity : Activity() {
         } catch (error: Exception) {
             ProbeCrashLog.recordException(this, "MANUAL_TEST_SERVICE_START_FAILED", error)
             testButton.isEnabled = true
+            pendingRequestId = null
             testButton.text = "Test"
             status.text = "Could not start Probe test: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
             refreshDiagnostics()
@@ -189,14 +187,14 @@ class ManualTestActivity : Activity() {
     private fun refreshDiagnostics() {
         if (!::diagnostics.isInitialized) return
         diagnostics.text = "File: ${ProbeCrashLog.logFilePath(this)}\n\n" +
-            ProbeCrashLog.readTail(this, 40_000)
+            ProbeCrashLog.readTail(this, 250_000)
     }
 
     private fun shareDiagnostics() {
         // Copy directly instead of launching a system share chooser. This avoids
         // resolver crashes and Binder failures caused by large EXTRA_TEXT payloads.
         ProbeCrashLog.mark(this, "UI_ACTION manual_test_copy_diagnostics")
-        val report = ProbeCrashLog.readAll(this)
+        val report = ProbeCrashLog.exportText(this, 250_000)
         try {
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("GMVPN Probe diagnostic report", report))
@@ -221,6 +219,10 @@ class ManualTestActivity : Activity() {
             append("Direct control speed: ").append(json.opt("directSpeedKbps") ?: "—").append(" KB/s\n")
             append("Bytes read: ").append(json.optLong("bytesRead", 0L)).append('\n')
             append("TTFB: ").append(json.opt("ttfbMs") ?: "—").append(" ms\n")
+            append("Health: ").append(json.optString("healthStatus", "—")).append(" (")
+                .append(json.opt("healthDurationMs") ?: "—").append(" ms)\\n")
+            append("Speed: ").append(json.optString("speedStatus", "—")).append(" (")
+                .append(json.opt("speedDurationMs") ?: "—").append(" ms)\\n")
             append("Reason: ").append(json.optString("reason").ifBlank { "—" })
         }
     }.getOrElse { "Could not parse Probe result: ${it.message}" }
@@ -248,6 +250,11 @@ class ManualTestActivity : Activity() {
         refreshDiagnostics()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(STATE_REQUEST_ID, pendingRequestId)
+        super.onSaveInstanceState(outState)
+    }
+
     override fun onStop() {
         ProbeCrashLog.mark(this, "MANUAL_TEST_ACTIVITY_ON_STOP")
         if (receiverRegistered) {
@@ -258,6 +265,6 @@ class ManualTestActivity : Activity() {
     }
 
     companion object {
-        private const val REQUEST_PHONE_STATE = 301
+        private const val STATE_REQUEST_ID = "manual_test_request_id"
     }
 }
