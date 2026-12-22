@@ -223,11 +223,9 @@ object SingBoxDnsNormalizer {
         dnsInboundTag: String? = null
     ): JSONObject {
         val normalizedIpFamily = ipFamily.uppercase()
-        // App DNS remains IPv4-only in AUTO, matching Hiddify's safe default.
-        // The upstream libbox 1.14.9 used by GoatVPN lacks Hiddify's
-        // ipv6_by_outbound / route.ipv6_fallback router extensions.
-        // AUTO mirrors Hiddify's safe ipv4_only default for app DNS.
-        // IPV6 is a preference, not an exclusive family: keep A records as fallback.
+        // AUTO keeps both address families and prefers IPv4. Unlike ipv4_only,
+        // prefer_ipv4 retains AAAA so applications/CDNs can fall back when an
+        // IPv4 destination path fails. IPV6 similarly prefers AAAA but keeps A.
         val domainStrategy = when (normalizedIpFamily) {
             "IPV4" -> "ipv4_only"
             "IPV6" -> "prefer_ipv6"
@@ -429,7 +427,11 @@ object SingBoxDnsNormalizer {
         normalizeDomainResolverReferences(config.optJSONArray("endpoints"), existingTags, resolverTag, domainStrategy, true)
         validateDnsRuleServerReferences(dns, existingTags)
         if (effectiveDnsInboundTag != null) {
-            val clientDnsStrategy = if (normalizedIpFamily == "IPV6") "prefer_ipv6" else "ipv4_only"
+            val clientDnsStrategy = when (normalizedIpFamily) {
+                "IPV4" -> "ipv4_only"
+                "IPV6" -> "prefer_ipv6"
+                else -> "prefer_ipv4"
+            }
             // sing-box 1.14 moved DNS address strategy to the top-level DNS
             // options; the legacy per-rule action strategy is rejected.
             dns.put("strategy", clientDnsStrategy)
