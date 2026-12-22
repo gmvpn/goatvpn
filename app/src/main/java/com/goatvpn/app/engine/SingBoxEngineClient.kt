@@ -166,15 +166,16 @@ class SingBoxEngineClient(context: Context) {
             }
             // Re-check state under the lock. If a disconnect replaced the latch,
             // loop and wait for the new connection generation.
+            var retryBindingState = false
             synchronized(lock) {
                 remote?.let { current ->
                     if (runCatching { current.asBinder().isBinderAlive && current.asBinder().pingBinder() }.getOrDefault(false)) {
                         return current
                     }
-                    if (bound && bindLatch !== latch) continue
                 }
-                if (!bound && connection == null) continue
+                retryBindingState = (bound && bindLatch !== latch) || (!bound && connection == null)
             }
+            if (retryBindingState) continue
             throw IllegalStateException("Isolated sing-box runtime binder is unavailable")
         }
     }
