@@ -110,8 +110,9 @@ class SingBoxTestRuntimeService : Service() {
                 fixAndroidStack = true
                 commandServerListenPort = 0
                 commandServerSecret = ""
-                logMaxLines = 1500L
-                debug = false
+                // Isolated runtime: bounded native logs expose dialer/routing failures.
+                logMaxLines = 600L
+                debug = true
                 crashReportSource = "GoatVPN-SingBox-Test"
                 appVersion = version
                 appMarketingVersion = version
@@ -247,7 +248,8 @@ class SingBoxTestRuntimeService : Service() {
         val handler = InvocationHandler { proxy, method, args ->
             when (method.name) {
                 "usePlatformAutoDetectInterfaceControl" -> {
-                    recordDiagnostic("SINGBOX_TEST_PLATFORM_PROTECT_CONTROL_QUERIED", fields = mapOf("enabled" to true))
+                    recordDiagnostic("SINGBOX_TEST_PLATFORM_PROTECT_CONTROL_QUERIED",
+                        fields = mapOf("enabled" to true, "callbackMethod" to "autoDetectInterfaceControl"))
                     true
                 }
                 "autoDetectInterfaceControl" -> {
@@ -289,7 +291,15 @@ class SingBoxTestRuntimeService : Service() {
                 "hashCode" -> System.identityHashCode(proxy)
                 "equals" -> proxy === args?.firstOrNull()
                 "toString" -> "GoatVPNSingBoxTestPlatform"
-                else -> defaultValue(method.returnType)
+                else -> {
+                    if (method.declaringClass != Any::class.java) {
+                        recordDiagnostic("SINGBOX_TEST_PLATFORM_METHOD", level = "DEBUG",
+                            fields = mapOf("method" to method.name,
+                                "argumentTypes" to args?.map { it?.javaClass?.simpleName ?: "null" },
+                                "returnType" to method.returnType.simpleName))
+                    }
+                    defaultValue(method.returnType)
+                }
             }
         }
         return Proxy.newProxyInstance(
