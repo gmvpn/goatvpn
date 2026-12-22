@@ -206,6 +206,25 @@ object ProbeCrashLog {
         runCatching {
             synchronized(this) {
                 val file = File(ctx.filesDir, FILE_NAME)
+                // Preserve diagnostics created by older app versions before starting the JSONL stream.
+                if (!file.exists()) {
+                    val legacy = File(ctx.filesDir, LEGACY_FILE_NAME)
+                    if (legacy.exists() && legacy.length() > 0L) {
+                        val raw = legacy.readText(Charsets.UTF_8)
+                        val chunks = raw.chunked(32_000)
+                        chunks.forEachIndexed { index, chunk ->
+                            val migrated = JSONObject()
+                                .put("event", "LEGACY_LOG_IMPORTED")
+                                .put("legacyFile", LEGACY_FILE_NAME)
+                                .put("chunkIndex", index)
+                                .put("chunkCount", chunks.size)
+                                .put("rawText", chunk)
+                                .toString() + "\n"
+                            rotateIfNeeded(file, migrated.toByteArray(Charsets.UTF_8).size)
+                            file.appendText(migrated, Charsets.UTF_8)
+                        }
+                    }
+                }
                 val time = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(Date())
                 val version = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "unknown" }.getOrDefault("unknown")
                 val runtime = Runtime.getRuntime()
