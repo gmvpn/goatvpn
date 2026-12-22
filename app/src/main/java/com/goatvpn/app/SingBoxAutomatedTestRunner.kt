@@ -190,11 +190,14 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 NativeOutboundRoutingPolicy.isSingBoxProxyTag(outbounds, currentFinal, endpointTags)
             ) currentFinal else selectedTag
 
-            // This isolated runtime has no TUN and deliberately returns an
-            // empty interface inventory. Disable interface autodetection so
-            // outbound sockets use Android's normal physical default route.
+            // The app's VpnService TUN is active while this isolated test
+            // process runs. Sing-box must ask the platform to protect every
+            // outbound socket; otherwise proxy traffic can loop into the
+            // app's own TUN and fail with SOCKS "general failure"/timeouts.
+            // The test runtime has no TUN of its own, so the callback delegates
+            // protection to GoatVpnService in the VPN-owning process.
             route.put("final", effectiveSelectedTag)
-            route.put("auto_detect_interface", false)
+            route.put("auto_detect_interface", true)
             // A config's user routing rules can send the test URL to direct or
             // block. A node health test must measure the selected proxy itself.
             route.put("rules", JSONArray())
@@ -214,8 +217,57 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             )
             Log.i(
                 TAG,
-                "SINGBOX_TEST_ROUTE final=$effectiveSelectedTag autoDetectInterface=false rules=cleared " +
+                "SINGBOX_TEST_ROUTE final=$effectiveSelectedTag autoDetectInterface=true rules=cleared " +
                     "dnsServersBefore=$dnsServerCount bootstrap=${bootstrapDnsEndpoint ?: "local-fallback"}"
+            )
+            val dns = root.optJSONObject("dns")
+            val dnsServers = dns?.optJSONArray("servers") ?: JSONArray()
+            val outboundSummary = (0 until outbounds.length()).mapNotNull { index ->
+                outbounds.optJSONObject(index)?.let { outbound ->
+                    mapOf(
+                        "tag" to outbound.optString("tag"),
+                        "type" to outbound.optString("type"),
+                        "server" to outbound.optString("server").takeIf(String::isNotBlank),
+                        "serverPort" to outbound.opt("server_port"),
+                        "detour" to outbound.optString("detour").takeIf(String::isNotBlank),
+                        "domainResolver" to outbound.opt("domain_resolver")?.let { resolver ->
+                            when (resolver) {
+                                is JSONObject -> resolver.optString("server")
+                                is String -> resolver
+                                else -> null
+                            }
+                        }
+                    )
+                }
+            }
+            val dnsSummary = (0 until dnsServers.length()).mapNotNull { index ->
+                dnsServers.optJSONObject(index)?.let { server ->
+                    mapOf(
+                        "tag" to server.optString("tag"),
+                        "type" to server.optString("type"),
+                        "server" to server.optString("server").takeIf(String::isNotBlank),
+                        "serverPort" to server.opt("server_port"),
+                        "detour" to server.optString("detour").takeIf(String::isNotBlank),
+                        "domainResolver" to server.opt("domain_resolver")?.let { resolver ->
+                            when (resolver) {
+                                is JSONObject -> resolver.optString("server")
+                                is String -> resolver
+                                else -> null
+                            }
+                        }
+                    )
+                }
+            }
+            DiagnosticLogger.record(
+                "NETWORK", "SINGBOX_TEST_NETWORK_POLICY", module = "SingBoxAutomatedTestRunner",
+                fields = mapOf(
+                    "selectedOutbound" to effectiveSelectedTag,
+                    "autoDetectInterface" to true,
+                    "rulesCleared" to true,
+                    "bootstrapDnsEndpoint" to bootstrapDnsEndpoint,
+                    "dnsServers" to dnsSummary,
+                    "outbounds" to outboundSummary
+                )
             )
             root.toString()
         }
