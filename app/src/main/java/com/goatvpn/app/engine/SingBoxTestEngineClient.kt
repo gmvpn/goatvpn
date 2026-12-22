@@ -195,6 +195,37 @@ class SingBoxTestEngineClient(context: Context) {
         return stopped
     }
 
+    /**
+     * A previous stop may have been unconfirmed because the isolated process
+     * died. Permit reuse only when Binder is demonstrably dead or the runtime
+     * reports that no native test is running; never clear poison on uncertainty.
+     */
+    fun recoverAfterUnconfirmedStop(): Boolean {
+        val current = remote
+        if (current == null) {
+            val isStillBound = synchronized(lock) { bound }
+            if (isStillBound) return false
+            unbindRuntimeService()
+            return true
+        }
+        val recovered = try {
+            val binder = current.asBinder()
+            !binder.isBinderAlive || !binder.pingBinder() || !current.isTestRunning()
+        } catch (_: android.os.DeadObjectException) {
+            true
+        } catch (error: Throwable) {
+            recordDiagnostic("SINGBOX_TEST_POISON_RECOVERY_UNCERTAIN", "ERROR",
+                mapOf("errorType" to error.javaClass.simpleName), error)
+            false
+        }
+        if (recovered) {
+            unbindRuntimeService()
+            recordDiagnostic("SINGBOX_TEST_POISON_RECOVERED",
+                fields = mapOf("runtimeStoppedOrBinderDead" to true))
+        }
+        return recovered
+    }
+
     private fun unbindRuntimeService() {
         val current = synchronized(lock) {
             val active = connection
