@@ -327,7 +327,7 @@ class ProbeForegroundService : Service() {
                                 )
                                 failure = networkFailure
                             } else if (health.status != "PASS") {
-                                failure = health.reason ?: "Health stage did not pass; Speed stage skipped"
+                                failure = health.reason ?: "Health stage did not pass"
                             } else if (speed == null) {
                                 failure = "Health passed but Speed did not produce a result"
                             }

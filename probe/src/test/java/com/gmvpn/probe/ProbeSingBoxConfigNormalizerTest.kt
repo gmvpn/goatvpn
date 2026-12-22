@@ -180,7 +180,7 @@ class ProbeSingBoxConfigNormalizerTest {
                 it.optJSONArray("inbound")?.optString(0) == "gm-probe-socks"
         }
         assertEquals(dns.getString("final"), probeDnsRule.getString("server"))
-        assertEquals("prefer_ipv4", dns.getString("strategy"))
+        assertEquals("ipv4_only", dns.getString("strategy"))
         assertTrue((0 until dnsRules.length()).any {
             val rule = dnsRules.getJSONObject(it)
             rule.optString("action") == "evaluate" &&

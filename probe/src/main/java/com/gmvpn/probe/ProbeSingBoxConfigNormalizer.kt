@@ -124,7 +124,7 @@ internal object ProbeSingBoxConfigNormalizer {
             SingBoxDnsNormalizer.pinProxyHostnames(
                 config,
                 selectedTag = selectedFinalTag,
-                ipFamily = "AUTO"
+                ipFamily = "IPV4"
             ) { hostname, family ->
                 PhysicalDnsResolver.resolve(hostname, family, physicalNetwork).addresses
             }
@@ -174,7 +174,7 @@ internal object ProbeSingBoxConfigNormalizer {
             NativeOutboundRoutingPolicy.isSingBoxProxyTag(outbounds, currentFinal, endpointTags)
         if (!currentFinalIsProxy) route.put("final", selectedFinalTag)
 
-        // Probe's process is already bound to the verified IranCell Network.
+        // Probe's process is already bound to the verified direct Network.
         // sing-box interface auto-detection is unnecessary here and can select
         // a different interface or fail in the isolated test environment.
         route.put("auto_detect_interface", false)
@@ -193,6 +193,7 @@ internal object ProbeSingBoxConfigNormalizer {
             addRemoteDnsWhenMissing = true,
             bootstrapDnsEndpoint = bootstrapEndpoint,
             ensureDnsHijack = false,
+            ipFamily = "IPV4",
             dnsInboundTag = probeInboundTag
         )
         return pinResult

@@ -89,8 +89,8 @@ internal object ProbeXrayConfigNormalizer {
         )
         val familyResult = XrayIpFamilyPolicy.apply(
             outbounds,
-            XrayIpFamilyPolicy.AUTO,
-            strict = false,
+            XrayIpFamilyPolicy.IPV4,
+            strict = true,
             resolveHost = resolveHost
         )
         val resolvedDns = config.optJSONObject("dns") ?: JSONObject()
@@ -105,7 +105,7 @@ internal object ProbeXrayConfigNormalizer {
 
         XrayDnsPolicy.apply(
             config,
-            XrayIpFamilyPolicy.AUTO,
+            XrayIpFamilyPolicy.IPV4,
             includeTunDnsRoute = false,
             proxyOutboundTag = selectedTag,
             mainInboundTag = "probe-socks-in",

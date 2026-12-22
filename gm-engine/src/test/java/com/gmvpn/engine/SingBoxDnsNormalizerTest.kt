@@ -865,4 +865,23 @@ class SingBoxDnsNormalizerTest {
         assertEquals("250ms", config.getJSONArray("outbounds")
             .getJSONObject(0).getString("fallback_delay"))
     }
+    @Test
+    fun ipv4OnlyProxyPinningDropsIpv6Addresses() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("type", "vless").put("tag", "proxy").put("server", "node.example.com")
+            ))
+            .put("route", JSONObject().put("final", "proxy"))
+        val result = SingBoxDnsNormalizer.pinProxyHostnames(config, "proxy", "IPV4") { _, _ ->
+            listOf(
+                InetAddress.getByName("203.0.113.20"),
+                InetAddress.getByName("2001:4860:4860::8888")
+            )
+        }
+        val hosts = config.getJSONObject("dns").getJSONObject("hosts")
+        assertEquals("203.0.113.20", hosts.getString("node.example.com"))
+        assertEquals(1, result.ipv4AddressCount)
+        assertEquals(0, result.ipv6AddressCount)
+    }
+
 }

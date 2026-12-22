@@ -436,7 +436,7 @@ internal class SingBoxProbeCore(context: Context) {
         )
         ProbeCrashLog.mark(
             app,
-            "SINGBOX_PROXY_HOSTS_PINNED resolved=${pinResult?.resolvedHostCount ?: 0} " +
+            "SINGBOX_PROXY_HOSTS_PINNED ipFamilyPolicy=IPV4 ipv6Enabled=false resolved=${pinResult?.resolvedHostCount ?: 0} " +
                 "addresses=${pinResult?.pinnedAddressCount ?: 0} pinStatus=${when { pinResult == null -> "NOT_RUN"; pinResult?.resolvedHostCount == 0 -> "NO_HOSTNAME_CANDIDATES_TO_RESOLVE"; pinResult?.pinnedAddressCount == 0 -> "NO_ADDRESSES_PINNED"; else -> "PINNED" }} stage=capability-validation transport=${boundNetworkTransport()}"
         )
         logDnsNormalization(config, "capability-validation")
@@ -463,7 +463,7 @@ internal class SingBoxProbeCore(context: Context) {
             )
             ProbeCrashLog.mark(
                 app,
-                "SINGBOX_PROXY_HOSTS_PINNED resolved=${pinResult?.resolvedHostCount ?: 0} " +
+                "SINGBOX_PROXY_HOSTS_PINNED ipFamilyPolicy=IPV4 ipv6Enabled=false resolved=${pinResult?.resolvedHostCount ?: 0} " +
                     "addresses=${pinResult?.pinnedAddressCount ?: 0} pinStatus=${when { pinResult == null -> "NOT_RUN"; pinResult?.resolvedHostCount == 0 -> "NO_HOSTNAME_CANDIDATES_TO_RESOLVE"; pinResult?.pinnedAddressCount == 0 -> "NO_ADDRESSES_PINNED"; else -> "PINNED" }} stage=descriptor-start"
             )
             logDnsNormalization(config, "descriptor-start")
@@ -579,7 +579,7 @@ internal class SingBoxProbeCore(context: Context) {
         )
         ProbeCrashLog.mark(
             app,
-            "SINGBOX_PROXY_HOSTS_PINNED resolved=${pinResult?.resolvedHostCount ?: 0} " +
+            "SINGBOX_PROXY_HOSTS_PINNED ipFamilyPolicy=IPV4 ipv6Enabled=false resolved=${pinResult?.resolvedHostCount ?: 0} " +
                 "addresses=${pinResult?.pinnedAddressCount ?: 0} pinStatus=${when { pinResult == null -> "NOT_RUN"; pinResult?.resolvedHostCount == 0 -> "NO_HOSTNAME_CANDIDATES_TO_RESOLVE"; pinResult?.pinnedAddressCount == 0 -> "NO_ADDRESSES_PINNED"; else -> "PINNED" }} stage=raw-config"
         )
         logDnsNormalization(config, "raw-config")

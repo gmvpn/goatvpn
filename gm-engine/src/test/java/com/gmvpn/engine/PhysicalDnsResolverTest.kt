@@ -147,4 +147,16 @@ class PhysicalDnsResolverTest {
         assertFalse(PhysicalDnsResolver.needsDohCompletion(merged, "IPV4"))
     }
 
+    @Test
+    fun ipv4PolicyExcludesEveryIpv6Answer() {
+        val answers = listOf(
+            InetAddress.getByName("203.0.113.8"),
+            InetAddress.getByName("2001:4860:4860::8888")
+        )
+        val filtered = PhysicalDnsResolver.filterUsable(answers, "IPV4")
+        assertEquals(1, filtered.size)
+        assertTrue(filtered.single().address.size == 4)
+        assertFalse(filtered.any { it.hostAddress?.contains(":") == true })
+    }
+
 }

@@ -223,22 +223,26 @@ class ProbeTestRunner(
             healthDurationMs = elapsedSinceMs(healthStartedNs)
             ProbeCrashLog.mark(appContext, "HEALTH_STAGE_FINISHED id=$diagnosticId status=${healthResult.status} ttfbMs=${healthResult.ttfbMs} bytes=${healthResult.bytesRead} speedKbps=${healthResult.speedKbps} reason=${healthResult.reason?.take(400)}")
 
-            if (healthResult.status == "PASS") {
-                requireNetworkReady()
-                val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
-                if (remainingMs > 0L) {
-                    val speedStartedNs = System.nanoTime()
-                    try {
-                        ProbeCrashLog.mark(appContext, "SPEED_STAGE_STARTED port=${core.port}")
-                        speed = runSpeed(core.port)
-                        ProbeCrashLog.mark(appContext, "SPEED_STAGE_FINISHED status=${speed?.status} target=${speed?.selectedTarget} bytes=${speed?.bytesRead} speedKbps=${speed?.speedKbps} ttfbMs=${speed?.ttfbMs} reason=${speed?.reason?.take(400)}")
-                    } finally {
-                        speedDurationMs = elapsedSinceMs(speedStartedNs)
-                    }
-                } else {
-                    speed = inconclusive("SPEED", "Per-config 120-second timeout; Speed stage not started")
-                    speedDurationMs = 0L
+            // Health and Speed are independent measurements. A failed Health
+            // endpoint must not hide whether the proxy can transfer data from
+            // the speed targets; keep the same core session and record both.
+            requireNetworkReady()
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+            if (remainingMs > 0L) {
+                val speedStartedNs = System.nanoTime()
+                try {
+                    ProbeCrashLog.mark(
+                        appContext,
+                        "SPEED_STAGE_STARTED port=${core.port} healthStatus=${healthResult.status} independent=true"
+                    )
+                    speed = runSpeed(core.port)
+                    ProbeCrashLog.mark(appContext, "SPEED_STAGE_FINISHED status=${speed?.status} target=${speed?.selectedTarget} bytes=${speed?.bytesRead} speedKbps=${speed?.speedKbps} ttfbMs=${speed?.ttfbMs} reason=${speed?.reason?.take(400)}")
+                } finally {
+                    speedDurationMs = elapsedSinceMs(speedStartedNs)
                 }
+            } else {
+                speed = inconclusive("SPEED", "Per-config 120-second timeout; Speed stage not started")
+                speedDurationMs = 0L
             }
         } catch (error: Exception) {
             Log.e(TAG, "PROBE_COMBINED_TEST_ERROR", error)

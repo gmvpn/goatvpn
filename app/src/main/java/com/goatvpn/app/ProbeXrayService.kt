@@ -192,6 +192,7 @@ class ProbeXrayService : Service() {
             "outboundCount" to (config.optJSONArray("outbounds")?.length() ?: 0),
             "selectedOutbound" to prepared.selectedOutboundTag,
             "dnsServerCount" to prepared.dnsServerCount,
+            "ipFamilyPolicy" to "IPV4", "ipv6Enabled" to false,
             "resolvedProxyHostCount" to prepared.resolvedProxyHostCount,
             "unresolvedProxyHostCount" to prepared.unresolvedProxyHostCount
         ))
