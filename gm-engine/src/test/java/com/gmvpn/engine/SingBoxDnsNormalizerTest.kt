@@ -836,4 +836,33 @@ class SingBoxDnsNormalizerTest {
             remote.getJSONObject("tls").getString("server_name")
         )
     }
+
+
+    @Test
+    fun ipv6PreferredProxyResolutionKeepsIpv4FallbackAndOrdersIpv6First() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("type", "vless").put("tag", "proxy")
+                    .put("server", "node.example.com")
+            ))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        val result = SingBoxDnsNormalizer.pinProxyHostnames(
+            config, "proxy", "IPV6"
+        ) { _, _ ->
+            listOf(
+                InetAddress.getByName("198.51.100.20"),
+                InetAddress.getByName("2001:db8::20")
+            )
+        }
+
+        val mapped = config.getJSONObject("dns").getJSONObject("hosts")
+            .getJSONArray("node.example.com")
+        assertEquals("2001:db8:0:0:0:0:0:20", mapped.getString(0))
+        assertEquals("198.51.100.20", mapped.getString(1))
+        assertEquals(1, result.ipv4AddressCount)
+        assertEquals(1, result.ipv6AddressCount)
+        assertEquals("250ms", config.getJSONArray("outbounds")
+            .getJSONObject(0).getString("fallback_delay"))
+    }
 }
