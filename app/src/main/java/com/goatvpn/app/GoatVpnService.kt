@@ -57,13 +57,26 @@ import java.net.HttpURLConnection
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.URL
+import java.util.concurrent.ConcurrentHashMap
 
 class GoatVpnService : VpnService() {
     private enum class CoreEngine { XRAY, SING_BOX }
 
     @Volatile
     private var activeEngine: CoreEngine = CoreEngine.XRAY
+
+    private data class PhysicalIpFamilyCapability(
+        val ipv4Reachable: Boolean,
+        val ipv6Reachable: Boolean
+    ) {
+        val preferredFamily: String
+            get() = XrayIpFamilyPolicy.preferredFamily(ipv4Reachable, ipv6Reachable)
+    }
+
+    private val physicalIpFamilyCapabilityCache =
+        ConcurrentHashMap<Long, Pair<Long, PhysicalIpFamilyCapability>>()
 
     companion object {
         const val MAIN_CORE_LOG_NAME = "xray-main-error.log"
@@ -634,13 +647,74 @@ class GoatVpnService : VpnService() {
         }.sortedBy { it.second }.map { it.first }
     }
 
+    private fun probePhysicalIpFamily(network: Network): PhysicalIpFamilyCapability {
+        val now = SystemClock.elapsedRealtime()
+        physicalIpFamilyCapabilityCache[network.networkHandle]?.let { cached ->
+            if (now - cached.first < 30_000L) return cached.second
+        }
+
+        fun probe(address: String): Boolean = runCatching {
+            val target = InetAddress.getByName(address)
+            network.socketFactory.createSocket().use { socket ->
+                socket.connect(InetSocketAddress(target, 443), 1_200)
+            }
+            true
+        }.getOrDefault(false)
+
+        val capability = PhysicalIpFamilyCapability(
+            ipv4Reachable = probe("1.1.1.1"),
+            ipv6Reachable = probe("2606:4700:4700::1111")
+        )
+        physicalIpFamilyCapabilityCache[network.networkHandle] = now to capability
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "PHYSICAL_IP_FAMILY_CAPABILITY_PROBED",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "networkHandle" to network.networkHandle,
+                "ipv4Reachable" to capability.ipv4Reachable,
+                "ipv6Reachable" to capability.ipv6Reachable,
+                "preferredFamily" to capability.preferredFamily,
+                "probeTargetPort" to 443,
+                "cacheTtlMs" to 30_000
+            )
+        )
+        return capability
+    }
+
+    private fun selectPhysicalIpFamily(): String {
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = physicalNetworkCandidates(manager).firstOrNull()
+            ?: return XrayIpFamilyPolicy.AUTO
+        val capability = probePhysicalIpFamily(network)
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "IP_FAMILY_POLICY_SELECTED",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "networkHandle" to network.networkHandle,
+                "ipv4Reachable" to capability.ipv4Reachable,
+                "ipv6Reachable" to capability.ipv6Reachable,
+                "selectedPolicy" to capability.preferredFamily,
+                "fallbackPolicy" to "DUAL_STACK"
+            )
+        )
+        return capability.preferredFamily
+    }
+
     private fun resolveProxyHostOnPhysicalNetwork(hostname: String, family: String): List<InetAddress> {
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
             as ConnectivityManager
         val candidates = physicalNetworkCandidates(manager)
 
         for (network in candidates) {
-            val result = PhysicalDnsResolver.resolve(hostname, family, network)
+            val capability = probePhysicalIpFamily(network)
+            val resolverFamily = if (family == XrayIpFamilyPolicy.AUTO) {
+                capability.preferredFamily
+            } else {
+                family
+            }
+            val result = PhysicalDnsResolver.resolve(hostname, resolverFamily, network)
             val addresses = result.addresses.filter { address ->
                 XrayIpFamilyPolicy.isUsableResolvedAddress(address) && when (family) {
                     XrayIpFamilyPolicy.IPV4 -> address is Inet4Address
@@ -660,6 +734,9 @@ class GoatVpnService : VpnService() {
                     fields = mapOf(
                         "hostname" to hostname,
                         "family" to family,
+                        "resolverFamily" to resolverFamily,
+                        "ipv4Reachable" to capability.ipv4Reachable,
+                        "ipv6Reachable" to capability.ipv6Reachable,
                         "network" to network.toString(),
                         "source" to result.source,
                         "addressCount" to addresses.size
@@ -2882,8 +2959,9 @@ class GoatVpnService : VpnService() {
         // Prepare the selected engine's native config before interrupting the
         // currently active data plane. sing-box is preferred by EngineRoutePlanner;
         // Xray is used only for native Xray input or a sing-box adapter gap.
-        // Both engines now select the first-hop IP family internally.
-        val initialIpFamily = XrayIpFamilyPolicy.AUTO
+        // Probe the selected physical network. AUTO remains dual-stack;
+        // prefer IPv6 only when the probe confirms IPv4 is unavailable.
+        val initialIpFamily = selectPhysicalIpFamily()
         val newPreparedCore = try {
             prepareCoreConfig(
                 fd = fd,
@@ -2908,7 +2986,7 @@ class GoatVpnService : VpnService() {
                 prepareCoreConfig(
                     fd = fd,
                     rawConfig = it.config,
-                    ipFamily = XrayIpFamilyPolicy.AUTO,
+                    ipFamily = initialIpFamily,
                     preferredEngine = oldEngine
                 )
             }
