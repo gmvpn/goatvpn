@@ -51,6 +51,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     @Volatile private var engineStopConfirmed = false
     @Volatile private var activeWorker: Thread? = null
     @Volatile private var cancelled = false
+    @Volatile private var selectedTestNetwork: Network? = null
 
     private fun stopEngineSafely(): Boolean = synchronized(engineStopLock) {
         if (engineStopConfirmed) return@synchronized true
@@ -84,17 +85,21 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     ): XrayTestResult {
         require(shareLink.isNotBlank()) { "empty sing-box share link" }
         require(ipFamily.uppercase() in setOf("AUTO", "IPV4", "IPV6")) { "invalid sing-box test IP family: $ipFamily" }
-        return runWithConfig(thresholdKbps, timeoutMs) { port ->
+        return runWithConfig(thresholdKbps, timeoutMs) { port, network ->
             val descriptor = ShareLinkParser.parseDescriptor(shareLink)
             val root = JSONObject(SingBoxRenderer.renderConfig(descriptor, port))
             SingBoxDnsNormalizer.normalize(
                 root,
                 remoteDnsDetour = "proxy",
                 addRemoteDnsWhenMissing = true,
-                bootstrapDnsEndpoint = selectBootstrapDnsEndpoint(),
+                bootstrapDnsEndpoint = selectBootstrapDnsEndpoint(network),
                 ipFamily = ipFamily,
                 ensureDnsHijack = false
             )
+            val route = root.optJSONObject("route") ?: JSONObject().also { root.put("route", it) }
+            route.put("auto_detect_interface", true)
+            val selectedTag = route.optString("final").ifBlank { "proxy" }
+            recordPinnedProxyHosts(root, selectedTag, ipFamily, network)
             root.toString()
         }
     }
@@ -107,7 +112,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     ): XrayTestResult {
         require(configJson.isNotBlank()) { "empty sing-box native config" }
         require(ipFamily.uppercase() in setOf("AUTO", "IPV4", "IPV6")) { "invalid sing-box test IP family: $ipFamily" }
-        return runWithConfig(thresholdKbps, timeoutMs) { port ->
+        return runWithConfig(thresholdKbps, timeoutMs) { port, network ->
             val root = JSONObject(configJson)
             val inbounds = org.json.JSONArray().put(
                 JSONObject()
@@ -206,7 +211,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             // runtime. The previous test-only HTTPS patch missed UDP/TLS/QUIC,
             // DHCP/FakeIP/RCode, object-form resolvers, and DoH query strings.
             val dnsServerCount = root.optJSONObject("dns")?.optJSONArray("servers")?.length() ?: 0
-            val bootstrapDnsEndpoint = selectBootstrapDnsEndpoint()
+            val bootstrapDnsEndpoint = selectBootstrapDnsEndpoint(network)
             SingBoxDnsNormalizer.normalize(
                 root,
                 remoteDnsDetour = effectiveSelectedTag,
@@ -258,6 +263,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                     )
                 }
             }
+            recordPinnedProxyHosts(root, effectiveSelectedTag, ipFamily, network)
             DiagnosticLogger.record(
                 "NETWORK", "SINGBOX_TEST_NETWORK_POLICY", module = "SingBoxAutomatedTestRunner",
                 fields = mapOf(
@@ -276,7 +282,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     private fun runWithConfig(
         thresholdKbps: Double,
         timeoutMs: Long,
-        configFactory: (Int) -> String
+        configFactory: (Int, Network) -> String
     ): XrayTestResult {
         var port = -1
         var started = false
@@ -286,9 +292,17 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             check(!PROCESS_POISONED.get()) { "previous sing-box test shutdown was unconfirmed; test process is poisoned" }
             require(thresholdKbps.isFinite() && thresholdKbps >= 0.0) { "invalid speed threshold" }
             ensureNotInterrupted()
+            val directNetwork = selectDirectNetwork()
+                ?: return inconclusive("direct physical network control is unavailable; cannot attribute sing-box failure")
+            selectedTestNetwork = directNetwork
+            DiagnosticLogger.record(
+                "NETWORK", "SINGBOX_TEST_PHYSICAL_NETWORK_BOUND_FOR_RUN",
+                module = "SingBoxAutomatedTestRunner",
+                fields = mapOf("network" to networkSnapshot(directNetwork))
+            )
             val portSocket = ServerSocket(0)
             port = try { portSocket.localPort } finally { portSocket.close() }
-            val config = configFactory(port)
+            val config = configFactory(port, directNetwork)
             ensureNotInterrupted()
             DiagnosticLogger.record("ENGINE", "SINGBOX_AUTO_TEST_START_BEGIN", module = "SingBoxAutomatedTestRunner",
                 fields = mapOf("socksPort" to port, "thresholdKbps" to thresholdKbps, "timeoutMs" to timeoutMs,
@@ -317,8 +331,6 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             }
             if (!ready) return inconclusive("sing-box SOCKS inbound did not become ready within timeout")
 
-            val directNetwork = selectDirectNetwork()
-                ?: return inconclusive("direct physical network control is unavailable; cannot attribute sing-box failure")
             val directHealth = request(
                 HEALTH_URL, Proxy.NO_PROXY, 8L * 1024L, deadline,
                 expect204 = true, network = directNetwork
@@ -422,6 +434,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             return inconclusive("sing-box test setup/runtime error: ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
         } finally {
             activeWorker = null
+            selectedTestNetwork = null
             activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
             if (started) {
                 val stopped = stopEngineSafely()
@@ -509,9 +522,40 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         }
     }
 
-    private fun selectBootstrapDnsEndpoint(): String? = runCatching {
+    private fun recordPinnedProxyHosts(
+        root: JSONObject,
+        selectedTag: String,
+        ipFamily: String,
+        network: Network
+    ) {
+        val pinResult = SingBoxDnsNormalizer.pinProxyHostnames(
+            config = root,
+            selectedTag = selectedTag,
+            ipFamily = ipFamily
+        ) { hostname, _ ->
+            network.getAllByName(hostname).toList()
+        }
+        val hosts = root.optJSONObject("dns")?.optJSONObject("hosts") ?: JSONObject()
+        val pinned = JSONObject()
+        for (host in hosts.keys()) {
+            val value = hosts.opt(host)
+            pinned.put(host, value)
+        }
+        DiagnosticLogger.record(
+            "NETWORK", "SINGBOX_TEST_PROXY_HOSTS_PINNED",
+            module = "SingBoxAutomatedTestRunner",
+            fields = mapOf(
+                "selectedOutbound" to selectedTag,
+                "networkHandle" to network.networkHandle,
+                "resolvedHostCount" to pinResult.resolvedHostCount,
+                "pinnedAddressCount" to pinResult.pinnedAddressCount,
+                "pinnedHosts" to pinned
+            )
+        )
+    }
+
+    private fun selectBootstrapDnsEndpoint(network: Network): String? = runCatching {
         val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val network = selectDirectNetwork() ?: return@runCatching null
         val linkProperties = connectivity.getLinkProperties(network) ?: return@runCatching null
         DirectDnsResolver.select(linkProperties.dnsServers)?.endpoint
     }.getOrNull()
@@ -586,6 +630,19 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             val startedAt = SystemClock.elapsedRealtime()
             return try {
                 val result = GoatVpnService.protectSocket(socket.fd)
+                val network = selectedTestNetwork
+                    ?: throw IllegalStateException("physical network was not selected before sing-box startup")
+                if (result) {
+                    network.bindSocket(socket.fileDescriptor)
+                }
+                DiagnosticLogger.record("NETWORK", "SINGBOX_TEST_SOCKET_BIND_NETWORK_RESULT",
+                    level = if (result) "INFO" else "ERROR", module = "SingBoxAutomatedTestRunner",
+                    fields = mapOf(
+                        "bound" to result,
+                        "networkHandle" to network.networkHandle,
+                        "interfaceName" to (app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager)
+                            .getLinkProperties(network)?.interfaceName
+                    ))
                 DiagnosticLogger.record("NETWORK", "SINGBOX_TEST_SOCKET_PROTECT_RESULT",
                     level = if (result) "INFO" else "ERROR", module = "SingBoxAutomatedTestRunner",
                     fields = mapOf("protected" to result, "fdAvailable" to true,
