@@ -117,13 +117,15 @@ internal object XrayDnsPolicy {
         // Pin DoH bootstrap names to their documented anycast addresses.
         // Existing user host overrides take precedence.
         val hosts = dns.optJSONObject("hosts")?.let { JSONObject(it.toString()) } ?: JSONObject()
-        val cloudflareBootstrap = if (ipFamily == XrayIpFamilyPolicy.IPV6) {
-            "2606:4700:4700::1111"
+        // In IPv6-preferred mode keep the IPv4 resolver address as a real
+        // bootstrap fallback. A single IPv6 literal would defeat Happy Eyeballs.
+        val cloudflareBootstrap: Any = if (ipFamily == XrayIpFamilyPolicy.IPV6) {
+            JSONArray().put("2606:4700:4700::1111").put("1.1.1.1")
         } else {
             "1.1.1.1"
         }
-        val googleBootstrap = if (ipFamily == XrayIpFamilyPolicy.IPV6) {
-            "2001:4860:4860::8888"
+        val googleBootstrap: Any = if (ipFamily == XrayIpFamilyPolicy.IPV6) {
+            JSONArray().put("2001:4860:4860::8888").put("8.8.8.8")
         } else {
             "8.8.8.8"
         }
