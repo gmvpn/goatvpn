@@ -92,4 +92,59 @@ class PhysicalDnsResolverTest {
         assertTrue(filtered.any { it is java.net.Inet4Address })
         assertTrue(filtered.any { it is java.net.Inet6Address })
     }
+    @Test
+    fun completesSystemIpv4OnlyAnswerWithDohIpv6Answer() {
+        val system = listOf(InetAddress.getByName("198.51.100.10"))
+        val doh = listOf(InetAddress.getByName("2001:db8::10"))
+
+        assertTrue(PhysicalDnsResolver.needsDohCompletion(system, "AUTO"))
+        val merged = PhysicalDnsResolver.mergeAndOrder(system, doh, "AUTO")
+        assertEquals(2, merged.size)
+        assertTrue(merged[0] is java.net.Inet4Address)
+        assertTrue(merged[1] is java.net.Inet6Address)
+        assertFalse(PhysicalDnsResolver.needsDohCompletion(merged, "AUTO"))
+    }
+
+    @Test
+    fun completesSystemIpv6OnlyAnswerWithDohIpv4AnswerAndKeepsIpv6Preference() {
+        val system = listOf(InetAddress.getByName("2001:db8::20"))
+        val doh = listOf(InetAddress.getByName("198.51.100.20"))
+
+        val merged = PhysicalDnsResolver.mergeAndOrder(system, doh, "IPV6")
+        assertEquals(2, merged.size)
+        assertTrue(merged[0] is java.net.Inet6Address)
+        assertTrue(merged[1] is java.net.Inet4Address)
+    }
+
+    @Test
+    fun doesNotNeedDohWhenSystemAlreadyHasBothFamilies() {
+        val system = listOf(
+            InetAddress.getByName("198.51.100.30"),
+            InetAddress.getByName("2001:db8::30")
+        )
+        val merged = PhysicalDnsResolver.mergeAndOrder(system, emptyList(), "AUTO")
+
+        assertEquals(2, merged.size)
+        assertFalse(PhysicalDnsResolver.needsDohCompletion(merged, "AUTO"))
+    }
+
+    @Test
+    fun keepsValidSystemAnswerWhenDohFailsOrReturnsNoAnswer() {
+        val system = listOf(InetAddress.getByName("198.51.100.40"))
+        val merged = PhysicalDnsResolver.mergeAndOrder(system, emptyList(), "IPV6")
+
+        assertEquals(1, merged.size)
+        assertTrue(merged.single() is java.net.Inet4Address)
+        assertTrue(PhysicalDnsResolver.needsDohCompletion(merged, "IPV6"))
+    }
+
+    @Test
+    fun ipv4ModeNeverRequestsIpv6Completion() {
+        val system = listOf(InetAddress.getByName("198.51.100.50"))
+        val merged = PhysicalDnsResolver.mergeAndOrder(system, emptyList(), "IPV4")
+
+        assertEquals(1, merged.size)
+        assertFalse(PhysicalDnsResolver.needsDohCompletion(merged, "IPV4"))
+    }
+
 }
