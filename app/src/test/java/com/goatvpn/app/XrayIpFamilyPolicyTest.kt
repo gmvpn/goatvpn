@@ -141,4 +141,24 @@ class XrayIpFamilyPolicyTest {
             ))))
         XrayIpFamilyPolicy.apply(raw, XrayIpFamilyPolicy.IPV4) { _, _ -> emptyList() }
     }
+
+    @Test
+    fun ipv6PreferredModeKeepsIpv4LiteralAsFallback() {
+        val literalOutbound = JSONArray().put(
+            JSONObject()
+                .put("protocol", "vless")
+                .put("settings", JSONObject().put("vnext", JSONArray().put(
+                    JSONObject().put("address", "198.51.100.44").put("port", 443)
+                )))
+        )
+
+        val result = XrayIpFamilyPolicy.apply(literalOutbound, XrayIpFamilyPolicy.IPV6) { _, _ ->
+            throw AssertionError("IP literal must not be resolved")
+        }
+
+        assertEquals(0, result.resolvedHostCount)
+        assertEquals(0, result.selectedAddressCount)
+        assertEquals("UseIP", literalOutbound.getJSONObject(0)
+            .getJSONObject("streamSettings").getJSONObject("sockopt").getString("domainStrategy"))
+    }
 }
