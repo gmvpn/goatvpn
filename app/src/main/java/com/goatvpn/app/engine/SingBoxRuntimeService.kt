@@ -648,16 +648,36 @@ class SingBoxRuntimeService : Service() {
         }
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                if (isPhysicalNetwork(network)) updateDefaultInterface(network, listener)
+                val physical = isPhysicalNetwork(network)
+                recordDiagnostic("SINGBOX_NETWORK_CALLBACK_AVAILABLE", fields = networkCallbackSnapshot(network) +
+                    mapOf("physicalCandidate" to physical, "listenerIdentity" to System.identityHashCode(listener)))
+                if (physical) updateDefaultInterface(network, listener)
             }
 
             override fun onLost(network: Network) {
                 val isCurrent = synchronized(networkMonitorLock) { lastDefaultNetwork == network }
+                recordDiagnostic("SINGBOX_NETWORK_CALLBACK_LOST", level = if (isCurrent) "WARN" else "INFO",
+                    fields = networkCallbackSnapshot(network) + mapOf("wasCurrentDefault" to isCurrent))
                 if (isCurrent) updateDefaultInterface(null, listener)
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                if (isPhysicalNetwork(network)) updateDefaultInterface(network, listener)
+                val physical = isPhysicalNetwork(network)
+                recordDiagnostic("SINGBOX_NETWORK_CALLBACK_CAPABILITIES_CHANGED", fields = mapOf(
+                    "networkHandle" to network.networkHandle,
+                    "transports" to listOf(
+                        "CELLULAR" to NetworkCapabilities.TRANSPORT_CELLULAR,
+                        "WIFI" to NetworkCapabilities.TRANSPORT_WIFI,
+                        "VPN" to NetworkCapabilities.TRANSPORT_VPN
+                    ).filter { networkCapabilities.hasTransport(it.second) }.map { it.first },
+                    "internet" to networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+                    "notVpn" to networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
+                    "validated" to networkCapabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+                    "physicalCandidate" to physical,
+                    "listenerIdentity" to System.identityHashCode(listener),
+                    "thread" to Thread.currentThread().name
+                ))
+                if (physical) updateDefaultInterface(network, listener)
                 else {
                     val isCurrent = synchronized(networkMonitorLock) { lastDefaultNetwork == network }
                     if (isCurrent) updateDefaultInterface(null, listener)
@@ -665,7 +685,17 @@ class SingBoxRuntimeService : Service() {
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
-                if (isPhysicalNetwork(network)) updateDefaultInterface(network, listener)
+                val physical = isPhysicalNetwork(network)
+                recordDiagnostic("SINGBOX_NETWORK_CALLBACK_LINK_PROPERTIES_CHANGED", fields = mapOf(
+                    "networkHandle" to network.networkHandle,
+                    "interfaceName" to linkProperties.interfaceName,
+                    "dnsServerCount" to linkProperties.dnsServers.size,
+                    "routeCount" to linkProperties.routes.size,
+                    "linkAddressCount" to linkProperties.linkAddresses.size,
+                    "physicalCandidate" to physical,
+                    "thread" to Thread.currentThread().name
+                ))
+                if (physical) updateDefaultInterface(network, listener)
             }
         }
         val handler: Handler = synchronized(networkMonitorLock) {
@@ -719,6 +749,28 @@ class SingBoxRuntimeService : Service() {
             recordDiagnostic("SINGBOX_DEFAULT_INTERFACE_MONITOR_START_FAILED", "ERROR", error.message.orEmpty(), error = error)
             Log.e(TAG, "SINGBOX_DEFAULT_INTERFACE_MONITOR_START_FAILED", error)
         }
+    }
+
+    private fun networkCallbackSnapshot(network: Network): Map<String, Any?> {
+        val capabilities = runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull()
+        val link = runCatching { connectivity.getLinkProperties(network) }.getOrNull()
+        return mapOf(
+            "networkHandle" to network.networkHandle,
+            "transports" to capabilities?.let { caps ->
+                listOf(
+                    "CELLULAR" to NetworkCapabilities.TRANSPORT_CELLULAR,
+                    "WIFI" to NetworkCapabilities.TRANSPORT_WIFI,
+                    "VPN" to NetworkCapabilities.TRANSPORT_VPN
+                ).filter { caps.hasTransport(it.second) }.map { it.first }
+            },
+            "internet" to capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+            "notVpn" to capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN),
+            "validated" to capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+            "interfaceName" to link?.interfaceName,
+            "dnsServerCount" to link?.dnsServers?.size,
+            "routeCount" to link?.routes?.size,
+            "thread" to Thread.currentThread().name
+        )
     }
 
     private fun isPhysicalNetwork(network: Network): Boolean {
