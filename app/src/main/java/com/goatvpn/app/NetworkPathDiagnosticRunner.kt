@@ -60,11 +60,18 @@ internal object NetworkPathDiagnosticRunner {
         Endpoint("ci.phncdn.com", "PORN_MEDIA_CDN")
     )
 
-    fun run(path: String, testRunId: String, network: Network? = null, proxy: Proxy? = null): String {
+    fun run(
+        path: String,
+        testRunId: String,
+        network: Network? = null,
+        proxy: Proxy? = null,
+        engine: String = if (network != null) "ACTIVE_TUNNEL" else "UNKNOWN_SOCKS_ENGINE"
+    ): String {
         val route = Route(network, proxy)
         val startedAt = System.currentTimeMillis()
         event(testRunId, path, "RUN_START", fields = mapOf(
-            "route_type" to if (network != null) "ANDROID_VPN_NETWORK" else "XRAY_SOCKS",
+            "route_type" to if (network != null) "ANDROID_VPN_NETWORK" else "LOCAL_SOCKS",
+            "engine" to engine,
             "network_handle" to network?.networkHandle,
             "timeoutMs" to READ_TIMEOUT_MS
         ))
@@ -315,7 +322,7 @@ internal object NetworkPathDiagnosticRunner {
         DiagnosticLogger.record(
             category = "NETWORK_PATH_DIAGNOSTICS",
             event = stage,
-            level = if (stage.endsWith("FAILED")) "WARN" else "INFO",
+            level = if (stage.endsWith("FAILED") || stage.endsWith("PARTIAL")) "WARN" else "INFO",
             module = "NetworkPathDiagnosticRunner",
             message = error?.let { "${it.javaClass.simpleName}: ${it.message.orEmpty()}" }.orEmpty(),
             fields = values,
