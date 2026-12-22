@@ -39,6 +39,29 @@ class XrayIpFamilyPolicyTest {
     }
 
     @Test
+    fun autoPreservesResolverOrderingWhenPhysicalNetworkPrefersIpv6() {
+        val outbounds = JSONArray().put(outbound())
+        val ipv6First = listOf(
+            InetAddress.getByName("2001:db8::10"),
+            InetAddress.getByName("198.51.100.10")
+        )
+
+        val result = XrayIpFamilyPolicy.apply(outbounds, XrayIpFamilyPolicy.AUTO) { _, _ -> ipv6First }
+
+        val mapped = result.dnsHosts.getJSONArray("node.example.com")
+        assertEquals("2001:db8:0:0:0:0:0:10", mapped.getString(0))
+        assertEquals("198.51.100.10", mapped.getString(1))
+    }
+
+    @Test
+    fun physicalNetworkProbeSelectsIpv6OnlyWhenIpv4IsUnavailable() {
+        assertEquals(XrayIpFamilyPolicy.AUTO, XrayIpFamilyPolicy.preferredFamily(true, true))
+        assertEquals(XrayIpFamilyPolicy.AUTO, XrayIpFamilyPolicy.preferredFamily(true, false))
+        assertEquals(XrayIpFamilyPolicy.IPV6, XrayIpFamilyPolicy.preferredFamily(false, true))
+        assertEquals(XrayIpFamilyPolicy.AUTO, XrayIpFamilyPolicy.preferredFamily(false, false))
+    }
+
+    @Test
     fun ipv4ModeFiltersAndIpv6ModePrefersWithoutDroppingFallback() {
         val ipv4Outbound = JSONArray().put(outbound())
         val ipv4 = XrayIpFamilyPolicy.apply(ipv4Outbound, XrayIpFamilyPolicy.IPV4) { _, _ -> bothFamilies }
