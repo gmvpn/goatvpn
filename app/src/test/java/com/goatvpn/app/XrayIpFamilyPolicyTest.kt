@@ -46,10 +46,12 @@ class XrayIpFamilyPolicyTest {
 
         val ipv6Outbound = JSONArray().put(outbound())
         val ipv6 = XrayIpFamilyPolicy.apply(ipv6Outbound, XrayIpFamilyPolicy.IPV6) { _, _ -> bothFamilies }
-        assertEquals("2001:db8:0:0:0:0:0:10", ipv6.dnsHosts.getString("node.example.com"))
+        val ipv6Mapped = ipv6.dnsHosts.getJSONArray("node.example.com")
+        assertEquals("2001:db8:0:0:0:0:0:10", ipv6Mapped.getString(0))
+        assertEquals("198.51.100.10", ipv6Mapped.getString(1))
         assertTrue(ipv6Outbound.getJSONObject(0).getJSONObject("streamSettings")
             .getJSONObject("sockopt").getJSONObject("happyEyeballs").getBoolean("prioritizeIPv6"))
-        assertEquals("UseIPv6", XrayIpFamilyPolicy.dnsQueryStrategy(XrayIpFamilyPolicy.IPV6))
+        assertEquals("UseIP", XrayIpFamilyPolicy.dnsQueryStrategy(XrayIpFamilyPolicy.IPV6))
     }
 
     @Test
@@ -123,10 +125,11 @@ class XrayIpFamilyPolicyTest {
     }
 
     @Test(expected = IllegalStateException::class)
-    fun forcedIpv6FailsClearlyWhenNoAaaaRecordExists() {
-        XrayIpFamilyPolicy.apply(JSONArray().put(outbound()), XrayIpFamilyPolicy.IPV6) { _, _ ->
+    fun ipv6PreferredModeRetainsIpv4WhenAaaaIsUnavailable() {
+        val result = XrayIpFamilyPolicy.apply(JSONArray().put(outbound()), XrayIpFamilyPolicy.IPV6) { _, _ ->
             listOf(InetAddress.getByName("198.51.100.10"))
         }
+        assertEquals("198.51.100.10", result.dnsHosts.getString("node.example.com"))
     }
 
     @Test(expected = IllegalStateException::class)
