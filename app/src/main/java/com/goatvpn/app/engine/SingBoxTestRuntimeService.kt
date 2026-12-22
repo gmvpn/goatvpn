@@ -2,7 +2,12 @@ package com.goatvpn.app.engine
 
 import android.app.ActivityManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.system.OsConstants
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
@@ -13,6 +18,11 @@ import android.util.Log
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.Libbox
+import io.nekohasekai.libbox.InterfaceTypeCellular
+import io.nekohasekai.libbox.InterfaceTypeEthernet
+import io.nekohasekai.libbox.InterfaceTypeOther
+import io.nekohasekai.libbox.InterfaceTypeWIFI
+import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.OverrideOptions
 import io.nekohasekai.libbox.PlatformInterface
@@ -21,6 +31,8 @@ import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
 import org.json.JSONObject
 import java.io.File
+import java.net.Inet6Address
+import java.net.NetworkInterface as AndroidNetworkInterface
 import java.lang.reflect.InvocationHandler
 import java.lang.reflect.Proxy
 import java.util.concurrent.atomic.AtomicBoolean
@@ -294,9 +306,13 @@ class SingBoxTestRuntimeService : Service() {
                     recordDiagnostic("SINGBOX_TEST_UNEXPECTED_OPEN_TUN", "ERROR")
                     throw UnsupportedOperationException("sing-box test runtime must not open TUN")
                 }
-                "getInterfaces" -> emptyNetworkInterfaceIterator()
-                "startDefaultInterfaceMonitor", "closeDefaultInterfaceMonitor", "clearDNSCache",
-                "registerMyInterface", "closeNeighborMonitor", "startNeighborMonitor",
+                "getInterfaces" -> networkInterfaceIterator()
+                "startDefaultInterfaceMonitor" -> {
+                    notifyDefaultInterface(args?.firstOrNull())
+                    null
+                }
+                "closeDefaultInterfaceMonitor" -> null
+                "clearDNSCache", "registerMyInterface", "closeNeighborMonitor", "startNeighborMonitor",
                 "sendNotification", "cancelNotification" -> null
                 "underNetworkExtension", "underAppStore", "includeAllNetworks",
                 "usePlatformShell", "usePlatformBridge", "useProcFS" -> false
@@ -356,14 +372,125 @@ class SingBoxTestRuntimeService : Service() {
         ) as CommandServerHandler
     }
 
-    private fun emptyNetworkInterfaceIterator(): NetworkInterfaceIterator {
+    /**
+     * libbox's Android platform wrapper uses this inventory to resolve the
+     * default outbound interface. Returning an empty iterator makes the core
+     * report "missing default interface" even while Android has a validated
+     * cellular/Wi-Fi network.
+     */
+    private fun physicalNetworkInterfaces(): List<LibboxNetworkInterface> = runCatching {
+        val connectivity = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val osInterfaces = AndroidNetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+        connectivity.allNetworks.mapNotNull { network ->
+            val capabilities = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            ) return@mapNotNull null
+            val link = connectivity.getLinkProperties(network) ?: return@mapNotNull null
+            val name = link.interfaceName?.takeIf(String::isNotBlank) ?: return@mapNotNull null
+            val osInterface = osInterfaces.firstOrNull { it.name == name } ?: return@mapNotNull null
+            val addresses = osInterface.interfaceAddresses.mapNotNull { entry ->
+                val address = entry.address ?: return@mapNotNull null
+                val host = if (address is Inet6Address) {
+                    Inet6Address.getByAddress(address.address).hostAddress
+                } else {
+                    address.hostAddress
+                }
+                host?.let { "$it/${entry.networkPrefixLength}" }
+            }
+            val dnsServers = link.dnsServers.mapNotNull { it.hostAddress }
+            val searchDomains = link.domains?.split(Regex("""[,\\s]+"""))
+                ?.filter(String::isNotBlank).orEmpty()
+            val gateways = link.routes
+                .filter { it.destination.prefixLength == 0 }
+                .mapNotNull { it.gateway }
+                .filterNot { it.isAnyLocalAddress }
+                .mapNotNull { it.hostAddress }
+            val type = when {
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> InterfaceTypeWIFI
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> InterfaceTypeCellular
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> InterfaceTypeEthernet
+                else -> InterfaceTypeOther
+            }
+            var flags = 0
+            if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                flags = flags or OsConstants.IFF_UP or OsConstants.IFF_RUNNING
+            }
+            if (runCatching { osInterface.isLoopback }.getOrDefault(false)) flags = flags or OsConstants.IFF_LOOPBACK
+            if (runCatching { osInterface.isPointToPoint }.getOrDefault(false)) flags = flags or OsConstants.IFF_POINTOPOINT
+            if (runCatching { osInterface.supportsMulticast() }.getOrDefault(false)) flags = flags or OsConstants.IFF_MULTICAST
+            val mtu = runCatching { osInterface.mtu }.getOrDefault(0)
+            LibboxNetworkInterface(
+                index = osInterface.index,
+                mtu = mtu,
+                name = name,
+                addresses = stringIterator(addresses),
+                flags = flags,
+                type = type,
+                dnsServer = stringIterator(dnsServers),
+                dnsSearchDomain = stringIterator(searchDomains),
+                gateway = stringIterator(gateways),
+                metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            )
+        }.sortedBy { networkInterface ->
+            when (networkInterface.type) {
+                InterfaceTypeCellular -> 0
+                InterfaceTypeWIFI -> 1
+                InterfaceTypeEthernet -> 2
+                else -> 3
+            }
+        }.also { interfaces ->
+            recordDiagnostic("SINGBOX_TEST_PLATFORM_INTERFACES_ENUMERATED",
+                level = if (interfaces.isNotEmpty()) "INFO" else "ERROR",
+                fields = mapOf("count" to interfaces.size,
+                    "interfaces" to interfaces.map { mapOf("name" to it.name,
+                        "index" to it.index, "mtu" to it.mtu, "type" to it.type,
+                        "flags" to it.flags, "addressCount" to it.addresses?.let { iterator -> iterator.len() },
+                        "metered" to it.metered) }))
+        }
+    }.getOrElse { error ->
+        recordDiagnostic("SINGBOX_TEST_PLATFORM_INTERFACES_ENUMERATION_FAILED", "ERROR",
+            error.message.orEmpty(), error = error)
+        emptyList()
+    }
+
+    private fun notifyDefaultInterface(listener: Any?) {
+        val selected = physicalNetworkInterfaces().firstOrNull()
+        if (selected == null) {
+            recordDiagnostic("SINGBOX_TEST_DEFAULT_INTERFACE_UNAVAILABLE", "ERROR")
+            return
+        }
+        if (listener == null) {
+            recordDiagnostic("SINGBOX_TEST_DEFAULT_INTERFACE_LISTENER_MISSING", "ERROR")
+            return
+        }
+        try {
+            val callback = listener.javaClass.methods.firstOrNull {
+                it.name == "updateDefaultInterface" && it.parameterTypes.size == 4
+            } ?: throw NoSuchMethodException("updateDefaultInterface")
+            callback.invoke(listener, selected.name, selected.index,
+                selected.metered, false)
+            recordDiagnostic("SINGBOX_TEST_DEFAULT_INTERFACE_UPDATE_SENT", fields = mapOf(
+                "interfaceName" to selected.name, "interfaceIndex" to selected.index,
+                "interfaceType" to selected.type, "metered" to selected.metered))
+        } catch (error: Throwable) {
+            recordDiagnostic("SINGBOX_TEST_DEFAULT_INTERFACE_UPDATE_FAILED", "ERROR",
+                error.message.orEmpty(), error = error,
+                fields = mapOf("interfaceName" to selected.name, "interfaceIndex" to selected.index))
+        }
+    }
+
+    private fun networkInterfaceIterator(): NetworkInterfaceIterator {
+        val interfaces = physicalNetworkInterfaces()
+        var index = 0
         val handler = InvocationHandler { proxy, method, args ->
             when (method.name) {
-                "hasNext" -> false
-                "next" -> null
+                "hasNext" -> index < interfaces.size
+                "next" -> interfaces.getOrNull(index++)
                 "hashCode" -> System.identityHashCode(proxy)
                 "equals" -> proxy === args?.firstOrNull()
-                "toString" -> "GoatVPNSingBoxTestEmptyInterfaces"
+                "toString" -> "GoatVPNSingBoxTestInterfaces(${interfaces.size})"
                 else -> defaultValue(method.returnType)
             }
         }
@@ -374,15 +501,16 @@ class SingBoxTestRuntimeService : Service() {
         ) as NetworkInterfaceIterator
     }
 
-    private fun emptyStringIterator(): StringIterator {
+    private fun stringIterator(values: List<String>): StringIterator {
+        var index = 0
         val handler = InvocationHandler { proxy, method, args ->
             when (method.name) {
-                "len" -> 0
-                "hasNext" -> false
-                "next" -> ""
+                "len" -> values.size
+                "hasNext" -> index < values.size
+                "next" -> values.getOrNull(index++) ?: ""
                 "hashCode" -> System.identityHashCode(proxy)
                 "equals" -> proxy === args?.firstOrNull()
-                "toString" -> "GoatVPNSingBoxTestEmptyStrings"
+                "toString" -> "GoatVpnStringIterator(${values.size})"
                 else -> defaultValue(method.returnType)
             }
         }
@@ -392,6 +520,8 @@ class SingBoxTestRuntimeService : Service() {
             handler
         ) as StringIterator
     }
+
+    private fun emptyStringIterator(): StringIterator = stringIterator(emptyList())
 
     override fun onDestroy() {
         recordDiagnostic("SINGBOX_TEST_RUNTIME_SERVICE_DESTROYED", "WARN", fields = mapOf("running" to running))
