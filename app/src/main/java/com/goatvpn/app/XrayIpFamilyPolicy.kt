@@ -94,13 +94,11 @@ internal object XrayIpFamilyPolicy {
                 if (hostname.isBlank()) continue
                 val literal = parseIpLiteral(hostname)
                 if (literal != null) {
-                    val incompatibleLiteral = (family == IPV4 && literal !is Inet4Address) ||
-                        (family == IPV6 && literal !is Inet6Address)
+                    val incompatibleLiteral = family == IPV4 && literal !is Inet4Address
                     if (incompatibleLiteral) {
-                        // A literal cannot be re-resolved into the requested family. Best-effort
-                        // mode may tolerate an unresolved hostname, but must never silently keep
-                        // an IPv6 literal while the active policy explicitly requires IPv4 (or
-                        // vice versa).
+                        // IPV4 is strict. IPV6 is a preference and must retain an
+                        // IPv4 literal as a valid fallback, matching v2rayNG's
+                        // preferIpv6 behavior.
                         throw IllegalStateException(
                             "Outbound $index server literal is incompatible with active family $family"
                         )
