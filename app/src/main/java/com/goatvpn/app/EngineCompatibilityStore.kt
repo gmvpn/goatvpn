@@ -19,7 +19,7 @@ import kotlin.concurrent.withLock
 internal object EngineCompatibilityStore {
     private const val FILE_NAME = "engine-compatibility.json"
     private const val LOCK_NAME = "engine-compatibility.lock"
-    private const val POLICY_VERSION = 1
+    private const val POLICY_VERSION = 2
     private val processLock = ReentrantLock()
 
     data class Record(
@@ -45,7 +45,7 @@ internal object EngineCompatibilityStore {
         withLock(context) {
             readAll(context).optJSONObject(fingerprint)?.let { json ->
                 val version = json.optInt("policyVersion", -1)
-                if (version != POLICY_VERSION || json.optString("status") != "VERIFIED") {
+                if (version != POLICY_VERSION || json.optString("status") != "VPN_RUNTIME_VERIFIED") {
                     DiagnosticLogger.record(
                         category = "ENGINE",
                         event = "ENGINE_COMPATIBILITY_RECORD_IGNORED",
@@ -83,12 +83,34 @@ internal object EngineCompatibilityStore {
         null
     }
 
+    /**
+     * A successful SOCKS/download test proves only test-runtime compatibility.
+     * It must never be reused as proof that the production TUN runtime works.
+     */
     fun saveVerified(
         context: Context,
         fingerprint: String,
         engine: String,
         protocol: String,
         reason: String
+    ) = save(context, fingerprint, engine, protocol, reason, "TEST_VERIFIED")
+
+    /** Called only after the production VPN runtime has actually started. */
+    fun saveVpnRuntimeVerified(
+        context: Context,
+        fingerprint: String,
+        engine: String,
+        protocol: String,
+        reason: String
+    ) = save(context, fingerprint, engine, protocol, reason, "VPN_RUNTIME_VERIFIED")
+
+    private fun save(
+        context: Context,
+        fingerprint: String,
+        engine: String,
+        protocol: String,
+        reason: String,
+        status: String
     ) {
         if (engine != "SING_BOX" && engine != "XRAY") return
         withLock(context) {
@@ -97,7 +119,7 @@ internal object EngineCompatibilityStore {
                 fingerprint,
                 JSONObject()
                     .put("engine", engine)
-                    .put("status", "VERIFIED")
+                    .put("status", status)
                     .put("protocol", protocol)
                     .put("reason", reason.take(240))
                     .put("verifiedAt", System.currentTimeMillis())
@@ -111,8 +133,6 @@ internal object EngineCompatibilityStore {
                 output.flush()
                 output.fd.sync()
             }
-            // rename(2) replaces the destination atomically on the same
-            // filesystem. Never delete the last valid journal before commit.
             try {
                 Os.rename(temp.absolutePath, file.absolutePath)
             } catch (error: Exception) {
@@ -129,6 +149,7 @@ internal object EngineCompatibilityStore {
                 fields = mapOf(
                     "configFingerprint" to fingerprint,
                     "engine" to engine,
+                    "status" to status,
                     "policyVersion" to POLICY_VERSION,
                     "recordCount" to all.length()
                 )
