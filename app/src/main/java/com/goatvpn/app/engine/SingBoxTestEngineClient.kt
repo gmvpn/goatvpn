@@ -27,6 +27,7 @@ class SingBoxTestEngineClient(context: Context) {
     private var connection: ServiceConnection? = null
     private var latch: CountDownLatch? = null
     @Volatile private var bound = false
+    @Volatile private var runtimeProcessDisconnected = false
     private var bindingGeneration = 0L
 
     private fun recordDiagnostic(event: String, level: String = "INFO", fields: Map<String, Any?> = emptyMap(), error: Throwable? = null) {
@@ -56,6 +57,7 @@ class SingBoxTestEngineClient(context: Context) {
                             synchronized(lock) {
                                 if (generation == bindingGeneration) {
                                     remote = candidate
+                                    runtimeProcessDisconnected = false
                                     latch?.countDown()
                                 }
                             }
@@ -71,6 +73,7 @@ class SingBoxTestEngineClient(context: Context) {
                             synchronized(lock) {
                                 if (generation == bindingGeneration) {
                                     remote = null
+                                    runtimeProcessDisconnected = true
                                     val previous = latch
                                     latch = CountDownLatch(1)
                                     previous?.countDown()
@@ -203,9 +206,14 @@ class SingBoxTestEngineClient(context: Context) {
     fun recoverAfterUnconfirmedStop(): Boolean {
         val current = remote
         if (current == null) {
-            val isStillBound = synchronized(lock) { bound }
-            if (isStillBound) return false
+            val (isStillBound, processDisconnected) = synchronized(lock) {
+                bound to runtimeProcessDisconnected
+            }
+            if (isStillBound && !processDisconnected) return false
+            // onServiceDisconnected is Android's notification that the bound
+            // service process died; the old native runtime no longer exists.
             unbindRuntimeService()
+            runtimeProcessDisconnected = false
             return true
         }
         val recovered = try {
@@ -234,6 +242,7 @@ class SingBoxTestEngineClient(context: Context) {
             latch?.countDown()
             latch = null
             remote = null
+            runtimeProcessDisconnected = false
             bindingGeneration++
             active
         }
