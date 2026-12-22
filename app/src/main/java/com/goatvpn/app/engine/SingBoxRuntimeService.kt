@@ -923,6 +923,15 @@ class SingBoxRuntimeService : Service() {
         for (network in runCatching { connectivity.allNetworks.toList() }.getOrDefault(emptyList())) {
             val link = runCatching { connectivity.getLinkProperties(network) }.getOrNull() ?: continue
             val caps = runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull() ?: continue
+            // Never expose the VPN TUN created by this service as an outbound
+            // physical interface. Doing so can make libbox select its own TUN
+            // as the default route and recursively route the VPN through itself.
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            ) {
+                continue
+            }
             val name = link.interfaceName?.takeIf { it.isNotBlank() } ?: continue
             if (!seen.add(name)) continue
             val javaInterface = javaInterfaces.firstOrNull { it.name == name } ?: continue
@@ -963,6 +972,19 @@ class SingBoxRuntimeService : Service() {
             }
             result += item
         }
+        recordDiagnostic(
+            "SINGBOX_PLATFORM_INTERFACES_ENUMERATED",
+            level = if (result.isNotEmpty()) "INFO" else "WARN",
+            fields = mapOf(
+                "count" to result.size,
+                "interfaces" to result.map { item ->
+                    mapOf("name" to item.name, "index" to item.index, "type" to item.type,
+                        "mtu" to item.mtu, "flags" to item.flags,
+                        "addressCount" to runCatching { item.addresses?.len() }.getOrNull())
+                },
+                "vpnInterfacesExcluded" to true
+            )
+        )
         return result
     }
 
