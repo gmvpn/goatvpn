@@ -2961,7 +2961,7 @@ class GoatVpnService : VpnService() {
         // Xray is used only for native Xray input or a sing-box adapter gap.
         // Probe the selected physical network. AUTO remains dual-stack;
         // prefer IPv6 only when the probe confirms IPv4 is unavailable.
-        val initialIpFamily = selectPhysicalIpFamily()
+        val initialIpFamily = withContext(Dispatchers.IO) { selectPhysicalIpFamily() }
         val newPreparedCore = try {
             prepareCoreConfig(
                 fd = fd,
