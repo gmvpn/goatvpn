@@ -493,6 +493,7 @@ class GoatVpnService : VpnService() {
     }
 
     private fun startPhysicalNetworkMonitor() {
+        PhysicalNetworkInventoryMonitor.start(this)
         synchronized(physicalNetworkLock) {
             if (physicalNetworkCallback != null) return
             physicalNetworkThread = HandlerThread("GoatVPN-Physical-Network").apply { start() }
@@ -556,6 +557,7 @@ class GoatVpnService : VpnService() {
     }
 
     private fun stopPhysicalNetworkMonitor() {
+        PhysicalNetworkInventoryMonitor.stop()
         val cleanup = synchronized(physicalNetworkLock) {
             preferredPhysicalNetwork = null
             val callback = physicalNetworkCallback
