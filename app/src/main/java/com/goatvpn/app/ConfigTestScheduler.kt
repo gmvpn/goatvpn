@@ -139,11 +139,21 @@ class ConfigTestScheduler(
         // Preserve the post-failure Bootstrap backoff across service/process
         // recreation. Resetting this to "now" on every start caused repeated
         // full scans immediately after an app restart.
-        nextInitialBootstrapAt = healthStatePrefs.getLong("initial_bootstrap_retry_at_ms", 0L)
+        val persistedRetryAt = healthStatePrefs.getLong("initial_bootstrap_retry_at_ms", 0L)
             .coerceAtLeast(0L)
+        val interruptedBootstrapAt = healthStatePrefs.getLong("initial_bootstrap_started_at_ms", 0L)
+            .coerceAtLeast(0L)
+        val interruptedBootstrapRetryAt = if (
+            interruptedBootstrapAt > 0L &&
+            now - interruptedBootstrapAt < INITIAL_BOOTSTRAP_RETRY_MS
+        ) interruptedBootstrapAt + INITIAL_BOOTSTRAP_RETRY_MS else 0L
+        nextInitialBootstrapAt = maxOf(persistedRetryAt, interruptedBootstrapRetryAt)
         if (nextInitialBootstrapAt <= now) {
             nextInitialBootstrapAt = now
-            healthStatePrefs.edit().remove("initial_bootstrap_retry_at_ms").apply()
+            healthStatePrefs.edit()
+                .remove("initial_bootstrap_retry_at_ms")
+                .remove("initial_bootstrap_started_at_ms")
+                .apply()
         }
         nextReserveDiscoveryAt = now
         nextGeneralAt = now
@@ -212,6 +222,14 @@ class ConfigTestScheduler(
             key = "INITIAL_BOOTSTRAP",
             priority = TestCoordinator.Priority.ACTIVE_RECOVERY
         ) {
+            healthStatePrefs.edit()
+                .putLong("initial_bootstrap_started_at_ms", System.currentTimeMillis())
+                .apply()
+            DiagnosticLogger.record(
+                category = "BOOTSTRAP", event = "INITIAL_BOOTSTRAP_EXECUTION_STARTED",
+                module = "ConfigTestScheduler",
+                fields = mapOf("reason" to reason, "persistedStartMarker" to true)
+            )
             var bootstrapSucceeded = false
             try {
                 bootstrapManager.initializeRoles()
@@ -229,6 +247,7 @@ class ConfigTestScheduler(
                         System.currentTimeMillis() + INITIAL_BOOTSTRAP_RETRY_MS
                     healthStatePrefs.edit()
                         .putLong("initial_bootstrap_retry_at_ms", nextInitialBootstrapAt)
+                        .remove("initial_bootstrap_started_at_ms")
                         .apply()
                     Log.w(
                         TAG,
@@ -251,7 +270,10 @@ class ConfigTestScheduler(
                     )
                 } else if (bootstrapSucceeded) {
                     nextInitialBootstrapAt = 0L
-                    healthStatePrefs.edit().remove("initial_bootstrap_retry_at_ms").apply()
+                    healthStatePrefs.edit()
+                        .remove("initial_bootstrap_retry_at_ms")
+                        .remove("initial_bootstrap_started_at_ms")
+                        .apply()
                     DiagnosticLogger.record(
                         category = "BOOTSTRAP",
                         event = "INITIAL_BOOTSTRAP_ACTIVE_ESTABLISHED",
