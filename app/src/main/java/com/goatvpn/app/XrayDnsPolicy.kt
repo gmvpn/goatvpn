@@ -12,9 +12,9 @@ import java.net.Inet6Address
  * engine. Upstream resolution uses DoH over the already-selected proxy
  * outbound, avoiding dependence on UDP/53 support on the remote proxy.
  *
- * DNS query strategy follows the selected family policy: AUTO keeps ordinary
- * application DNS on IPv4 while proxy-server hostnames retain A and AAAA.
- * IPV6 is a preference and keeps IPv4 fallback; IPV4 is strict.
+ * DNS query strategy follows the selected family policy: AUTO retains both A
+ * and AAAA records; IPV6 prefers AAAA without dropping A fallback. IPV4 is
+ * the only strict mode.
  */
 internal object XrayDnsPolicy {
     const val OUTBOUND_TAG = "goat-dns-out"
@@ -91,9 +91,9 @@ internal object XrayDnsPolicy {
         }
         upstreams.filterNot { it in existingServerStrings }.forEach { servers.put(it) }
 
-        // The global UseIP policy is required so static outbound host mappings
-        // can contain both A and AAAA. Per-server policy keeps ordinary app DNS
-        // on IPv4 in AUTO unless the user explicitly selected IPv6.
+        // Both global and per-server policies retain A and AAAA in AUTO.
+        // Filtering per-server DNS to IPv4 made IPv6-only/IPv6-working CDN
+        // destinations unreachable even when the tunnel supported IPv6.
         val perServerStrategy = XrayIpFamilyPolicy.perServerDnsQueryStrategy(ipFamily)
         for (index in 0 until servers.length()) {
             when (val server = servers.opt(index)) {
@@ -102,10 +102,8 @@ internal object XrayDnsPolicy {
                     JSONObject().put("address", server).put("queryStrategy", perServerStrategy)
                 )
                 is JSONObject -> {
-                    // The app-level family policy is authoritative. In AUTO, proxy
-                    // outbounds retain both A/AAAA through dns.hosts + Happy Eyeballs,
-                    // while ordinary application DNS remains IPv4-first to avoid handing
-                    // apps an AAAA answer that the selected proxy cannot actually carry.
+                    // The app-level family policy is authoritative. AUTO must return
+                    // both families so applications/CDNs can fall back when one path fails.
                     server.put("queryStrategy", perServerStrategy)
                 }
                 else -> throw IllegalArgumentException("Xray dns.servers[$index] must be a string or object")
@@ -190,8 +188,8 @@ internal object XrayDnsPolicy {
 
         dns.put("hosts", hosts)
         dns.put("servers", orderedServers)
-        // Global UseIP preserves dual-stack static host mappings in AUTO;
-        // per-server queryStrategy above keeps normal application DNS filtered.
+        // UseIP preserves dual-stack answers for application DNS and static
+        // host mappings in AUTO; IPV4 remains explicitly strict.
         dns.put("queryStrategy", XrayIpFamilyPolicy.dnsQueryStrategy(ipFamily))
         dns.put("enableParallelQuery", false)
         config.put("dns", dns)
