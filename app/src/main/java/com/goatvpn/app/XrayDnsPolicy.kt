@@ -153,6 +153,16 @@ internal object XrayDnsPolicy {
                     }
                     .mapNotNull { it.hostAddress?.substringBefore('%') }
                     .distinct()
+                    .let { addresses ->
+                        when (ipFamily) {
+                            XrayIpFamilyPolicy.IPV6 -> addresses.sortedBy {
+                                if (it.contains(":")) 0 else 1
+                            }
+                            else -> addresses.sortedBy {
+                                if (it.contains(":")) 1 else 0
+                            }
+                        }
+                    }
                 if (resolved.isNotEmpty()) {
                     hosts.put(hostname, if (resolved.size == 1) resolved.first() else JSONArray(resolved))
                 }
