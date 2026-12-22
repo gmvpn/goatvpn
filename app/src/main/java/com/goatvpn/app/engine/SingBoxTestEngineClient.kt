@@ -11,7 +11,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
- * Bounded Binder client for the dedicated :singbox_test process.
+ * Recoverable Binder client for the dedicated :singbox_test process.
  * Call only from a worker thread. This client is deliberately separate from
  * SingBoxEngineClient so production VPN state cannot be stopped by a test.
  */
@@ -26,87 +26,157 @@ class SingBoxTestEngineClient(context: Context) {
     @Volatile private var remote: ISingBoxTestEngine? = null
     private var connection: ServiceConnection? = null
     private var latch: CountDownLatch? = null
-    private var bound = false
+    @Volatile private var bound = false
+    private var bindingGeneration = 0L
 
     private fun recordDiagnostic(event: String, level: String = "INFO", fields: Map<String, Any?> = emptyMap(), error: Throwable? = null) {
         DiagnosticLogger.record("ENGINE", event, level = level, module = "SingBoxTestEngineClient",
-            fields = fields + mapOf("clientPid" to android.os.Process.myPid()), error = error)
+            fields = fields + mapOf("clientPid" to android.os.Process.myPid(),
+                "thread" to Thread.currentThread().name), error = error)
     }
 
     private fun service(): ISingBoxTestEngine {
-        synchronized(lock) {
-            remote?.let { return it }
-            if (!bound) {
-                val ready = CountDownLatch(1)
-                latch = ready
-                val next = object : ServiceConnection {
-                    override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                        remote = ISingBoxTestEngine.Stub.asInterface(binder)
-                        ready.countDown()
-                        recordDiagnostic("SINGBOX_TEST_BIND_CONNECTED", fields = mapOf(
-                            "component" to name?.flattenToShortString(), "binderAlive" to (binder?.isBinderAlive == true),
-                            "binderPing" to runCatching { binder?.pingBinder() == true }.getOrDefault(false)
-                        ))
-                        Log.i(TAG, "SINGBOX_TEST_BIND_CONNECTED component=$name")
+        val deadline = android.os.SystemClock.elapsedRealtime() +
+            TimeUnit.SECONDS.toMillis(BIND_TIMEOUT_SECONDS)
+        while (true) {
+            var waitFor: CountDownLatch? = null
+            synchronized(lock) {
+                remote?.let { current ->
+                    if (runCatching { current.asBinder().isBinderAlive && current.asBinder().pingBinder() }.getOrDefault(false)) {
+                        return current
                     }
-                    override fun onServiceDisconnected(name: ComponentName?) {
-                        remote = null
-                        recordDiagnostic("SINGBOX_TEST_BIND_DISCONNECTED", "ERROR", mapOf("component" to name?.flattenToShortString()))
-                        DiagnosticLogger.recordHistoricalProcessExitInfo(app, "${app.packageName}:singbox_test")
-                        Log.w(TAG, "SINGBOX_TEST_BIND_DISCONNECTED component=$name")
+                    remote = null
+                }
+                if (!bound) {
+                    val generation = ++bindingGeneration
+                    latch = CountDownLatch(1)
+                    val next = object : ServiceConnection {
+                        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                            val candidate = binder?.let { ISingBoxTestEngine.Stub.asInterface(it) }
+                            synchronized(lock) {
+                                if (generation == bindingGeneration) {
+                                    remote = candidate
+                                    latch?.countDown()
+                                }
+                            }
+                            recordDiagnostic("SINGBOX_TEST_BIND_CONNECTED", fields = mapOf(
+                                "component" to name?.flattenToShortString(),
+                                "binderAlive" to (binder?.isBinderAlive == true),
+                                "binderPing" to runCatching { binder?.pingBinder() == true }.getOrDefault(false),
+                                "generation" to generation))
+                            Log.i(TAG, "SINGBOX_TEST_BIND_CONNECTED component=$name")
+                        }
+
+                        override fun onServiceDisconnected(name: ComponentName?) {
+                            synchronized(lock) {
+                                if (generation == bindingGeneration) {
+                                    remote = null
+                                    val previous = latch
+                                    latch = CountDownLatch(1)
+                                    previous?.countDown()
+                                }
+                            }
+                            recordDiagnostic("SINGBOX_TEST_BIND_DISCONNECTED", "ERROR",
+                                mapOf("component" to name?.flattenToShortString(), "generation" to generation))
+                            DiagnosticLogger.recordHistoricalProcessExitInfo(app, "${app.packageName}:singbox_test")
+                            Log.w(TAG, "SINGBOX_TEST_BIND_DISCONNECTED component=$name")
+                        }
+
+                        override fun onBindingDied(name: ComponentName?) {
+                            synchronized(lock) {
+                                if (generation == bindingGeneration) {
+                                    remote = null
+                                    bound = false
+                                    connection = null
+                                    latch?.countDown()
+                                    latch = null
+                                }
+                            }
+                            runCatching { app.unbindService(this) }
+                            recordDiagnostic("SINGBOX_TEST_BIND_DIED", "ERROR",
+                                mapOf("component" to name?.flattenToShortString(),
+                                    "generation" to generation, "rebindAllowed" to true))
+                            DiagnosticLogger.recordHistoricalProcessExitInfo(app, "${app.packageName}:singbox_test")
+                            Log.e(TAG, "SINGBOX_TEST_BIND_DIED component=$name")
+                        }
+
+                        override fun onNullBinding(name: ComponentName?) {
+                            synchronized(lock) {
+                                if (generation == bindingGeneration) {
+                                    remote = null
+                                    bound = false
+                                    connection = null
+                                    latch?.countDown()
+                                    latch = null
+                                }
+                            }
+                            runCatching { app.unbindService(this) }
+                            recordDiagnostic("SINGBOX_TEST_NULL_BINDING", "ERROR",
+                                mapOf("component" to name?.flattenToShortString(), "generation" to generation))
+                            Log.e(TAG, "SINGBOX_TEST_NULL_BINDING component=$name")
+                        }
                     }
-                    override fun onBindingDied(name: ComponentName?) {
-                        remote = null
-                        ready.countDown()
-                        recordDiagnostic("SINGBOX_TEST_BIND_DIED", "ERROR", mapOf("component" to name?.flattenToShortString()))
-                        DiagnosticLogger.recordHistoricalProcessExitInfo(app, "${app.packageName}:singbox_test")
-                        Log.e(TAG, "SINGBOX_TEST_BIND_DIED component=$name")
-                    }
-                    override fun onNullBinding(name: ComponentName?) {
-                        remote = null
-                        ready.countDown()
-                        recordDiagnostic("SINGBOX_TEST_NULL_BINDING", "ERROR", mapOf("component" to name?.flattenToShortString()))
-                        Log.e(TAG, "SINGBOX_TEST_NULL_BINDING component=$name")
+                    connection = next
+                    recordDiagnostic("SINGBOX_TEST_BIND_REQUESTED", fields = mapOf("generation" to generation))
+                    val didBind = app.bindService(
+                        Intent(app, SingBoxTestRuntimeService::class.java),
+                        next,
+                        Context.BIND_AUTO_CREATE
+                    )
+                    bound = didBind
+                    recordDiagnostic("SINGBOX_TEST_BIND_RESULT",
+                        if (didBind) "INFO" else "ERROR",
+                        mapOf("bound" to didBind, "generation" to generation))
+                    if (!didBind) {
+                        connection = null
+                        latch = null
+                        throw IllegalStateException("Unable to bind isolated sing-box test runtime")
                     }
                 }
-                connection = next
-                recordDiagnostic("SINGBOX_TEST_BIND_REQUESTED")
-                bound = app.bindService(
-                    Intent(app, SingBoxTestRuntimeService::class.java),
-                    next,
-                    Context.BIND_AUTO_CREATE
-                )
-                recordDiagnostic("SINGBOX_TEST_BIND_RESULT", if (bound) "INFO" else "ERROR", mapOf("bound" to bound))
-                check(bound) { "Unable to bind isolated sing-box test runtime" }
+                waitFor = latch
             }
-            val pending = latch
-            if (remote == null && pending != null) {
-                check(pending.await(BIND_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                    "Timed out waiting for :singbox_test process"
+
+            remote?.let { current ->
+                if (runCatching { current.asBinder().isBinderAlive && current.asBinder().pingBinder() }.getOrDefault(false)) {
+                    return current
                 }
             }
-            return remote ?: throw IllegalStateException("Isolated sing-box test Binder is unavailable")
+            val pending = waitFor ?: throw IllegalStateException("Isolated sing-box test runtime has no active bind latch")
+            val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+            if (remaining <= 0L || !pending.await(remaining, TimeUnit.MILLISECONDS)) {
+                throw IllegalStateException("Timed out waiting for :singbox_test process")
+            }
+            var retryBindingState = false
+            synchronized(lock) {
+                remote?.let { current ->
+                    if (runCatching { current.asBinder().isBinderAlive && current.asBinder().pingBinder() }.getOrDefault(false)) {
+                        return current
+                    }
+                }
+                retryBindingState = (bound && latch !== pending) || (!bound && connection == null)
+            }
+            if (retryBindingState) continue
+            throw IllegalStateException("Isolated sing-box test Binder is unavailable")
         }
     }
 
     fun start(configJson: String, host: ISingBoxVpnHost): String {
         val startedAt = android.os.SystemClock.elapsedRealtime()
-        recordDiagnostic("SINGBOX_TEST_CLIENT_START_BEGIN", fields = mapOf("configBytes" to configJson.toByteArray(Charsets.UTF_8).size))
+        recordDiagnostic("SINGBOX_TEST_CLIENT_START_BEGIN",
+            fields = mapOf("configBytes" to configJson.toByteArray(Charsets.UTF_8).size))
         try {
             val engine = service()
             engine.startTest(configJson, host)
             val running = engine.isTestRunning()
             recordDiagnostic("SINGBOX_TEST_CLIENT_START_RETURNED", fields = mapOf(
                 "running" to running, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt),
-                "binderAlive" to (remote?.asBinder()?.isBinderAlive == true)
-            ))
+                "binderAlive" to (remote?.asBinder()?.isBinderAlive == true)))
             check(running) { "sing-box test runtime did not report running" }
             return engine.engineVersion()
         } catch (error: Throwable) {
             recordDiagnostic("SINGBOX_TEST_CLIENT_START_FAILED", "ERROR", mapOf(
                 "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt),
-                "binderAlive" to (remote?.asBinder()?.isBinderAlive == true)
-            ), error)
+                "binderAlive" to (remote?.asBinder()?.isBinderAlive == true)), error)
             throw error
         }
     }
@@ -118,24 +188,38 @@ class SingBoxTestEngineClient(context: Context) {
 
     fun stop(): Boolean {
         val engine = remote ?: return !synchronized(lock) { bound }
-        return runCatching { engine.stopTest() }
+        val stopped = runCatching { engine.stopTest() }
             .onFailure { Log.e(TAG, "SINGBOX_TEST_REMOTE_STOP_FAILED", it) }
             .getOrDefault(false)
+        if (stopped) unbindRuntimeService()
+        return stopped
+    }
+
+    private fun unbindRuntimeService() {
+        val current = synchronized(lock) {
+            val active = connection
+            connection = null
+            bound = false
+            latch?.countDown()
+            latch = null
+            remote = null
+            bindingGeneration++
+            active
+        }
+        if (current != null) {
+            runCatching { app.unbindService(current) }
+                .onFailure { Log.w(TAG, "SINGBOX_TEST_UNBIND_FAILED", it) }
+        }
     }
 
     fun shutdown() {
         val stopped = stop()
         if (!stopped) {
+            recordDiagnostic("SINGBOX_TEST_SHUTDOWN_UNCONFIRMED", "ERROR",
+                mapOf("bindingRetained" to true))
             Log.e(TAG, "SINGBOX_TEST_SHUTDOWN_UNCONFIRMED; keeping process binding")
             return
         }
-        synchronized(lock) {
-            val current = connection
-            if (bound && current != null) runCatching { app.unbindService(current) }
-            bound = false
-            connection = null
-            latch = null
-            remote = null
-        }
+        unbindRuntimeService()
     }
 }
