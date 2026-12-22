@@ -29,7 +29,8 @@ internal object NetworkPathDiagnosticRunner {
     private const val TAG = "NetworkPathDiagnostics"
     private const val CONNECT_TIMEOUT_MS = 5_000
     private const val READ_TIMEOUT_MS = 5_000
-    private const val MAX_ADDRESSES_PER_FAMILY = 4
+    private const val MAX_ADDRESSES_PER_FAMILY = 2
+    private const val MAX_HTTP_BODY_BYTES = 262_144
 
     private data class Route(
         val network: Network? = null,
@@ -44,10 +45,19 @@ internal object NetworkPathDiagnosticRunner {
 
     private data class Endpoint(val host: String, val label: String)
 
+    // Include the actual failing service plus its common API/static-media
+    // hostnames. Each host is independently resolved and tested over A and AAAA.
     private val endpoints = listOf(
         Endpoint("ipv4.icanhazip.com", "IPV4_ONLY"),
         Endpoint("ipv6.icanhazip.com", "IPV6_ONLY"),
-        Endpoint("www.cloudflare.com", "DUAL_STACK")
+        Endpoint("www.cloudflare.com", "DUAL_STACK"),
+        Endpoint("fast.com", "FAST_MAIN"),
+        Endpoint("www.fast.com", "FAST_WWW"),
+        Endpoint("api.fast.com", "FAST_API"),
+        Endpoint("www.netflix.com", "NETFLIX_WEB"),
+        Endpoint("assets.nflxext.com", "NETFLIX_STATIC_CDN"),
+        Endpoint("www.pornhub.com", "PORN_SITE_WEB"),
+        Endpoint("ci.phncdn.com", "PORN_MEDIA_CDN")
     )
 
     fun run(path: String, testRunId: String, network: Network? = null, proxy: Proxy? = null): String {
@@ -223,6 +233,40 @@ internal object NetworkPathDiagnosticRunner {
                     "response_headers" to responseHeaders
                 ),
                 elapsedMs = elapsed(stageStarted))
+
+            // Receiving headers alone is not enough: the reported symptom is
+            // that pages render while their assets fail. Read a bounded body to
+            // detect stalled/partial transfers and MTU/TCP-path symptoms.
+            currentFailureStage = "HTTP_BODY_FAILED"
+            stageStarted = System.nanoTime()
+            val expectedBytes = responseHeaders.optString("content-length")
+                .toLongOrNull()
+            var receivedBytes = 0L
+            while (receivedBytes < MAX_HTTP_BODY_BYTES) {
+                ensureNotInterrupted()
+                val value = reader.read()
+                if (value < 0) break
+                receivedBytes++
+            }
+            val bodyComplete = expectedBytes == null ||
+                expectedBytes <= receivedBytes ||
+                receivedBytes >= MAX_HTTP_BODY_BYTES
+            event(
+                runId,
+                path,
+                if (bodyComplete) "HTTP_BODY_SUCCESS" else "HTTP_BODY_PARTIAL",
+                endpoint,
+                type,
+                ip,
+                fields = mapOf(
+                    "http_status" to statusCode,
+                    "body_bytes_received" to receivedBytes,
+                    "content_length_bytes" to expectedBytes,
+                    "body_read_limit_bytes" to MAX_HTTP_BODY_BYTES,
+                    "body_truncated_by_diagnostic_limit" to (receivedBytes >= MAX_HTTP_BODY_BYTES)
+                ),
+                elapsedMs = elapsed(stageStarted)
+            )
         } catch (error: InterruptedException) {
             Thread.currentThread().interrupt()
             throw error
