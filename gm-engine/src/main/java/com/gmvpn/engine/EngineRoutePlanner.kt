@@ -69,9 +69,10 @@ object EngineRoutePlanner {
         runCatching { ExtendedXrayUriParser.parse(normalized) }.getOrNull()?.let {
             return planJson(JSONTokener(it).nextValue()).copy(reason = "XRAY_MASQUE_AUXILIARY")
         }
-        runCatching { ExtendedSingBoxUriParser.parse(normalized) }.getOrNull()?.let {
-            return planJson(JSONTokener(it).nextValue()).copy(reason = "SING_BOX_EXTENDED_URI")
-        }
+        // Raw share links must be accepted by the same complete subscription
+        // adapter used by VPN startup. Do not let the extended URI parser
+        // independently rescue a link/subscription after that production
+        // adapter rejected it; that would create a test/connect mismatch.
 
         val lines = normalized.replace("\r\n", "\n").lineSequence()
             .map { it.trim() }
