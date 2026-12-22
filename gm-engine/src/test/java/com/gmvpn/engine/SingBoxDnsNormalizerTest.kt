@@ -347,7 +347,7 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
-    fun autoModeUsesIpv4OnlyForAppDnsButPreferIpv4ForProxyBootstrap() {
+    fun autoModePrefersIpv4ForAppDnsButRetainsIpv6Fallback() {
         val config = JSONObject()
             .put("dns", JSONObject()
                 .put("servers", JSONArray().put(JSONObject()
@@ -370,7 +370,7 @@ class SingBoxDnsNormalizerTest {
             it.optString("action") == "evaluate" &&
                 it.optJSONArray("inbound")?.optString(0) == "tun-in"
         }
-        assertEquals("ipv4_only", dns.getString("strategy"))
+        assertEquals("prefer_ipv4", dns.getString("strategy"))
         assertEquals("remote", appRule.getString("server"))
         assertTrue((0 until rules.length()).any {
             val rule = rules.getJSONObject(it)
