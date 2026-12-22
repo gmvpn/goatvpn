@@ -206,7 +206,7 @@ class GoatVpnMaintenanceWorker(
                         shareLink = config.config,
                         testType = "GENERAL",
                         isRetry = false,
-                        slowThresholdKbps = DEFAULT_SLOW_THRESHOLD_KBPS,
+                        slowThresholdKbps = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS,
                         coordinationConfigId = config.id,
                         coordinationLockKey = config.id
                     )
@@ -377,7 +377,7 @@ class GoatVpnMaintenanceWorker(
                 priority = TestCoordinator.Priority.OPTIMIZATION.order,
                 testClient = testClient,
                 dao = dao,
-                fixedThresholdKbps = DEFAULT_SLOW_THRESHOLD_KBPS,
+                fixedThresholdKbps = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS,
                 throughGate = false
             )
 
@@ -786,7 +786,7 @@ class GoatVpnMaintenanceWorker(
                 priority = TestCoordinator.Priority.RESERVE_DISCOVERY.order,
                 testClient = testClient,
                 dao = dao,
-                fixedThresholdKbps = DEFAULT_SLOW_THRESHOLD_KBPS,
+                fixedThresholdKbps = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS,
                 throughGate = false
             )
 
@@ -834,7 +834,7 @@ class GoatVpnMaintenanceWorker(
                     priority = TestCoordinator.Priority.RESERVE_DISCOVERY.order,
                     testClient = testClient,
                     dao = dao,
-                    fixedThresholdKbps = DEFAULT_SLOW_THRESHOLD_KBPS,
+                    fixedThresholdKbps = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS,
                     throughGate = false
                 )
 
@@ -1048,8 +1048,8 @@ class GoatVpnMaintenanceWorker(
         dao: ConfigDao
     ): Double {
         // Keep VPN-off tests on exactly the same health threshold as foreground.
-        Log.d(TAG, "FIXED_SLOW_THRESHOLD_OFFLINE id=${config.id} threshold=$DEFAULT_SLOW_THRESHOLD_KBPS")
-        return DEFAULT_SLOW_THRESHOLD_KBPS
+        Log.d(TAG, "FIXED_SLOW_THRESHOLD_OFFLINE id=${config.id} threshold=$TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS")
+        return TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS
     }
 
     private suspend fun orderedCandidates(
@@ -1202,7 +1202,7 @@ class GoatVpnMaintenanceWorker(
     private fun isHealthy(result: XrayTestResult): Boolean =
         (result.isPassed || result.isSlow) &&
             result.downloadSpeedKbps?.let {
-                it.isFinite() && it > 0.0
+                it.isFinite() && it >= TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS
             } == true
 
     private fun isNetworkUnknown(result: XrayTestResult): Boolean =
@@ -1239,7 +1239,6 @@ class GoatVpnMaintenanceWorker(
         private const val GENERAL_RETEST_INTERVAL_MS = 3_600_000L
         private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
         private const val RECENCY_HALF_LIFE_MS = 24L * 60L * 60L * 1_000L
-        private const val DEFAULT_SLOW_THRESHOLD_KBPS = 125.0
         private const val REQUIRED_COMPARISON_SAMPLES = 3
         private const val SLOW_THRESHOLD_FACTOR = 0.5
         private const val WORKER_TIME_BUDGET_MS = 7 * 60 * 1_000L
