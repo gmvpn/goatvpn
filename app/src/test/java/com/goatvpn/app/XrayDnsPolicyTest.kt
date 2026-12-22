@@ -304,8 +304,10 @@ class XrayDnsPolicyTest {
         XrayDnsPolicy.apply(config, XrayIpFamilyPolicy.IPV6)
 
         val hosts = config.getJSONObject("dns").getJSONObject("hosts")
-        assertEquals("2606:4700:4700::1111", hosts.getString("cloudflare-dns.com"))
-        assertEquals("2001:4860:4860::8888", hosts.getString("dns.google"))
+        assertEquals("2606:4700:4700::1111", hosts.getJSONArray("cloudflare-dns.com").getString(0))
+        assertEquals("1.1.1.1", hosts.getJSONArray("cloudflare-dns.com").getString(1))
+        assertEquals("2001:4860:4860::8888", hosts.getJSONArray("dns.google").getString(0))
+        assertEquals("8.8.8.8", hosts.getJSONArray("dns.google").getString(1))
     }
 
     @Test
@@ -616,9 +618,9 @@ class XrayDnsPolicyTest {
 
         XrayDnsPolicy.apply(config, XrayIpFamilyPolicy.IPV6)
 
-        assertEquals("UseIPv6", config.getJSONObject("dns").getString("queryStrategy"))
+        assertEquals("UseIP", config.getJSONObject("dns").getString("queryStrategy"))
         assertTrue((0 until config.getJSONObject("dns").getJSONArray("servers").length()).all {
-            config.getJSONObject("dns").getJSONArray("servers").getJSONObject(it).getString("queryStrategy") == "UseIPv6"
+            config.getJSONObject("dns").getJSONArray("servers").getJSONObject(it).getString("queryStrategy") == "UseIP"
         })
     }
 
