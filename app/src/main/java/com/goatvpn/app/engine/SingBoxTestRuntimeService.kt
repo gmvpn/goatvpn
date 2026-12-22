@@ -400,7 +400,7 @@ class SingBoxTestRuntimeService : Service() {
                 host?.let { "$it/${entry.networkPrefixLength}" }
             }
             val dnsServers = link.dnsServers.mapNotNull { it.hostAddress }
-            val searchDomains = link.domains?.split(Regex("""[,\\s]+"""))
+            val searchDomains = link.domains?.split(Regex("""[,\s]+"""))
                 ?.filter(String::isNotBlank).orEmpty()
             val gateways = link.routes
                 .filter { it.destination.prefixLength == 0 }
