@@ -43,15 +43,27 @@ object PhysicalDnsResolver {
 
         val systemAnswers = runCatching { network.getAllByName(hostname).toList() }
             .getOrDefault(emptyList())
-        val usableSystem = filterUsable(systemAnswers, normalizedFamily)
-        if (usableSystem.isNotEmpty()) return Result(usableSystem, "SYSTEM")
-
-        for (provider in providers) {
-            val answers = queryDoh(network, hostname, normalizedFamily, provider)
-            val usable = filterUsable(answers, normalizedFamily)
-            if (usable.isNotEmpty()) return Result(usable, provider.source)
+        var merged = mergeAndOrder(systemAnswers, emptyList(), normalizedFamily)
+        if (!needsDohCompletion(merged, normalizedFamily)) {
+            return Result(merged, "SYSTEM")
         }
-        return Result(emptyList(), "UNRESOLVED")
+
+        val sources = mutableListOf<String>()
+        for (provider in providers) {
+            // A partial system answer is not sufficient for dual-stack proxy
+            // bootstrap. Query both record families and merge only usable answers.
+            val dohAnswers = queryDoh(network, hostname, normalizedFamily, provider)
+            if (dohAnswers.isNotEmpty()) sources += provider.source
+            merged = mergeAndOrder(merged, dohAnswers, normalizedFamily)
+            if (!needsDohCompletion(merged, normalizedFamily)) break
+        }
+        val source = when {
+            merged.isEmpty() -> "UNRESOLVED"
+            sources.isEmpty() -> "SYSTEM_PARTIAL"
+            else -> (listOf("SYSTEM").takeIf { systemAnswers.isNotEmpty() }.orEmpty() + sources)
+                .distinct().joinToString("+")
+        }
+        return Result(merged, source)
     }
 
     private fun queryDoh(
@@ -115,6 +127,30 @@ object PhysicalDnsResolver {
         } finally {
             runCatching { client.connectionPool.evictAll() }
             runCatching { client.dispatcher.executorService.shutdown() }
+        }
+    }
+
+    /**
+     * AUTO and IPV6 require a dual-stack bootstrap set when both families can
+     * be resolved. IPV6 changes ordering only; it never discards IPv4 fallback.
+     */
+    internal fun needsDohCompletion(addresses: List<InetAddress>, family: String): Boolean {
+        if (family == "IPV4") return addresses.none { it is Inet4Address }
+        return addresses.none { it is Inet4Address } || addresses.none { it is Inet6Address }
+    }
+
+    internal fun mergeAndOrder(
+        systemAnswers: List<InetAddress>,
+        dohAnswers: List<InetAddress>,
+        family: String
+    ): List<InetAddress> {
+        require(family in setOf("AUTO", "IPV4", "IPV6")) {
+            "Unsupported bootstrap DNS family: $family"
+        }
+        val merged = filterUsable(systemAnswers + dohAnswers, family)
+        return when (family) {
+            "IPV6" -> merged.sortedBy { if (it is Inet6Address) 0 else 1 }
+            else -> merged.sortedBy { if (it is Inet4Address) 0 else 1 }
         }
     }
 
