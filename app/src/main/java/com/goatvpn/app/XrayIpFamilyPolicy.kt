@@ -122,7 +122,8 @@ internal object XrayIpFamilyPolicy {
                     .filter { address ->
                         val correctFamily = when (family) {
                             IPV4 -> address is Inet4Address
-                            IPV6 -> address is Inet6Address
+                            // IPV6 is a preference, not a filter: retain IPv4 when AAAA is absent.
+                            IPV6 -> address is Inet4Address || address is Inet6Address
                             else -> address is Inet4Address || address is Inet6Address
                         }
                         correctFamily && isUsableResolvedAddress(address)
