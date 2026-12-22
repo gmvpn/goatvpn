@@ -44,6 +44,7 @@ object PhysicalDnsResolver {
         val systemAnswers = runCatching { network.getAllByName(hostname).toList() }
             .getOrDefault(emptyList())
         var merged = mergeAndOrder(systemAnswers, emptyList(), normalizedFamily)
+        val hasUsableSystemAnswers = merged.isNotEmpty()
         if (!needsDohCompletion(merged, normalizedFamily)) {
             return Result(merged, "SYSTEM")
         }
@@ -53,14 +54,14 @@ object PhysicalDnsResolver {
             // A partial system answer is not sufficient for dual-stack proxy
             // bootstrap. Query both record families and merge only usable answers.
             val dohAnswers = queryDoh(network, hostname, normalizedFamily, provider)
-            if (dohAnswers.isNotEmpty()) sources += provider.source
+            if (filterUsable(dohAnswers, normalizedFamily).isNotEmpty()) sources += provider.source
             merged = mergeAndOrder(merged, dohAnswers, normalizedFamily)
             if (!needsDohCompletion(merged, normalizedFamily)) break
         }
         val source = when {
             merged.isEmpty() -> "UNRESOLVED"
             sources.isEmpty() -> "SYSTEM_PARTIAL"
-            else -> (listOf("SYSTEM").takeIf { systemAnswers.isNotEmpty() }.orEmpty() + sources)
+            else -> (listOf("SYSTEM").takeIf { hasUsableSystemAnswers }.orEmpty() + sources)
                 .distinct().joinToString("+")
         }
         return Result(merged, source)
