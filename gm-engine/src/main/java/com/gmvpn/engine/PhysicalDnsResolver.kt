@@ -82,11 +82,9 @@ object PhysicalDnsResolver {
         }.getOrNull() ?: return emptyList()
 
         return try {
-            val queryTypes = when (family) {
-                "IPV4" -> listOf("A")
-                "IPV6" -> listOf("AAAA")
-                else -> listOf("A", "AAAA")
-            }
+            // IPV6 is a preference, not a strict filter: query both records
+            // so the caller can keep IPv4 as a fallback (v2rayNG/Hiddify behavior).
+            val queryTypes = if (family == "IPV4") listOf("A") else listOf("A", "AAAA")
             val addresses = mutableListOf<InetAddress>()
             for (queryType in queryTypes) {
                 val encodedName = URLEncoder.encode(hostname, "UTF-8")
@@ -124,8 +122,8 @@ object PhysicalDnsResolver {
         addresses.distinctBy { it.hostAddress }.filter { address ->
             val correctFamily = when (family) {
                 "IPV4" -> address is Inet4Address
-                "IPV6" -> address is Inet6Address
-                else -> address is Inet4Address || address is Inet6Address
+                "IPV6", "AUTO" -> address is Inet4Address || address is Inet6Address
+                else -> false
             }
             correctFamily && isUsable(address)
         }
