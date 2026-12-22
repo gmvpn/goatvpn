@@ -527,7 +527,7 @@ class SingBoxDnsNormalizerTest {
             it.optString("action") == "evaluate" &&
                 it.optJSONArray("inbound")?.optString(0) == "tun-in"
         }
-        assertEquals("ipv6_only", config.getJSONObject("dns").getString("strategy"))
+        assertEquals("prefer_ipv6", config.getJSONObject("dns").getString("strategy"))
     }
 
     @Test
@@ -674,7 +674,7 @@ class SingBoxDnsNormalizerTest {
 
         SingBoxDnsNormalizer.normalize(config, ipFamily = "IPV6")
 
-        assertEquals("ipv6_only", config.getJSONArray("outbounds").getJSONObject(0)
+        assertEquals("prefer_ipv6", config.getJSONArray("outbounds").getJSONObject(0)
             .getJSONObject("domain_resolver").getString("strategy"))
     }
 
@@ -791,7 +791,7 @@ class SingBoxDnsNormalizerTest {
         SingBoxDnsNormalizer.normalize(config, ipFamily = "IPV6")
 
         assertEquals(
-            "ipv6_only",
+            "prefer_ipv6",
             config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("strategy")
         )
     }
