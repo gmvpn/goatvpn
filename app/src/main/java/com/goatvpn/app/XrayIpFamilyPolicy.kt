@@ -24,7 +24,9 @@ internal object XrayIpFamilyPolicy {
         val dnsHosts: JSONObject,
         val resolvedHostCount: Int,
         val selectedAddressCount: Int,
-        val unresolvedHostCount: Int
+        val unresolvedHostCount: Int,
+        val ipv4AddressCount: Int = 0,
+        val ipv6AddressCount: Int = 0
     )
 
     fun apply(
@@ -53,6 +55,8 @@ internal object XrayIpFamilyPolicy {
         var resolvedHostCount = 0
         var selectedAddressCount = 0
         var unresolvedHostCount = 0
+        var ipv4AddressCount = 0
+        var ipv6AddressCount = 0
 
         for (index in 0 until outbounds.length()) {
             val outbound = outbounds.optJSONObject(index) ?: continue
@@ -140,6 +144,8 @@ internal object XrayIpFamilyPolicy {
                     else -> selected.sortedBy { if (it is Inet4Address) 0 else 1 }
                 }
                 val values = ordered.mapNotNull { it.hostAddress?.substringBefore('%') }.distinct()
+                ipv4AddressCount += ordered.count { it is Inet4Address }
+                ipv6AddressCount += ordered.count { it is Inet6Address }
                 if (values.isEmpty()) {
                     unresolvedHostCount++
                     if (strict) {
@@ -169,7 +175,7 @@ internal object XrayIpFamilyPolicy {
             }
         }
 
-        return Result(hosts, resolvedHostCount, selectedAddressCount, unresolvedHostCount)
+        return Result(hosts, resolvedHostCount, selectedAddressCount, unresolvedHostCount, ipv4AddressCount, ipv6AddressCount)
     }
 
     private fun extractEndpointHost(endpoint: String): String {
