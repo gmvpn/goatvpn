@@ -879,7 +879,7 @@ class SingBoxDnsNormalizerTest {
             )
         }
         val hosts = config.getJSONObject("dns").getJSONObject("hosts")
-        assertEquals("203.0.113.20", hosts.getString("node.example.com"))
+        assertEquals("203.0.113.20", hosts.getJSONArray("node.example.com").getString(0))
         assertEquals(1, result.ipv4AddressCount)
         assertEquals(0, result.ipv6AddressCount)
     }
