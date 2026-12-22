@@ -78,4 +78,18 @@ class PhysicalDnsResolverTest {
         assertEquals(0, result.resolvedHostCount)
         assertEquals(0, result.pinnedAddressCount)
     }
+
+    @Test
+    fun ipv6PreferenceRetainsBothAAndAaaaAnswers() {
+        val answers = listOf(
+            InetAddress.getByName("198.51.100.25"),
+            InetAddress.getByName("2001:db8::25")
+        )
+
+        val filtered = PhysicalDnsResolver.filterUsable(answers, "IPV6")
+
+        assertEquals(2, filtered.size)
+        assertTrue(filtered.any { it is java.net.Inet4Address })
+        assertTrue(filtered.any { it is java.net.Inet6Address })
+    }
 }
