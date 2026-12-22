@@ -149,8 +149,8 @@ internal object XrayDnsPolicy {
                     .filter { address ->
                         XrayIpFamilyPolicy.isUsableResolvedAddress(address) && when (ipFamily) {
                             XrayIpFamilyPolicy.IPV4 -> address is Inet4Address
-                            XrayIpFamilyPolicy.IPV6 -> address is Inet6Address
-                            else -> true
+                            XrayIpFamilyPolicy.IPV6, XrayIpFamilyPolicy.AUTO -> true
+                            else -> false
                         }
                     }
                     .mapNotNull { it.hostAddress?.substringBefore('%') }
