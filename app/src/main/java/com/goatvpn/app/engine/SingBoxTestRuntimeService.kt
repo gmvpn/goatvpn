@@ -398,11 +398,6 @@ class SingBoxTestRuntimeService : Service() {
             val dnsServers = link.dnsServers.mapNotNull { it.hostAddress }
             val searchDomains = link.domains?.split(Regex("""[,\s]+"""))
                 ?.filter(String::isNotBlank).orEmpty()
-            val gateways = link.routes
-                .filter { it.destination.prefixLength == 0 }
-                .mapNotNull { it.gateway }
-                .filterNot { it.isAnyLocalAddress }
-                .mapNotNull { it.hostAddress }
             val type = when {
                 capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
                 capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
@@ -425,9 +420,10 @@ class SingBoxTestRuntimeService : Service() {
                 this.flags = flags
                 this.type = type
                 this.dnsServer = stringIterator(dnsServers)
+                // Match Hiddify and production: provide an empty, non-null gateway iterator.
+                this.gateway = stringIterator(emptyList())
                 // libbox 1.14.9's generated Android NetworkInterface binding does not
                 // expose DNSSearchDomain; keep the parsed domains in diagnostics only.
-                this.gateway = stringIterator(gateways)
                 this.metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             }
         }.sortedBy { networkInterface ->
