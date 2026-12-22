@@ -3932,7 +3932,8 @@ class XrayTestService : VpnService() {
                 val report = NetworkPathDiagnosticRunner.run(
                     path = "GENERAL",
                     testRunId = runId,
-                    proxy = proxy
+                    proxy = proxy,
+                    engine = "XRAY"
                 )
                 return TestOutcome(
                     status = "PASS",
