@@ -184,7 +184,7 @@ class ManualTestActivity : Activity() {
     private fun refreshDiagnostics() {
         if (!::diagnostics.isInitialized) return
         diagnostics.text = "File: ${ProbeCrashLog.logFilePath(this)}\n\n" +
-            ProbeCrashLog.readTail(this, 250_000)
+            ProbeCrashLog.readTail(this, 12_000)
     }
 
     private fun exportDiagnosticsJsonl() {
@@ -208,17 +208,24 @@ class ManualTestActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode != REQUEST_EXPORT_JSONL || resultCode != RESULT_OK) return
         val uri = data?.data ?: return
-        try {
-            val written = contentResolver.openOutputStream(uri, "wt")?.use {
-                ProbeCrashLog.writeJsonl(this, it)
-            } ?: throw IllegalStateException("Could not open selected destination")
-            status.text = "Complete JSONL exported: $written bytes"
-            ProbeCrashLog.mark(this, "JSONL_EXPORT_SUCCESS bytes=$written")
-        } catch (error: Throwable) {
-            ProbeCrashLog.recordException(this, "JSONL_EXPORT_FAILED", error)
-            status.text = "JSONL export failed: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
-        }
-        refreshDiagnostics()
+        status.text = "Exporting complete JSONL in background…"
+        Thread({
+            try {
+                val written = contentResolver.openOutputStream(uri, "wt")?.use {
+                    ProbeCrashLog.writeJsonl(this, it)
+                } ?: throw IllegalStateException("Could not open selected destination")
+                ProbeCrashLog.mark(this, "JSONL_EXPORT_SUCCESS bytes=$written")
+                runOnUiThread {
+                    status.text = "Complete JSONL exported: $written bytes"
+                    refreshDiagnostics()
+                }
+            } catch (error: Throwable) {
+                ProbeCrashLog.recordException(this, "JSONL_EXPORT_FAILED", error)
+                runOnUiThread {
+                    status.text = "JSONL export failed: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+                }
+            }
+        }, "probe-jsonl-export").start()
     }
 
     private fun renderResult(raw: String): String = runCatching {

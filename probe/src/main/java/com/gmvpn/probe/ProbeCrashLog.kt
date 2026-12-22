@@ -14,6 +14,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
@@ -128,7 +129,23 @@ object ProbeCrashLog {
         }.getOrElse { JSONObject().put("event", "LOG_READ_FAILED").put("error", it.javaClass.simpleName).toString() + "\n" }
     }
 
-    fun readTail(context: Context, maxChars: Int = Int.MAX_VALUE): String = readAll(context)
+    /** Bounded UI preview: reads only the end of the newest segment, never the full archive. */
+    fun readTail(context: Context, maxChars: Int = 12_000): String {
+        val limit = maxChars.coerceIn(1, 12_000)
+        val base = File(context.applicationContext.filesDir, FILE_NAME)
+        val newest = if (base.exists() && base.length() > 0L) base else File(base.parentFile, "$FILE_NAME.1")
+        if (!newest.exists() || newest.length() == 0L) return JSONObject().put("event", "NO_DIAGNOSTICS").toString()
+        return runCatching {
+            RandomAccessFile(newest, "r").use { file ->
+                val byteLimit = (limit.toLong() * 4L).coerceAtMost(file.length()).toInt()
+                file.seek(file.length() - byteLimit)
+                val bytes = ByteArray(byteLimit)
+                file.readFully(bytes)
+                val preview = String(bytes, Charsets.UTF_8).takeLast(limit)
+                "[UI PREVIEW ONLY: last " + limit + " characters from " + newest.name + "; use Export full JSONL for all rotations]\n" + preview
+            }
+        }.getOrElse { "Could not read log preview: " + it.javaClass.simpleName }
+    }
 
     /** Stream every rotated segment to the selected JSONL document. */
     fun writeJsonl(context: Context, output: OutputStream): Long {
