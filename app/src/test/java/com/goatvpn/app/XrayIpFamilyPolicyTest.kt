@@ -126,7 +126,7 @@ class XrayIpFamilyPolicyTest {
         assertTrue(XrayIpFamilyPolicy.isUsableResolvedAddress(InetAddress.getByName("192.168.1.10")))
     }
 
-    @Test(expected = IllegalStateException::class)
+    @Test
     fun ipv6PreferredModeRetainsIpv4WhenAaaaIsUnavailable() {
         val result = XrayIpFamilyPolicy.apply(JSONArray().put(outbound()), XrayIpFamilyPolicy.IPV6) { _, _ ->
             listOf(InetAddress.getByName("198.51.100.10"))
