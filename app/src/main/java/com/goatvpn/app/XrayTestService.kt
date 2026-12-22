@@ -1544,6 +1544,19 @@ class XrayTestService : VpnService() {
             val measuredTtfbMs = ttfbMs()
             val measuredTransferElapsedMs = transferElapsedMs()
 
+            val failurePhase = when {
+                responseTimeoutReached.get() -> "DNS_TCP_TLS_OR_HTTP_HEADERS_TIMEOUT"
+                transferTimeoutReached.get() -> "HTTP_BODY_TRANSFER_TIMEOUT"
+                e is UnknownHostException -> "DNS_RESOLUTION"
+                e is ConnectException -> "TCP_CONNECT"
+                e is javax.net.ssl.SSLHandshakeException -> "TLS_HANDSHAKE"
+                e is SSLException -> "TLS_SESSION"
+                e is SocketTimeoutException -> if (responseHeadersTimeNs == 0L) "CONNECT_OR_TLS_TIMEOUT" else "HTTP_READ_TIMEOUT"
+                e is NoRouteToHostException -> "ROUTE_OR_NETWORK_BIND"
+                e is SocketException -> "SOCKET"
+                else -> "UNKNOWN"
+            }
+            val causeClass = e.cause?.javaClass?.simpleName
             val reason = when {
                 responseTimeoutReached.get() ->
                     "Proxy response timeout before HTTP headers after " +
@@ -1592,6 +1605,11 @@ class XrayTestService : VpnService() {
                     },
                     "speedKbps" to speed,
                     "completed" to false,
+                    "failurePhase" to failurePhase,
+                    "errorClass" to e.javaClass.simpleName,
+                    "causeClass" to causeClass,
+                    "networkHandle" to network?.networkHandle,
+                    "vpnNetworkHandle" to vpnNetwork?.networkHandle,
                     "transferTimedOut" to transferTimeoutReached.get(),
                     "responseTimedOut" to responseTimeoutReached.get()
                 )
