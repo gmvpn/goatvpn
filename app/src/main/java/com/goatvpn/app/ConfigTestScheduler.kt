@@ -193,7 +193,12 @@ class ConfigTestScheduler(
         }
         DiagnosticLogger.record(
             category = "BOOTSTRAP", event = "INITIAL_BOOTSTRAP_SCHEDULED",
-            module = "ConfigTestScheduler", fields = mapOf("reason" to reason)
+            module = "ConfigTestScheduler", fields = mapOf(
+                "reason" to reason,
+                "activeId" to service.activeConfigId,
+                "vpnServiceStatus" to GoatVpnService.getCurrentStatus(),
+                "attemptAt" to now
+            )
         )
         submitTask(
             key = "INITIAL_BOOTSTRAP",
@@ -218,6 +223,30 @@ class ConfigTestScheduler(
                         TAG,
                         "INITIAL_BOOTSTRAP_BACKOFF_AFTER_SEARCH " +
                             "retryAt=$nextInitialBootstrapAt"
+                    )
+                    DiagnosticLogger.record(
+                        category = "BOOTSTRAP",
+                        event = "INITIAL_BOOTSTRAP_FAILED_WAITING_RETRY",
+                        level = "WARN",
+                        module = "ConfigTestScheduler",
+                        fields = mapOf(
+                            "reason" to reason,
+                            "activeId" to service.activeConfigId,
+                            "retryAt" to nextInitialBootstrapAt,
+                            "retryDelayMs" to INITIAL_BOOTSTRAP_RETRY_MS,
+                            "vpnServiceStatus" to GoatVpnService.getCurrentStatus(),
+                            "tunServiceStillRunning" to true
+                        )
+                    )
+                } else if (bootstrapSucceeded) {
+                    DiagnosticLogger.record(
+                        category = "BOOTSTRAP",
+                        event = "INITIAL_BOOTSTRAP_ACTIVE_ESTABLISHED",
+                        module = "ConfigTestScheduler",
+                        fields = mapOf(
+                            "activeId" to service.activeConfigId,
+                            "vpnServiceStatus" to GoatVpnService.getCurrentStatus()
+                        )
                     )
                 }
             }
