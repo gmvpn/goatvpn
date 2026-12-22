@@ -4,8 +4,6 @@ import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -18,7 +16,6 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
-import android.widget.Toast
 import org.json.JSONObject
 
 /**
@@ -120,8 +117,8 @@ class ManualTestActivity : Activity() {
             setOnClickListener { refreshDiagnostics() }
         }
         val shareLog = Button(this).apply {
-            text = "Share log"
-            setOnClickListener { shareDiagnostics() }
+            text = "Export full JSONL"
+            setOnClickListener { exportDiagnosticsJsonl() }
         }
         logActions.addView(refreshLog, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         logActions.addView(shareLog, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
@@ -190,21 +187,38 @@ class ManualTestActivity : Activity() {
             ProbeCrashLog.readTail(this, 250_000)
     }
 
-    private fun shareDiagnostics() {
-        // Copy directly instead of launching a system share chooser. This avoids
-        // resolver crashes and Binder failures caused by large EXTRA_TEXT payloads.
-        ProbeCrashLog.mark(this, "UI_ACTION manual_test_copy_diagnostics")
-        val report = ProbeCrashLog.exportText(this, 250_000)
+    private fun exportDiagnosticsJsonl() {
+        ProbeCrashLog.mark(this, "UI_ACTION export_full_jsonl")
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/x-ndjson"
+            putExtra(Intent.EXTRA_TITLE, "goatvpn-probe-diagnostics.jsonl")
+        }
         try {
-            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("GMVPN Probe diagnostic report", report))
-            Toast.makeText(this, "Diagnostic log copied. Paste it into the chat.", Toast.LENGTH_LONG).show()
-            ProbeCrashLog.mark(this, "MANUAL_DIAGNOSTIC_REPORT_COPIED chars=${report.length}")
+            startActivityForResult(intent, REQUEST_EXPORT_JSONL)
         } catch (error: Throwable) {
-            ProbeCrashLog.recordException(this, "MANUAL_DIAGNOSTIC_CLIPBOARD_COPY_FAILED", error)
-            status.text = "Could not copy diagnostic log: ${error.javaClass.simpleName}"
+            ProbeCrashLog.recordException(this, "JSONL_EXPORT_PICKER_FAILED", error)
+            status.text = "Could not open file picker: ${error.javaClass.simpleName}"
             refreshDiagnostics()
         }
+    }
+
+    @Deprecated("Uses the platform document picker")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_EXPORT_JSONL || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        try {
+            val written = contentResolver.openOutputStream(uri, "wt")?.use {
+                ProbeCrashLog.writeJsonl(this, it)
+            } ?: throw IllegalStateException("Could not open selected destination")
+            status.text = "Complete JSONL exported: $written bytes"
+            ProbeCrashLog.mark(this, "JSONL_EXPORT_SUCCESS bytes=$written")
+        } catch (error: Throwable) {
+            ProbeCrashLog.recordException(this, "JSONL_EXPORT_FAILED", error)
+            status.text = "JSONL export failed: ${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+        }
+        refreshDiagnostics()
     }
 
     private fun renderResult(raw: String): String = runCatching {
@@ -266,5 +280,6 @@ class ManualTestActivity : Activity() {
 
     companion object {
         private const val STATE_REQUEST_ID = "manual_test_request_id"
+        private const val REQUEST_EXPORT_JSONL = 7314
     }
 }

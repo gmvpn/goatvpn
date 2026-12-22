@@ -13,17 +13,19 @@ import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.io.OutputStream
+import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.system.exitProcess
 
 /** Persistent rotating diagnostics; secrets and share links are always redacted. */
 object ProbeCrashLog {
     private const val TAG = "GMVPNProbeCrashLog"
-    private const val FILE_NAME = "probe-diagnostics.log"
+    private const val FILE_NAME = "probe-diagnostics.jsonl"
+    private const val LEGACY_FILE_NAME = "probe-diagnostics.log"
     private const val MAX_FILE_BYTES = 2L * 1024L * 1024L
     private const val BACKUP_COUNT = 4
     private const val MAX_ENTRY_CHARS = 48 * 1024
-    private const val MAX_EXPORT_CHARS = 250_000
     private val installed = AtomicBoolean(false)
     @Volatile private var appContext: Context? = null
 
@@ -104,34 +106,57 @@ object ProbeCrashLog {
         mark(ctx, "NETWORK_ENVIRONMENT $snapshot")
     }
 
+    /** Full chronological JSONL from every retained rotation; no character cap. */
     fun readAll(context: Context): String {
         val base = File(context.applicationContext.filesDir, FILE_NAME)
         return runCatching {
             buildString {
                 for (index in BACKUP_COUNT downTo 1) {
-                    val backup = File(base.parentFile, "$FILE_NAME.$index")
-                    if (backup.exists()) {
-                        append("\n===== OLDER LOG SEGMENT $index =====\n")
-                        append(backup.readText(Charsets.UTF_8))
-                    }
+                    val segment = File(base.parentFile, "$FILE_NAME.$index")
+                    if (segment.exists()) append(segment.readText(Charsets.UTF_8))
                 }
-                if (base.exists()) {
-                    append("\n===== CURRENT LOG SEGMENT =====\n")
-                    append(base.readText(Charsets.UTF_8))
+                if (base.exists()) append(base.readText(Charsets.UTF_8))
+                if (isEmpty()) {
+                    val legacy = File(base.parentFile, LEGACY_FILE_NAME)
+                    if (legacy.exists() && legacy.length() > 0L) {
+                        append(JSONObject().put("event", "LEGACY_LOG_IMPORTED")
+                            .put("legacyFile", LEGACY_FILE_NAME)
+                            .put("rawText", legacy.readText(Charsets.UTF_8)).toString()).append('\n')
+                    } else append(JSONObject().put("event", "NO_DIAGNOSTICS").toString()).append('\n')
                 }
-                if (isEmpty()) append("No diagnostic log has been recorded yet.\nExpected file: ${base.absolutePath}")
             }
-        }.getOrDefault("Could not read diagnostic log.")
+        }.getOrElse { JSONObject().put("event", "LOG_READ_FAILED").put("error", it.javaClass.simpleName).toString() + "\n" }
     }
 
-    fun readTail(context: Context, maxChars: Int = MAX_EXPORT_CHARS): String {
-        val all = readAll(context)
-        return if (all.length <= maxChars) all else
-            "[Showing last $maxChars characters across rotated Probe logs]\n" + all.takeLast(maxChars)
+    fun readTail(context: Context, maxChars: Int = Int.MAX_VALUE): String = readAll(context)
+
+    /** Stream every rotated segment to the selected JSONL document. */
+    fun writeJsonl(context: Context, output: OutputStream): Long {
+        val base = File(context.applicationContext.filesDir, FILE_NAME)
+        var written = 0L
+        synchronized(this) {
+            for (index in BACKUP_COUNT downTo 1) {
+                val segment = File(base.parentFile, "$FILE_NAME.$index")
+                if (segment.exists()) segment.inputStream().use { input ->
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) { val count = input.read(buffer); if (count < 0) break; output.write(buffer, 0, count); written += count }
+                }
+            }
+            if (base.exists()) base.inputStream().use { input ->
+                val buffer = ByteArray(32 * 1024)
+                while (true) { val count = input.read(buffer); if (count < 0) break; output.write(buffer, 0, count); written += count }
+            }
+            if (written == 0L) {
+                val bytes = readAll(context).toByteArray(Charsets.UTF_8)
+                output.write(bytes)
+                written = bytes.size.toLong()
+            }
+            output.flush()
+        }
+        return written
     }
 
-    fun exportText(context: Context, maxChars: Int = MAX_EXPORT_CHARS): String =
-        readTail(context, maxChars.coerceIn(10_000, MAX_EXPORT_CHARS))
+    fun exportText(context: Context, maxChars: Int = Int.MAX_VALUE): String = readAll(context)
 
     fun logFilePath(context: Context): String {
         val file = File(context.applicationContext.filesDir, FILE_NAME)
@@ -182,17 +207,22 @@ object ProbeCrashLog {
             synchronized(this) {
                 val file = File(ctx.filesDir, FILE_NAME)
                 val time = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(Date())
-                val version = runCatching {
-                    ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "unknown"
-                }.getOrDefault("unknown")
+                val version = runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName ?: "unknown" }.getOrDefault("unknown")
                 val runtime = Runtime.getRuntime()
-                val header = "$time elapsedMs=${SystemClock.elapsedRealtime()} pid=${Process.myPid()} " +
-                    "thread=${Thread.currentThread().name} sdk=${Build.VERSION.SDK_INT} os=${Build.VERSION.RELEASE} " +
-                    "device=${Build.MANUFACTURER}/${Build.MODEL} version=$version " +
-                    "heapUsed=${runtime.totalMemory() - runtime.freeMemory()} heapMax=${runtime.maxMemory()} " +
-                    "freeDisk=${ctx.filesDir.usableSpace}"
-                val safeMessage = redactSensitiveText(message).take(MAX_ENTRY_CHARS)
-                val entry = "$header\n$safeMessage\n\n"
+                val entry = JSONObject()
+                    .put("timestamp", time)
+                    .put("elapsedMs", SystemClock.elapsedRealtime())
+                    .put("pid", Process.myPid())
+                    .put("thread", Thread.currentThread().name)
+                    .put("sdk", Build.VERSION.SDK_INT)
+                    .put("os", Build.VERSION.RELEASE)
+                    .put("device", "${Build.MANUFACTURER}/${Build.MODEL}")
+                    .put("appVersion", version)
+                    .put("heapUsedBytes", runtime.totalMemory() - runtime.freeMemory())
+                    .put("heapMaxBytes", runtime.maxMemory())
+                    .put("freeDiskBytes", ctx.filesDir.usableSpace)
+                    .put("message", redactSensitiveText(message).take(MAX_ENTRY_CHARS))
+                    .toString() + "\n"
                 rotateIfNeeded(file, entry.toByteArray(Charsets.UTF_8).size)
                 file.appendText(entry, Charsets.UTF_8)
             }
