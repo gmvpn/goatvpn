@@ -685,7 +685,19 @@ class GoatVpnService : VpnService() {
     private fun selectPhysicalIpFamily(): String {
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = physicalNetworkCandidates(manager).firstOrNull()
-            ?: return XrayIpFamilyPolicy.AUTO
+            ?: run {
+                DiagnosticLogger.record(
+                    category = "DNS",
+                    event = "IP_FAMILY_POLICY_SELECTED",
+                    module = "GoatVpnService",
+                    fields = mapOf(
+                        "selectedPolicy" to XrayIpFamilyPolicy.IPV4,
+                        "reason" to "NO_PHYSICAL_NETWORK_FOR_IPV6_VERIFICATION",
+                        "fallbackPolicy" to "IPV4_ONLY"
+                    )
+                )
+                return XrayIpFamilyPolicy.IPV4
+            }
         val capability = probePhysicalIpFamily(network)
         DiagnosticLogger.record(
             category = "DNS",
@@ -696,7 +708,8 @@ class GoatVpnService : VpnService() {
                 "ipv4Reachable" to capability.ipv4Reachable,
                 "ipv6Reachable" to capability.ipv6Reachable,
                 "selectedPolicy" to capability.preferredFamily,
-                "fallbackPolicy" to "DUAL_STACK"
+                "fallbackPolicy" to "IPV4_ONLY_UNTIL_IPV6_VERIFIED",
+                "ipv6Enabled" to capability.ipv6Reachable
             )
         )
         return capability.preferredFamily
@@ -2959,8 +2972,9 @@ class GoatVpnService : VpnService() {
         // Prepare the selected engine's native config before interrupting the
         // currently active data plane. sing-box is preferred by EngineRoutePlanner;
         // Xray is used only for native Xray input or a sing-box adapter gap.
-        // Probe the selected physical network. AUTO remains dual-stack;
-        // prefer IPv6 only when the probe confirms IPv4 is unavailable.
+        // Fail closed for IPv6: use IPv4-only unless the selected physical
+        // network's IPv6 TCP/443 capability probe succeeds. Only a verified
+        // IPv6 path may enable dual-stack or IPv6-preferred operation.
         val initialIpFamily = withContext(Dispatchers.IO) { selectPhysicalIpFamily() }
         val newPreparedCore = try {
             prepareCoreConfig(
