@@ -12,11 +12,9 @@ import java.net.Inet6Address
  * engine. Upstream resolution uses DoH over the already-selected proxy
  * outbound, avoiding dependence on UDP/53 support on the remote proxy.
  *
- * DNS query strategy follows the selected outbound family: AUTO keeps
- * application DNS on IPv4 while proxy-server hostnames are resolved to both
- * families and dialed with Happy Eyeballs; IPV4 and IPV6 force the matching
- * DNS answer family. AUTO remains conservative because previous diagnostics
- * showed Google traffic failing when IPv6 was preferred before egress worked.
+ * DNS query strategy follows the selected family policy: AUTO keeps ordinary
+ * application DNS on IPv4 while proxy-server hostnames retain A and AAAA.
+ * IPV6 is a preference and keeps IPv4 fallback; IPV4 is strict.
  */
 internal object XrayDnsPolicy {
     const val OUTBOUND_TAG = "goat-dns-out"
