@@ -158,7 +158,6 @@ class XrayIpFamilyPolicyTest {
 
         assertEquals(0, result.resolvedHostCount)
         assertEquals(0, result.selectedAddressCount)
-        assertEquals("UseIP", literalOutbound.getJSONObject(0)
-            .getJSONObject("streamSettings").getJSONObject("sockopt").getString("domainStrategy"))
+        assertTrue(!literalOutbound.getJSONObject(0).has("streamSettings"))
     }
 }
