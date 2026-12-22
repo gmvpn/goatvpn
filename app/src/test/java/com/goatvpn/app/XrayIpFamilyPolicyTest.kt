@@ -39,7 +39,7 @@ class XrayIpFamilyPolicyTest {
     }
 
     @Test
-    fun ipv4AndIpv6ModesFilterOutboundServerAddresses() {
+    fun ipv4ModeFiltersAndIpv6ModePrefersWithoutDroppingFallback() {
         val ipv4Outbound = JSONArray().put(outbound())
         val ipv4 = XrayIpFamilyPolicy.apply(ipv4Outbound, XrayIpFamilyPolicy.IPV4) { _, _ -> bothFamilies }
         assertEquals("198.51.100.10", ipv4.dnsHosts.getString("node.example.com"))
