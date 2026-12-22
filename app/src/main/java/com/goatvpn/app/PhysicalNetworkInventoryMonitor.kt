@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
 
 /**
  * Observes every currently available non-VPN network in parallel with the
@@ -43,7 +44,7 @@ internal object PhysicalNetworkInventoryMonitor {
                     fields = mapOf(
                         "networkHandle" to network.networkHandle,
                         "transports" to transports,
-                        "networkSpecifier" to caps?.networkSpecifier?.toString(),
+                        "networkSpecifier" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) caps?.networkSpecifier?.toString() else null,
                         "interfaceName" to link?.interfaceName,
                         "internet" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true),
                         "validated" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true),
