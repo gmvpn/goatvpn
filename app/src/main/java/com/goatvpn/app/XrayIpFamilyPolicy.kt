@@ -135,7 +135,11 @@ internal object XrayIpFamilyPolicy {
                     continue
                 }
 
-                val values = selected.mapNotNull { it.hostAddress?.substringBefore('%') }.distinct()
+                val ordered = when (family) {
+                    IPV6 -> selected.sortedBy { if (it is Inet6Address) 0 else 1 }
+                    else -> selected.sortedBy { if (it is Inet4Address) 0 else 1 }
+                }
+                val values = ordered.mapNotNull { it.hostAddress?.substringBefore('%') }.distinct()
                 if (values.isEmpty()) {
                     unresolvedHostCount++
                     if (strict) {
@@ -215,17 +219,16 @@ internal object XrayIpFamilyPolicy {
             ?: throw IllegalArgumentException("Invalid proxy server IP literal: $value")
     }
 
-    /** Global strategy also filters static hosts; AUTO must keep both families for outbound Happy Eyeballs. */
+    /** Global strategy retains both families for static hosts and Happy Eyeballs. */
     fun dnsQueryStrategy(family: String): String = when (family) {
-        IPV6 -> "UseIPv6"
         IPV4 -> "UseIPv4"
-        AUTO -> "UseIP"
+        IPV6, AUTO -> "UseIP"
         else -> throw IllegalArgumentException("Unsupported IP family: $family")
     }
 
-    /** Keep ordinary application DNS conservative in AUTO while outbound hosts retain A and AAAA. */
+    /** AUTO is Hiddify's safe client default; IPV6 follows v2rayNG's preference, not IPv6-only. */
     fun perServerDnsQueryStrategy(family: String): String = when (family) {
-        IPV6 -> "UseIPv6"
+        IPV6 -> "UseIP"
         IPV4, AUTO -> "UseIPv4"
         else -> throw IllegalArgumentException("Unsupported IP family: $family")
     }
