@@ -44,6 +44,7 @@ object DiagnosticLogger {
     private const val MAX_QUEUE_SIZE = 4096
 
     private val sequence = AtomicLong(0L)
+    private val recordedExitKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val droppedEvents = AtomicLong(0L)
     private val localLock = ReentrantLock()
 
@@ -286,6 +287,8 @@ object DiagnosticLogger {
                 .sortedBy { it.timestamp }
             var newest = lastRecorded
             for (info in exits) {
+                val dedupeKey = "$expectedProcessName:${info.pid}:${info.timestamp}:${info.reason}"
+                if (!recordedExitKeys.add(dedupeKey)) continue
                 val traceBytes = runCatching {
                     info.traceInputStream?.use { stream ->
                         val output = ByteArrayOutputStream()
@@ -362,13 +365,89 @@ object DiagnosticLogger {
                 )
                 newest = maxOf(newest, info.timestamp)
             }
-            if (newest > lastRecorded) preferences.edit().putLong(key, newest).apply()
+            if (newest > lastRecorded) preferences.edit().putLong(key, newest).commit()
         }.onFailure {
             record(
                 category = "PROCESS", event = "ANDROID_HISTORICAL_PROCESS_EXIT_READ_FAILED",
                 level = "WARN", module = "DiagnosticLogger",
                 message = it.javaClass.simpleName + ": " + it.message.orEmpty(),
                 fields = mapOf("expectedProcessName" to expectedProcessName)
+            )
+        }
+    }
+
+    /**
+     * Collect libbox's own stderr/crash archive BEFORE Libbox.setup(), because
+     * setup archives the previous CrashReport file and then truncates it.
+     * Config snapshots are intentionally never copied into Diagnostics.
+     */
+    fun collectSingBoxCrashReports(context: Context, workingDirectoryName: String, source: String) {
+        runCatching {
+            val working = File(context.filesDir, workingDirectoryName)
+            val current = File(working, "CrashReport-$source.log")
+            val archiveRoot = File(working, "crash_reports")
+            val archived = archiveRoot.listFiles()?.filter { it.isDirectory }
+                ?.sortedByDescending { it.lastModified() }?.take(3).orEmpty()
+            val candidates = buildList {
+                if (current.isFile) add(current)
+                archived.forEach { dir ->
+                    listOf("go.log", "metadata.json").map { File(dir, it) }
+                        .filter { it.isFile }.forEach(::add)
+                }
+            }
+            record(
+                category = "ENGINE",
+                event = "SINGBOX_CRASH_REPORT_SCAN",
+                module = "DiagnosticLogger",
+                fields = mapOf(
+                    "workingDirectoryExists" to working.isDirectory,
+                    "currentReportExists" to current.isFile,
+                    "archiveDirectoryExists" to archiveRoot.isDirectory,
+                    "archiveDirectoryCount" to (archiveRoot.listFiles()?.count { it.isDirectory } ?: 0),
+                    "candidateCount" to candidates.size,
+                    "candidateFiles" to candidates.map { mapOf("name" to it.name, "bytes" to it.length()) }
+                )
+            )
+            candidates.forEach { file ->
+                val maxBytes = if (file.name == "metadata.json") 8 * 1024 else 32 * 1024
+                val bytes = file.inputStream().use { input ->
+                    val output = ByteArrayOutputStream()
+                    val buffer = ByteArray(4096)
+                    var total = 0
+                    while (total < maxBytes) {
+                        val count = input.read(buffer, 0, minOf(buffer.size, maxBytes - total))
+                        if (count <= 0) break
+                        output.write(buffer, 0, count)
+                        total += count
+                    }
+                    output.toByteArray()
+                }
+                val raw = String(bytes, Charsets.UTF_8)
+                val sanitized = sanitizeXrayLogLine(raw).take(maxBytes)
+                record(
+                    category = "ENGINE",
+                    event = "SINGBOX_CRASH_REPORT_COLLECTED",
+                    level = if (file.name == "metadata.json") "INFO" else "ERROR",
+                    module = "DiagnosticLogger",
+                    message = sanitized,
+                    fields = mapOf(
+                        "fileName" to file.name,
+                        "bytesRead" to bytes.size,
+                        "truncated" to (file.length() > bytes.size),
+                        "sha256" to MessageDigest.getInstance("SHA-256")
+                            .digest(bytes).joinToString("") { "%02x".format(it) },
+                        "source" to source
+                    )
+                )
+            }
+        }.onFailure {
+            record(
+                category = "ENGINE",
+                event = "SINGBOX_CRASH_REPORT_SCAN_FAILED",
+                level = "WARN",
+                module = "DiagnosticLogger",
+                message = it.javaClass.simpleName + ": " + it.message.orEmpty(),
+                fields = mapOf("workingDirectoryName" to workingDirectoryName, "source" to source)
             )
         }
     }
