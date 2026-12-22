@@ -138,9 +138,12 @@ internal object XrayIpFamilyPolicy {
                     continue
                 }
 
+                // AUTO preserves the physical resolver ordering. It normally returns
+                // IPv4 first, but may return IPv6 first on an IPv6-only network.
                 val ordered = when (family) {
                     IPV6 -> selected.sortedBy { if (it is Inet6Address) 0 else 1 }
-                    else -> selected.sortedBy { if (it is Inet4Address) 0 else 1 }
+                    IPV4 -> selected.sortedBy { if (it is Inet4Address) 0 else 1 }
+                    else -> selected
                 }
                 val values = ordered.mapNotNull { it.hostAddress?.substringBefore('%') }.distinct()
                 ipv4AddressCount += ordered.count { it is Inet4Address }
@@ -231,10 +234,14 @@ internal object XrayIpFamilyPolicy {
         else -> throw IllegalArgumentException("Unsupported IP family: $family")
     }
 
-    /** AUTO is Hiddify's safe client default; IPV6 follows v2rayNG's preference, not IPv6-only. */
+    /** App DNS retains both families in AUTO; IPV6 changes preference, not eligibility. */
     fun perServerDnsQueryStrategy(family: String): String = when (family) {
-        IPV6 -> "UseIP"
-        IPV4, AUTO -> "UseIPv4"
+        IPV4 -> "UseIPv4"
+        IPV6, AUTO -> "UseIP"
         else -> throw IllegalArgumentException("Unsupported IP family: $family")
     }
+
+    /** Prefer IPv6 only when the physical-network probe confirms IPv4 is unavailable. */
+    fun preferredFamily(ipv4Reachable: Boolean, ipv6Reachable: Boolean): String =
+        if (!ipv4Reachable && ipv6Reachable) IPV6 else AUTO
 }
