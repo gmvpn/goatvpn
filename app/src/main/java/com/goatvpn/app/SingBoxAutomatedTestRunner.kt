@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.app.ActivityManager
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Log
@@ -305,6 +306,14 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         try {
             check(!PROCESS_POISONED.get()) { "previous sing-box test shutdown was unconfirmed; test process is poisoned" }
             require(thresholdKbps.isFinite() && thresholdKbps >= 0.0) { "invalid speed threshold" }
+            val memory = memoryAdmissionSnapshot()
+            DiagnosticLogger.record("ENGINE", "SINGBOX_TEST_MEMORY_ADMISSION",
+                level = if (memory["admitted"] == true) "INFO" else "WARN",
+                module = "SingBoxAutomatedTestRunner", fields = memory + mapOf(
+                    "thresholdKbps" to thresholdKbps, "minimumPolicyKbps" to 40.0))
+            if (memory["admitted"] == false) {
+                return inconclusive("device is under memory pressure; sing-box test deferred to avoid native runtime instability")
+            }
             ensureNotInterrupted()
             val directNetwork = selectDirectNetwork()
                 ?: return inconclusive("direct physical network control is unavailable; cannot attribute sing-box failure")
@@ -596,6 +605,25 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         val linkProperties = connectivity.getLinkProperties(network) ?: return@runCatching null
         DirectDnsResolver.select(linkProperties.dnsServers)?.endpoint
     }.getOrNull()
+
+    private fun memoryAdmissionSnapshot(): Map<String, Any?> = runCatching {
+        val manager = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        manager.getMemoryInfo(info)
+        val minimumAvailableBytes = 96L * 1024L * 1024L
+        mapOf(
+            "admitted" to (!info.lowMemory && info.availMem >= minimumAvailableBytes),
+            "systemLowMemory" to info.lowMemory,
+            "availableMemoryMb" to (info.availMem / (1024L * 1024L)),
+            "thresholdMemoryMb" to (info.threshold / (1024L * 1024L)),
+            "minimumAvailableMemoryMb" to 96,
+            "runtimeHeapUsedMb" to ((Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) / (1024L * 1024L)),
+            "runtimeHeapMaxMb" to (Runtime.getRuntime().maxMemory() / (1024L * 1024L))
+        )
+    }.getOrElse { error ->
+        mapOf("admitted" to true, "snapshotAvailable" to false,
+            "snapshotError" to error.javaClass.simpleName)
+    }
 
     private fun networkSnapshot(network: Network): Map<String, Any?> {
         val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
