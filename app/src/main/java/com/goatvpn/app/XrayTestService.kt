@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.IBinder
 import android.os.Message
+import android.os.ParcelFileDescriptor
 import android.os.Messenger
 import android.util.Log
 import com.goatvpn.app.data.DatabaseProvider
@@ -86,6 +87,8 @@ class XrayTestService : VpnService() {
     // Bounded, asynchronous transport tracing runs only after a failed download
     // or a failed direct-control measurement. It never changes test verdicts.
     private val transportTraceBudget = AtomicInteger(24)
+    private val directNetworkRotation = AtomicInteger(0)
+    private val selectedOutboundNetwork = AtomicReference<Network?>(null)
 
     companion object {
 
@@ -172,15 +175,28 @@ class XrayTestService : VpnService() {
     private val dialerController = object : NativeXrayProtectCallback {
         override fun protectFd(fd: Long): Boolean {
             val startedAt = System.nanoTime()
+            var boundToSelectedNetwork: Boolean? = null
+            val selectedNetwork = selectedOutboundNetwork.get()
             val protected = try {
-                protectThroughBridge(fd)
+                val protectionResult = protectThroughBridge(fd)
+                if (protectionResult && selectedNetwork != null) {
+                    ParcelFileDescriptor.fromFd(fd.toInt()).use { descriptor ->
+                        selectedNetwork.bindSocket(descriptor.fileDescriptor)
+                    }
+                    boundToSelectedNetwork = true
+                }
+                protectionResult && (selectedNetwork == null || boundToSelectedNetwork == true)
             } catch (error: Exception) {
                 DiagnosticLogger.error(
                     category = "XRAY_SOCKET",
-                    event = "DIALER_PROTECT_CALLBACK_EXCEPTION",
+                    event = "DIALER_PROTECT_OR_NETWORK_BIND_EXCEPTION",
                     module = "XrayTestService",
                     error = error,
-                    fields = mapOf("bridgeLeaseAcquired" to bridgeLeaseAcquired.get())
+                    fields = mapOf(
+                        "bridgeLeaseAcquired" to bridgeLeaseAcquired.get(),
+                        "networkHandle" to selectedNetwork?.networkHandle,
+                        "bindAttempted" to (selectedNetwork != null)
+                    )
                 )
                 false
             }
@@ -192,6 +208,14 @@ class XrayTestService : VpnService() {
                 module = "XrayTestService",
                 fields = mapOf(
                     "protected" to protected,
+                    "boundToSelectedNetwork" to boundToSelectedNetwork,
+                    "networkHandle" to selectedNetwork?.networkHandle,
+                    "interfaceName" to selectedNetwork?.let { network ->
+                        runCatching {
+                            (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager)
+                                .getLinkProperties(network)?.interfaceName
+                        }.getOrNull()
+                    },
                     "elapsedMs" to elapsedMs,
                     "bridgeLeaseAcquired" to bridgeLeaseAcquired.get(),
                     "testRunning" to testRunning.get()
@@ -318,6 +342,7 @@ class XrayTestService : VpnService() {
             testCancelled.set(false)
         }
 
+        selectedOutboundNetwork.set(null)
         Log.d(TAG, "TEST_WORKER_FINISHED_SLOT_RELEASED")
     }
 
@@ -557,7 +582,17 @@ class XrayTestService : VpnService() {
         }
 
         val rejectedDnsServers = mutableListOf<String>()
-        for ((network, _, capabilities) in candidates) {
+        val rotationStart = Math.floorMod(directNetworkRotation.getAndIncrement(), candidates.size)
+        val orderedCandidates = candidates.drop(rotationStart) + candidates.take(rotationStart)
+        DiagnosticLogger.record(
+            category = "NETWORK", event = "XRAY_TEST_NETWORK_ROTATION",
+            module = "XrayTestService",
+            fields = mapOf("candidateCount" to candidates.size, "rotationStartIndex" to rotationStart,
+                "orderedNetworkHandles" to orderedCandidates.map { it.first.networkHandle },
+                "selectionPolicy" to "ROUND_ROBIN_VALIDATED_PHYSICAL_NETWORKS")
+        )
+        selectedOutboundNetwork.set(null)
+        for ((network, _, capabilities) in orderedCandidates) {
             ensureTestNotCancelled()
 
             val linkProperties = connectivityManager.getLinkProperties(network)
@@ -606,6 +641,7 @@ class XrayTestService : VpnService() {
                 )
             )
 
+            selectedOutboundNetwork.set(network)
             return DirectNetworkInfo(
                 network = network,
                 dnsServer = selection.endpoint
@@ -615,7 +651,7 @@ class XrayTestService : VpnService() {
         // A validated physical network exists, but Android exposed no usable
         // unicast resolver. Use the same protected public fallback as the
         // selector rather than passing ::1/127.0.0.1 into libXray.
-        val fallbackNetwork = candidates.firstOrNull()?.first
+        val fallbackNetwork = orderedCandidates.firstOrNull()?.first
         if (fallbackNetwork != null) {
             val fallback = DirectDnsResolver.fallback(rejectedDnsServers)
             Log.w(
@@ -645,6 +681,7 @@ class XrayTestService : VpnService() {
                     "rejectedDnsServers" to fallback.rejectedServers
                 )
             )
+            selectedOutboundNetwork.set(fallbackNetwork)
             return DirectNetworkInfo(
                 network = fallbackNetwork,
                 dnsServer = fallback.endpoint
