@@ -18,10 +18,6 @@ import android.util.Log
 import io.nekohasekai.libbox.CommandServer
 import io.nekohasekai.libbox.CommandServerHandler
 import io.nekohasekai.libbox.Libbox
-import io.nekohasekai.libbox.InterfaceTypeCellular
-import io.nekohasekai.libbox.InterfaceTypeEthernet
-import io.nekohasekai.libbox.InterfaceTypeOther
-import io.nekohasekai.libbox.InterfaceTypeWIFI
 import io.nekohasekai.libbox.NetworkInterface as LibboxNetworkInterface
 import io.nekohasekai.libbox.NetworkInterfaceIterator
 import io.nekohasekai.libbox.OverrideOptions
@@ -408,10 +404,10 @@ class SingBoxTestRuntimeService : Service() {
                 .filterNot { it.isAnyLocalAddress }
                 .mapNotNull { it.hostAddress }
             val type = when {
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> InterfaceTypeWIFI
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> InterfaceTypeCellular
-                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> InterfaceTypeEthernet
-                else -> InterfaceTypeOther
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> Libbox.InterfaceTypeCellular
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> Libbox.InterfaceTypeEthernet
+                else -> Libbox.InterfaceTypeOther
             }
             var flags = 0
             if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
@@ -421,23 +417,24 @@ class SingBoxTestRuntimeService : Service() {
             if (runCatching { osInterface.isPointToPoint }.getOrDefault(false)) flags = flags or OsConstants.IFF_POINTOPOINT
             if (runCatching { osInterface.supportsMulticast() }.getOrDefault(false)) flags = flags or OsConstants.IFF_MULTICAST
             val mtu = runCatching { osInterface.mtu }.getOrDefault(0)
-            LibboxNetworkInterface(
-                index = osInterface.index,
-                mtu = mtu,
-                name = name,
-                addresses = stringIterator(addresses),
-                flags = flags,
-                type = type,
-                dnsServer = stringIterator(dnsServers),
-                dnsSearchDomain = stringIterator(searchDomains),
-                gateway = stringIterator(gateways),
-                metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-            )
+            LibboxNetworkInterface().apply {
+                index = osInterface.index
+                this.mtu = mtu
+                this.name = name
+                this.addresses = stringIterator(addresses)
+                this.flags = flags
+                this.type = type
+                this.dnsServer = stringIterator(dnsServers)
+                // libbox 1.14.9's generated Android NetworkInterface binding does not
+                // expose DNSSearchDomain; keep the parsed domains in diagnostics only.
+                this.gateway = stringIterator(gateways)
+                this.metered = !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            }
         }.sortedBy { networkInterface ->
             when (networkInterface.type) {
-                InterfaceTypeCellular -> 0
-                InterfaceTypeWIFI -> 1
-                InterfaceTypeEthernet -> 2
+                Libbox.InterfaceTypeCellular -> 0
+                Libbox.InterfaceTypeWIFI -> 1
+                Libbox.InterfaceTypeEthernet -> 2
                 else -> 3
             }
         }.also { interfaces ->
