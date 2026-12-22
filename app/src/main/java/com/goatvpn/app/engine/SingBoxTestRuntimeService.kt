@@ -91,7 +91,7 @@ class SingBoxTestRuntimeService : Service() {
     }
 
     private fun memorySnapshot(): Map<String, Any?> = runCatching {
-        val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        val manager = getSystemService(android.content.Context.ACTIVITY_SERVICE) as ActivityManager
         val info = ActivityManager.MemoryInfo()
         manager.getMemoryInfo(info)
         val runtime = Runtime.getRuntime()
