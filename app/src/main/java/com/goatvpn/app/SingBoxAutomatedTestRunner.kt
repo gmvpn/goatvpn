@@ -53,7 +53,9 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     @Volatile private var engineStopConfirmed = false
     @Volatile private var activeWorker: Thread? = null
     @Volatile private var cancelled = false
+    private val cancellationReason = AtomicReference<String?>(null)
     @Volatile private var selectedTestNetwork: Network? = null
+    @Volatile private var activeRunId: String? = null
 
     private fun stopEngineSafely(): Boolean = synchronized(engineStopLock) {
         if (engineStopConfirmed) return@synchronized true
@@ -62,7 +64,8 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         stopped
     }
 
-    fun cancel() {
+    fun cancel(reason: String = "CANCELLED_BY_CALLER") {
+        cancellationReason.compareAndSet(null, reason)
         cancelled = true
         activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
         activeWorker?.interrupt()
@@ -297,8 +300,11 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         var port = -1
         var started = false
         val began = System.nanoTime()
-        cancelled = false
+        activeRunId = java.util.UUID.randomUUID().toString()
         activeWorker = Thread.currentThread()
+        DiagnosticLogger.record(category = "ENGINE", event = "SINGBOX_TEST_RUN_STARTED",
+            module = "SingBoxAutomatedTestRunner",
+            fields = mapOf("runId" to activeRunId, "alreadyCancelled" to cancelled))
         try {
             if (PROCESS_POISONED.get()) {
                 val recovered = engine.recoverAfterUnconfirmedStop()
@@ -481,7 +487,8 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             )
         } catch (interrupted: InterruptedException) {
             Thread.currentThread().interrupt()
-            return XrayTestResult(status = "CANCELLED", reason = "sing-box test cancelled", engine = "sing-box")
+            return XrayTestResult(status = "CANCELLED",
+                reason = cancellationReason.get() ?: "sing-box test interrupted", engine = "sing-box")
         } catch (error: Throwable) {
             DiagnosticLogger.error("ENGINE", "SINGBOX_AUTO_TEST_EXCEPTION", "SingBoxAutomatedTestRunner", error,
                 mapOf("started" to started, "socksPort" to port, "engineStopConfirmed" to engineStopConfirmed))
@@ -490,6 +497,11 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         } finally {
             activeWorker = null
             selectedTestNetwork = null
+            DiagnosticLogger.record(category = "ENGINE", event = "SINGBOX_TEST_RUN_FINISHED",
+                level = if (cancelled) "WARN" else "INFO", module = "SingBoxAutomatedTestRunner",
+                fields = mapOf("runId" to activeRunId, "cancelled" to cancelled,
+                    "cancelReason" to cancellationReason.get(), "engineStarted" to started))
+            activeRunId = null
             activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
             if (started) {
                 val stopped = stopEngineSafely()
@@ -515,12 +527,8 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     }
 
     private fun request(
-        target: String,
-        proxy: Proxy,
-        maxBytes: Long,
-        deadlineNs: Long,
-        expect204: Boolean = false,
-        network: Network? = null
+        target: String, proxy: Proxy, maxBytes: Long, deadlineNs: Long,
+        expect204: Boolean = false, network: Network? = null
     ): Measurement {
         ensureNotInterrupted()
         val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
@@ -530,6 +538,22 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         var ttfb: Long? = null
         var transferStartedNs = 0L
         val startedNs = System.nanoTime()
+        var stage = "OPEN_CONNECTION"
+        var responseCode: Int? = null
+        fun trace(phase: String, error: Throwable? = null) {
+            DiagnosticLogger.record(category = "NETWORK", event = "SINGBOX_TEST_TRANSPORT_PHASE",
+                level = if (error == null) "INFO" else "WARN", module = "SingBoxAutomatedTestRunner",
+                message = error?.message.orEmpty(), fields = mapOf(
+                    "runId" to activeRunId, "phase" to phase, "stage" to stage,
+                    "targetHost" to runCatching { URL(target).host }.getOrNull(),
+                    "targetPort" to runCatching { URL(target).port.takeIf { it > 0 } ?: 443 }.getOrNull(),
+                    "route" to if (proxy == Proxy.NO_PROXY) "DIRECT_PHYSICAL_NETWORK" else "LOOPBACK_SOCKS_PROXY",
+                    "proxyAddress" to if (proxy == Proxy.NO_PROXY) null else "127.0.0.1",
+                    "networkHandle" to network?.networkHandle,
+                    "elapsedMs" to TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs),
+                    "responseCode" to responseCode, "bytesRead" to total, "ttfbMs" to ttfb,
+                    "exceptionClass" to error?.javaClass?.name))
+        }
         return try {
             connection = (if (network != null) network.openConnection(URL(target))
                 else URL(target).openConnection(proxy)) as HttpURLConnection
@@ -538,42 +562,60 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             connection.readTimeout = minOf(READ_TIMEOUT_MS.toLong(), remainingMs).toInt().coerceAtLeast(1)
             connection.instanceFollowRedirects = true
             connection.setRequestProperty("User-Agent", "GoatVPN-SingBox-Test/1.0")
+            stage = "SOCKS_DNS_TCP_TLS_AND_HTTP_HEADERS"
+            trace("REQUEST_CONNECT_BEGIN")
             val code = connection.responseCode
+            responseCode = code
             ttfb = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
             transferStartedNs = System.nanoTime()
+            stage = "HTTP_RESPONSE_HEADERS_RECEIVED"
+            trace("RESPONSE_HEADERS_RECEIVED")
             if (expect204) {
-                return if (code == 204) Measurement(true, 0, null, ttfb, null)
-                else Measurement(false, 0, null, ttfb, "HTTP $code")
+                val measurement = if (code == 204) Measurement(true, 0, null, ttfb, null)
+                    else Measurement(false, 0, null, ttfb, "HTTP $code")
+                trace(if (measurement.ok) "HEALTH_CHECK_SUCCEEDED" else "HEALTH_CHECK_HTTP_FAILED")
+                return measurement
             }
-            if (code !in 200..299) return Measurement(false, 0, null, ttfb, "HTTP $code")
+            if (code !in 200..299) {
+                trace("HTTP_STATUS_REJECTED")
+                return Measurement(false, 0, null, ttfb, "HTTP $code")
+            }
+            stage = "BODY_FIRST_BYTE"
             val buffer = ByteArray(16 * 1024)
+            var firstByteRecorded = false
             connection.inputStream.use { input ->
                 while (total < maxBytes) {
                     ensureNotInterrupted()
                     if (System.nanoTime() >= deadlineNs) break
                     val read = input.read(buffer, 0, minOf(buffer.size.toLong(), maxBytes - total).toInt())
                     if (read < 0) break
-                    if (read > 0) total += read
+                    if (read > 0) {
+                        total += read
+                        if (!firstByteRecorded) { firstByteRecorded = true; stage = "BODY_TRANSFER"; trace("FIRST_BODY_BYTE") }
+                    }
                 }
             }
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - transferStartedNs).coerceAtLeast(1L)
             val speed = if (total > 0) total.toDouble() / 1024.0 / (elapsedMs / 1000.0) else null
-            Measurement(total >= maxBytes, total, speed, ttfb, if (total >= maxBytes) null else "partial transfer")
+            val complete = total >= maxBytes
+            stage = if (complete) "BODY_TRANSFER_COMPLETE" else "BODY_TRANSFER_INCOMPLETE"
+            trace(if (complete) "TRANSFER_COMPLETE" else "TRANSFER_INCOMPLETE")
+            Measurement(complete, total, speed, ttfb, if (complete) null else "partial transfer")
         } catch (interrupted: InterruptedException) {
+            trace("REQUEST_CANCELLED", interrupted)
             throw interrupted
         } catch (error: Throwable) {
-            val elapsedMs = if (transferStartedNs > 0L) {
-                TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - transferStartedNs).coerceAtLeast(1L)
-            } else 0L
-            val speed = if (total > 0L && elapsedMs > 0L) {
-                total.toDouble() / 1024.0 / (elapsedMs / 1000.0)
-            } else null
+            if (cancelled || Thread.currentThread().isInterrupted) {
+                val interrupted = InterruptedException(cancellationReason.get() ?: "sing-box request interrupted")
+                trace("REQUEST_CANCELLED", interrupted)
+                throw interrupted
+            }
+            trace("REQUEST_FAILED", error)
+            val elapsedMs = if (transferStartedNs > 0L) TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - transferStartedNs).coerceAtLeast(1L) else 0L
+            val speed = if (total > 0L && elapsedMs > 0L) total.toDouble() / 1024.0 / (elapsedMs / 1000.0) else null
             Measurement(false, total, speed, ttfb, "${error.javaClass.simpleName}: ${error.message.orEmpty()}")
         } finally {
-            if (connection != null) {
-                activeConnection.compareAndSet(connection, null)
-                runCatching { connection.disconnect() }
-            }
+            if (connection != null) { activeConnection.compareAndSet(connection, null); runCatching { connection.disconnect() } }
         }
     }
 

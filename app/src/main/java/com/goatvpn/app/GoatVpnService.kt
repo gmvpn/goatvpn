@@ -2170,7 +2170,7 @@ class GoatVpnService : VpnService() {
     ): PreparedCoreConfig {
         val plan = EngineRoutePlanner.plan(rawConfig)
         val fingerprint = EngineCompatibilityStore.fingerprint(rawConfig)
-        val savedCompatibility = EngineCompatibilityStore.get(this, fingerprint)
+        val savedCompatibility = EngineCompatibilityStore.getForSelection(this, fingerprint)
         val savedEngine = savedCompatibility?.engine?.let {
             runCatching { CoreEngine.valueOf(it) }.getOrNull()
         }

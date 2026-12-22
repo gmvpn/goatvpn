@@ -41,45 +41,29 @@ internal object EngineCompatibilityStore {
         return digest.joinToString("") { "%02x".format(it) }
     }
 
-    fun get(context: Context, fingerprint: String): Record? = try {
+    /** Production runtime verification only. */
+    fun get(context: Context, fingerprint: String): Record? =
+        getMatching(context, fingerprint, setOf("VPN_RUNTIME_VERIFIED"))
+
+    /** Reuse a full-test verified engine; runtime verification has priority. */
+    fun getForSelection(context: Context, fingerprint: String): Record? =
+        getMatching(context, fingerprint, setOf("TEST_VERIFIED", "VPN_RUNTIME_VERIFIED"))
+
+    private fun getMatching(context: Context, fingerprint: String, acceptedStatuses: Set<String>): Record? = try {
         withLock(context) {
             readAll(context).optJSONObject(fingerprint)?.let { json ->
                 val version = json.optInt("policyVersion", -1)
-                if (version != POLICY_VERSION || json.optString("status") != "VPN_RUNTIME_VERIFIED") {
-                    DiagnosticLogger.record(
-                        category = "ENGINE",
-                        event = "ENGINE_COMPATIBILITY_RECORD_IGNORED",
-                        level = "WARN",
-                        module = "EngineCompatibilityStore",
-                        fields = mapOf(
-                            "configFingerprint" to fingerprint,
-                            "storedPolicyVersion" to version,
-                            "currentPolicyVersion" to POLICY_VERSION,
-                            "storedStatus" to json.optString("status")
-                        )
-                    )
-                    null
-                } else {
-                    Record(
-                        fingerprint = fingerprint,
-                        engine = json.optString("engine"),
-                        status = json.optString("status"),
-                        protocol = json.optString("protocol"),
-                        reason = json.optString("reason"),
-                        verifiedAt = json.optLong("verifiedAt"),
-                        policyVersion = version
-                    ).takeIf { it.engine == "SING_BOX" || it.engine == "XRAY" }
-                }
+                val status = json.optString("status")
+                if (version != POLICY_VERSION || status !in acceptedStatuses) null
+                else Record(fingerprint, json.optString("engine"), status, json.optString("protocol"),
+                    json.optString("reason"), json.optLong("verifiedAt"), version)
+                    .takeIf { it.engine == "SING_BOX" || it.engine == "XRAY" }
             }
         }
     } catch (error: Exception) {
-        DiagnosticLogger.error(
-            category = "ENGINE",
-            event = "ENGINE_COMPATIBILITY_READ_FAILED",
-            module = "EngineCompatibilityStore",
-            error = error,
-            fields = mapOf("configFingerprint" to fingerprint)
-        )
+        DiagnosticLogger.error(category = "ENGINE", event = "ENGINE_COMPATIBILITY_READ_FAILED",
+            module = "EngineCompatibilityStore", error = error,
+            fields = mapOf("configFingerprint" to fingerprint))
         null
     }
 

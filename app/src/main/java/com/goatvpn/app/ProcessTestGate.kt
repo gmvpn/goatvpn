@@ -16,6 +16,10 @@ object ProcessTestGate {
 
     private var ownerJob: Job? = null
     private var ownerPriority: Int = Int.MAX_VALUE
+    private val cancellationHandlers = java.util.concurrent.ConcurrentHashMap<Any, () -> Unit>()
+
+    fun registerCancellationHandler(owner: Any, handler: () -> Unit) { cancellationHandlers[owner] = handler }
+    fun unregisterCancellationHandler(owner: Any) { cancellationHandlers.remove(owner) }
 
     suspend fun <T> run(
         priority: Int,
@@ -91,6 +95,12 @@ object ProcessTestGate {
             category = "SCHEDULER", event = "TEST_GATE_PREEMPT_ALL",
             level = "WARN", module = "ProcessTestGate", fields = mapOf("reason" to reason)
         )
+        cancellationHandlers.values.toList().forEach { handler ->
+            runCatching { handler.invoke() }.onFailure { error ->
+                DiagnosticLogger.error(category = "SCHEDULER", event = "TEST_GATE_CANCELLATION_HANDLER_FAILED",
+                    module = "ProcessTestGate", error = error, fields = mapOf("reason" to reason))
+            }
+        }
         val job = synchronized(stateLock) { ownerJob }
         job?.cancel(CancellationException(reason))
     }

@@ -93,6 +93,12 @@ class XrayTestClient(
     private val appContext = context.applicationContext
     private val stateLock = Any()
 
+    init {
+        ProcessTestGate.registerCancellationHandler(this) {
+            cancelActiveTestForVpnStart("CANCELLED_BY_VPN_START")
+        }
+    }
+
     // ---------------------------------------------------------
     // Test slot management
     // ---------------------------------------------------------
@@ -1320,7 +1326,7 @@ class XrayTestClient(
         val fingerprint = EngineCompatibilityStore.fingerprint(shareLink)
         return try {
             val planned = EngineRoutePlanner.plan(shareLink)
-            val saved = EngineCompatibilityStore.get(appContext, fingerprint)
+            val saved = EngineCompatibilityStore.getForSelection(appContext, fingerprint)
             val savedEngine = saved?.engine?.let {
                 runCatching { EngineRoutePlanner.Engine.valueOf(it) }.getOrNull()
             }
@@ -2437,6 +2443,17 @@ class XrayTestClient(
      * this client's test slot. The slot is released by the real completion
      * reply or service-disconnect callback, never optimistically here.
      */
+    private fun cancelActiveTestForVpnStart(reason: String) {
+        val runner = activeSingBoxRunner
+        val requestId = synchronized(stateLock) { activeSlotRequestId }
+        DiagnosticLogger.record(category = "SCHEDULER", event = "TEST_CLIENT_PREEMPT_REQUESTED",
+            level = "WARN", module = "XrayTestClient", message = reason,
+            fields = mapOf("requestId" to requestId, "testType" to activeTestType,
+                "singBoxRunnerPresent" to (runner != null)))
+        if (runner != null) runner.cancel(reason)
+        else if (requestId != null) cancelServiceTest(requestId, reason, allowActiveHealth = true)
+    }
+
     private fun cancelServiceTest(
         requestId: Long,
         reason: String,
@@ -2905,6 +2922,7 @@ class XrayTestClient(
 
         notifyReadiness(false)
 
+        ProcessTestGate.unregisterCancellationHandler(this)
         Log.d(TAG, "Test client disconnected")
     }
 
