@@ -965,9 +965,8 @@ class SingBoxRuntimeService : Service() {
                 this.name = name
                 this.index = javaInterface.index
                 this.dnsServer = stringIterator(link.dnsServers.mapNotNull { it.hostAddress })
-                // All collection-valued fields crossing the gomobile boundary must be non-null.
-                // Hiddify's Android implementation explicitly supplies empty lists for both fields.
-                this.dnsSearchDomain = emptyStringIterator()
+                // The libbox 1.14.9 generated Android NetworkInterface binding does not
+                // expose dnsSearchDomain. Keep the supported gateway iterator non-null.
                 this.gateway = emptyStringIterator()
                 this.addresses = stringIterator(javaInterface.interfaceAddresses.mapNotNull { address ->
                     val host = if (address.address is Inet6Address) {
