@@ -181,7 +181,8 @@ class XrayHealthService : Service() {
                                     NetworkPathDiagnosticRunner.run(
                                         path = "ACTIVE",
                                         testRunId = runId,
-                                        network = vpnNetwork
+                                        network = vpnNetwork,
+                                        engine = "ACTIVE_TUNNEL"
                                     )
                                 } else {
                                     require(shareLink.isNotBlank()) { "Reserve share link is empty" }
@@ -194,7 +195,8 @@ class XrayHealthService : Service() {
                                         proxy = Proxy(
                                             Proxy.Type.SOCKS,
                                             InetSocketAddress("127.0.0.1", port)
-                                        )
+                                        ),
+                                        engine = reserveEngine ?: "UNKNOWN"
                                     )
                                 }
                             } ?: throw IllegalStateException("Diagnostic skipped: config traffic lock is owned by another operation")
