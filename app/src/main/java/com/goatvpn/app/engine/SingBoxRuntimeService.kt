@@ -939,6 +939,9 @@ class SingBoxRuntimeService : Service() {
                 this.name = name
                 this.index = javaInterface.index
                 this.dnsServer = stringIterator(link.dnsServers.mapNotNull { it.hostAddress })
+                // Match Hiddify's Android PlatformInterface: gateway is an empty, non-null iterator.
+                // The generated libbox binding must never receive a null iterator from this callback.
+                this.gateway = emptyStringIterator()
                 this.addresses = stringIterator(javaInterface.interfaceAddresses.mapNotNull { address ->
                     val host = if (address.address is Inet6Address) {
                         runCatching { Inet6Address.getByAddress(address.address.address).hostAddress }.getOrNull()
