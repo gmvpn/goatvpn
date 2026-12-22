@@ -644,8 +644,8 @@ class GoatVpnService : VpnService() {
             val addresses = result.addresses.filter { address ->
                 XrayIpFamilyPolicy.isUsableResolvedAddress(address) && when (family) {
                     XrayIpFamilyPolicy.IPV4 -> address is Inet4Address
-                    XrayIpFamilyPolicy.IPV6 -> address is Inet6Address
-                    else -> true
+                    XrayIpFamilyPolicy.IPV6, XrayIpFamilyPolicy.AUTO -> true
+                    else -> false
                 }
             }
             if (addresses.isNotEmpty()) {
@@ -2386,6 +2386,9 @@ class GoatVpnService : VpnService() {
             fields = mapOf(
                 "resolvedHostCount" to pinResult.resolvedHostCount,
                 "pinnedAddressCount" to pinResult.pinnedAddressCount,
+                "ipv4AddressCount" to pinResult.ipv4AddressCount,
+                "ipv6AddressCount" to pinResult.ipv6AddressCount,
+                "ipFamilyPreference" to ipFamily,
                 "selectedTag" to effectiveSelectedTag
             )
         )
@@ -2588,6 +2591,9 @@ class GoatVpnService : VpnService() {
                 "ipFamily" to ipFamily,
                 "resolvedHostCount" to familyResult.resolvedHostCount,
                 "selectedAddressCount" to familyResult.selectedAddressCount,
+                "ipv4AddressCount" to familyResult.ipv4AddressCount,
+                "ipv6AddressCount" to familyResult.ipv6AddressCount,
+                "ipFamilyPreference" to ipFamily,
                 "unresolvedHostCount" to familyResult.unresolvedHostCount
             )
         )
