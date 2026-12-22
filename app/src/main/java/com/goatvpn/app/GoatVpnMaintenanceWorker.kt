@@ -69,6 +69,10 @@ class GoatVpnMaintenanceWorker(
                     module = "GoatVpnMaintenanceWorker", fields = mapOf("added" to added)
                 )
             }.onFailure { error ->
+                // Kotlin Result.onFailure also receives CancellationException.
+                // Never swallow WorkManager/foreground-VPN cancellation as a
+                // subscription error; propagate it to the worker lifecycle.
+                if (error is CancellationException) throw error
                 Log.w(TAG, "MAINTENANCE_SUBSCRIPTION_MAINTENANCE_FAILED", error)
                 DiagnosticLogger.error(
                     category = "WORKER", event = "MAINTENANCE_SUBSCRIPTION_MAINTENANCE_FAILED",
