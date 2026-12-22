@@ -54,11 +54,11 @@ class XrayIpFamilyPolicyTest {
     }
 
     @Test
-    fun physicalNetworkProbeSelectsIpv6OnlyWhenIpv4IsUnavailable() {
+    fun ipv6RemainsDisabledUntilPhysicalProbeConfirmsItIsReachable() {
         assertEquals(XrayIpFamilyPolicy.AUTO, XrayIpFamilyPolicy.preferredFamily(true, true))
-        assertEquals(XrayIpFamilyPolicy.AUTO, XrayIpFamilyPolicy.preferredFamily(true, false))
+        assertEquals(XrayIpFamilyPolicy.IPV4, XrayIpFamilyPolicy.preferredFamily(true, false))
         assertEquals(XrayIpFamilyPolicy.IPV6, XrayIpFamilyPolicy.preferredFamily(false, true))
-        assertEquals(XrayIpFamilyPolicy.AUTO, XrayIpFamilyPolicy.preferredFamily(false, false))
+        assertEquals(XrayIpFamilyPolicy.IPV4, XrayIpFamilyPolicy.preferredFamily(false, false))
     }
 
     @Test
