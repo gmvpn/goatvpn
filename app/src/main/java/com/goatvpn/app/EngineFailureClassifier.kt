@@ -9,6 +9,7 @@ internal object EngineFailureClassifier {
     enum class Kind {
         STRUCTURAL_CONFIG_REJECTION,
         RUNTIME_START_FAILURE,
+        RUNTIME_PROCESS_DIED,
         NETWORK_OR_DOWNLOAD_FAILURE,
         TIMEOUT_OR_CANCELLED,
         UNKNOWN
@@ -31,6 +32,13 @@ internal object EngineFailureClassifier {
         }
         val joined = messages.joinToString(" ")
         return when {
+            // A DeadObjectException means the isolated :singbox_engine Binder endpoint died.
+            // It is distinct from a socket/HTTP failure; callers still gate fallback by source
+            // format and protocol before attempting Xray.
+            chain.any { it.javaClass.simpleName == "DeadObjectException" } ||
+                joined.contains("binder has died") ||
+                joined.contains("dead object") ->
+                Classification(Kind.RUNTIME_PROCESS_DIED, true, evidence)
             messages.any { it.contains("singbox_structural_config_rejection") } ->
                 Classification(Kind.STRUCTURAL_CONFIG_REJECTION, true, evidence)
             messages.any {
