@@ -2143,6 +2143,9 @@ class GoatVpnService : VpnService() {
                 "ipFamily" to ipFamily,
                 "resolvedHostCount" to familyResult.resolvedHostCount,
                 "selectedAddressCount" to familyResult.selectedAddressCount,
+                "ipv4AddressCount" to familyResult.ipv4AddressCount,
+                "ipv6AddressCount" to familyResult.ipv6AddressCount,
+                "ipFamilyPreference" to ipFamily,
                 "unresolvedHostCount" to familyResult.unresolvedHostCount
             )
         )
@@ -2225,6 +2228,9 @@ class GoatVpnService : VpnService() {
                             fields = mapOf(
                                 "resolvedHostCount" to pinResult.resolvedHostCount,
                                 "pinnedAddressCount" to pinResult.pinnedAddressCount,
+                                "ipv4AddressCount" to pinResult.ipv4AddressCount,
+                                "ipv6AddressCount" to pinResult.ipv6AddressCount,
+                                "ipFamilyPreference" to ipFamily,
                                 "selectedTag" to selectedProxyTag
                             )
                         )
