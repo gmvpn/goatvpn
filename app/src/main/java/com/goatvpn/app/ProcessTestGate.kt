@@ -110,6 +110,19 @@ object ProcessTestGate {
             category = "SCHEDULER", event = "TEST_GATE_PREEMPT_BELOW",
             module = "ProcessTestGate", fields = mapOf("incomingPriority" to priority)
         )
+        val shouldPreempt = synchronized(stateLock) { ownerPriority > priority }
+        if (!shouldPreempt) return
+        cancellationHandlers.values.toList().forEach { handler ->
+            runCatching { handler.invoke() }.onFailure { error ->
+                DiagnosticLogger.error(
+                    category = "SCHEDULER",
+                    event = "TEST_GATE_CANCELLATION_HANDLER_FAILED",
+                    module = "ProcessTestGate",
+                    error = error,
+                    fields = mapOf("incomingPriority" to priority)
+                )
+            }
+        }
         val job = synchronized(stateLock) {
             if (ownerPriority > priority) ownerJob else null
         }
