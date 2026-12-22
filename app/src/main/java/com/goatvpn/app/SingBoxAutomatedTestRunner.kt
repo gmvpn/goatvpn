@@ -596,7 +596,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true) transports += "CELLULAR"
         if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true) transports += "WIFI"
         if (caps?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true) transports += "ETHERNET"
-        return mapOf("networkHandle" to network.networkHandle, "transports" to transports,
+        return mapOf("networkHandle" to network.networkHandle, "networkSpecifier" to caps?.networkSpecifier?.toString(), "transports" to transports,
             "internet" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) == true),
             "validated" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true),
             "notVpn" to (caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true),
@@ -611,29 +611,37 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
 
     private fun selectDirectNetwork(): Network? = runCatching {
         val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        connectivity.allNetworks
-            .mapNotNull { network ->
-                val capabilities = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
-                if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                    !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
-                    !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
-                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                ) return@mapNotNull null
-                val priority = when {
-                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 0
-                    capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 1
-                    else -> 2
-                }
-                network to priority
+        val allNetworks = connectivity.allNetworks.toList()
+        val candidates = allNetworks.mapNotNull { network ->
+            val capabilities = connectivity.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
+                !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            ) return@mapNotNull null
+            val priority = when {
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 0
+                capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 1
+                else -> 2
             }
-            .minByOrNull { it.second }
-            ?.first.also { selected ->
-                DiagnosticLogger.record("NETWORK", "SINGBOX_AUTO_TEST_DIRECT_NETWORK_SELECTED",
-                    level = if (selected != null) "INFO" else "WARN", module = "SingBoxAutomatedTestRunner",
-                    fields = mapOf("selected" to (selected != null),
-                        "network" to selected?.let(::networkSnapshot),
-                        "availableNetworkCount" to connectivity.allNetworks.size))
-            }
+            network to priority
+        }
+        DiagnosticLogger.record("NETWORK", "SINGBOX_TEST_PHYSICAL_NETWORK_CANDIDATES",
+            module = "SingBoxAutomatedTestRunner",
+            fields = mapOf(
+                "availableNetworkCount" to allNetworks.size,
+                "eligibleDirectNetworkCount" to candidates.size,
+                "activeNetwork" to connectivity.activeNetwork?.let(::networkSnapshot),
+                "candidates" to candidates.map { networkSnapshot(it.first) }
+            ))
+        candidates.minByOrNull { it.second }?.first.also { selected ->
+            DiagnosticLogger.record("NETWORK", "SINGBOX_AUTO_TEST_DIRECT_NETWORK_SELECTED",
+                level = if (selected != null) "INFO" else "WARN", module = "SingBoxAutomatedTestRunner",
+                fields = mapOf("selected" to (selected != null),
+                    "selectionPolicy" to "CELLULAR_THEN_WIFI",
+                    "network" to selected?.let(::networkSnapshot),
+                    "availableNetworkCount" to allNetworks.size))
+        }
     }.getOrNull()
 
     private fun isSocksReady(port: Int): Boolean = runCatching {
