@@ -2413,7 +2413,7 @@ class GoatVpnService : VpnService() {
         ipFamily: String
     ): String {
         val root = JSONObject(rawConfig)
-        require(root.optJSONArray("endpoints")?.length() ?: 0 == 0) {
+        require((root.optJSONArray("endpoints")?.length() ?: 0) == 0) {
             "Sing-box endpoints cannot be represented by the Shadowsocks Xray fallback"
         }
         val sourceOutbounds = root.optJSONArray("outbounds")
