@@ -974,7 +974,7 @@ class SingBoxRuntimeService : Service() {
                     } else {
                         address.address.hostAddress
                     }
-                    host?.let { "\$it/\${address.networkPrefixLength}" }
+                    host?.let { "$it/${address.networkPrefixLength}" }
                 })
                 this.type = when {
                     caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> Libbox.InterfaceTypeWIFI
