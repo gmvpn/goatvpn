@@ -2262,7 +2262,7 @@ class GoatVpnService : VpnService() {
                         if (normalized.contains("://") && !normalized.startsWith("{") && !normalized.startsWith("[")) {
                             buildXrayConfig(fd, normalized, ipFamily)
                         } else {
-                            throw IllegalArgumentException("sing-box native JSON cannot be started by Xray")
+                            buildXrayConfigFromSingBoxShadowsocks(fd, normalized, ipFamily)
                         }
                     }
                 }
@@ -2400,6 +2400,91 @@ class GoatVpnService : VpnService() {
         Log.i("GoatVPN", "SINGBOX_NATIVE_DEFAULT_OUTBOUND=$effectiveSelectedTag originalFinal=${declaredFinal.ifBlank { "unset" }}")
         logSingBoxDnsSummary(root, "native")
         return root.toString()
+    }
+
+    /**
+     * Lossless, deliberately narrow fallback for a single native sing-box
+     * Shadowsocks outbound. Hysteria2 and other sing-box-only protocols must
+     * never be routed through Xray merely because the sing-box process died.
+     */
+    private fun buildXrayConfigFromSingBoxShadowsocks(
+        fd: Int,
+        rawConfig: String,
+        ipFamily: String
+    ): String {
+        val root = JSONObject(rawConfig)
+        require(root.optJSONArray("endpoints")?.length() ?: 0 == 0) {
+            "Sing-box endpoints cannot be represented by the Shadowsocks Xray fallback"
+        }
+        val sourceOutbounds = root.optJSONArray("outbounds")
+            ?: if (root.optString("type").equals("shadowsocks", true)) {
+                JSONArray().put(root)
+            } else {
+                throw IllegalArgumentException("Sing-box JSON has no outbounds")
+            }
+        val proxies = (0 until sourceOutbounds.length()).mapNotNull { index ->
+            sourceOutbounds.optJSONObject(index)?.takeIf {
+                it.optString("type").equals("shadowsocks", true)
+            }
+        }
+        val unsupported = (0 until sourceOutbounds.length()).mapNotNull { index ->
+            sourceOutbounds.optJSONObject(index)
+        }.filter { outbound ->
+            outbound.optString("type").lowercase() !in setOf(
+                "shadowsocks", "selector", "urltest", "direct", "block", "dns"
+            )
+        }
+        require(proxies.size == 1 && unsupported.isEmpty()) {
+            "Xray fallback requires exactly one Shadowsocks proxy and no unsupported outbound"
+        }
+        val source = proxies.single()
+        require(
+            !source.has("plugin") &&
+                !source.has("plugin_opts") &&
+                !source.has("detour") &&
+                !source.has("multiplex") &&
+                !source.optBoolean("udp_over_tcp", false) &&
+                !source.has("transport") &&
+                !source.has("tls")
+        ) {
+            "This sing-box Shadowsocks outbound uses options that cannot be preserved by Xray"
+        }
+        val server = source.optString("server").trim()
+        val port = source.optInt("server_port", -1)
+        val method = source.optString("method").trim()
+        val password = source.optString("password")
+        require(server.isNotEmpty() && port in 1..65535 && method.isNotEmpty() && password.isNotEmpty()) {
+            "Sing-box Shadowsocks outbound is missing server, port, method or password"
+        }
+        val xrayOutbound = JSONObject()
+            .put("tag", source.optString("tag").ifBlank { "gm-fallback-shadowsocks" })
+            .put("protocol", "shadowsocks")
+            .put(
+                "settings",
+                JSONObject().put(
+                    "servers",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("address", server)
+                            .put("port", port)
+                            .put("method", method)
+                            .put("password", password)
+                    )
+                )
+            )
+        val xrayRoot = JSONObject().put("outbounds", JSONArray().put(xrayOutbound))
+        DiagnosticLogger.record(
+            category = "ENGINE",
+            event = "SINGBOX_JSON_SHADOWSOCKS_XRAY_ADAPTATION_READY",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "protocol" to "shadowsocks",
+                "outboundCount" to 1,
+                "optionsLosslesslyMapped" to true,
+                "serverPort" to port
+            )
+        )
+        return buildNativeXrayVpnConfig(fd, xrayRoot.toString(), ipFamily)
     }
 
     private fun buildNativeXrayVpnConfig(
