@@ -136,7 +136,15 @@ class ConfigTestScheduler(
         }
 
         val now = System.currentTimeMillis()
-        nextInitialBootstrapAt = now
+        // Preserve the post-failure Bootstrap backoff across service/process
+        // recreation. Resetting this to "now" on every start caused repeated
+        // full scans immediately after an app restart.
+        nextInitialBootstrapAt = healthStatePrefs.getLong("initial_bootstrap_retry_at_ms", 0L)
+            .coerceAtLeast(0L)
+        if (nextInitialBootstrapAt <= now) {
+            nextInitialBootstrapAt = now
+            healthStatePrefs.edit().remove("initial_bootstrap_retry_at_ms").apply()
+        }
         nextReserveDiscoveryAt = now
         nextGeneralAt = now
         nextIpv6ScanAt = now
@@ -219,6 +227,9 @@ class ConfigTestScheduler(
                 ) {
                     nextInitialBootstrapAt =
                         System.currentTimeMillis() + INITIAL_BOOTSTRAP_RETRY_MS
+                    healthStatePrefs.edit()
+                        .putLong("initial_bootstrap_retry_at_ms", nextInitialBootstrapAt)
+                        .apply()
                     Log.w(
                         TAG,
                         "INITIAL_BOOTSTRAP_BACKOFF_AFTER_SEARCH " +
@@ -239,6 +250,8 @@ class ConfigTestScheduler(
                         )
                     )
                 } else if (bootstrapSucceeded) {
+                    nextInitialBootstrapAt = 0L
+                    healthStatePrefs.edit().remove("initial_bootstrap_retry_at_ms").apply()
                     DiagnosticLogger.record(
                         category = "BOOTSTRAP",
                         event = "INITIAL_BOOTSTRAP_ACTIVE_ESTABLISHED",
