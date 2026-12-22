@@ -43,10 +43,19 @@ object MaintenanceWorkScheduler {
             .addTag("goatvpn-maintenance")
             .build()
 
-        manager.enqueueUniqueWork(
-            INITIAL_WORK_NAME,
-            ExistingWorkPolicy.KEEP,
-            initial
+        // KEEP protects only pending/running work. Without a durable marker,
+        // every later app launch can enqueue another initial pass after completion.
+        val preferences = context.applicationContext.getSharedPreferences(
+            "goatvpn_maintenance_scheduler",
+            Context.MODE_PRIVATE
         )
+        if (!preferences.getBoolean("initial_maintenance_enqueued_v1", false)) {
+            manager.enqueueUniqueWork(
+                INITIAL_WORK_NAME,
+                ExistingWorkPolicy.KEEP,
+                initial
+            )
+            preferences.edit().putBoolean("initial_maintenance_enqueued_v1", true).commit()
+        }
     }
 }
