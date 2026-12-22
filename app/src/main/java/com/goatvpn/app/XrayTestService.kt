@@ -166,7 +166,7 @@ class XrayTestService : VpnService() {
         private const val IPV6_PROBE_CONNECT_TIMEOUT_MS = 8_000
         private const val IPV6_PROBE_READ_TIMEOUT_MS = 8_000
 
-        private const val IPV6_TEST_DEFAULT_THRESHOLD = 40.0
+        private const val IPV6_TEST_DEFAULT_THRESHOLD = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS
     }
 
     private val dialerController = object : NativeXrayProtectCallback {
