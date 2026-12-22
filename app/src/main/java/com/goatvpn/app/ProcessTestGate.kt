@@ -16,9 +16,9 @@ object ProcessTestGate {
 
     private var ownerJob: Job? = null
     private var ownerPriority: Int = Int.MAX_VALUE
-    private val cancellationHandlers = java.util.concurrent.ConcurrentHashMap<Any, () -> Unit>()
+    private val cancellationHandlers = java.util.concurrent.ConcurrentHashMap<Any, (String) -> Unit>()
 
-    fun registerCancellationHandler(owner: Any, handler: () -> Unit) { cancellationHandlers[owner] = handler }
+    fun registerCancellationHandler(owner: Any, handler: (String) -> Unit) { cancellationHandlers[owner] = handler }
     fun unregisterCancellationHandler(owner: Any) { cancellationHandlers.remove(owner) }
 
     suspend fun <T> run(
@@ -96,7 +96,7 @@ object ProcessTestGate {
             level = "WARN", module = "ProcessTestGate", fields = mapOf("reason" to reason)
         )
         cancellationHandlers.values.toList().forEach { handler ->
-            runCatching { handler.invoke() }.onFailure { error ->
+            runCatching { handler.invoke(reason) }.onFailure { error ->
                 DiagnosticLogger.error(category = "SCHEDULER", event = "TEST_GATE_CANCELLATION_HANDLER_FAILED",
                     module = "ProcessTestGate", error = error, fields = mapOf("reason" to reason))
             }
@@ -113,7 +113,7 @@ object ProcessTestGate {
         val shouldPreempt = synchronized(stateLock) { ownerJob != null && ownerPriority > priority }
         if (!shouldPreempt) return
         cancellationHandlers.values.toList().forEach { handler ->
-            runCatching { handler.invoke() }.onFailure { error ->
+            runCatching { handler.invoke("PREEMPTED_BY_HIGHER_PRIORITY_TEST:$priority") }.onFailure { error ->
                 DiagnosticLogger.error(
                     category = "SCHEDULER",
                     event = "TEST_GATE_CANCELLATION_HANDLER_FAILED",

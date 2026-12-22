@@ -94,8 +94,8 @@ class XrayTestClient(
     private val stateLock = Any()
 
     init {
-        ProcessTestGate.registerCancellationHandler(this) {
-            cancelActiveTestForVpnStart("CANCELLED_BY_VPN_START")
+        ProcessTestGate.registerCancellationHandler(this) { reason ->
+            cancelActiveTestForPreemption(reason)
         }
     }
 
@@ -2443,7 +2443,7 @@ class XrayTestClient(
      * this client's test slot. The slot is released by the real completion
      * reply or service-disconnect callback, never optimistically here.
      */
-    private fun cancelActiveTestForVpnStart(reason: String) {
+    private fun cancelActiveTestForPreemption(reason: String) {
         val runner = activeSingBoxRunner
         val requestId = synchronized(stateLock) { activeSlotRequestId }
         DiagnosticLogger.record(category = "SCHEDULER", event = "TEST_CLIENT_PREEMPT_REQUESTED",
