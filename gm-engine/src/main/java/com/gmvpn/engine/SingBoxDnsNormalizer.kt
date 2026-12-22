@@ -32,7 +32,9 @@ object SingBoxDnsNormalizer {
 
     data class ProxyHostPinResult(
         val resolvedHostCount: Int,
-        val pinnedAddressCount: Int
+        val pinnedAddressCount: Int,
+        val ipv4AddressCount: Int = 0,
+        val ipv6AddressCount: Int = 0
     )
 
     /**
@@ -94,7 +96,7 @@ object SingBoxDnsNormalizer {
             // Apply only to proxy outbounds/endpoints, never direct or DNS routes.
             if (hasHostnameEndpoint) {
                 when (family) {
-                    "AUTO" -> item.put("fallback_delay", "250ms")
+                    "AUTO", "IPV6" -> item.put("fallback_delay", "250ms")
                 }
             }
         }
@@ -150,6 +152,8 @@ object SingBoxDnsNormalizer {
         val dns = config.optJSONObject("dns") ?: JSONObject()
         val hosts = dns.optJSONObject("hosts") ?: JSONObject()
         var pinnedAddressCount = 0
+        var ipv4AddressCount = 0
+        var ipv6AddressCount = 0
         for (hostname in hostnames) {
             val resolved = resolveHost(hostname, family)
             val usable = resolved.distinctBy { it.hostAddress }
@@ -174,13 +178,17 @@ object SingBoxDnsNormalizer {
             val values = JSONArray()
             usable.forEach { address ->
                 values.put(address.hostAddress?.substringBefore('%') ?: address.hostAddress)
+                when (address) {
+                    is Inet4Address -> ipv4AddressCount++
+                    is Inet6Address -> ipv6AddressCount++
+                }
             }
             hosts.put(hostname, values)
             pinnedAddressCount += usable.size
         }
         dns.put("hosts", hosts)
         config.put("dns", dns)
-        return ProxyHostPinResult(hostnames.size, pinnedAddressCount)
+        return ProxyHostPinResult(hostnames.size, pinnedAddressCount, ipv4AddressCount, ipv6AddressCount)
     }
 
     private fun isUsableProxyAddress(address: InetAddress): Boolean {
