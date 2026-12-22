@@ -485,12 +485,11 @@ class ProbeForegroundService : Service() {
             if (!controller.isReady()) break
             val request = pendingManualTests.poll() ?: break
             ProbeCrashLog.mark(this, "MANUAL_TEST_STARTED requestId=${request.requestId} type=${request.type} remaining=${pendingManualTests.size}")
-            broadcastStatus(controller.isReady(), "Manual ${request.type} test started", request.requestId)
+            broadcastStatus(controller.isReady(), "Manual ${request.type} test started")
             updateNotification("Running manual sing-box ${request.type} test over direct Internet")
             if (!controller.isReady()) {
                 pendingManualTests.offer(request)
                 ProbeCrashLog.mark(this, "MANUAL_TEST_REQUEUED requestId=${request.requestId} reason=DIRECT_NETWORK_CHANGED_BEFORE_START")
-                broadcastStatus(false, "Manual test paused: direct network changed; waiting to retry", request.requestId)
                 break
             }
             val networkSnapshot = controller.networkMetadataJson()

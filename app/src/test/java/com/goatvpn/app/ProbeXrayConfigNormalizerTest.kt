@@ -10,7 +10,7 @@ import java.net.InetAddress
 class ProbeXrayConfigNormalizerTest {
     private fun resolve(hostname: String, family: String): List<InetAddress> {
         assertTrue(hostname.isNotBlank())
-        assertTrue(family == XrayIpFamilyPolicy.AUTO)
+        assertTrue(family == XrayIpFamilyPolicy.IPV4)
         return listOf(
             InetAddress.getByName("203.0.113.53"),
             InetAddress.getByName("2001:db8::53")
@@ -73,8 +73,7 @@ class ProbeXrayConfigNormalizerTest {
             .getJSONObject(0).getJSONObject("settings").getJSONArray("vnext")
             .getJSONObject(0).getString("address"))
         val hosts = config.getJSONObject("dns").getJSONObject("hosts")
-        // AUTO intentionally retains both A and AAAA bootstrap records so
-        // Xray can apply Happy Eyeballs to proxy and DNS upstream connections.
+        // Probe currently fails closed to IPv4 until IPv6 reachability is measured.
         for (hostname in listOf("node.example.com", "resolver.example")) {
             val value = hosts.get(hostname)
             val addresses = when (value) {
@@ -83,8 +82,8 @@ class ProbeXrayConfigNormalizerTest {
                 else -> emptyList()
             }
             assertTrue("$hostname must retain its IPv4 bootstrap address", "203.0.113.53" in addresses)
-            assertTrue("$hostname must retain its IPv6 bootstrap address", "2001:db8:0:0:0:0:0:53" in addresses ||
-                "2001:db8::53" in addresses)
+            assertTrue("$hostname must not retain an unverified IPv6 bootstrap address",
+                addresses.none { it.contains(":") })
         }
         assertTrue(result.dnsServerCount >= 3)
     }
