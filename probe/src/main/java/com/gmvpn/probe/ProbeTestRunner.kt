@@ -149,7 +149,7 @@ class ProbeTestRunner(
     }
 
     /**
-     * Runs Health and (only after Health PASS) Speed through one sing-box session.
+     * Runs independent Health and Speed measurements through one core session.
      * The same SOCKS listener is reused; sing-box is shut down once at the end.
      */
     fun runHealthAndSpeed(
