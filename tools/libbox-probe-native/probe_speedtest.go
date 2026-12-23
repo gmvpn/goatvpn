@@ -160,13 +160,14 @@ func (s *CommandServer) DownloadTest(outboundTag string, size int64) (*ProbeSpee
 	finishedAt := time.Now()
 	result.BytesRead = moved
 	result.WarmupBytes = warmupBytes
-	result.Complete = result.Error == "" && moved > 0
 
-	countedBytes := moved - warmupBytes
-	countedStartedAt := warmupEndedAt
-	if warmupEndedAt.IsZero() || countedBytes < moved/2 {
-		countedBytes = moved
-		countedStartedAt = firstByteAt
+	countedBytes := moved
+	countedStartedAt := firstByteAt
+	if !warmupEndedAt.IsZero() &&
+		finishedAt.After(warmupEndedAt) &&
+		moved-warmupBytes >= moved/2 {
+		countedBytes = moved - warmupBytes
+		countedStartedAt = warmupEndedAt
 	}
 	if countedStartedAt.IsZero() {
 		countedStartedAt = requestStarted
@@ -175,10 +176,14 @@ func (s *CommandServer) DownloadTest(outboundTag string, size int64) (*ProbeSpee
 	result.CountedBytes = countedBytes
 	result.TransferMillis = elapsed.Milliseconds()
 	if countedBytes > 0 && elapsed > 0 {
-		result.SpeedBytesPerSecond = float64(countedBytes) / elapsed.Seconds()
+		// Hiddify returns an integer byte/second rate.
+		result.SpeedBytesPerSecond = float64(int64(float64(countedBytes) / elapsed.Seconds()))
 	}
 	if moved == 0 && result.Error == "" {
 		result.Error = "empty response body"
+	} else if result.Error == "" && (countedBytes <= 0 || elapsed <= 0) {
+		result.Error = "no timing"
 	}
+	result.Complete = result.Error == "" && moved > 0 && result.SpeedBytesPerSecond > 0
 	return result, nil
 }
