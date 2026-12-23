@@ -177,14 +177,20 @@ func (c *groupCollector) classify(result groupResult) (*mDNS.Msg, groupOutcome) 
 		}
 		return nil, groupFailed
 	}
-	if result.response.Rcode == mDNS.RcodeServerFailure || result.response.Rcode == mDNS.RcodeRefused {
+	if result.response.Rcode == mDNS.RcodeNameError {
+		if c.fallback == nil {
+			c.fallback = result.response
+		}
+		return nil, groupFallback
+	}
+	if result.response.Rcode != mDNS.RcodeSuccess {
 		if c.firstErr == nil {
 			c.firstErr = E.New(mDNS.RcodeToString[result.response.Rcode], " from ", result.tag)
 		}
 		return nil, groupFailed
 	}
 	filtered, changed := c.transport.filterIgnored(result.response)
-	if hasGroupAnswer(filtered) || (!changed && isGroupNoData(filtered)) {
+	if hasGroupAnswer(filtered) {
 		return filtered, groupAccepted
 	}
 	if changed {
@@ -228,18 +234,6 @@ func hasGroupAnswer(response *mDNS.Msg) bool {
 	default:
 		return true
 	}
-}
-
-func isGroupNoData(response *mDNS.Msg) bool {
-	if response == nil || response.Rcode != mDNS.RcodeSuccess {
-		return false
-	}
-	for _, record := range response.Ns {
-		if _, ok := record.(*mDNS.SOA); ok {
-			return true
-		}
-	}
-	return false
 }
 
 func (t *GroupTransport) filterIgnored(message *mDNS.Msg) (*mDNS.Msg, bool) {
