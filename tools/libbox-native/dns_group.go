@@ -359,7 +359,7 @@ func (t *GroupTransport) exchangeSequential(ctx context.Context, manager adapter
 }
 
 func (t *GroupTransport) exchangeParallel(ctx context.Context, manager adapter.DNSTransportManager, message *mDNS.Msg, callback func(*mDNS.Msg, error)) {
-	t.race(ctx, manager, message, t.serverTags, callback, false)
+	t.raceWithCollector(ctx, manager, message, t.serverTags, &groupCollector{transport: t}, callback, false)
 }
 
 func (t *GroupTransport) exchangeAdaptive(ctx context.Context, manager adapter.DNSTransportManager, message *mDNS.Msg, callback func(*mDNS.Msg, error)) {
@@ -395,12 +395,12 @@ func (t *GroupTransport) exchangeAdaptive(ctx context.Context, manager adapter.D
 		callback(collector.finish())
 		return
 	}
-	t.race(ctx, manager, message, candidates, callback, true)
+	t.raceWithCollector(ctx, manager, message, candidates, &collector, callback, true)
 }
 
-func (t *GroupTransport) race(ctx context.Context, manager adapter.DNSTransportManager, message *mDNS.Msg, tags []string, callback func(*mDNS.Msg, error), electWinner bool) {
+func (t *GroupTransport) raceWithCollector(ctx context.Context, manager adapter.DNSTransportManager, message *mDNS.Msg, tags []string, collector *groupCollector, callback func(*mDNS.Msg, error), electWinner bool) {
 	if len(tags) == 0 {
-		callback(nil, E.New("DNS group has no members"))
+		callback(collector.finish())
 		return
 	}
 	raceContext, cancel := context.WithCancel(ctx)
@@ -410,7 +410,6 @@ func (t *GroupTransport) race(ctx context.Context, manager adapter.DNSTransportM
 			results <- t.exchangeOne(raceContext, manager, memberTag, message)
 		}(tag)
 	}
-	collector := &groupCollector{transport: t}
 	for range tags {
 		select {
 		case <-ctx.Done():
