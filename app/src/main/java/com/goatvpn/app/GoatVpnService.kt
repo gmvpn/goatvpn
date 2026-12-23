@@ -789,47 +789,6 @@ class GoatVpnService : VpnService() {
             )
         )
         return XrayIpFamilyPolicy.IPV4
-
-        @Suppress("UNREACHABLE_CODE")
-        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val network = physicalNetworkCandidates(manager).firstOrNull()
-            ?: run {
-                DiagnosticLogger.record(
-                    category = "DNS",
-                    event = "IP_FAMILY_POLICY_SELECTED",
-                    module = "GoatVpnService",
-                    fields = mapOf(
-                        "selectedPolicy" to XrayIpFamilyPolicy.IPV4,
-                        "bootstrapIpFamily" to XrayIpFamilyPolicy.IPV4,
-                        "applicationDnsFamily" to XrayIpFamilyPolicy.AUTO,
-                        "mode" to "DUAL_STACK_ADAPTIVE",
-                        "reason" to "NO_PHYSICAL_NETWORK_FOR_IPV6_VERIFICATION",
-                        "fallbackPolicy" to "IPV4_BOOTSTRAP_ONLY_APP_DNS_DUAL_STACK"
-                    )
-                )
-                return XrayIpFamilyPolicy.IPV4
-            }
-        val capability = probePhysicalIpFamily(network)
-        DiagnosticLogger.record(
-            category = "DNS",
-            event = "IP_FAMILY_POLICY_SELECTED",
-            module = "GoatVpnService",
-            fields = mapOf(
-                "networkHandle" to network.networkHandle,
-                "ipv4Reachable" to capability.ipv4Reachable,
-                "ipv6Reachable" to capability.ipv6Reachable,
-                "selectedPolicy" to capability.preferredFamily,
-                "bootstrapIpFamily" to capability.preferredFamily,
-                "applicationDnsFamily" to XrayIpFamilyPolicy.AUTO,
-                "mode" to "DUAL_STACK_ADAPTIVE",
-                "physicalIpv4Reachable" to capability.ipv4Reachable,
-                "physicalIpv6Reachable" to capability.ipv6Reachable,
-                "tunIpv4Enabled" to true,
-                "tunIpv6Enabled" to true,
-                "fallbackPolicy" to "BOOTSTRAP_FAMILY_ONLY_APP_DNS_DUAL_STACK"
-            )
-        )
-        return capability.preferredFamily
     }
 
     private fun resolveProxyHostOnPhysicalNetwork(hostname: String, family: String): List<InetAddress> {
