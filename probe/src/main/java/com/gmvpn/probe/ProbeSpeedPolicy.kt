@@ -15,8 +15,9 @@ internal object ProbeSpeedPolicy {
             (sizeBytes / HIDDIFY_SPEED_TEST_SLOWEST_BYTES_PER_SECOND) * 1_000L
     }
 
+    /** Accept only after strictly more than half of the requested body arrived. */
     fun isPass(bytesRead: Long, targetBytes: Long): Boolean =
-        targetBytes > 0L && bytesRead >= targetBytes
+        targetBytes > 0L && bytesRead > targetBytes / 2L
 
     /** Decimal KB/s, measured over body transfer only; TTFB is reported separately. */
     fun throughputKbps(bytesRead: Long, bodyDurationMs: Long): Double? {

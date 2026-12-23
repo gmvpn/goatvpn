@@ -68,7 +68,7 @@ class ManualTestActivity : Activity() {
             setPadding(0, 0, 0, 18)
         }
         val description = TextView(this).apply {
-            text = "Paste a VLESS, VMess, Trojan, Shadowsocks or Hysteria2 share URL. Health and Download run through one embedded core session; both results are shown separately."
+            text = "Paste a VLESS, VMess, Trojan, Shadowsocks or Hysteria2 share URL. The proxy download is measured through its selected engine; more than 50% of the target body is accepted as PASS."
             textSize = 14f
             setPadding(0, 0, 0, 16)
         }
@@ -157,7 +157,7 @@ class ManualTestActivity : Activity() {
         testButton.isEnabled = false
         testButton.text = "Testing…"
         status.text = "Queued. If an automatic config is running, this test will start after that config finishes."
-        result.text = "The test result will appear here when the sing-box download finishes."
+        result.text = "The result will appear here when the proxy download test finishes."
         refreshDiagnostics()
 
         val serviceIntent = Intent(this, ProbeForegroundService::class.java)
@@ -240,9 +240,7 @@ class ManualTestActivity : Activity() {
             append("Direct control speed: ").append(json.opt("directSpeedKbps") ?: "—").append(" KB/s\n")
             append("Bytes read: ").append(json.optLong("bytesRead", 0L)).append('\n')
             append("TTFB: ").append(json.opt("ttfbMs") ?: "—").append(" ms\n")
-            append("Health: ").append(json.optString("healthStatus", "—")).append(" (")
-                .append(json.opt("healthDurationMs") ?: "—").append(" ms)\\n")
-            append("Speed: ").append(json.optString("speedStatus", "—")).append(" (")
+            append("Speed verdict: ").append(json.optString("speedStatus", json.optString("status", "—"))).append(" (")
                 .append(json.opt("speedDurationMs") ?: "—").append(" ms)\\n")
             append("Reason: ").append(json.optString("reason").ifBlank { "—" })
         }

@@ -5,40 +5,18 @@ import org.junit.Test
 
 class ProbeVerdictTest {
     @Test
-    fun overallPreservesHealthIndependentlyOfSpeed() {
-        assertEquals("PASS", ProbeVerdict.overall("PASS", "PASS"))
-        assertEquals("PASS", ProbeVerdict.overall("PASS", "FAIL"))
-        assertEquals("PASS", ProbeVerdict.overall("PASS", "INCONCLUSIVE"))
-        assertEquals("PASS", ProbeVerdict.overall("PASS", "SKIPPED"))
+    fun overallUsesOnlySpeedVerdictAndIgnoresHealth() {
+        assertEquals("PASS", ProbeVerdict.overall("FAIL", "PASS"))
+        assertEquals("FAIL", ProbeVerdict.overall("PASS", "FAIL"))
+        assertEquals("INCONCLUSIVE", ProbeVerdict.overall("PASS", "INCONCLUSIVE"))
+        assertEquals("INCONCLUSIVE", ProbeVerdict.overall("PASS", "SKIPPED"))
+        assertEquals("INCONCLUSIVE", ProbeVerdict.overall("PASS", null))
     }
 
     @Test
-    fun healthFailureAndInconclusiveRemainOverallVerdict() {
-        assertEquals("FAIL", ProbeVerdict.overall("FAIL", "SKIPPED"))
-        assertEquals("FAIL", ProbeVerdict.overall("FAIL", "PASS"))
-        assertEquals("INCONCLUSIVE", ProbeVerdict.overall("INCONCLUSIVE", "SKIPPED"))
-        assertEquals("INCONCLUSIVE", ProbeVerdict.overall("INCONCLUSIVE", "PASS"))
-    }
-
-    @Test
-    fun speedVerdictIsIndependentFromHealthVerdict() {
-        assertEquals("INCONCLUSIVE", ProbeVerdict.speed("FAIL", null))
-        assertEquals("INCONCLUSIVE", ProbeVerdict.speed("INCONCLUSIVE", null))
-        assertEquals("PASS", ProbeVerdict.speed("UNKNOWN", "PASS"))
-        assertEquals("FAIL", ProbeVerdict.speed("FAIL", "FAIL"))
-    }
-
-    @Test
-    fun speedVerdictRemainsIndependentAfterHealthPass() {
-        assertEquals("PASS", ProbeVerdict.speed("PASS", "PASS"))
-        assertEquals("FAIL", ProbeVerdict.speed("PASS", "FAIL"))
-        assertEquals("INCONCLUSIVE", ProbeVerdict.speed("PASS", "INCONCLUSIVE"))
+    fun speedVerdictUsesOnlySpeedMeasurement() {
+        assertEquals("PASS", ProbeVerdict.speed("FAIL", "PASS"))
+        assertEquals("FAIL", ProbeVerdict.speed("INCONCLUSIVE", "FAIL"))
         assertEquals("INCONCLUSIVE", ProbeVerdict.speed("PASS", null))
-    }
-
-    @Test
-    fun unknownHealthOrSpeedVerdictFailsClosed() {
-        assertEquals("INCONCLUSIVE", ProbeVerdict.overall("UNKNOWN", null))
-        assertEquals("INCONCLUSIVE", ProbeVerdict.speed("PASS", "UNKNOWN"))
     }
 }

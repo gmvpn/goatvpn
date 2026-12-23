@@ -302,43 +302,25 @@ class ProbeForegroundService : Service() {
                         val deadlineNs = started + TimeUnit.SECONDS.toNanos(120)
                         val networkSnapshot = controller.networkMetadataJson()
                         ProbeCrashLog.mark(this, "PROBE_CONFIG_NETWORK_SNAPSHOT batch=${job.batchId} jobId=${config.jobId} network=$networkSnapshot")
-                        var health: ProbeTestRunner.Result? = null
                         var speed: ProbeTestRunner.Result? = null
-                        var healthDurationMs: Long? = null
                         var speedDurationMs: Long? = null
                         var failure: String? = null
-                        var healthProcessBound = false
                         try {
                             if (!controller.isReady()) throw IllegalStateException("Direct network is not ready")
                             val remaining = TimeUnit.NANOSECONDS.toMillis(
                                 (deadlineNs - System.nanoTime()).coerceAtLeast(1L)
                             )
-                            val combined = runner?.runHealthAndSpeed(config.configLink, remaining)
+                            val speedStarted = System.nanoTime()
+                            speed = runner?.run("SPEED", config.configLink, remaining)
                                 ?: throw IllegalStateException("Probe runner is unavailable")
-                            health = combined.health
-                            speed = combined.speed
-                            healthDurationMs = combined.healthDurationMs
-                            speedDurationMs = combined.speedDurationMs
-                            healthProcessBound = controller.isSameNetwork(networkSnapshot)
-                            if (!healthProcessBound) {
-                                // A proxy measurement made while the verified
-                                // network binding is lost cannot be published as
-                                // a trustworthy PASS, even if an earlier request
-                                // in the combined test succeeded.
-                                val networkFailure = "Direct network was lost during the combined Health/Speed test"
-                                health = health.copy(
-                                    status = "INCONCLUSIVE",
-                                    reason = listOfNotNull(health.reason, networkFailure).joinToString("; ")
-                                )
+                            speedDurationMs = ((System.nanoTime() - speedStarted) / 1_000_000L).coerceAtLeast(0L)
+                            if (!controller.isSameNetwork(networkSnapshot)) {
+                                val networkFailure = "Direct network changed during Speed test; measurement discarded"
                                 speed = speed?.copy(
                                     status = "INCONCLUSIVE",
                                     reason = listOfNotNull(speed?.reason, networkFailure).joinToString("; ")
                                 )
                                 failure = networkFailure
-                            } else if (health.status != "PASS") {
-                                failure = health.reason ?: "Health stage did not pass"
-                            } else if (speed == null) {
-                                failure = "Health passed but Speed did not produce a result"
                             }
                         } catch (error: Exception) {
                             failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
@@ -346,27 +328,26 @@ class ProbeForegroundService : Service() {
                         if (isServiceStopping || Thread.currentThread().isInterrupted) {
                             throw InterruptedException("Probe stopped during config test; current config retained for retry")
                         }
-                        val speedStatus = ProbeVerdict.speed(health?.status, speed?.status)
-                        val overall = ProbeVerdict.overall(health?.status, speedStatus)
+                        val speedStatus = ProbeVerdict.speed("SKIPPED", speed?.status)
+                        val overall = ProbeVerdict.overall("SKIPPED", speedStatus)
                         val duration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
-                        val failureReason = listOfNotNull(failure, health?.reason, speed?.reason).distinct().joinToString(" | ")
-                        ProbeCrashLog.mark(this, "PROBE_CONFIG_STAGES batch=${job.batchId} jobId=${config.jobId} health=${health?.status ?: "MISSING"} speed=${speed?.status ?: "SKIPPED"} healthMs=${healthDurationMs ?: -1L} speedMs=${speedDurationMs ?: -1L} healthBytes=${health?.bytesRead ?: 0L} speedBytes=${speed?.bytesRead ?: 0L} healthKbps=${health?.speedKbps} speedKbps=${speed?.speedKbps} reason=${failureReason.take(500)}")
+                        val failureReason = listOfNotNull(failure, speed?.reason).distinct().joinToString(" | ")
+                        ProbeCrashLog.mark(this, "PROBE_CONFIG_STAGES batch=${job.batchId} jobId=${config.jobId} health=SKIPPED speed=${speed?.status ?: "MISSING"} healthMs=-1 speedMs=${speedDurationMs ?: -1L} healthBytes=0 speedProxyBytes=${speed?.bytesRead ?: 0L} speedKbps=${speed?.speedKbps} directSpeedKbps=${speed?.directSpeedKbps} reason=${failureReason.take(500)}")
                         val result = JSONObject()
                             .put("schema_version", 1)
                             .put("job_id", config.jobId)
                             .put("link_hash", config.linkHash)
                             .put("probe_id", store.probeId())
                             .put("status", overall)
-                            .put("health_status", health?.status ?: "INCONCLUSIVE")
+                            .put("health_status", "SKIPPED")
                             .put("speed_status", speedStatus)
                             .put("speed_kbps", speed?.speedKbps ?: JSONObject.NULL)
-                            // PASS means the proxy completed the exact 256 KiB target.
-                            .put("speed_bytes", speed?.let { if (it.status == "PASS") 262144L else 0L } ?: JSONObject.NULL)
-                            .put("direct_speed_kbps", speed?.directSpeedKbps ?: health?.directSpeedKbps ?: JSONObject.NULL)
-                            .put("health_ttfb_ms", health?.ttfbMs ?: JSONObject.NULL)
+                            .put("speed_bytes", speed?.bytesRead ?: 0L)
+                            .put("direct_speed_kbps", speed?.directSpeedKbps ?: JSONObject.NULL)
+                            .put("health_ttfb_ms", JSONObject.NULL)
                             .put("speed_ttfb_ms", speed?.ttfbMs ?: JSONObject.NULL)
                             .put("queue_wait_ms", queueWaitMs)
-                            .put("health_duration_ms", healthDurationMs ?: JSONObject.NULL)
+                            .put("health_duration_ms", JSONObject.NULL)
                             .put("speed_duration_ms", speedDurationMs ?: JSONObject.NULL)
                             .put("duration_ms", duration)
                             .put("failure_reason", if (failureReason.isBlank()) JSONObject.NULL else failureReason)
@@ -486,7 +467,7 @@ class ProbeForegroundService : Service() {
             val request = pendingManualTests.poll() ?: break
             ProbeCrashLog.mark(this, "MANUAL_TEST_STARTED requestId=${request.requestId} type=${request.type} remaining=${pendingManualTests.size}")
             broadcastStatus(controller.isReady(), "Manual ${request.type} test started", request.requestId)
-            updateNotification("Running manual sing-box ${request.type} test over direct Internet")
+            updateNotification("Running manual Speed test over direct Internet")
             if (!controller.isReady()) {
                 pendingManualTests.offer(request)
                 ProbeCrashLog.mark(this, "MANUAL_TEST_REQUEUED requestId=${request.requestId} reason=DIRECT_NETWORK_CHANGED_BEFORE_START")
@@ -501,30 +482,17 @@ class ProbeForegroundService : Service() {
                 if (activeRunner == null) {
                     ProbeTestRunner.Result(request.type, "INCONCLUSIVE", null, null, null, null,
                         null, null, 0, null, "Probe runner is unavailable")
-                } else if (request.combined) {
-                    val combined = activeRunner.runHealthAndSpeed(request.shareLink)
-                    val speedStatus = ProbeVerdict.speed(combined.health.status, combined.speed?.status)
-                    val overallStatus = ProbeVerdict.overall(combined.health.status, speedStatus)
-                    val speedResult = combined.speed
-                    ProbeTestRunner.Result(
-                        type = request.type,
-                        status = overallStatus,
-                        directHealthy = combined.health.directHealthy,
-                        selectedTarget = speedResult?.selectedTarget ?: combined.health.selectedTarget,
-                        speedKbps = speedResult?.speedKbps,
-                        directSpeedKbps = speedResult?.directSpeedKbps,
-                        target1SpeedKbps = speedResult?.target1SpeedKbps,
-                        target2SpeedKbps = speedResult?.target2SpeedKbps,
-                        bytesRead = combined.health.bytesRead + (speedResult?.bytesRead ?: 0L),
-                        ttfbMs = speedResult?.ttfbMs ?: combined.health.ttfbMs,
-                        reason = "HEALTH=${combined.health.status}: ${combined.health.reason ?: "—"}; SPEED=$speedStatus: ${speedResult?.reason ?: "no speed result"}",
-                        healthStatus = combined.health.status,
-                        speedStatus = speedStatus,
-                        healthDurationMs = combined.healthDurationMs,
-                        speedDurationMs = combined.speedDurationMs
-                    )
                 } else {
-                    activeRunner.run(request.type, request.shareLink)
+                    val speedResult = activeRunner.run("SPEED", request.shareLink)
+                    speedResult.copy(
+                        healthStatus = "SKIPPED",
+                        speedStatus = speedResult.status,
+                        reason = speedResult.reason ?: if (speedResult.status == "PASS") {
+                            "Speed download accepted by the >50% transfer rule"
+                        } else {
+                            "Speed test finished with ${speedResult.status}"
+                        }
+                    )
                 }
             } catch (error: Exception) {
                 Log.e(TAG, "MANUAL_TEST_FAILED requestId=${request.requestId}", error)
@@ -535,6 +503,7 @@ class ProbeForegroundService : Service() {
             val sameNetwork = controller.isSameNetwork(networkSnapshot)
             val result = if (sameNetwork) measuredResult else measuredResult.copy(
                 status = "INCONCLUSIVE",
+                speedStatus = "INCONCLUSIVE",
                 reason = listOfNotNull(measuredResult.reason, "Default network changed during manual test; result discarded").joinToString("; ")
             )
             ProbeCrashLog.mark(this, "MANUAL_TEST_NETWORK_VALIDATION requestId=${request.requestId} sameNetwork=$sameNetwork startNetwork=$networkSnapshot")

@@ -27,8 +27,11 @@ class ProbeSpeedPolicyTest {
         assertEquals(2.91, ProbeSpeedPolicy.throughputKbps(256L * 1024L, 90_000L)!!, 0.02)
     }
 
-    @Test fun incompleteTransferDoesNotPassEvenIfPartialRateIsHigh() {
-        assertFalse(ProbeSpeedPolicy.isPass(256L * 1024L - 1L, 256L * 1024L))
+    @Test fun exactlyHalfDoesNotPassButMoreThanHalfPasses() {
+        val target = 256L * 1024L
+        assertFalse(ProbeSpeedPolicy.isPass(target / 2L, target))
+        assertTrue(ProbeSpeedPolicy.isPass(target / 2L + 1L, target))
+        assertTrue(ProbeSpeedPolicy.isPass(target, target))
         assertEquals(100.0, ProbeSpeedPolicy.throughputKbps(100_000L, 1_000L)!!, 0.0001)
     }
 

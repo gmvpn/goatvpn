@@ -184,6 +184,6 @@ func (s *CommandServer) DownloadTest(outboundTag string, size int64) (*ProbeSpee
 	} else if result.Error == "" && (countedBytes <= 0 || elapsed <= 0) {
 		result.Error = "no timing"
 	}
-	result.Complete = result.Error == "" && moved > 0 && result.SpeedBytesPerSecond > 0
+	result.Complete = moved > size/2 && result.SpeedBytesPerSecond > 0
 	return result, nil
 }

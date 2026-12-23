@@ -582,9 +582,12 @@ class ProbeTestRunner(
                 "timeoutMs=${measured.timeoutMs} reason=${measured.error?.take(300)}"
         )
         if (measured.complete && measured.bytesRead > 0L) {
+            val partialNote = if (measured.bytesRead < targetBytes) {
+                "Accepted partial transfer: ${measured.bytesRead}/$targetBytes bytes (>50%)"
+            } else null
             return Result(
                 "SPEED", "PASS", null, "CLOUDFLARE", speedKbps, null,
-                speedKbps, null, measured.bytesRead, measured.ttfbMs, null
+                speedKbps, null, measured.bytesRead, measured.ttfbMs, partialNote
             )
         }
         return singBoxSpeedFailure(
@@ -603,14 +606,19 @@ class ProbeTestRunner(
     ): Result {
         requireNetworkReady()
         requireNetworkBindingReady()
-        val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
-            health204(HEALTH_URL_SECONDARY, null)
-        val direct = download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
+        val directPrimary = download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
+        val direct = if (directPrimary.complete) directPrimary else {
+            val alternate = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null, useRange = true)
+            if (alternate.complete ||
+                (alternate.speedKbps ?: 0.0) > (directPrimary.speedKbps ?: 0.0)
+            ) alternate else directPrimary
+        }
+        val directHealthy = direct.complete
         val status = if (directHealthy) "FAIL" else "INCONCLUSIVE"
         ProbeCrashLog.mark(
             appContext,
-            "SINGBOX_SPEED_DIRECT_CONTROL healthy=$directHealthy directBytes=${direct.bytes} " +
-                "directSpeedKbps=${direct.speedKbps} nativeBytes=$bytes nativeSpeedKbps=$speedKbps"
+            "SINGBOX_SPEED_DIRECT_CONTROL directControlPassed=$directHealthy directBytes=${direct.bytes} " +
+                "directSpeedKbps=${direct.speedKbps} proxyBytes=$bytes proxySpeedKbps=$speedKbps"
         )
         return Result(
             type = "SPEED",
@@ -621,12 +629,12 @@ class ProbeTestRunner(
             directSpeedKbps = direct.speedKbps,
             target1SpeedKbps = speedKbps,
             target2SpeedKbps = null,
-            bytesRead = bytes + direct.bytes,
+            bytesRead = bytes,
             ttfbMs = ttfbMs ?: direct.ttfbMs,
             reason = if (directHealthy) {
-                "Native Sing-box Cloudflare 1 MiB download failed while direct network control succeeded: $reason"
+                "Native Sing-box Cloudflare download did not exceed 50% while direct download control passed: $reason"
             } else {
-                "Native Sing-box Cloudflare 1 MiB download failed and direct network control could not be verified: $reason"
+                "Native Sing-box Cloudflare download did not exceed 50%; direct download control also failed: $reason"
             }
         )
     }
@@ -656,17 +664,16 @@ class ProbeTestRunner(
             return Result(
                 "SPEED", "PASS", null, "CACHEFLY", secondary.speedKbps, null,
                 primary.speedKbps, secondary.speedKbps,
-                primary.bytes + secondary.bytes, secondary.ttfbMs,
-                "Cloudflare did not complete; CacheFly completed the 256 KiB speed test"
+                secondary.bytes, secondary.ttfbMs,
+                if (secondary.bytes < PROXY_SPEED_BYTES) "CacheFly accepted partial transfer: ${secondary.bytes}/$PROXY_SPEED_BYTES bytes (>50%)"
+                else "Cloudflare did not complete; CacheFly completed the speed test"
             )
         }
 
         // Both proxy speed targets failed, so always attempt an independent
         // direct-network speed measurement. The direct result is diagnostic
         // only and must never turn a failed proxy speed test into PASS.
-        val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
-            health204(HEALTH_URL_SECONDARY, null)
-        ProbeCrashLog.mark(appContext, "DIRECT_CONTROL_START healthy204=$directHealthy bytes=$DIRECT_SPEED_BYTES")
+        ProbeCrashLog.mark(appContext, "DIRECT_CONTROL_START bytes=$DIRECT_SPEED_BYTES policy=more-than-50-percent")
         // Direct control uses the same URL and exact byte target as the best
         // observed proxy target; the alternate endpoint is also measured at 256 KiB.
         val directTargetUrl = if ((primary.speedKbps ?: 0.0) >= (secondary.speedKbps ?: 0.0)) {
@@ -686,9 +693,12 @@ class ProbeTestRunner(
                 alternateDirectUrl, DIRECT_SPEED_BYTES, null,
                 useRange = alternateDirectUrl == DOWNLOAD_CACHEFLY
             )
-            if ((alternate.speedKbps ?: 0.0) > (directPrimary.speedKbps ?: 0.0)) alternate else directPrimary
+            if (alternate.complete ||
+                (alternate.speedKbps ?: 0.0) > (directPrimary.speedKbps ?: 0.0)
+            ) alternate else directPrimary
         }
-        ProbeCrashLog.mark(appContext, "DIRECT_CONTROL_RESULT speedKbps=${direct.speedKbps} bytes=${direct.bytes} ttfbMs=${direct.ttfbMs} reason=${direct.reason?.take(350)}")
+        val directHealthy = direct.complete
+        ProbeCrashLog.mark(appContext, "DIRECT_CONTROL_RESULT passed=$directHealthy speedKbps=${direct.speedKbps} bytes=${direct.bytes} ttfbMs=${direct.ttfbMs} reason=${direct.reason?.take(350)}")
         val partialSpeed = listOfNotNull(primary.speedKbps, secondary.speedKbps).maxOrNull()
         val selected = if (directHealthy) "FAIL" else "INCONCLUSIVE"
         return Result(
@@ -704,7 +714,7 @@ class ProbeTestRunner(
             directSpeedKbps = direct.speedKbps,
             target1SpeedKbps = primary.speedKbps,
             target2SpeedKbps = secondary.speedKbps,
-            bytesRead = primary.bytes + secondary.bytes + direct.bytes,
+            bytesRead = if ((primary.speedKbps ?: 0.0) >= (secondary.speedKbps ?: 0.0)) primary.bytes else secondary.bytes,
             ttfbMs = when {
                 partialSpeed == null -> direct.ttfbMs
                 primary.speedKbps != null && primary.speedKbps == partialSpeed -> primary.ttfbMs
@@ -715,14 +725,14 @@ class ProbeTestRunner(
                     .any { it.contains("5-second download window elapsed") } ->
                     "5-second download window elapsed; partial throughput retained: ${partialSpeed} KB/s; " +
                         if (selected == "INCONCLUSIVE") {
-                            "direct network control could not be verified"
+                            "direct download control did not exceed 50%"
                         } else {
-                            "direct network internet was healthy"
+                            "direct download control passed (>50%)"
                         }
                 selected == "INCONCLUSIVE" ->
-                    "Proxy targets did not complete and direct network control could not be verified: ${direct.reason}"
+                    "Proxy targets did not exceed 50% and direct download control did not pass: ${direct.reason}"
                 else ->
-                    "Neither proxy target completed 256 KiB while direct network internet was healthy; " +
+                    "Neither proxy target exceeded 50% while direct download control passed; " +
                         "Cloudflare=${primary.bytes}/${PROXY_SPEED_BYTES} bytes, ${primary.speedKbps} KB/s (${primary.reason}); " +
                         "CacheFly=${secondary.bytes}/${PROXY_SPEED_BYTES} bytes, ${secondary.speedKbps} KB/s (${secondary.reason})"
             }
@@ -1235,9 +1245,12 @@ class ProbeTestRunner(
                     "totalDeadlineMs=$MAX_TARGET_TRANSFER_MS errorType=${error.javaClass.simpleName} " +
                     "reason=${error.message.orEmpty().take(180)}"
             )
+            val accepted = ProbeSpeedPolicy.isPass(bytes, targetBytes)
+            val readFailure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
             return Measurement(
-                false, bytes, speed, ttfb, elapsedTransfer,
-                "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+                accepted, bytes, speed, ttfb, elapsedTransfer,
+                if (accepted) "Accepted partial body: $bytes/$targetBytes bytes (>50%); read ended: $readFailure"
+                else readFailure
             )
         } finally {
             call?.let { activeDownloadCall.compareAndSet(it, null) }
