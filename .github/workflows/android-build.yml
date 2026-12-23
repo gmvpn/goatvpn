@@ -52,6 +52,14 @@ jobs:
           cmp shared-engine/fixtures/extended-protocol-matrix.json gm-engine/src/test/resources/extended-protocol-matrix.json
           cmp shared-engine/fixtures/extended-protocol-matrix.json probe/src/test/resources/extended-protocol-matrix.json
 
+      - name: Checkout pinned sing-box source for custom DNS transport
+        uses: actions/checkout@v4
+        with:
+          repository: SagerNet/sing-box
+          ref: v1.14.9
+          path: sing-box
+          fetch-depth: 1
+
       - name: Checkout pinned libXray source
         uses: actions/checkout@v4
         with:
@@ -69,12 +77,40 @@ jobs:
         working-directory: libxray
         run: go test ./nodep
 
+      - name: Set up Android SDK for native libbox
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
+
       - name: Set up Android NDK
         id: ndk
         uses: nttld/setup-ndk@v1
         with:
           ndk-version: r30
           add-to-path: true
+
+
+      - name: Install gomobile toolchain
+        run: |
+          go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.12
+          go install github.com/sagernet/gomobile/cmd/gobind@v0.1.12
+
+      - name: Patch and build GoatVPN custom libbox AAR
+        working-directory: sing-box
+        env:
+          GOTOOLCHAIN: local
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          set -euo pipefail
+          python3 "$GITHUB_WORKSPACE/tools/libbox-native/apply.py" "$GITHUB_WORKSPACE/sing-box"
+          go mod download
+          go test ./dns/transport
+          go run ./cmd/internal/build_libbox -target android
+          test -s libbox.aar
+          mkdir -p "$GITHUB_WORKSPACE/app/libs"
+          cp libbox.aar "$GITHUB_WORKSPACE/app/libs/libbox.aar"
+          sha256sum "$GITHUB_WORKSPACE/app/libs/libbox.aar"
+
 
       - name: Build and package Xray JNI runtime (arm64-v8a)
         working-directory: libxray
