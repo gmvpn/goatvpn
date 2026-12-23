@@ -1445,6 +1445,7 @@ class GoatVpnService : VpnService() {
                 "CACHEFLY" to "https://cachefly.cachefly.net/50mb.test"
             )
             val failures = mutableListOf<String>()
+            val successfulTargets = mutableListOf<String>()
             for ((target, address) in targets) {
                 var connection: HttpURLConnection? = null
                 var bytesRead = 0
@@ -1501,9 +1502,10 @@ class GoatVpnService : VpnService() {
                                     "networkHandle" to vpnNetwork.networkHandle
                                 )
                             )
-                            return@withContext true
+                            successfulTargets += target
+                        } else {
+                            failure = "INCOMPLETE_BODY_$bytesRead/16384"
                         }
-                        failure = "INCOMPLETE_BODY_$bytesRead/16384"
                     }
                 } catch (error: Exception) {
                     failureKind = when (error) {
@@ -1518,6 +1520,7 @@ class GoatVpnService : VpnService() {
                 } finally {
                     runCatching { connection?.disconnect() }
                 }
+                if (target in successfulTargets) continue
                 failures += "$target=$failureKind:$failure"
                 DiagnosticLogger.record(
                     category = "ACTIVE",
@@ -1539,6 +1542,25 @@ class GoatVpnService : VpnService() {
                         "vpnDnsServers" to vpnDnsServers
                     )
                 )
+            }
+
+            if (successfulTargets.isNotEmpty()) {
+                val failedTargets = targets.map { it.first }.filterNot { it in successfulTargets }
+                DiagnosticLogger.record(
+                    category = "ACTIVE",
+                    event = "ACTIVE_CORE_SMOKE_TEST_SUMMARY",
+                    module = "GoatVpnService",
+                    fields = mapOf(
+                        "configId" to configId,
+                        "engine" to activeEngine,
+                        "status" to if (failedTargets.isEmpty()) "PASS" else "PASS_PARTIAL",
+                        "successfulTargets" to successfulTargets,
+                        "failedTargets" to failedTargets,
+                        "failureDetails" to failures,
+                        "networkHandle" to vpnNetwork.networkHandle
+                    )
+                )
+                return@withContext true
             }
 
             DiagnosticLogger.record(
