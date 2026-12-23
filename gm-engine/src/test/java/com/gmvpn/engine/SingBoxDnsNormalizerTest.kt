@@ -846,7 +846,10 @@ class SingBoxDnsNormalizerTest {
                 .put("servers", JSONArray()
                     .put(JSONObject().put("type", "local").put("tag", "local-dns").put("prefer_go", true))
                     .put(JSONObject().put("type", "https").put("tag", "remote-dns")
-                        .put("server", "1.1.1.1").put("path", "/dns-query"))))
+                        .put("server", "1.1.1.1").put("path", "/dns-query")))
+                .put("rules", JSONArray().put(JSONObject()
+                    .put("domain_suffix", JSONArray().put("internal.example"))
+                    .put("server", "local-dns"))))
             .put("outbounds", JSONArray().put(JSONObject()
                 .put("type", "vless").put("tag", "proxy").put("server", "203.0.113.8")))
             .put("route", JSONObject().put("final", "proxy"))
@@ -864,7 +867,10 @@ class SingBoxDnsNormalizerTest {
             .map { dns.getJSONArray("servers").getJSONObject(it) }
             .first { it.getString("tag") == "remote-dns" }
         assertEquals("proxy", remote.getString("detour"))
-        assertTrue(dns.getJSONArray("rules").length() > 0)
+        val rules = dns.getJSONArray("rules")
+        val splitDnsRule = (0 until rules.length()).map { rules.getJSONObject(it) }
+            .first { it.optJSONArray("domain_suffix")?.optString(0) == "internal.example" }
+        assertEquals("local-dns", splitDnsRule.getString("server"))
     }
 
     @Test
