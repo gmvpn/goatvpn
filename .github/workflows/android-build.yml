@@ -82,6 +82,10 @@ jobs:
         with:
           packages: "platform-tools"
 
+      - name: Install Android platform for gomobile
+        run: |
+          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
       - name: Set up Android NDK
         id: ndk
         uses: nttld/setup-ndk@v1
@@ -103,6 +107,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 "$GITHUB_WORKSPACE/tools/libbox-native/apply.py" "$GITHUB_WORKSPACE/sing-box"
+          gofmt -w dns/transport/group.go dns/transport/group_goatvpn_test.go constant/dns.go option/dns.go include/registry.go
           go mod download
           go test ./dns/transport
           go run ./cmd/internal/build_libbox -target android
