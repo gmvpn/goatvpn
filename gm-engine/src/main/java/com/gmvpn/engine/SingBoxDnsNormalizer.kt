@@ -485,11 +485,19 @@ object SingBoxDnsNormalizer {
             }
 
             if (remoteMembers.size >= 2) {
-                val groupTag = uniqueTag("gm-remote-dns-group", existingTags)
                 val members = JSONArray()
                 remoteMembers.forEach(members::put)
-                val group = JSONObject()
-                    .put("type", "group")
+                val existingManagedGroup = (0 until servers.length())
+                    .mapNotNull { servers.optJSONObject(it) }
+                    .firstOrNull {
+                        it.optString("type") == "group" &&
+                            it.optString("tag").startsWith("gm-remote-dns-group")
+                    }
+                val groupTag = existingManagedGroup?.optString("tag")
+                    ?.takeIf(String::isNotBlank)
+                    ?: uniqueTag("gm-remote-dns-group", existingTags)
+                val group = existingManagedGroup ?: JSONObject()
+                group.put("type", "group")
                     .put("tag", groupTag)
                     .put("servers", members)
                     .put("mode", "sequential")
@@ -501,7 +509,7 @@ object SingBoxDnsNormalizer {
                             .put("10.10.34.0/24")
                             .put("2001:4188:2:600:10:10:34:0/120")
                     )
-                servers.put(group)
+                if (existingManagedGroup == null) servers.put(group)
                 existingTags.add(groupTag)
                 dns.put("final", groupTag)
             }
