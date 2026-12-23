@@ -163,7 +163,7 @@ internal object XrayIpFamilyPolicy {
             if (outboundNeedsUseIp) {
                 val stream = outbound.optJSONObject("streamSettings") ?: JSONObject()
                 val sockopt = stream.optJSONObject("sockopt") ?: JSONObject()
-                sockopt.put("domainStrategy", "UseIP")
+                sockopt.put("domainStrategy", dnsQueryStrategy(family))
                 sockopt.put(
                     "happyEyeballs",
                     JSONObject()
@@ -237,7 +237,7 @@ internal object XrayIpFamilyPolicy {
         require(bootstrapFamily == AUTO || bootstrapFamily == IPV4 || bootstrapFamily == IPV6) {
             "Unsupported bootstrap IP family: $bootstrapFamily"
         }
-        return AUTO
+        return IPV4
     }
 
     /** Global strategy retains both families for static hosts and Happy Eyeballs. */
