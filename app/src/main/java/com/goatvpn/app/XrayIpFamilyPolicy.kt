@@ -227,6 +227,19 @@ internal object XrayIpFamilyPolicy {
             ?: throw IllegalArgumentException("Invalid proxy server IP literal: $value")
     }
 
+    /**
+     * Physical reachability selects only the proxy-server bootstrap family.
+     * Destination DNS inside the VPN must always retain both A and AAAA records:
+     * the proxy can reach IPv6 destinations even when the phone's physical link
+     * itself has no IPv6 connectivity.
+     */
+    fun applicationDnsFamily(bootstrapFamily: String): String {
+        require(bootstrapFamily == AUTO || bootstrapFamily == IPV4 || bootstrapFamily == IPV6) {
+            "Unsupported bootstrap IP family: $bootstrapFamily"
+        }
+        return AUTO
+    }
+
     /** Global strategy retains both families for static hosts and Happy Eyeballs. */
     fun dnsQueryStrategy(family: String): String = when (family) {
         IPV4 -> "UseIPv4"
