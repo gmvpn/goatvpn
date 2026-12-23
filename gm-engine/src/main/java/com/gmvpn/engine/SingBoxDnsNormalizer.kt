@@ -365,12 +365,10 @@ object SingBoxDnsNormalizer {
             .mapNotNull { servers.optJSONObject(it) }
             .firstOrNull { it.optString("tag") == currentDnsFinalBeforeFallback }
         if (currentDnsFinalBeforeFallback.isBlank() || currentDnsFinalBeforeFallback !in existingTags) {
-            dns.put(
-                "final",
-                remoteTag ?: if (addRemoteDnsWhenMissing && !proxyDnsDetour.isNullOrBlank()) {
-                    secureRemoteTag
-                } else null ?: firstUserServerTag ?: resolverTag
-            )
+            val preferredSecureDefault = secureRemoteTag.takeIf {
+                addRemoteDnsWhenMissing && !proxyDnsDetour.isNullOrBlank()
+            }
+            dns.put("final", remoteTag ?: preferredSecureDefault ?: firstUserServerTag ?: resolverTag)
         } else if (
             addRemoteDnsWhenMissing &&
             !proxyDnsDetour.isNullOrBlank() &&
