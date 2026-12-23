@@ -709,9 +709,14 @@ class GoatVpnService : VpnService() {
             true
         }.getOrDefault(false)
 
+        // Do not let one resolver anycast address decide whether an entire
+        // address family is usable. Carrier routes may block one provider while
+        // another global endpoint remains reachable.
+        val ipv4ProbeTargets = listOf("1.1.1.1", "8.8.8.8")
+        val ipv6ProbeTargets = listOf("2606:4700:4700::1111", "2001:4860:4860::8888")
         val capability = PhysicalIpFamilyCapability(
-            ipv4Reachable = probe("1.1.1.1"),
-            ipv6Reachable = probe("2606:4700:4700::1111")
+            ipv4Reachable = ipv4ProbeTargets.any(::probe),
+            ipv6Reachable = ipv6ProbeTargets.any(::probe)
         )
         physicalIpFamilyCapabilityCache[network.networkHandle] = now to capability
         DiagnosticLogger.record(
@@ -723,6 +728,9 @@ class GoatVpnService : VpnService() {
                 "ipv4Reachable" to capability.ipv4Reachable,
                 "ipv6Reachable" to capability.ipv6Reachable,
                 "preferredFamily" to capability.preferredFamily,
+                "ipv4ProbeTargets" to ipv4ProbeTargets,
+                "ipv6ProbeTargets" to ipv6ProbeTargets,
+                "probePolicy" to "ANY_TARGET_TCP_443",
                 "probeTargetPort" to 443,
                 "cacheTtlMs" to 30_000
             )
