@@ -50,7 +50,8 @@ jobs:
       - name: Install Android SDK and NDK
         shell: bash
         run: |
-          yes | sdkmanager --licenses >/dev/null
+          # setup-android already accepts SDK licenses; piping yes here can
+          # fail with SIGPIPE once sdkmanager has no further prompt.
           sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.0.13004108"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.0.13004108" >> "$GITHUB_ENV"
 
