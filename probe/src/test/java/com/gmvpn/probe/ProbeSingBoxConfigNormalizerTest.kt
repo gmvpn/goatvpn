@@ -206,15 +206,24 @@ class ProbeSingBoxConfigNormalizerTest {
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456, listOf("10.20.30.1"))
 
         val dns = config.getJSONObject("dns")
-        assertEquals("broken-local", dns.getString("final"))
+        // The loopback server remains as a physical bootstrap entry, but it
+        // must not remain the default resolver: the default is encrypted DoH
+        // routed through the selected proxy.
+        assertEquals("gm-remote-dns", dns.getString("final"))
         val rewritten = dns.getJSONArray("servers").getJSONObject(0)
         assertEquals("broken-local", rewritten.getString("tag"))
         assertEquals("udp", rewritten.getString("type"))
         assertEquals("10.20.30.1", rewritten.getString("server"))
         assertFalse(rewritten.has("detour"))
         assertFalse(rewritten.has("domain_resolver"))
-        assertTrue(dns.getJSONArray("servers").length() >= 2)
-        assertEquals("broken-local", routeResolverTag(config))
+        val servers = dns.getJSONArray("servers")
+        assertTrue(servers.length() >= 3)
+        val remote = (0 until servers.length())
+            .map { servers.getJSONObject(it) }
+            .first { it.optString("tag") == "gm-remote-dns" }
+        assertEquals("https", remote.getString("type"))
+        assertEquals("proxy", remote.getString("detour"))
+        assertEquals("gm-bootstrap-dns-direct", routeResolverTag(config))
     }
 
     @Test
