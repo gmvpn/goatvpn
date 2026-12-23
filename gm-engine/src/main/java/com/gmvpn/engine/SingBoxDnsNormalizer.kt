@@ -364,20 +364,20 @@ object SingBoxDnsNormalizer {
         val currentFinalServerBeforeFallback = (0 until servers.length())
             .mapNotNull { servers.optJSONObject(it) }
             .firstOrNull { it.optString("tag") == currentDnsFinalBeforeFallback }
+        val currentFinalType = currentFinalServerBeforeFallback?.optString("type").orEmpty()
+        val canReplaceUnsafeDefault = addRemoteDnsWhenMissing &&
+            !proxyDnsDetour.isNullOrBlank() &&
+            !secureRemoteTag.isNullOrBlank() &&
+            currentFinalType in setOf("local", "udp", "tcp")
         if (currentDnsFinalBeforeFallback.isBlank() || currentDnsFinalBeforeFallback !in existingTags) {
             val preferredSecureDefault = secureRemoteTag.takeIf {
                 addRemoteDnsWhenMissing && !proxyDnsDetour.isNullOrBlank()
             }
             dns.put("final", remoteTag ?: preferredSecureDefault ?: firstUserServerTag ?: resolverTag)
-        } else if (
-            addRemoteDnsWhenMissing &&
-            !proxyDnsDetour.isNullOrBlank() &&
-            currentFinalServerBeforeFallback?.optString("type") == "local" &&
-            !secureRemoteTag.isNullOrBlank()
-        ) {
-            // A local/Go resolver inside the VPN can recurse back into the TUN
-            // DNS address. Prefer an encrypted upstream over the selected proxy
-            // for the default TUN resolver; explicit split-DNS rules are kept.
+        } else if (canReplaceUnsafeDefault) {
+            // A plain/local default can be intercepted or recurse through the
+            // VPN's own advertised resolver. Keep explicit split-DNS rules,
+            // but make the catch-all/default use encrypted DNS over the proxy.
             dns.put("final", secureRemoteTag)
         }
         val finalServerTag = dns.optString("final")
@@ -392,7 +392,16 @@ object SingBoxDnsNormalizer {
             finalServer.put("detour", proxyDnsDetour)
         }
 
-        val effectiveDnsInboundTag = dnsInboundTag ?: if (ensureDnsHijack) "tun-in" else null
+        // Bind DNS policy to the actual sing-box TUN inbound. The app's
+        // subscription adapter uses "gm-goatvpn-tun"; assuming the historical
+        // "tun-in" alias silently leaves the real inbound outside DNS rules.
+        val configuredTunTags = (0 until (config.optJSONArray("inbounds")?.length() ?: 0))
+            .mapNotNull { index -> config.optJSONArray("inbounds")?.optJSONObject(index) }
+            .filter { it.optString("type").equals("tun", ignoreCase = true) }
+            .mapNotNull { it.optString("tag").takeIf(String::isNotBlank) }
+        val effectiveDnsInboundTag = dnsInboundTag?.takeIf(String::isNotBlank)
+            ?: configuredTunTags.firstOrNull()
+            ?: if (ensureDnsHijack) "tun-in" else null
         var injectionFallbackTag: String? = null
         if (effectiveDnsInboundTag != null && !proxyDnsDetour.isNullOrBlank()) {
             val existingFallback = (0 until servers.length())
@@ -836,14 +845,20 @@ object SingBoxDnsNormalizer {
             .put("2001:4188:2:600:10:10:34:0/120")
 
         if (catchAll != null && catchAll.optString("action") == "route") {
-            // Preserve the imported catch-all's selected DNS server and match
-            // scope, but turn it into an evaluate rule so carrier-injected
-            // answers can be detected and retried. Move it after split-DNS
-            // rules; otherwise an early catch-all shadows them.
+            // Preserve the imported catch-all's match scope, but force an
+            // unsafe plain/local catch-all onto the selected secure default.
+            // Explicit secure split-DNS servers remain untouched. Turn it into
+            // an evaluate rule so carrier-injected answers can be retried.
             val catchAllIndex = (0 until rules.length()).firstOrNull {
                 rules.optJSONObject(it) === catchAll
             } ?: -1
-            val selectedPrimaryServer = catchAll.optString("server").ifBlank { primaryServerTag }
+            val importedPrimaryTag = catchAll.optString("server").ifBlank { primaryServerTag }
+            val importedPrimary = (0 until (dns.optJSONArray("servers")?.length() ?: 0))
+                .mapNotNull { dns.optJSONArray("servers")?.optJSONObject(it) }
+                .firstOrNull { it.optString("tag") == importedPrimaryTag }
+            val selectedPrimaryServer = if (
+                importedPrimary?.optString("type") in setOf("tls", "https", "quic", "h3")
+            ) importedPrimaryTag else primaryServerTag
             catchAll.remove("strategy")
             catchAll.put("action", "evaluate")
             catchAll.put("server", selectedPrimaryServer)

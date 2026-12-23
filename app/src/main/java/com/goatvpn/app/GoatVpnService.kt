@@ -2014,8 +2014,9 @@ class GoatVpnService : VpnService() {
         builder.addAddress("fd00:676f:6174::1", 126)
         addIpv6RoutesBypassingLan(builder)
 
-        // DNS requests are intercepted by the tun-in -> goat-dns-out rule
-        // and resolved by Xray over DoH through the selected proxy outbound.
+        // The active core owns DNS interception (sing-box hijack-dns or
+        // Xray's DNS inbound). These addresses are only the VPN's advertised
+        // resolver endpoints; DNS policy/upstream selection lives in the core.
         builder.addDnsServer("1.1.1.1")
         builder.addDnsServer("8.8.8.8")
 

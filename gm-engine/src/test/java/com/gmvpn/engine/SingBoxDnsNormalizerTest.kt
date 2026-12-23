@@ -919,4 +919,71 @@ class SingBoxDnsNormalizerTest {
         assertEquals(0, result.ipv6AddressCount)
     }
 
+
+    @Test
+    fun bindsDnsHijackRulesToTheActualTunInboundTag() {
+        val config = JSONObject()
+            .put("inbounds", JSONArray().put(JSONObject()
+                .put("type", "tun").put("tag", "gm-goatvpn-tun")))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "203.0.113.8")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = "proxy",
+            addRemoteDnsWhenMissing = true,
+            ensureDnsHijack = true
+        )
+
+        val dnsRules = config.getJSONObject("dns").getJSONArray("rules")
+        assertTrue((0 until dnsRules.length()).any {
+            val rule = dnsRules.getJSONObject(it)
+            rule.optString("action") == "evaluate" &&
+                rule.optJSONArray("inbound")?.optString(0) == "gm-goatvpn-tun"
+        })
+        assertTrue((0 until dnsRules.length()).none {
+            dnsRules.getJSONObject(it).optJSONArray("inbound")?.optString(0) == "tun-in"
+        })
+    }
+
+    @Test
+    fun replacesPlainDefaultDnsWithSecureProxyRoutedDnsButKeepsSplitDns() {
+        val config = JSONObject()
+            .put("dns", JSONObject()
+                .put("final", "carrier-dns")
+                .put("servers", JSONArray()
+                    .put(JSONObject().put("type", "udp").put("tag", "carrier-dns")
+                        .put("server", "10.0.0.1").put("server_port", 53))
+                    .put(JSONObject().put("type", "https").put("tag", "private-secure")
+                        .put("server", "9.9.9.9").put("server_port", 443)
+                        .put("path", "/dns-query")
+                        .put("tls", JSONObject().put("enabled", true).put("server_name", "dns.quad9.net"))))
+                .put("rules", JSONArray().put(JSONObject()
+                    .put("domain_suffix", JSONArray().put("internal.example"))
+                    .put("action", "route").put("server", "carrier-dns"))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "203.0.113.8")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = "proxy",
+            addRemoteDnsWhenMissing = true,
+            ensureDnsHijack = true,
+            dnsInboundTag = "gm-goatvpn-tun"
+        )
+
+        val dns = config.getJSONObject("dns")
+        assertEquals("private-secure", dns.getString("final"))
+        val rules = dns.getJSONArray("rules")
+        val split = (0 until rules.length()).map { rules.getJSONObject(it) }
+            .first { it.optJSONArray("domain_suffix")?.optString(0) == "internal.example" }
+        assertEquals("carrier-dns", split.getString("server"))
+        val secure = (0 until dns.getJSONArray("servers").length())
+            .map { dns.getJSONArray("servers").getJSONObject(it) }
+            .first { it.getString("tag") == "private-secure" }
+        assertEquals("proxy", secure.getString("detour"))
+    }
+
 }
