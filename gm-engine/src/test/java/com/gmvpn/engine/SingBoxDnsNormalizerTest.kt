@@ -145,9 +145,38 @@ class SingBoxDnsNormalizerTest {
         assertEquals("udp", direct.getString("type"))
         assertEquals("10.10.10.10", direct.getString("server"))
         assertFalse(direct.has("detour"))
-        assertEquals("gm-bootstrap-dns-direct", config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("server"))
-        assertEquals("gm-bootstrap-dns-direct", config.getJSONArray("outbounds").getJSONObject(0)
+        val directGroup = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .first { it.optString("tag") == "gm-direct-dns-group" }
+        assertEquals("group", directGroup.getString("type"))
+        assertEquals("sequential", directGroup.getString("mode"))
+        assertEquals("gm-bootstrap-dns-direct", directGroup.getJSONArray("servers").getString(0))
+        assertEquals(SingBoxDnsNormalizer.BOOTSTRAP_TAG, directGroup.getJSONArray("servers").getString(1))
+        assertEquals("gm-direct-dns-group", config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("server"))
+        assertEquals("gm-direct-dns-group", config.getJSONArray("outbounds").getJSONObject(0)
             .getJSONObject("domain_resolver").getString("server"))
+    }
+
+    @Test
+    fun directDnsGroupFailsOverFromPhysicalResolverToLocalBootstrap() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
+        SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
+
+        val servers = config.getJSONObject("dns").getJSONArray("servers")
+        val groups = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .filter { it.optString("type") == "group" }
+        val directGroup = groups.first { it.optString("tag") == "gm-direct-dns-group" }
+        assertEquals("sequential", directGroup.getString("mode"))
+        assertEquals("2s", directGroup.getString("member_timeout"))
+        assertEquals(2, directGroup.getJSONArray("servers").length())
+        assertEquals(4, servers.length())
+        val direct = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .first { it.optString("tag") == "gm-bootstrap-dns-direct" }
+        assertFalse(direct.has("detour"))
     }
 
     @Test
@@ -180,11 +209,11 @@ class SingBoxDnsNormalizerTest {
         SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
 
         val servers = config.getJSONObject("dns").getJSONArray("servers")
-        assertEquals(3, servers.length())
+        assertEquals(4, servers.length())
         val remote = (0 until servers.length()).map { servers.getJSONObject(it) }
             .first { it.getString("tag") == "remote" }
-        assertEquals("gm-bootstrap-dns-direct", remote.getJSONObject("domain_resolver").getString("server"))
-        assertEquals("gm-bootstrap-dns-direct", config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("server"))
+        assertEquals("gm-direct-dns-group", remote.getJSONObject("domain_resolver").getString("server"))
+        assertEquals("gm-direct-dns-group", config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("server"))
     }
 
     @Test
@@ -234,7 +263,7 @@ class SingBoxDnsNormalizerTest {
 
         SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
 
-        val resolverTag = "gm-bootstrap-dns-direct"
+        val resolverTag = "gm-direct-dns-group"
         assertEquals("dns-remote", config.getJSONObject("dns").getString("final"))
         assertEquals(resolverTag, config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("server"))
         assertEquals(
