@@ -31,19 +31,22 @@ replace_once(
     'const (\n\tDNSProviderAliDNS',
     'const (\n\tDNSGroupModeParallel   = "parallel"\n\tDNSGroupModeSequential = "sequential"\n\tDNSGroupModeStable     = "stable"\n\tDNSGroupModeFastest    = "fastest"\n)\n\nconst (\n\tDNSProviderAliDNS',
 )
+
+tick = chr(96)
+group_options = "\n".join([
+    "type GroupDNSServerOptions struct {",
+    '\tServers       []string           ' + tick + 'json:"servers" reference:"dns_server"' + tick,
+    '\tMode          string             ' + tick + 'json:"mode,omitempty" enum:"parallel,sequential,stable,fastest"' + tick,
+    '\tIgnoreRanges  []badoption.Prefix ' + tick + 'json:"ignore_ranges,omitempty"' + tick,
+    '\tErrorTTL      badoption.Duration ' + tick + 'json:"error_ttl,omitempty"' + tick,
+    '\tWinTTL        badoption.Duration ' + tick + 'json:"win_ttl,omitempty"' + tick,
+    '\tMemberTimeout badoption.Duration ' + tick + 'json:"member_timeout,omitempty"' + tick,
+    "}",
+])
 replace_once(
     "option/dns.go",
     "type FakeIPDNSServerOptions struct {",
-    """type GroupDNSServerOptions struct {
-\tServers       []string           \`json:"servers" reference:"dns_server"\`
-\tMode          string             \`json:"mode,omitempty" enum:"parallel,sequential,stable,fastest"\`
-\tIgnoreRanges  []badoption.Prefix \`json:"ignore_ranges,omitempty"\`
-\tErrorTTL      badoption.Duration \`json:"error_ttl,omitempty"\`
-\tWinTTL        badoption.Duration \`json:"win_ttl,omitempty"\`
-\tMemberTimeout badoption.Duration \`json:"member_timeout,omitempty"\`
-}
-
-type FakeIPDNSServerOptions struct {""",
+    group_options + "\n\ntype FakeIPDNSServerOptions struct {",
 )
 replace_once(
     "include/registry.go",
