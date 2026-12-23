@@ -1,0 +1,90 @@
+name: Build Probe native libbox
+
+on:
+  push:
+    branches:
+      - update-test
+    paths:
+      - "tools/libbox-probe-native/**"
+      - ".github/workflows/build-probe-libbox.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout GoatVPN
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          fetch-depth: 0
+
+      - name: Checkout pinned sing-box source
+        uses: actions/checkout@v4
+        with:
+          repository: SagerNet/sing-box
+          ref: v1.14.9
+          path: sing-box
+          fetch-depth: 1
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: sing-box/go.mod
+          cache: false
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK and NDK
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.0.13004108"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.0.13004108" >> "$GITHUB_ENV"
+
+      - name: Install gomobile toolchain
+        run: |
+          go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.12
+          go install github.com/sagernet/gomobile/cmd/gobind@v0.1.12
+
+      - name: Inject Probe direct-outbound API
+        run: |
+          cp tools/libbox-probe-native/probe_speedtest.go sing-box/experimental/libbox/probe_speedtest.go
+
+      - name: Build custom Android libbox
+        working-directory: sing-box
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          go run ./cmd/internal/build_libbox -target android
+          test -s libbox.aar
+
+      - name: Install custom libbox in Probe module
+        run: |
+          mkdir -p probe/libs
+          cp sing-box/libbox.aar probe/libs/libbox-probe-native.aar
+          test -s probe/libs/libbox-probe-native.aar
+          ls -lh probe/libs/libbox-probe-native.aar
+
+      - name: Commit generated AAR to update-test
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add probe/libs/libbox-probe-native.aar
+          if git diff --cached --quiet; then
+            echo "Custom libbox AAR is already up to date."
+            exit 0
+          fi
+          git commit -m "build(probe): add native direct-outbound libbox"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

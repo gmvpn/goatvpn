@@ -35,7 +35,22 @@ internal class SingBoxProbeCore(context: Context) {
 
     data class Session internal constructor(
         val port: Int,
-        internal val commandServer: CommandServer
+        internal val commandServer: CommandServer,
+        val outboundTag: String
+    )
+
+    data class NativeSpeedMeasurement(
+        val bytesRead: Long,
+        val speedBytesPerSecond: Double,
+        val ttfbMs: Long,
+        val transferMs: Long,
+        val targetBytes: Long,
+        val warmupBytes: Long,
+        val countedBytes: Long,
+        val timeoutMs: Long,
+        val statusCode: Int,
+        val complete: Boolean,
+        val error: String?
     )
 
     companion object {
@@ -484,7 +499,10 @@ internal class SingBoxProbeCore(context: Context) {
             ProbeCrashLog.mark(app, "SINGBOX_SERVICE_START_RETURNED engine=${ENGINE_VERSION} port=${port}")
             Log.i(TAG, "SINGBOX_START_REQUEST engine=" + ENGINE_VERSION + " port=" + port +
                 " protocol=" + descriptor["protocol"])
-            return Session(port, server)
+            val selectedOutboundTag = config.optJSONObject("route")?.optString("final")
+                ?.takeIf { it.isNotBlank() } ?: "proxy"
+            ProbeCrashLog.mark(app, "SINGBOX_SELECTED_SPEED_OUTBOUND tag=$selectedOutboundTag source=normalized-route-final")
+            return Session(port, server, selectedOutboundTag)
         } catch (error: Throwable) {
             ProbeCrashLog.recordException(app, "SINGBOX_START_FAILED protocol=${descriptor["protocol"]} port=${port}", error)
             val serviceClose = runCatching { server.closeService() }.isSuccess
@@ -613,7 +631,10 @@ internal class SingBoxProbeCore(context: Context) {
             }
             server.startOrReloadService(configJson, overrideOptions)
             ProbeCrashLog.mark(app, "SINGBOX_RAW_CONFIG_SERVICE_STARTED $summary")
-            return Session(port, server)
+            val selectedOutboundTag = config.optJSONObject("route")?.optString("final")
+                ?.takeIf { it.isNotBlank() } ?: finalTag
+            ProbeCrashLog.mark(app, "SINGBOX_SELECTED_SPEED_OUTBOUND tag=$selectedOutboundTag source=normalized-raw-route-final")
+            return Session(port, server, selectedOutboundTag)
         } catch (error: Throwable) {
             ProbeCrashLog.recordException(app, "SINGBOX_RAW_CONFIG_START_FAILED $summary", error)
             runCatching { server.closeService() }
@@ -649,6 +670,70 @@ internal class SingBoxProbeCore(context: Context) {
             "outboundTransportType=${transport?.optString("type") ?: "none"} " +
             "dnsFinalTag=${dnsFinalTag.ifBlank { "none" }} dnsServerType=${dnsFinalServer?.optString("type") ?: "none"} " +
             "dnsServerAddress=${dnsFinalServer?.optString("server") ?: "none"} socksPort=${port}"
+    }
+
+
+    /**
+     * Run the Probe speed request inside libbox and dial the selected native
+     * Outbound directly. This intentionally does not use the local SOCKS
+     * inbound, OkHttp, or Android's HTTP proxy path.
+     */
+    fun downloadSpeedTest(session: Session, targetBytes: Long): NativeSpeedMeasurement {
+        require(targetBytes == ProbeSpeedPolicy.SINGBOX_PROXY_TARGET_BYTES) {
+            "Probe Sing-box speed target must remain fixed at 1 MiB"
+        }
+        val method = session.commandServer.javaClass.methods.firstOrNull {
+            it.name.equals("downloadTest", ignoreCase = true) && it.parameterCount == 2
+        } ?: throw IllegalStateException(
+            "NATIVE_SPEED_API_UNAVAILABLE: custom libbox Probe DownloadTest method is missing; rebuild probe/libs/libbox-probe-native.aar"
+        )
+        val nativeResult = try {
+            method.invoke(session.commandServer, session.outboundTag, targetBytes)
+                ?: throw IllegalStateException("NATIVE_SPEED_EMPTY_RESULT")
+        } catch (error: java.lang.reflect.InvocationTargetException) {
+            val cause = error.targetException ?: error
+            throw IllegalStateException("NATIVE_SPEED_LOCAL_ERROR: ${cause.javaClass.simpleName}: ${cause.message.orEmpty()}", cause)
+        }
+        fun read(name: String): Any? {
+            val getter = nativeResult.javaClass.methods.firstOrNull {
+                it.parameterCount == 0 &&
+                    (it.name.equals("get$name", ignoreCase = true) || it.name.equals(name, ignoreCase = true))
+            } ?: return null
+            return getter.invoke(nativeResult)
+        }
+        fun long(name: String): Long = (read(name) as? Number)?.toLong() ?: 0L
+        fun double(name: String): Double = (read(name) as? Number)?.toDouble() ?: 0.0
+        fun int(name: String): Int = (read(name) as? Number)?.toInt() ?: 0
+        val errorText = read("Error")?.toString()?.takeIf { it.isNotBlank() }
+        val measurement = NativeSpeedMeasurement(
+            bytesRead = long("BytesRead"),
+            speedBytesPerSecond = double("SpeedBytesPerSecond"),
+            ttfbMs = long("TTFBMillis"),
+            transferMs = long("TransferMillis"),
+            targetBytes = long("TargetBytes").takeIf { it > 0L } ?: targetBytes,
+            warmupBytes = long("WarmupBytes"),
+            countedBytes = long("CountedBytes"),
+            timeoutMs = long("TimeoutMillis"),
+            statusCode = int("StatusCode"),
+            complete = read("Complete") as? Boolean ?: false,
+            error = errorText
+        )
+        ProbeCrashLog.mark(
+            app,
+            "SINGBOX_NATIVE_SPEED_RESULT outbound=${session.outboundTag} targetBytes=${measurement.targetBytes} " +
+                "bytes=${measurement.bytesRead} complete=${measurement.complete} status=${measurement.statusCode} " +
+                "ttfbMs=${measurement.ttfbMs} transferMs=${measurement.transferMs} " +
+                "warmupBytes=${measurement.warmupBytes} countedBytes=${measurement.countedBytes} " +
+                "speedBytesPerSecond=${measurement.speedBytesPerSecond} timeoutMs=${measurement.timeoutMs} " +
+                "error=${measurement.error?.take(240)}"
+        )
+        return measurement
+    }
+
+    /** Abort an in-flight native request when Android changes the selected direct Network. */
+    fun abortSpeedTest(session: Session) {
+        runCatching { session.commandServer.closeService() }
+            .onFailure { ProbeCrashLog.recordException(app, "SINGBOX_NATIVE_SPEED_ABORT_FAILED", it) }
     }
 
     fun stop(session: Session): Boolean {

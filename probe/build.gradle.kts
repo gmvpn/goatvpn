@@ -36,7 +36,14 @@ android {
 
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.github.singbox-android:libbox:1.14.9")
+    // Prefer the Probe-specific libbox build exporting DownloadTest. The
+    // Maven dependency is a bootstrap fallback before CI commits the custom AAR.
+    val probeNativeLibbox = file("libs/libbox-probe-native.aar")
+    if (probeNativeLibbox.exists()) {
+        implementation(files(probeNativeLibbox))
+    } else {
+        implementation("com.github.singbox-android:libbox:1.14.9")
+    }
     implementation("org.yaml:snakeyaml:2.4")
     implementation(project(":gm-engine"))
     testImplementation("junit:junit:4.13.2")

@@ -7,6 +7,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ProbeSpeedPolicyTest {
+    @Test fun singBoxHiddifyTargetIsExactlyOneMiBAndTimeoutIs34Seconds() {
+        assertEquals(1_048_576L, ProbeSpeedPolicy.SINGBOX_PROXY_TARGET_BYTES)
+        assertEquals(34_000L, ProbeSpeedPolicy.hiddifyTimeoutMillis(ProbeSpeedPolicy.SINGBOX_PROXY_TARGET_BYTES))
+    }
+
+    @Test fun hiddifyTimeoutScalesBy256KiBPerSecond() {
+        assertEquals(50_000L, ProbeSpeedPolicy.hiddifyTimeoutMillis(5L * 1024L * 1024L))
+        assertEquals(230_000L, ProbeSpeedPolicy.hiddifyTimeoutMillis(50L * 1024L * 1024L))
+    }
+
     @Test fun directControlUsesTheSameTargetSizeAsProxySpeedTest() {
         assertEquals(256L * 1024L, ProbeSpeedPolicy.PROXY_TARGET_BYTES)
         assertEquals(ProbeSpeedPolicy.PROXY_TARGET_BYTES, ProbeSpeedPolicy.DIRECT_CONTROL_TARGET_BYTES)

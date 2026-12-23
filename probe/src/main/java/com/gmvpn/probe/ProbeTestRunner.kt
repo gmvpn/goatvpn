@@ -244,7 +244,7 @@ class ProbeTestRunner(
                         appContext,
                         "SPEED_STAGE_STARTED port=${core.port} healthStatus=${healthResult.status} independent=true"
                     )
-                    speed = runSpeed(core.port)
+                    speed = runSpeed(core)
                     ProbeCrashLog.mark(appContext, "SPEED_STAGE_FINISHED status=${speed?.status} target=${speed?.selectedTarget} bytes=${speed?.bytesRead} speedKbps=${speed?.speedKbps} ttfbMs=${speed?.ttfbMs} reason=${speed?.reason?.take(400)}")
                 } finally {
                     speedDurationMs = elapsedSinceMs(speedStartedNs)
@@ -357,7 +357,7 @@ class ProbeTestRunner(
             result = if (normalizedType == "HEALTH") {
                 runHealth(core.port, diagnosticId)
             } else {
-                runSpeed(core.port)
+                runSpeed(core)
             }
         } catch (error: Exception) {
             Log.e(TAG, "PROBE_TEST_ERROR type=$normalizedType", error)
@@ -490,7 +490,138 @@ class ProbeTestRunner(
         )
     }
 
-    private fun runSpeed(port: Int): Result {
+
+    private fun runSpeed(core: CoreSession): Result {
+        if (core.engine == "sing-box") {
+            val runtime = core.singBoxRuntime
+                ?: return inconclusive("SPEED", "Sing-box runtime handle is missing for native speed test")
+            return runSingBoxNativeSpeed(runtime)
+        }
+        return runSpeedViaSocks(core.port)
+    }
+
+    /**
+     * Hiddify-compatible native speed test for Sing-box only. The Go libbox
+     * method calls the selected Outbound.DialContext directly; Xray retains
+     * its existing SOCKS-based measurement path below.
+     */
+    private fun runSingBoxNativeSpeed(runtime: SingBoxProbeCore.Session): Result {
+        requireNetworkReady()
+        requireNetworkBindingReady()
+        val targetBytes = ProbeSpeedPolicy.SINGBOX_PROXY_TARGET_BYTES
+        ProbeCrashLog.mark(
+            appContext,
+            "SINGBOX_SPEED_STAGE_START route=NATIVE_OUTBOUND outbound=${runtime.outboundTag} " +
+                "target=CLOUDFLARE targetBytes=$targetBytes timeoutMs=${ProbeSpeedPolicy.hiddifyTimeoutMillis(targetBytes)}"
+        )
+        val networkLost = java.util.concurrent.atomic.AtomicBoolean(false)
+        val networkGuard = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "GMVPN-Probe-SingBox-NetworkGuard").apply { isDaemon = true }
+        }
+        val networkGuardTask = networkGuard.scheduleAtFixedRate({
+            if (!isNetworkBindingReady() && networkLost.compareAndSet(false, true)) {
+                ProbeCrashLog.mark(
+                    appContext,
+                    "SINGBOX_NATIVE_SPEED_ABORT reason=selected-direct-network-binding-changed"
+                )
+                singBoxCore.abortSpeedTest(runtime)
+            }
+        }, 250L, 250L, TimeUnit.MILLISECONDS)
+        var primary: SingBoxProbeCore.NativeSpeedMeasurement? = null
+        var nativeError: Exception? = null
+        try {
+            primary = singBoxCore.downloadSpeedTest(runtime, targetBytes)
+        } catch (error: Exception) {
+            nativeError = error
+        } finally {
+            networkGuardTask.cancel(true)
+            networkGuard.shutdownNow()
+        }
+        if (networkLost.get()) {
+            return inconclusive("SPEED", "Selected direct network changed during native Sing-box download; measurement discarded")
+        }
+        if (nativeError != null) {
+            val message = nativeError.message ?: nativeError.javaClass.simpleName
+            ProbeCrashLog.mark(
+                appContext,
+                "SINGBOX_NATIVE_SPEED_CALL_FAILED outbound=${runtime.outboundTag} " +
+                    "errorType=${nativeError.javaClass.simpleName} reason=${message.take(300)}"
+            )
+            if (message.contains("NATIVE_SPEED_API_UNAVAILABLE") ||
+                message.contains("NATIVE_SPEED_LOCAL_ERROR") ||
+                message.contains("NATIVE_SPEED_EMPTY_RESULT")
+            ) {
+                return inconclusive("SPEED", message)
+            }
+            return singBoxSpeedFailure(
+                bytes = 0L,
+                speedKbps = null,
+                ttfbMs = null,
+                reason = message
+            )
+        }
+        val measured = primary
+            ?: return inconclusive("SPEED", "Native Sing-box speed test returned no measurement")
+        val speedKbps = measured.speedBytesPerSecond.takeIf { it > 0.0 }?.div(1000.0)
+        ProbeCrashLog.mark(
+            appContext,
+            "SPEED_TARGET_RESULT target=CLOUDFLARE route=NATIVE_OUTBOUND complete=${measured.complete} " +
+                "bytes=${measured.bytesRead}/$targetBytes speedKbps=$speedKbps ttfbMs=${measured.ttfbMs} " +
+                "transferMs=${measured.transferMs} status=${measured.statusCode} " +
+                "warmupBytes=${measured.warmupBytes} countedBytes=${measured.countedBytes} " +
+                "timeoutMs=${measured.timeoutMs} reason=${measured.error?.take(300)}"
+        )
+        if (measured.complete && measured.bytesRead > 0L) {
+            return Result(
+                "SPEED", "PASS", null, "CLOUDFLARE", speedKbps, null,
+                speedKbps, null, measured.bytesRead, measured.ttfbMs, null
+            )
+        }
+        return singBoxSpeedFailure(
+            bytes = measured.bytesRead,
+            speedKbps = speedKbps,
+            ttfbMs = measured.ttfbMs.takeIf { it > 0L },
+            reason = measured.error ?: "Native Cloudflare transfer ended without a complete response"
+        )
+    }
+
+    private fun singBoxSpeedFailure(
+        bytes: Long,
+        speedKbps: Double?,
+        ttfbMs: Long?,
+        reason: String
+    ): Result {
+        requireNetworkReady()
+        requireNetworkBindingReady()
+        val directHealthy = health204(HEALTH_URL_PRIMARY, null) ||
+            health204(HEALTH_URL_SECONDARY, null)
+        val direct = download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
+        val status = if (directHealthy) "FAIL" else "INCONCLUSIVE"
+        ProbeCrashLog.mark(
+            appContext,
+            "SINGBOX_SPEED_DIRECT_CONTROL healthy=$directHealthy directBytes=${direct.bytes} " +
+                "directSpeedKbps=${direct.speedKbps} nativeBytes=$bytes nativeSpeedKbps=$speedKbps"
+        )
+        return Result(
+            type = "SPEED",
+            status = status,
+            directHealthy = directHealthy,
+            selectedTarget = if (bytes > 0L) "CLOUDFLARE" else null,
+            speedKbps = speedKbps,
+            directSpeedKbps = direct.speedKbps,
+            target1SpeedKbps = speedKbps,
+            target2SpeedKbps = null,
+            bytesRead = bytes + direct.bytes,
+            ttfbMs = ttfbMs ?: direct.ttfbMs,
+            reason = if (directHealthy) {
+                "Native Sing-box Cloudflare 1 MiB download failed while direct network control succeeded: $reason"
+            } else {
+                "Native Sing-box Cloudflare 1 MiB download failed and direct network control could not be verified: $reason"
+            }
+        )
+    }
+
+    private fun runSpeedViaSocks(port: Int): Result {
         val socksHandshakeReady = isSocksReady(port)
         ProbeCrashLog.mark(appContext, "SOCKS_LOCAL_HANDSHAKE stage=speed port=$port passed=$socksHandshakeReady")
         if (!socksHandshakeReady) return Result(
