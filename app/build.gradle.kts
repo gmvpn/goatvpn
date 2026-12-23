@@ -36,7 +36,13 @@ android {
 dependencies {
     // Xray and sing-box native runtimes must remain in separate Android processes.
     implementation(project(":gm-engine"))
-    implementation("com.github.singbox-android:libbox:1.14.9")
+    // CI stages the patched sing-box v1.14.9 AAR here before Gradle runs.
+    // Keep the Maven artifact as a developer fallback when building without the native-source step.
+    if (file("libs/libbox.aar").isFile) {
+        implementation(files("libs/libbox.aar"))
+    } else {
+        implementation("com.github.singbox-android:libbox:1.14.9")
+    }
     implementation("androidx.compose.material:material-icons-extended")
     implementation(platform("androidx.compose:compose-bom:2025.10.00"))
     implementation("androidx.activity:activity-compose:1.10.1")
