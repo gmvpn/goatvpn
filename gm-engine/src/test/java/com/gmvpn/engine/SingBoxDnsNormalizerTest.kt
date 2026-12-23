@@ -428,8 +428,10 @@ class SingBoxDnsNormalizerTest {
             .put("route", JSONObject().put("final", "proxy"))
             .put("dns", JSONObject()
                 .put("servers", JSONArray()
-                    .put(JSONObject().put("type", "udp").put("tag", "user-primary")
-                        .put("server", "9.9.9.9").put("server_port", 53))
+                    .put(JSONObject().put("type", "https").put("tag", "user-primary")
+                        .put("server", "9.9.9.9").put("server_port", 443)
+                        .put("path", "/dns-query")
+                        .put("tls", JSONObject().put("enabled", true).put("server_name", "dns.quad9.net")))
                     .put(JSONObject().put("type", "udp").put("tag", "split-dns")
                         .put("server", "192.168.1.1").put("server_port", 53))
                     .put(JSONObject().put("type", "https").put("tag", "remote")
@@ -464,6 +466,15 @@ class SingBoxDnsNormalizerTest {
             .first { it.optString("tag") == "remote" }
         assertEquals("https", securePrimary.getString("type"))
         assertEquals("proxy", securePrimary.getString("detour"))
+        val catchAllRule = (0 until rules.length()).map { rules.getJSONObject(it) }.first {
+            it.optString("action") == "evaluate" && it.optString("match_response").isBlank()
+        }
+        // An imported secure catch-all must still use the managed failover group.
+        assertEquals(expectedPrimaryTag, catchAllRule.getString("server"))
+        val managedGroup = (0 until config.getJSONObject("dns").getJSONArray("servers").length())
+            .map { config.getJSONObject("dns").getJSONArray("servers").getJSONObject(it) }
+            .first { it.optString("tag") == expectedPrimaryTag }
+        assertEquals("2s", managedGroup.getString("member_timeout"))
         assertTrue((0 until rules.length()).any {
             val rule = rules.getJSONObject(it)
             rule.optString("action") == "evaluate" &&
