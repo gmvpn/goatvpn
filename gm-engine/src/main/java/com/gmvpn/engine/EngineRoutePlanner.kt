@@ -238,7 +238,7 @@ object EngineRoutePlanner {
 
         if (route.format == InputFormat.SHARE_LINK) {
             val descriptors = ShareLinkParser.parseSubscriptionDescriptors(normalized)
-            if (descriptors.isNotEmpty()) return SingBoxRenderer.renderVpnConfig(descriptors).toString()
+            if (descriptors.isNotEmpty()) return JSONObject(SingBoxRenderer.renderVpnConfig(descriptors)).toString()
         }
         throw RouteException(
             "SING_BOX_CONFIG_UNAVAILABLE",
