@@ -18,6 +18,8 @@ def replace_once(path: str, old: str, new: str) -> None:
 
 group_source = Path(__file__).with_name("dns_group.go")
 shutil.copyfile(group_source, root / "dns/transport/group.go")
+group_test_source = Path(__file__).with_name("dns_group_test.go")
+shutil.copyfile(group_test_source, root / "dns/transport/group_goatvpn_test.go")
 
 replace_once(
     "constant/dns.go",
