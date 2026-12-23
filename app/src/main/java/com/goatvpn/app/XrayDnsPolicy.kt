@@ -12,9 +12,9 @@ import java.net.Inet6Address
  * engine. Upstream resolution uses DoH over the already-selected proxy
  * outbound, avoiding dependence on UDP/53 support on the remote proxy.
  *
- * DNS query strategy follows the selected family policy: AUTO retains both A
- * and AAAA records; IPV6 prefers AAAA without dropping A fallback. IPV4 is
- * the only strict mode.
+ * The family argument describes application DNS, not the phone's physical
+ * bootstrap link. Production passes AUTO so both A and AAAA remain available
+ * even when the phone has no native IPv6; the remote proxy may still reach IPv6.
  */
 internal object XrayDnsPolicy {
     const val OUTBOUND_TAG = "goat-dns-out"
@@ -115,15 +115,15 @@ internal object XrayDnsPolicy {
         val hosts = dns.optJSONObject("hosts")?.let { JSONObject(it.toString()) } ?: JSONObject()
         // In IPv6-preferred mode keep the IPv4 resolver address as a real
         // bootstrap fallback. A single IPv6 literal would defeat Happy Eyeballs.
-        val cloudflareBootstrap: Any = if (ipFamily == XrayIpFamilyPolicy.IPV6) {
-            JSONArray().put("2606:4700:4700::1111").put("1.1.1.1")
-        } else {
-            "1.1.1.1"
+        val cloudflareBootstrap: Any = when (ipFamily) {
+            XrayIpFamilyPolicy.IPV4 -> "1.1.1.1"
+            XrayIpFamilyPolicy.IPV6 -> JSONArray().put("2606:4700:4700::1111").put("1.1.1.1")
+            else -> JSONArray().put("1.1.1.1").put("2606:4700:4700::1111")
         }
-        val googleBootstrap: Any = if (ipFamily == XrayIpFamilyPolicy.IPV6) {
-            JSONArray().put("2001:4860:4860::8888").put("8.8.8.8")
-        } else {
-            "8.8.8.8"
+        val googleBootstrap: Any = when (ipFamily) {
+            XrayIpFamilyPolicy.IPV4 -> "8.8.8.8"
+            XrayIpFamilyPolicy.IPV6 -> JSONArray().put("2001:4860:4860::8888").put("8.8.8.8")
+            else -> JSONArray().put("8.8.8.8").put("2001:4860:4860::8888")
         }
         if (!hosts.has("cloudflare-dns.com")) hosts.put("cloudflare-dns.com", cloudflareBootstrap)
         if (!hosts.has("dns.google")) hosts.put("dns.google", googleBootstrap)
