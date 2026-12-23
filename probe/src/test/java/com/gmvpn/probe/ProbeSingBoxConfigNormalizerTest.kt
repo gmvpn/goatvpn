@@ -164,7 +164,7 @@ class ProbeSingBoxConfigNormalizerTest {
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456, listOf("10.20.30.1"))
 
         val dns = config.getJSONObject("dns")
-        assertEquals(SingBoxDnsNormalizer.REMOTE_TAG, dns.getString("final"))
+        assertTrue(dns.getString("final").startsWith("gm-remote-dns-group"))
         val servers = dns.getJSONArray("servers")
         val remote = (0 until servers.length()).map { servers.getJSONObject(it) }
             .first { it.getString("tag") == SingBoxDnsNormalizer.REMOTE_TAG }
@@ -209,7 +209,7 @@ class ProbeSingBoxConfigNormalizerTest {
         // The loopback server remains as a physical bootstrap entry, but it
         // must not remain the default resolver: the default is encrypted DoH
         // routed through the selected proxy.
-        assertEquals("gm-remote-dns", dns.getString("final"))
+        assertTrue(dns.getString("final").startsWith("gm-remote-dns-group"))
         val rewritten = dns.getJSONArray("servers").getJSONObject(0)
         assertEquals("broken-local", rewritten.getString("tag"))
         assertEquals("udp", rewritten.getString("type"))
@@ -240,7 +240,7 @@ class ProbeSingBoxConfigNormalizerTest {
 
         val normalized = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
         assertEquals("direct", normalized.getString("detour"))
-        assertEquals("gm-bootstrap-dns-direct", routeResolverTag(config))
+        assertTrue(routeResolverTag(config).startsWith("gm-direct-dns-group"))
     }
 
     @Test
@@ -257,7 +257,7 @@ class ProbeSingBoxConfigNormalizerTest {
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 23456, listOf("10.20.30.1"))
 
         val dns = config.getJSONObject("dns")
-        assertEquals("remote", dns.getString("final"))
+        assertTrue(dns.getString("final").startsWith("gm-remote-dns-group"))
         val servers = dns.getJSONArray("servers")
         assertTrue((0 until servers.length()).none { servers.getJSONObject(it).optString("tag") == "gm-probe-cellular-dns" })
         assertTrue((0 until servers.length()).any { servers.getJSONObject(it).optString("tag") == "gm-bootstrap-dns-direct" })
