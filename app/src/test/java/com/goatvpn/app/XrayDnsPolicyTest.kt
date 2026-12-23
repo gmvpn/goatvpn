@@ -306,10 +306,10 @@ class XrayDnsPolicyTest {
         val hosts = config.getJSONObject("dns").getJSONObject("hosts")
         val cloudflare = hosts.getJSONArray("cloudflare-dns.com")
         assertEquals("1.1.1.1", cloudflare.getString(0))
-        assertEquals("2606:4700:4700:0:0:0:0:1111", cloudflare.getString(1))
+        assertEquals("2606:4700:4700::1111", cloudflare.getString(1))
         val google = hosts.getJSONArray("dns.google")
         assertEquals("8.8.8.8", google.getString(0))
-        assertEquals("2001:4860:4860:0:0:0:0:8888", google.getString(1))
+        assertEquals("2001:4860:4860::8888", google.getString(1))
         assertEquals("UseIP", config.getJSONObject("dns").getString("queryStrategy"))
     }
 
