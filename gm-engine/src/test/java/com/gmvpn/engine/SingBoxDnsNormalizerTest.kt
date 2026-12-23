@@ -839,6 +839,35 @@ class SingBoxDnsNormalizerTest {
 
 
     @Test
+    fun routesTunDnsAwayFromLocalResolverWhenSecureProxyDnsExists() {
+        val config = JSONObject()
+            .put("dns", JSONObject()
+                .put("final", "local-dns")
+                .put("servers", JSONArray()
+                    .put(JSONObject().put("type", "local").put("tag", "local-dns").put("prefer_go", true))
+                    .put(JSONObject().put("type", "https").put("tag", "remote-dns")
+                        .put("server", "1.1.1.1").put("path", "/dns-query"))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "203.0.113.8")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = "proxy",
+            addRemoteDnsWhenMissing = true,
+            ensureDnsHijack = true
+        )
+
+        val dns = config.getJSONObject("dns")
+        assertEquals("remote-dns", dns.getString("final"))
+        val remote = (0 until dns.getJSONArray("servers").length())
+            .map { dns.getJSONArray("servers").getJSONObject(it) }
+            .first { it.getString("tag") == "remote-dns" }
+        assertEquals("proxy", remote.getString("detour"))
+        assertTrue(dns.getJSONArray("rules").length() > 0)
+    }
+
+    @Test
     fun ipv6PreferredProxyResolutionKeepsIpv4FallbackAndOrdersIpv6First() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(
