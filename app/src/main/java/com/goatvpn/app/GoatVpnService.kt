@@ -1412,6 +1412,9 @@ class GoatVpnService : VpnService() {
                 return@withContext false
             }
 
+            val vpnLinkProperties = manager.getLinkProperties(vpnNetwork)
+            val vpnDnsServers = vpnLinkProperties?.dnsServers.orEmpty()
+                .map { it.hostAddress.orEmpty() }
             val targets = listOf(
                 "CLOUDFLARE" to "https://speed.cloudflare.com/__down?bytes=524288",
                 "CACHEFLY" to "https://cachefly.cachefly.net/50mb.test"
@@ -1506,7 +1509,9 @@ class GoatVpnService : VpnService() {
                         "elapsedMs" to (SystemClock.elapsedRealtime() - targetStartedAt),
                         "failureKind" to failureKind,
                         "reason" to failure,
-                        "networkHandle" to vpnNetwork.networkHandle
+                        "networkHandle" to vpnNetwork.networkHandle,
+                        "vpnInterface" to vpnLinkProperties?.interfaceName,
+                        "vpnDnsServers" to vpnDnsServers
                     )
                 )
             }
@@ -1520,7 +1525,9 @@ class GoatVpnService : VpnService() {
                 fields = mapOf(
                     "configId" to configId,
                     "engine" to activeEngine,
-                    "networkHandle" to vpnNetwork.networkHandle
+                    "networkHandle" to vpnNetwork.networkHandle,
+                    "vpnInterface" to vpnLinkProperties?.interfaceName,
+                    "vpnDnsServers" to vpnDnsServers
                 )
             )
             false
