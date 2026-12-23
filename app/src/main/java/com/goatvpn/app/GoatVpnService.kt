@@ -504,9 +504,15 @@ class GoatVpnService : VpnService() {
             .mapNotNull { servers.optJSONObject(it) }
             .firstOrNull { it.optString("tag") == finalTag }
         val dnsRules = dns.optJSONArray("rules") ?: JSONArray()
+        val actualTunInboundTags = (0 until (config.optJSONArray("inbounds")?.length() ?: 0))
+            .mapNotNull { index -> config.optJSONArray("inbounds")?.optJSONObject(index) }
+            .filter { it.optString("type").equals("tun", ignoreCase = true) }
+            .mapNotNull { it.optString("tag").takeIf(String::isNotBlank) }
+            .toSet()
+        val dnsInboundTagsForSummary = actualTunInboundTags.ifEmpty { setOf("tun-in") }
         val tunDnsRuleCount = (0 until dnsRules.length()).count { index ->
             val inbound = dnsRules.optJSONObject(index)?.optJSONArray("inbound") ?: JSONArray()
-            (0 until inbound.length()).any { inbound.optString(it) == "tun-in" }
+            (0 until inbound.length()).any { inbound.optString(it) in dnsInboundTagsForSummary }
         }
         val routeHijackDnsCount = (0 until rules.length()).count { index ->
             val rule = rules.optJSONObject(index) ?: return@count false
@@ -522,6 +528,8 @@ class GoatVpnService : VpnService() {
             module = "GoatVpnService",
             fields = mapOf(
                 "stage" to stage,
+                "tunInboundTags" to dnsInboundTagsForSummary.joinToString(","),
+                "appDnsStrategy" to dns.optString("strategy"),
                 "finalTag" to finalTag,
                 "finalType" to finalServer?.optString("type"),
                 "finalServer" to finalServer?.optString("server"),
@@ -724,8 +732,11 @@ class GoatVpnService : VpnService() {
                     module = "GoatVpnService",
                     fields = mapOf(
                         "selectedPolicy" to XrayIpFamilyPolicy.IPV4,
+                        "bootstrapIpFamily" to XrayIpFamilyPolicy.IPV4,
+                        "applicationDnsFamily" to XrayIpFamilyPolicy.AUTO,
+                        "mode" to "DUAL_STACK_ADAPTIVE",
                         "reason" to "NO_PHYSICAL_NETWORK_FOR_IPV6_VERIFICATION",
-                        "fallbackPolicy" to "IPV4_ONLY"
+                        "fallbackPolicy" to "IPV4_BOOTSTRAP_ONLY_APP_DNS_DUAL_STACK"
                     )
                 )
                 return XrayIpFamilyPolicy.IPV4
@@ -740,8 +751,14 @@ class GoatVpnService : VpnService() {
                 "ipv4Reachable" to capability.ipv4Reachable,
                 "ipv6Reachable" to capability.ipv6Reachable,
                 "selectedPolicy" to capability.preferredFamily,
-                "fallbackPolicy" to "IPV4_ONLY_UNTIL_IPV6_VERIFIED",
-                "ipv6Enabled" to capability.ipv6Reachable
+                "bootstrapIpFamily" to capability.preferredFamily,
+                "applicationDnsFamily" to XrayIpFamilyPolicy.AUTO,
+                "mode" to "DUAL_STACK_ADAPTIVE",
+                "physicalIpv4Reachable" to capability.ipv4Reachable,
+                "physicalIpv6Reachable" to capability.ipv6Reachable,
+                "tunIpv4Enabled" to true,
+                "tunIpv6Enabled" to true,
+                "fallbackPolicy" to "BOOTSTRAP_FAMILY_ONLY_APP_DNS_DUAL_STACK"
             )
         )
         return capability.preferredFamily
@@ -2208,12 +2225,13 @@ class GoatVpnService : VpnService() {
         val preferredProxyTag = runCatching {
             NativeOutboundRoutingPolicy.selectXrayProxyOutbound(outbounds)
         }.getOrNull()
+        val appDnsFamily = XrayIpFamilyPolicy.applicationDnsFamily(ipFamily)
         XrayDnsPolicy.apply(
-            config, ipFamily,
+            config, appDnsFamily,
             proxyOutboundTag = preferredProxyTag,
             resolveDnsHost = ::resolveProxyHostOnPhysicalNetwork
         )
-        logXrayDnsPolicy(config, ipFamily, "generated")
+        logXrayDnsPolicy(config, appDnsFamily, "generated")
 
         ensureXrayMetricsPort()?.let { port ->
             config.put(
@@ -2370,7 +2388,7 @@ class GoatVpnService : VpnService() {
                             config,
                             remoteDnsDetour = "proxy",
                             bootstrapDnsEndpoint = bootstrapDnsEndpoint,
-                            ipFamily = ipFamily,
+                            ipFamily = XrayIpFamilyPolicy.applicationDnsFamily(ipFamily),
                             ensureDnsHijack = true,
                             addRemoteDnsWhenMissing = true
                         )
@@ -2532,7 +2550,7 @@ class GoatVpnService : VpnService() {
             remoteDnsDetour = effectiveSelectedTag,
             addRemoteDnsWhenMissing = true,
             bootstrapDnsEndpoint = bootstrapDnsEndpoint,
-            ipFamily = ipFamily,
+            ipFamily = XrayIpFamilyPolicy.applicationDnsFamily(ipFamily),
             ensureDnsHijack = true
         )
         Log.i("GoatVPN", "SINGBOX_DNS_BOOTSTRAP_SELECTED endpoint=${bootstrapDnsEndpoint ?: "local-fallback"} source=$dnsSource")
@@ -2755,13 +2773,14 @@ class GoatVpnService : VpnService() {
                 .put("statsOutboundUplink", true)
                 .put("statsOutboundDownlink", true)))
         }
+        val appDnsFamily = XrayIpFamilyPolicy.applicationDnsFamily(ipFamily)
         XrayDnsPolicy.apply(
-            root, ipFamily,
+            root, appDnsFamily,
             proxyOutboundTag = selectedXrayOutboundTag,
             mainInboundTag = tunTag,
             resolveDnsHost = ::resolveProxyHostOnPhysicalNetwork
         )
-        logXrayDnsPolicy(root, ipFamily, "native")
+        logXrayDnsPolicy(root, appDnsFamily, "native")
         ensureXrayMetricsPort()?.let { port ->
             root.put("metrics", JSONObject().put("listen", "127.0.0.1:" + port))
         }
@@ -3012,9 +3031,10 @@ class GoatVpnService : VpnService() {
         // Prepare the selected engine's native config before interrupting the
         // currently active data plane. sing-box is preferred by EngineRoutePlanner;
         // Xray is used only for native Xray input or a sing-box adapter gap.
-        // Fail closed for IPv6: use IPv4-only unless the selected physical
-        // network's IPv6 TCP/443 capability probe succeeds. Only a verified
-        // IPv6 path may enable dual-stack or IPv6-preferred operation.
+        // Physical IP-family detection is used only to resolve/pin proxy-server
+        // bootstrap hostnames on the phone's underlying network. Application DNS
+        // always stays dual-stack (A + AAAA), because remote proxy egress may have
+        // IPv6 even when the phone's own carrier/Wi-Fi does not.
         val initialIpFamily = withContext(Dispatchers.IO) { selectPhysicalIpFamily() }
         val newPreparedCore = try {
             prepareCoreConfig(
