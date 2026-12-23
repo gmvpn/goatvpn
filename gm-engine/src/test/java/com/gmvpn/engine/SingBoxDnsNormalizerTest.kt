@@ -173,7 +173,7 @@ class SingBoxDnsNormalizerTest {
         assertEquals("sequential", directGroup.getString("mode"))
         assertEquals("2s", directGroup.getString("member_timeout"))
         assertEquals(2, directGroup.getJSONArray("servers").length())
-        assertEquals(4, servers.length())
+        assertEquals(3, servers.length())
         val direct = (0 until servers.length()).map { servers.getJSONObject(it) }
             .first { it.optString("tag") == "gm-bootstrap-dns-direct" }
         assertFalse(direct.has("detour"))
