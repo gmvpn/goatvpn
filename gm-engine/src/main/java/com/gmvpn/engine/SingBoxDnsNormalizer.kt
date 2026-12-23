@@ -557,7 +557,7 @@ object SingBoxDnsNormalizer {
                         .put("tag", groupTag)
                         .put("servers", members)
                         .put("mode", "sequential")
-                        .put("member_timeout", "3s")
+                        .put("member_timeout", "2s")
                         .put("error_ttl", "1m")
                         .put(
                             "ignore_ranges",
@@ -961,7 +961,18 @@ object SingBoxDnsNormalizer {
             if (responseTag.startsWith("gm-primary-dns")) hasPrimaryResponseCheck = true
             if (responseTag.startsWith("gm-fallback-dns")) hasFallbackResponseCheck = true
         }
-        if (hasPrimaryResponseCheck && hasFallbackResponseCheck) return
+        if (hasPrimaryResponseCheck && hasFallbackResponseCheck) {
+            // Repair previously normalized configs whose secure catch-all still
+            // bypasses the managed DNS group.
+            val existingCatchAll = findDnsCatchAllRule(rules, inboundTag)
+            if (existingCatchAll != null &&
+                existingCatchAll.optString("action") in setOf("route", "evaluate")
+            ) {
+                existingCatchAll.put("server", primaryServerTag)
+            }
+            dns.put("rules", rules)
+            return
+        }
 
         val catchAll = findDnsCatchAllRule(rules, inboundTag)
         val usedTags = buildSet {
@@ -977,23 +988,18 @@ object SingBoxDnsNormalizer {
             .put("2001:4188:2:600:10:10:34:0/120")
 
         if (catchAll != null && catchAll.optString("action") == "route") {
-            // Preserve the imported catch-all's match scope, but force an
-            // unsafe plain/local catch-all onto the selected secure default.
-            // Explicit secure split-DNS servers remain untouched. Turn it into
-            // an evaluate rule so carrier-injected answers can be retried.
+            // Preserve the imported catch-all's match scope, but always route
+            // it through the normalized DNS final. That final is the managed
+            // sequential group when proxy-routed DoH failover is available.
+            // Explicit domain/suffix split-DNS rules are separate rules and
+            // remain untouched. A secure imported catch-all must not bypass
+            // the group and silently disable its failover behavior.
             val catchAllIndex = (0 until rules.length()).firstOrNull {
                 rules.optJSONObject(it) === catchAll
             } ?: -1
-            val importedPrimaryTag = catchAll.optString("server").ifBlank { primaryServerTag }
-            val importedPrimary = (0 until (dns.optJSONArray("servers")?.length() ?: 0))
-                .mapNotNull { dns.optJSONArray("servers")?.optJSONObject(it) }
-                .firstOrNull { it.optString("tag") == importedPrimaryTag }
-            val selectedPrimaryServer = if (
-                importedPrimary?.optString("type") in setOf("tls", "https", "quic", "h3")
-            ) importedPrimaryTag else primaryServerTag
             catchAll.remove("strategy")
             catchAll.put("action", "evaluate")
-            catchAll.put("server", selectedPrimaryServer)
+            catchAll.put("server", primaryServerTag)
             catchAll.put("tag", primaryResponseTag)
             if (catchAllIndex >= 0) {
                 val reordered = JSONArray()
