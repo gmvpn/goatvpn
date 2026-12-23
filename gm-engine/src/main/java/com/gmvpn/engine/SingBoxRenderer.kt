@@ -649,7 +649,7 @@ object SingBoxRenderer {
         val tunInbound = linkedMapOf<String, Any?>(
             "type" to "tun",
             "tag" to "tun-in",
-            "address" to listOf("10.0.0.1/30", "fd00:676f:6174::1/126"),
+            "address" to listOf("10.0.0.1/30"),
             "mtu" to mtu,
             // GoatVpnService already owns the Android routes and per-app policy.
             // libbox receives a duplicate of that TUN descriptor via Binder.
