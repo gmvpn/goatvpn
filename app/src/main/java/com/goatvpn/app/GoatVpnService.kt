@@ -499,9 +499,41 @@ class GoatVpnService : VpnService() {
         val resolverCount = (0 until outbounds.length()).count { index ->
             outbounds.optJSONObject(index)?.has("domain_resolver") == true
         }
+        val finalTag = dns.optString("final")
+        val finalServer = (0 until servers.length())
+            .mapNotNull { servers.optJSONObject(it) }
+            .firstOrNull { it.optString("tag") == finalTag }
+        val dnsRules = dns.optJSONArray("rules") ?: JSONArray()
+        val tunDnsRuleCount = (0 until dnsRules.length()).count { index ->
+            val inbound = dnsRules.optJSONObject(index)?.optJSONArray("inbound") ?: JSONArray()
+            (0 until inbound.length()).any { inbound.optString(it) == "tun-in" }
+        }
+        val routeHijackDnsCount = (0 until rules.length()).count { index ->
+            val rule = rules.optJSONObject(index) ?: return@count false
+            rule.optString("protocol") == "dns" && rule.optString("action") == "hijack-dns"
+        }
         Log.i(
             "GoatVPN",
-            "SINGBOX_DNS_NORMALIZED stage=$stage final=${dns.optString("final")} defaultResolver=${route.optString("default_domain_resolver")} serverCount=${servers.length()} servers=$serverSummary firstRouteAction=${firstRule?.optString("action").orEmpty()} outboundResolverCount=$resolverCount"
+            "SINGBOX_DNS_NORMALIZED stage=$stage final=$finalTag finalType=${finalServer?.optString("type")} finalServer=${finalServer?.optString("server")} finalDetour=${finalServer?.optString("detour")} defaultResolver=${route.optString("default_domain_resolver")} serverCount=${servers.length()} servers=$serverSummary firstRouteAction=${firstRule?.optString("action").orEmpty()} outboundResolverCount=$resolverCount tunDnsRules=$tunDnsRuleCount routeHijackDnsRules=$routeHijackDnsCount"
+        )
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "SINGBOX_DNS_POLICY_SUMMARY",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "stage" to stage,
+                "finalTag" to finalTag,
+                "finalType" to finalServer?.optString("type"),
+                "finalServer" to finalServer?.optString("server"),
+                "finalDetour" to finalServer?.optString("detour"),
+                "serverCount" to servers.length(),
+                "serverSummary" to serverSummary,
+                "dnsRuleCount" to dnsRules.length(),
+                "tunDnsRuleCount" to tunDnsRuleCount,
+                "routeHijackDnsRuleCount" to routeHijackDnsCount,
+                "defaultDomainResolver" to route.optString("default_domain_resolver"),
+                "outboundResolverCount" to resolverCount
+            )
         )
     }
 
