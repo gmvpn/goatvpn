@@ -849,7 +849,10 @@ class GoatVpnService : VpnService() {
             val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
                 as ConnectivityManager
             for (network in physicalNetworkCandidates(manager)) {
+                // IPv4-only diagnostic mode: never hand an IPv6 resolver
+                // endpoint to the native Xray/sing-box bootstrap path.
                 val servers = manager.getLinkProperties(network)?.dnsServers.orEmpty()
+                    .filterIsInstance<Inet4Address>()
                 val selection = DirectDnsResolver.select(servers)
                 if (selection != null) return@runCatching selection.endpoint to selection.source
             }
