@@ -55,6 +55,42 @@ func TestGoatVPNGroupFiltersPoisonedAddressWithoutMutatingSource(t *testing.T) {
 	}
 }
 
+func TestGoatVPNGroupTreatsNoDataAsFallback(t *testing.T) {
+	response := new(mDNS.Msg)
+	response.Rcode = mDNS.RcodeSuccess
+	response.Question = []mDNS.Question{{Name: "example.com.", Qtype: mDNS.TypeA, Qclass: mDNS.ClassINET}}
+	collector := &groupCollector{transport: &GroupTransport{}}
+	_, outcome := collector.classify(groupResult{tag: "first", response: response})
+	if outcome != groupFallback {
+		t.Fatalf("expected NODATA to be a fallback candidate, got %v", outcome)
+	}
+	fallback, err := collector.finish()
+	if err != nil || fallback == nil || fallback.Rcode != mDNS.RcodeSuccess {
+		t.Fatalf("expected the NODATA response to be returned only after all members, got response=%v err=%v", fallback, err)
+	}
+}
+
+func TestGoatVPNGroupTreatsNXDOMAINAsFallback(t *testing.T) {
+	response := new(mDNS.Msg)
+	response.Rcode = mDNS.RcodeNameError
+	response.Question = []mDNS.Question{{Name: "example.com.", Qtype: mDNS.TypeA, Qclass: mDNS.ClassINET}}
+	collector := &groupCollector{transport: &GroupTransport{}}
+	_, outcome := collector.classify(groupResult{tag: "first", response: response})
+	if outcome != groupFallback {
+		t.Fatalf("expected NXDOMAIN to be a fallback candidate, got %v", outcome)
+	}
+}
+
+func TestGoatVPNGroupTreatsOtherNonSuccessRcodesAsFailure(t *testing.T) {
+	response := new(mDNS.Msg)
+	response.Rcode = mDNS.RcodeFormatError
+	collector := &groupCollector{transport: &GroupTransport{}}
+	_, outcome := collector.classify(groupResult{tag: "first", response: response})
+	if outcome != groupFailed {
+		t.Fatalf("expected FORMERR to be a failed member, got %v", outcome)
+	}
+}
+
 func TestGoatVPNGroupDoesNotAcceptCnameOnlyForAddressQuery(t *testing.T) {
 	message := new(mDNS.Msg)
 	message.Question = []mDNS.Question{{Name: "example.com.", Qtype: mDNS.TypeA, Qclass: mDNS.ClassINET}}
