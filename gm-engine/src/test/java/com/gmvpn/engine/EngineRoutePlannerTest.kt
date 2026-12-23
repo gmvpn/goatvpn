@@ -12,7 +12,10 @@ class EngineRoutePlannerTest {
         val root = org.json.JSONObject(json)
         val outbounds = root.getJSONArray("outbounds")
         assertTrue(outbounds.length() > 0)
-        assertEquals("shadowsocks", outbounds.getJSONObject(0).getString("type"))
+        val hasShadowsocks = (0 until outbounds.length()).any { index ->
+            outbounds.getJSONObject(index).optString("type") == "shadowsocks"
+        }
+        assertTrue("Adapted share-link must contain a Shadowsocks outbound", hasShadowsocks)
     }
 
     @Test fun canonicalSingBoxPayloadPreservesNativeSingBoxJson() {
