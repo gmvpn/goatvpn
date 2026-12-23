@@ -40,10 +40,15 @@ class BootstrapManager(
         val config: ConfigEntity,
         val result: XrayTestResult
     ) {
-        // Only FAIL, INCONCLUSIVE and CANCELLED are ineligible.
-        // Throughput is used for ranking, never as an acceptance gate.
+        // Match BootstrapManager.isHealthy(): a role candidate must have
+        // a conclusive measurement at or above the shared 40 KB/s floor.
         val healthy: Boolean
-            get() = !result.isFailed && !result.isInconclusive && !result.isCancelled
+            get() = !result.isFailed &&
+                !result.isInconclusive &&
+                !result.isCancelled &&
+                result.downloadSpeedKbps?.let {
+                    it.isFinite() && it >= TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS
+                } == true
 
         val speed: Double
             get() = result.downloadSpeedKbps ?: 0.0
