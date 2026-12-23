@@ -41,12 +41,18 @@ android {
 // The Probe's native speed RPC is added to a pinned sing-box v1.14.9 build.
 // Key the release URL by the exact Go patch bytes so an Android build can never
 // accidentally consume an older native API while a new patch is being built.
-val probeNativePatchFile = rootProject.file("tools/libbox-probe-native/probe_speedtest.go")
-if (!probeNativePatchFile.isFile) {
-    throw GradleException("Missing Probe native libbox source patch: ${probeNativePatchFile.absolutePath}")
+val probeNativePatchFiles = listOf(
+    rootProject.file("tools/libbox-probe-native/probe_speedtest.go"),
+    rootProject.file("tools/libbox-native/dns_group.go"),
+    rootProject.file("tools/libbox-native/dns_group_test.go"),
+    rootProject.file("tools/libbox-native/apply.py")
+)
+probeNativePatchFiles.firstOrNull { !it.isFile }?.let {
+    throw GradleException("Missing Probe native libbox source patch: ${it.absolutePath}")
 }
-val probeNativePatchSha = MessageDigest.getInstance("SHA-256")
-    .digest(probeNativePatchFile.readBytes())
+val probeNativePatchDigest = MessageDigest.getInstance("SHA-256")
+probeNativePatchFiles.forEach { probeNativePatchDigest.update(it.readBytes()) }
+val probeNativePatchSha = probeNativePatchDigest.digest()
     .joinToString("") { "%02x".format(it.toInt() and 0xff) }
 val probeNativeReleaseTag = "probe-libbox-native-1.14.9-$probeNativePatchSha"
 val probeNativeReleaseBase =
