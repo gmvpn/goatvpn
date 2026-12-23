@@ -951,7 +951,7 @@ class SingBoxDnsNormalizerTest {
             .first { it.optString("type") == "group" }
         assertEquals(group.getString("tag"), dns.getString("final"))
         assertEquals("sequential", group.getString("mode"))
-        assertEquals("3s", group.getString("member_timeout"))
+        assertEquals("2s", group.getString("member_timeout"))
         assertEquals("1m", group.getString("error_ttl"))
         assertEquals("10.10.34.0/24", group.getJSONArray("ignore_ranges").getString(0))
         assertEquals("2001:4188:2:600:10:10:34:0/120", group.getJSONArray("ignore_ranges").getString(1))
