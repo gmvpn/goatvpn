@@ -690,8 +690,8 @@ internal class SingBoxProbeCore(context: Context) {
         val nativeResult = try {
             method.invoke(session.commandServer, session.outboundTag, targetBytes)
                 ?: throw IllegalStateException("NATIVE_SPEED_EMPTY_RESULT")
-        } catch (error: java.lang.reflect.InvocationTargetException) {
-            val cause = error.targetException ?: error
+        } catch (error: Exception) {
+            val cause = (error as? java.lang.reflect.InvocationTargetException)?.targetException ?: error
             throw IllegalStateException("NATIVE_SPEED_LOCAL_ERROR: ${cause.javaClass.simpleName}: ${cause.message.orEmpty()}", cause)
         }
         fun read(name: String): Any? {
@@ -699,15 +699,25 @@ internal class SingBoxProbeCore(context: Context) {
                 it.parameterCount == 0 &&
                     (it.name.equals("get$name", ignoreCase = true) || it.name.equals(name, ignoreCase = true))
             } ?: return null
-            return getter.invoke(nativeResult)
+            return try {
+                getter.invoke(nativeResult)
+            } catch (error: Exception) {
+                throw IllegalStateException("NATIVE_SPEED_LOCAL_ERROR: cannot read libbox result field $name", error)
+            }
         }
         fun long(name: String): Long = (read(name) as? Number)?.toLong() ?: 0L
         fun double(name: String): Double = (read(name) as? Number)?.toDouble() ?: 0.0
         fun int(name: String): Int = (read(name) as? Number)?.toInt() ?: 0
+        val bytesValue = read("BytesRead") as? Number
+            ?: throw IllegalStateException("NATIVE_SPEED_LOCAL_ERROR: libbox result has no BytesRead field")
+        val speedValue = read("SpeedBytesPerSecond") as? Number
+            ?: throw IllegalStateException("NATIVE_SPEED_LOCAL_ERROR: libbox result has no SpeedBytesPerSecond field")
+        val completeValue = read("Complete") as? Boolean
+            ?: throw IllegalStateException("NATIVE_SPEED_LOCAL_ERROR: libbox result has no Complete field")
         val errorText = read("Error")?.toString()?.takeIf { it.isNotBlank() }
         val measurement = NativeSpeedMeasurement(
-            bytesRead = long("BytesRead"),
-            speedBytesPerSecond = double("SpeedBytesPerSecond"),
+            bytesRead = bytesValue.toLong(),
+            speedBytesPerSecond = speedValue.toDouble(),
             ttfbMs = long("TTFBMillis"),
             transferMs = long("TransferMillis"),
             targetBytes = long("TargetBytes").takeIf { it > 0L } ?: targetBytes,
@@ -715,7 +725,7 @@ internal class SingBoxProbeCore(context: Context) {
             countedBytes = long("CountedBytes"),
             timeoutMs = long("TimeoutMillis"),
             statusCode = int("StatusCode"),
-            complete = read("Complete") as? Boolean ?: false,
+            complete = completeValue,
             error = errorText
         )
         ProbeCrashLog.mark(

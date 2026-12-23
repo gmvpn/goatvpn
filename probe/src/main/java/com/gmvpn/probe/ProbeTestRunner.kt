@@ -519,12 +519,22 @@ class ProbeTestRunner(
             Thread(runnable, "GMVPN-Probe-SingBox-NetworkGuard").apply { isDaemon = true }
         }
         val networkGuardTask = networkGuard.scheduleAtFixedRate({
-            if (!isNetworkBindingReady() && networkLost.compareAndSet(false, true)) {
-                ProbeCrashLog.mark(
-                    appContext,
-                    "SINGBOX_NATIVE_SPEED_ABORT reason=selected-direct-network-binding-changed"
-                )
-                singBoxCore.abortSpeedTest(runtime)
+            try {
+                if (!isNetworkBindingReady() && networkLost.compareAndSet(false, true)) {
+                    ProbeCrashLog.mark(
+                        appContext,
+                        "SINGBOX_NATIVE_SPEED_ABORT reason=selected-direct-network-binding-changed"
+                    )
+                    singBoxCore.abortSpeedTest(runtime)
+                }
+            } catch (error: Throwable) {
+                if (networkLost.compareAndSet(false, true)) {
+                    ProbeCrashLog.mark(
+                        appContext,
+                        "SINGBOX_NATIVE_SPEED_ABORT reason=network-guard-error type=${error.javaClass.simpleName}"
+                    )
+                    singBoxCore.abortSpeedTest(runtime)
+                }
             }
         }, 250L, 250L, TimeUnit.MILLISECONDS)
         var primary: SingBoxProbeCore.NativeSpeedMeasurement? = null
