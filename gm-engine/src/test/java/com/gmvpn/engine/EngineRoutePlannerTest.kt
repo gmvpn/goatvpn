@@ -6,6 +6,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class EngineRoutePlannerTest {
+    @Test fun canonicalSingBoxPayloadAdaptsRawShadowsocksShareLink() {
+        val raw = "ss://YWVzLTI1Ni1nY206cGFzcw@example.net:8388"
+        val json = EngineRoutePlanner.toSingBoxConfigJson(raw)
+        val root = org.json.JSONObject(json)
+        val outbounds = root.getJSONArray("outbounds")
+        assertTrue(outbounds.length() > 0)
+        assertEquals("shadowsocks", outbounds.getJSONObject(0).getString("type"))
+    }
+
+    @Test fun canonicalSingBoxPayloadPreservesNativeSingBoxJson() {
+        val raw = """{"outbounds":[{"type":"shadowsocks","tag":"proxy","server":"example.net","server_port":8388,"method":"aes-256-gcm","password":"secret"}],"route":{"final":"proxy"}}"""
+        val root = org.json.JSONObject(EngineRoutePlanner.toSingBoxConfigJson(raw))
+        assertEquals("proxy", root.getJSONObject("route").getString("final"))
+        assertEquals("shadowsocks", root.getJSONArray("outbounds").getJSONObject(0).getString("type"))
+    }
+
+    @Test fun canonicalSingBoxPayloadRejectsXrayNativeJson() {
+        try {
+            EngineRoutePlanner.toSingBoxConfigJson("""{"outbounds":[{"protocol":"vmess","settings":{}}]}""")
+            throw AssertionError("Expected Xray input rejection")
+        } catch (error: IllegalArgumentException) {
+            assertTrue(error.message.orEmpty().contains("not compatible with sing-box"))
+        }
+    }
+
     @Test fun vlessUsesSingBoxPrimary() {
         val plan = EngineRoutePlanner.plan("vless://11111111-1111-4111-8111-111111111111@example.com:443?encryption=none&security=tls&sni=example.com")
         assertEquals(EngineRoutePlanner.Engine.SING_BOX, plan.engine)

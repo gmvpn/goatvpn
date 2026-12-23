@@ -940,21 +940,28 @@ class XrayHealthService : Service() {
         networkHandle: Long?,
         shareLinkHash: Int
     ) {
-        val normalizedInput = SubscriptionTextNormalizer.decode(shareLink).trim()
         val plan = EngineRoutePlanner.plan(shareLink)
-        val root = when (plan.format) {
-            EngineRoutePlanner.InputFormat.SHARE_LINK -> {
-                val descriptors = ShareLinkParser.parseSubscriptionDescriptors(normalizedInput)
-                require(descriptors.isNotEmpty()) { "Reserve sing-box adapter produced no outbounds" }
-                JSONObject(SingBoxRenderer.renderVpnConfig(descriptors))
-            }
-            EngineRoutePlanner.InputFormat.SING_BOX_JSON -> JSONObject(normalizedInput)
-            EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY ->
-                JSONObject().put("outbounds", JSONArray(normalizedInput))
-            else -> throw IllegalArgumentException(
-                "Reserve sing-box runtime cannot represent ${plan.format}"
-            )
+        require(plan.engine == EngineRoutePlanner.Engine.SING_BOX) {
+            "Reserve sing-box runtime cannot represent ${plan.engine}: ${plan.reason}"
         }
+        // The planner may classify a raw share-link as SING_BOX_JSON after
+        // adapting it. Never feed that original ss:// / vless:// text to
+        // JSONObject; use the exact canonical adapter payload.
+        val canonicalJson = EngineRoutePlanner.toSingBoxConfigJson(shareLink)
+        val root = JSONObject(canonicalJson)
+        DiagnosticLogger.record(
+            category = "ENGINE",
+            event = "RESERVE_CANONICAL_SINGBOX_CONFIG_READY",
+            module = "XrayHealthService",
+            fields = mapOf(
+                "configId" to configId,
+                "inputFormat" to plan.format.name,
+                "routeReason" to plan.reason,
+                "outboundCount" to (root.optJSONArray("outbounds")?.length() ?: 0),
+                "endpointCount" to (root.optJSONArray("endpoints")?.length() ?: 0),
+                "sourceWasJson" to canonicalJson.trimStart().startsWith("{")
+            )
+        )
         val outbounds = root.optJSONArray("outbounds")
             ?: throw IllegalArgumentException("Reserve sing-box config has no outbounds")
         NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds)

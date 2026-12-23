@@ -201,6 +201,51 @@ object EngineRoutePlanner {
         )
     }
 
+    /**
+     * Returns the canonical sing-box JSON payload for the same input accepted
+     * by [plan]. Callers (VPN and isolated Reserve) must consume this adapter
+     * output instead of re-parsing the original share-link as JSON.
+     */
+    fun toSingBoxConfigJson(rawInput: String): String {
+        val normalized = SubscriptionTextNormalizer.decode(rawInput).trim()
+        val route = plan(normalized)
+        require(route.engine == Engine.SING_BOX) {
+            "Input is not compatible with sing-box: ${route.reason} (${route.format})"
+        }
+
+        val parsed = runCatching { JSONTokener(normalized).nextValue() }.getOrNull()
+        if (parsed is JSONObject) return parsed.toString()
+        if (parsed is JSONArray) {
+            return JSONObject().put("outbounds", parsed).toString()
+        }
+
+        val adapted = SingBoxSubscriptionAdapter.parse(normalized)
+            ?: ClashYamlParser.parse(normalized)
+            ?: WireGuardConfigParser.parse(normalized)
+            ?: ExtendedSingBoxUriParser.parse(normalized)
+            ?: ExtendedXrayUriParser.parse(normalized)
+        if (!adapted.isNullOrBlank()) {
+            val adaptedValue = JSONTokener(adapted).nextValue()
+            return when (adaptedValue) {
+                is JSONObject -> adaptedValue.toString()
+                is JSONArray -> JSONObject().put("outbounds", adaptedValue).toString()
+                else -> throw RouteException(
+                    "INVALID_ADAPTER_OUTPUT",
+                    "Sing-box adapter did not return a JSON object or outbound array"
+                )
+            }
+        }
+
+        if (route.format == InputFormat.SHARE_LINK) {
+            val descriptors = ShareLinkParser.parseSubscriptionDescriptors(normalized)
+            if (descriptors.isNotEmpty()) return SingBoxRenderer.renderVpnConfig(descriptors).toString()
+        }
+        throw RouteException(
+            "SING_BOX_CONFIG_UNAVAILABLE",
+            "No canonical sing-box config could be produced for ${route.format}"
+        )
+    }
+
     private fun planJson(value: Any): RoutePlan {
         val root: JSONObject
         val format: InputFormat
