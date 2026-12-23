@@ -425,10 +425,15 @@ class SingBoxDnsNormalizerTest {
         val primaryIndex = (0 until rules.length()).first {
             val rule = rules.getJSONObject(it)
             rule.optString("action") == "evaluate" &&
-                rule.optString("server") == "user-primary" &&
+                rule.optString("server") == "remote" &&
                 rule.optString("match_response").isBlank()
         }
         assertTrue(splitIndex < primaryIndex)
+        val securePrimary = (0 until config.getJSONObject("dns").getJSONArray("servers").length())
+            .map { config.getJSONObject("dns").getJSONArray("servers").getJSONObject(it) }
+            .first { it.optString("tag") == "remote" }
+        assertEquals("https", securePrimary.getString("type"))
+        assertEquals("proxy", securePrimary.getString("detour"))
         assertTrue((0 until rules.length()).any {
             val rule = rules.getJSONObject(it)
             rule.optString("action") == "evaluate" &&
