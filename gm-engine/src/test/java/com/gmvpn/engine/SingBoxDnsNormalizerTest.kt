@@ -884,6 +884,46 @@ class SingBoxDnsNormalizerTest {
 
 
     @Test
+    fun preservesExplicitDirectSecureDnsOutsideRemoteResolverGroup() {
+        val config = JSONObject()
+            .put(
+                "dns",
+                JSONObject()
+                    .put("final", "private-direct")
+                    .put(
+                        "servers",
+                        JSONArray().put(
+                            JSONObject()
+                                .put("type", "https")
+                                .put("tag", "private-direct")
+                                .put("server", "9.9.9.9")
+                                .put("server_port", 443)
+                                .put("path", "/dns-query")
+                                .put("tls", JSONObject().put("enabled", true).put("server_name", "dns.quad9.net"))
+                                .put("detour", "direct")
+                        )
+                    )
+            )
+            .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = "proxy",
+            addRemoteDnsWhenMissing = true
+        )
+
+        val dns = config.getJSONObject("dns")
+        assertEquals("private-direct", dns.getString("final"))
+        val servers = dns.getJSONArray("servers")
+        assertFalse((0 until servers.length()).map { servers.getJSONObject(it) }
+            .any { it.optString("type") == "group" && it.optString("tag").startsWith("gm-remote-dns-group") })
+        val direct = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .first { it.optString("tag") == "private-direct" }
+        assertEquals("direct", direct.getString("detour"))
+    }
+
+    @Test
     fun createsSequentialRemoteDnsGroupWithTimeoutFailureMemoryAndPoisonRanges() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
