@@ -120,7 +120,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     ): XrayTestResult {
         require(configJson.isNotBlank()) { "empty sing-box native config" }
         require(ipFamily.uppercase() in setOf("AUTO", "IPV4", "IPV6")) { "invalid sing-box test IP family: $ipFamily" }
-        return runWithConfig(thresholdKbps, timeoutMs) { port, network ->
+        return runWithConfig(thresholdKbps, timeoutMs, ipFamily) { port, network ->
             val root = JSONObject(configJson)
             val inbounds = org.json.JSONArray().put(
                 JSONObject()
@@ -295,6 +295,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     private fun runWithConfig(
         thresholdKbps: Double,
         timeoutMs: Long,
+        ipFamily: String,
         configFactory: (Int, Network) -> String
     ): XrayTestResult {
         var port = -1
@@ -344,7 +345,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             ensureNotInterrupted()
             DiagnosticLogger.record("ENGINE", "SINGBOX_AUTO_TEST_START_BEGIN", module = "SingBoxAutomatedTestRunner",
                 fields = mapOf("socksPort" to port, "thresholdKbps" to thresholdKbps, "timeoutMs" to timeoutMs,
-                    "ipFamily" to "AUTO", "configBytes" to config.toByteArray(Charsets.UTF_8).size))
+                    "ipFamily" to ipFamily.uppercase(), "configBytes" to config.toByteArray(Charsets.UTF_8).size))
             val startAt = SystemClock.elapsedRealtime()
             val version = synchronized(engineStopLock) {
                 ensureNotInterrupted()
@@ -489,11 +490,14 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
             Thread.currentThread().interrupt()
             return XrayTestResult(status = "CANCELLED",
                 reason = cancellationReason.get() ?: "sing-box test interrupted", engine = "sing-box")
-        } catch (error: Throwable) {
+        } catch (error: Exception) {
             DiagnosticLogger.error("ENGINE", "SINGBOX_AUTO_TEST_EXCEPTION", "SingBoxAutomatedTestRunner", error,
-                mapOf("started" to started, "socksPort" to port, "engineStopConfirmed" to engineStopConfirmed))
+                mapOf("started" to started, "socksPort" to port, "engineStopConfirmed" to engineStopConfirmed,
+                    "ipFamily" to ipFamily.uppercase(), "failurePropagatedToEngineClassifier" to true))
             Log.e(TAG, "SINGBOX_AUTO_TEST_ERROR", error)
-            return inconclusive("sing-box test setup/runtime error: ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
+            // Preserve the original failure so XrayTestClient can distinguish
+            // structural incompatibility from network errors and timeouts.
+            throw error
         } finally {
             activeWorker = null
             selectedTestNetwork = null
