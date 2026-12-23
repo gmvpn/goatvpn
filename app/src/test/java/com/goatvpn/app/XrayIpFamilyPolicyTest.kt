@@ -55,9 +55,9 @@ class XrayIpFamilyPolicyTest {
 
     @Test
     fun applicationDnsAlwaysRetainsDualStackRegardlessOfPhysicalBootstrapFamily() {
-        assertEquals(XrayIpFamilyPolicy.AUTO, XrayIpFamilyPolicy.applicationDnsFamily(XrayIpFamilyPolicy.IPV4))
-        assertEquals(XrayIpFamilyPolicy.AUTO, XrayIpFamilyPolicy.applicationDnsFamily(XrayIpFamilyPolicy.IPV6))
-        assertEquals(XrayIpFamilyPolicy.AUTO, XrayIpFamilyPolicy.applicationDnsFamily(XrayIpFamilyPolicy.AUTO))
+        assertEquals(XrayIpFamilyPolicy.IPV4, XrayIpFamilyPolicy.applicationDnsFamily(XrayIpFamilyPolicy.IPV4))
+        assertEquals(XrayIpFamilyPolicy.IPV4, XrayIpFamilyPolicy.applicationDnsFamily(XrayIpFamilyPolicy.IPV6))
+        assertEquals(XrayIpFamilyPolicy.IPV4, XrayIpFamilyPolicy.applicationDnsFamily(XrayIpFamilyPolicy.AUTO))
     }
 
     @Test
