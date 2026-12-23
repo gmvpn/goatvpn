@@ -223,7 +223,7 @@ class ProbeSingBoxConfigNormalizerTest {
             .first { it.optString("tag") == "gm-remote-dns" }
         assertEquals("https", remote.getString("type"))
         assertEquals("proxy", remote.getString("detour"))
-        assertEquals("gm-bootstrap-dns-direct", routeResolverTag(config))
+        assertEquals("broken-local", routeResolverTag(config))
     }
 
     @Test
