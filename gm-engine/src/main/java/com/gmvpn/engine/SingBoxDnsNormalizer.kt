@@ -486,7 +486,7 @@ object SingBoxDnsNormalizer {
 
             if (remoteMembers.size >= 2) {
                 val members = JSONArray()
-                remoteMembers.forEach(members::put)
+                remoteMembers.forEach { members.put(it) }
                 val existingManagedGroup = (0 until servers.length())
                     .mapNotNull { servers.optJSONObject(it) }
                     .firstOrNull {
