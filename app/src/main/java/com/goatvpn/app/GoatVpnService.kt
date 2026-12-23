@@ -454,7 +454,12 @@ class GoatVpnService : VpnService() {
      * correctly. Prefer the validated physical network's resolver, the same
      * choice the test processes make, and fall back to the public one.
      */
-    private fun logXrayDnsPolicy(config: JSONObject, ipFamily: String, stage: String) {
+    private fun logXrayDnsPolicy(
+        config: JSONObject,
+        ipFamily: String,
+        stage: String,
+        bootstrapIpFamily: String
+    ) {
         val dns = config.optJSONObject("dns") ?: JSONObject()
         val servers = dns.optJSONArray("servers") ?: JSONArray()
         val serverSummary = (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
@@ -480,7 +485,10 @@ class GoatVpnService : VpnService() {
                 "dnsModuleRoute" to (dnsRoute?.optString("outboundTag")?.takeIf { it.isNotBlank() }
                     ?: dnsRoute?.optString("balancerTag").orEmpty()),
                 "queryStrategy" to dns.optString("queryStrategy"),
-                "ipFamily" to ipFamily
+                "ipFamily" to ipFamily,
+                "applicationDnsFamily" to ipFamily,
+                "bootstrapIpFamily" to bootstrapIpFamily,
+                "dnsMode" to "DUAL_STACK_ADAPTIVE"
             )
         )
     }
@@ -2231,7 +2239,7 @@ class GoatVpnService : VpnService() {
             proxyOutboundTag = preferredProxyTag,
             resolveDnsHost = ::resolveProxyHostOnPhysicalNetwork
         )
-        logXrayDnsPolicy(config, appDnsFamily, "generated")
+        logXrayDnsPolicy(config, appDnsFamily, "generated", ipFamily)
 
         ensureXrayMetricsPort()?.let { port ->
             config.put(
@@ -2780,7 +2788,7 @@ class GoatVpnService : VpnService() {
             mainInboundTag = tunTag,
             resolveDnsHost = ::resolveProxyHostOnPhysicalNetwork
         )
-        logXrayDnsPolicy(root, appDnsFamily, "native")
+        logXrayDnsPolicy(root, appDnsFamily, "native", ipFamily)
         ensureXrayMetricsPort()?.let { port ->
             root.put("metrics", JSONObject().put("listen", "127.0.0.1:" + port))
         }
