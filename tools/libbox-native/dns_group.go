@@ -123,6 +123,9 @@ func (t *GroupTransport) Reset() {
 	t.current = ""
 	t.currentUntil = time.Time{}
 	t.access.Unlock()
+	if t.logger != nil {
+		t.logger.DebugContext(t.ctx, "DNS group[", t.Tag(), "] network state reset")
+	}
 }
 
 func (t *GroupTransport) Exchange(ctx context.Context, message *mDNS.Msg) (*mDNS.Msg, error) {
@@ -503,6 +506,9 @@ func (t *GroupTransport) recordSuccess(tag string, elect bool) {
 		t.current = tag
 	}
 	t.access.Unlock()
+	if t.logger != nil {
+		t.logger.DebugContext(t.ctx, "DNS group[", t.Tag(), "] selected resolver ", tag, " mode=", t.mode)
+	}
 }
 
 func (t *GroupTransport) recordFailure(tag string) {
@@ -513,4 +519,7 @@ func (t *GroupTransport) recordFailure(tag string) {
 		t.currentUntil = time.Time{}
 	}
 	t.access.Unlock()
+	if t.logger != nil {
+		t.logger.DebugContext(t.ctx, "DNS group[", t.Tag(), "] resolver ", tag, " failed or returned an unusable answer; skip for ", t.errorTTL)
+	}
 }
