@@ -1,3 +1,7 @@
+import java.io.File
+import java.net.URL
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -41,7 +45,7 @@ val probeNativePatchFile = rootProject.file("tools/libbox-probe-native/probe_spe
 if (!probeNativePatchFile.isFile) {
     throw GradleException("Missing Probe native libbox source patch: ${probeNativePatchFile.absolutePath}")
 }
-val probeNativePatchSha = java.security.MessageDigest.getInstance("SHA-256")
+val probeNativePatchSha = MessageDigest.getInstance("SHA-256")
     .digest(probeNativePatchFile.readBytes())
     .joinToString("") { "%02x".format(it.toInt() and 0xff) }
 val probeNativeReleaseTag = "probe-libbox-native-1.14.9-$probeNativePatchSha"
@@ -50,8 +54,8 @@ val probeNativeReleaseBase =
 val probeNativeLibboxAar = file("libs/libbox-probe-native.aar")
 val probeNativeLibboxShaFile = file("libs/libbox-probe-native.aar.sha256")
 
-fun probeNativeFileSha256(target: java.io.File): String {
-    val digest = java.security.MessageDigest.getInstance("SHA-256")
+fun probeNativeFileSha256(target: File): String {
+    val digest = MessageDigest.getInstance("SHA-256")
     target.inputStream().use { input ->
         val buffer = ByteArray(64 * 1024)
         while (true) {
@@ -68,16 +72,15 @@ val downloadProbeNativeLibbox by tasks.registering {
     outputs.file(probeNativeLibboxShaFile)
     outputs.upToDateWhen { false }
     doLast {
-        fun downloadWithRetry(url: String, destination: java.io.File) {
+        fun downloadWithRetry(url: String, destination: File) {
             var lastError: Exception? = null
             destination.parentFile.mkdirs()
             for (attempt in 1..60) {
                 try {
                     destination.delete()
-                    val connection = java.net.URL(url).openConnection().apply {
-                        connectTimeout = 30_000
-                        readTimeout = 600_000
-                    }
+                    val connection = URL(url).openConnection()
+                    connection.setConnectTimeout(30_000)
+                    connection.setReadTimeout(600_000)
                     connection.getInputStream().use { input ->
                         destination.outputStream().use { output -> input.copyTo(output) }
                     }
