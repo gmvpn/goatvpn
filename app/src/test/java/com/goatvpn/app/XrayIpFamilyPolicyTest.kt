@@ -54,6 +54,13 @@ class XrayIpFamilyPolicyTest {
     }
 
     @Test
+    fun applicationDnsAlwaysRetainsDualStackRegardlessOfPhysicalBootstrapFamily() {
+        assertEquals(XrayIpFamilyPolicy.AUTO, XrayIpFamilyPolicy.applicationDnsFamily(XrayIpFamilyPolicy.IPV4))
+        assertEquals(XrayIpFamilyPolicy.AUTO, XrayIpFamilyPolicy.applicationDnsFamily(XrayIpFamilyPolicy.IPV6))
+        assertEquals(XrayIpFamilyPolicy.AUTO, XrayIpFamilyPolicy.applicationDnsFamily(XrayIpFamilyPolicy.AUTO))
+    }
+
+    @Test
     fun ipv6RemainsDisabledUntilPhysicalProbeConfirmsItIsReachable() {
         assertEquals(XrayIpFamilyPolicy.AUTO, XrayIpFamilyPolicy.preferredFamily(true, true))
         assertEquals(XrayIpFamilyPolicy.IPV4, XrayIpFamilyPolicy.preferredFamily(true, false))
