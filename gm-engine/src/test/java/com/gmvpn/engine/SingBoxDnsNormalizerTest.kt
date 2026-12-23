@@ -451,10 +451,11 @@ class SingBoxDnsNormalizerTest {
         val splitIndex = (0 until rules.length()).first {
             rules.getJSONObject(it).optString("server") == "split-dns"
         }
+        val expectedPrimaryTag = config.getJSONObject("dns").getString("final")
         val primaryIndex = (0 until rules.length()).first {
             val rule = rules.getJSONObject(it)
             rule.optString("action") == "evaluate" &&
-                rule.optString("server") == "remote" &&
+                rule.optString("server") == expectedPrimaryTag &&
                 rule.optString("match_response").isBlank()
         }
         assertTrue(splitIndex < primaryIndex)
@@ -904,7 +905,9 @@ class SingBoxDnsNormalizerTest {
                         )
                     )
             )
-            .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
+            .put("outbounds", JSONArray()
+                .put(JSONObject().put("type", "vless").put("tag", "proxy"))
+                .put(JSONObject().put("type", "direct").put("tag", "direct")))
             .put("route", JSONObject().put("final", "proxy"))
 
         SingBoxDnsNormalizer.normalize(
