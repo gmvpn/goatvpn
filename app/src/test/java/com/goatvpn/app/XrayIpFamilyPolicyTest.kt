@@ -54,7 +54,7 @@ class XrayIpFamilyPolicyTest {
     }
 
     @Test
-    fun applicationDnsAlwaysRetainsDualStackRegardlessOfPhysicalBootstrapFamily() {
+    fun ipv4OnlyApplicationDnsNeverUsesIpv6RegardlessOfBootstrapInput() {
         assertEquals(XrayIpFamilyPolicy.IPV4, XrayIpFamilyPolicy.applicationDnsFamily(XrayIpFamilyPolicy.IPV4))
         assertEquals(XrayIpFamilyPolicy.IPV4, XrayIpFamilyPolicy.applicationDnsFamily(XrayIpFamilyPolicy.IPV6))
         assertEquals(XrayIpFamilyPolicy.IPV4, XrayIpFamilyPolicy.applicationDnsFamily(XrayIpFamilyPolicy.AUTO))
@@ -73,6 +73,7 @@ class XrayIpFamilyPolicyTest {
         val ipv4Outbound = JSONArray().put(outbound())
         val ipv4 = XrayIpFamilyPolicy.apply(ipv4Outbound, XrayIpFamilyPolicy.IPV4) { _, _ -> bothFamilies }
         assertEquals("198.51.100.10", ipv4.dnsHosts.getString("node.example.com"))
+        assertEquals("UseIPv4", ipv4Outbound.getJSONObject(0).getJSONObject("streamSettings").getJSONObject("sockopt").getString("domainStrategy"))
 
         val ipv6Outbound = JSONArray().put(outbound())
         val ipv6 = XrayIpFamilyPolicy.apply(ipv6Outbound, XrayIpFamilyPolicy.IPV6) { _, _ -> bothFamilies }
@@ -131,7 +132,7 @@ class XrayIpFamilyPolicyTest {
 
         assertEquals(1, result.unresolvedHostCount)
         assertEquals(0, result.resolvedHostCount)
-        assertEquals("UseIP", outbound.getJSONObject("streamSettings")
+        assertEquals("UseIPv4", outbound.getJSONObject("streamSettings")
             .getJSONObject("sockopt").getString("domainStrategy"))
         assertEquals(2, outbound.getJSONObject("streamSettings")
             .getJSONObject("sockopt").getJSONObject("happyEyeballs").getInt("interleave"))
