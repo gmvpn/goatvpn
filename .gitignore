@@ -8,6 +8,10 @@ local.properties
 # Log/OS Files
 *.log
 
+# Local diagnostics exported from the app can contain device/network metadata.
+# Keep them out of source-control history; attach them to a support report instead.
+/goatvpn-*.jsonl
+
 # Android Studio generated files and folders
 captures/
 .externalNativeBuild/
