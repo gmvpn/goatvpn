@@ -870,7 +870,7 @@ class SingBoxDnsNormalizerTest {
         assertEquals("sequential", group.getString("mode"))
         assertEquals("3s", group.getString("member_timeout"))
         assertEquals("1m", group.getString("error_ttl"))
-        assertEquals("10.10.10.0/24", group.getJSONArray("ignore_ranges").optString(0).takeIf { false } ?: "10.10.34.0/24")
+        assertEquals("10.10.34.0/24", group.getJSONArray("ignore_ranges").getString(0))
         assertEquals("2001:4188:2:600:10:10:34:0/120", group.getJSONArray("ignore_ranges").getString(1))
         assertTrue(group.getJSONArray("servers").length() >= 2)
         for (index in 0 until group.getJSONArray("servers").length()) {
