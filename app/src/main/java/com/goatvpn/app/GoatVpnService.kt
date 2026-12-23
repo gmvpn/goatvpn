@@ -531,6 +531,26 @@ class GoatVpnService : VpnService() {
             val inbound = dnsRules.optJSONObject(index)?.optJSONArray("inbound") ?: JSONArray()
             (0 until inbound.length()).any { inbound.optString(it) in dnsInboundTagsForSummary }
         }
+        // Record the actual TUN catch-all destination, not only the presence of
+        // DNS rules/groups. A configured group is not proof that app queries use it.
+        val tunDnsCatchAll = (0 until dnsRules.length())
+            .mapNotNull { dnsRules.optJSONObject(it) }
+            .firstOrNull { rule ->
+                val allowedKeys = setOf(
+                    "inbound", "action", "server", "strategy", "tag",
+                    "disable_cache", "rewrite_ttl", "client_subnet"
+                )
+                val inboundTags = when (val raw = rule.opt("inbound")) {
+                    is String -> listOf(raw)
+                    is JSONArray -> (0 until raw.length()).map { raw.optString(it) }
+                    else -> emptyList()
+                }
+                val matchesInbound = !rule.has("inbound") || inboundTags.isEmpty() ||
+                    inboundTags.any { it in dnsInboundTagsForSummary }
+                matchesInbound && rule.optString("action") in setOf("route", "evaluate") &&
+                    rule.keys().asSequence().all { it in allowedKeys }
+            }
+        val tunDnsCatchAllServer = tunDnsCatchAll?.optString("server").orEmpty()
         val routeHijackDnsCount = (0 until rules.length()).count { index ->
             val rule = rules.optJSONObject(index) ?: return@count false
             rule.optString("protocol") == "dns" && rule.optString("action") == "hijack-dns"
@@ -556,6 +576,9 @@ class GoatVpnService : VpnService() {
                 "dnsGroupSummary" to dnsGroupSummary,
                 "dnsRuleCount" to dnsRules.length(),
                 "tunDnsRuleCount" to tunDnsRuleCount,
+                "tunDnsCatchAllAction" to tunDnsCatchAll?.optString("action"),
+                "tunDnsCatchAllServerTag" to tunDnsCatchAllServer,
+                "tunDnsCatchAllUsesFinal" to (tunDnsCatchAllServer.isNotBlank() && tunDnsCatchAllServer == finalTag),
                 "routeHijackDnsRuleCount" to routeHijackDnsCount,
                 "defaultDomainResolver" to route.optString("default_domain_resolver"),
                 "outboundResolverCount" to resolverCount
