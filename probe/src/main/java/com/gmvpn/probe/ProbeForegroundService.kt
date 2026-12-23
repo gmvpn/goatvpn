@@ -361,7 +361,7 @@ class ProbeForegroundService : Service() {
                         broadcastStatus(controller.isReady(),
                             "Batch ${job.batchId}: completed $nextIndex/${job.configs.size} configs; last=$overall")
                         Log.i(TAG, "PROBE_BATCH_CONFIG_FINISHED batch=${job.batchId} index=$nextIndex/${job.configs.size} result=$result")
-                        ProbeCrashLog.mark(this, "PROBE_BATCH_CONFIG_FINISHED batch=${job.batchId} index=$nextIndex/${job.configs.size} result=$overall health=${health?.status} speed=$speedStatus speedKbps=${speed?.speedKbps} bytes=${speed?.bytesRead} durationMs=$duration")
+                        ProbeCrashLog.mark(this, "PROBE_BATCH_CONFIG_FINISHED batch=${job.batchId} index=$nextIndex/${job.configs.size} result=$overall health=SKIPPED speed=$speedStatus speedKbps=${speed?.speedKbps} proxyBytes=${speed?.bytesRead} directSpeedKbps=${speed?.directSpeedKbps} durationMs=$duration")
                         runQueuedManualTests()
                     }
                     runQueuedManualTests()
