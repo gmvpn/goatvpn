@@ -560,8 +560,14 @@ class SingBoxDnsNormalizerTest {
         val primary = (0 until dns.getJSONArray("servers").length())
             .map { dns.getJSONArray("servers").getJSONObject(it) }
             .first { it.optString("tag") == dns.getString("final") }
-        assertEquals("https", primary.getString("type"))
-        assertEquals("proxy", primary.getString("detour"))
+        assertEquals("group", primary.getString("type"))
+        assertEquals("sequential", primary.getString("mode"))
+        val primaryMemberTag = primary.getJSONArray("servers").getString(0)
+        val primaryMember = (0 until dns.getJSONArray("servers").length())
+            .map { dns.getJSONArray("servers").getJSONObject(it) }
+            .first { it.optString("tag") == primaryMemberTag }
+        assertEquals("https", primaryMember.getString("type"))
+        assertEquals("proxy", primaryMember.getString("detour"))
         assertTrue((0 until dns.getJSONArray("servers").length()).any {
             dns.getJSONArray("servers").getJSONObject(it).optString("tag") == "carrier-dns"
         })
@@ -829,7 +835,12 @@ class SingBoxDnsNormalizerTest {
         SingBoxDnsNormalizer.normalize(config, remoteDnsDetour = "proxy", addRemoteDnsWhenMissing = true)
 
         val dns = config.getJSONObject("dns")
-        assertEquals(SingBoxDnsNormalizer.REMOTE_TAG, dns.getString("final"))
+        val group = (0 until dns.getJSONArray("servers").length())
+            .map { dns.getJSONArray("servers").getJSONObject(it) }
+            .first { it.optString("type") == "group" }
+        assertEquals(group.getString("tag"), dns.getString("final"))
+        assertTrue(group.getJSONArray("servers").toString().contains(SingBoxDnsNormalizer.REMOTE_TAG))
+        assertEquals("sequential", group.getString("mode"))
         val remote = (0 until dns.getJSONArray("servers").length())
             .map { dns.getJSONArray("servers").getJSONObject(it) }
             .first { it.getString("tag") == SingBoxDnsNormalizer.REMOTE_TAG }
@@ -842,6 +853,34 @@ class SingBoxDnsNormalizerTest {
         )
     }
 
+
+    @Test
+    fun createsSequentialRemoteDnsGroupWithTimeoutFailureMemoryAndPoisonRanges() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject().put("type", "vless").put("tag", "proxy")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(config, remoteDnsDetour = "proxy", addRemoteDnsWhenMissing = true)
+
+        val dns = config.getJSONObject("dns")
+        val servers = dns.getJSONArray("servers")
+        val group = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .first { it.optString("type") == "group" }
+        assertEquals(group.getString("tag"), dns.getString("final"))
+        assertEquals("sequential", group.getString("mode"))
+        assertEquals("3s", group.getString("member_timeout"))
+        assertEquals("1m", group.getString("error_ttl"))
+        assertEquals("10.10.10.0/24", group.getJSONArray("ignore_ranges").optString(0).takeIf { false } ?: "10.10.34.0/24")
+        assertEquals("2001:4188:2:600:10:10:34:0/120", group.getJSONArray("ignore_ranges").getString(1))
+        assertTrue(group.getJSONArray("servers").length() >= 2)
+        for (index in 0 until group.getJSONArray("servers").length()) {
+            val memberTag = group.getJSONArray("servers").getString(index)
+            val member = (0 until servers.length()).map { servers.getJSONObject(it) }
+                .first { it.optString("tag") == memberTag }
+            assertTrue(member.optString("type") in setOf("https", "tls", "quic", "h3"))
+            assertEquals("proxy", member.getString("detour"))
+        }
+    }
 
     @Test
     fun routesTunDnsAwayFromLocalResolverWhenSecureProxyDnsExists() {
@@ -867,7 +906,11 @@ class SingBoxDnsNormalizerTest {
         )
 
         val dns = config.getJSONObject("dns")
-        assertEquals("remote-dns", dns.getString("final"))
+        val group = (0 until dns.getJSONArray("servers").length())
+            .map { dns.getJSONArray("servers").getJSONObject(it) }
+            .first { it.optString("type") == "group" }
+        assertEquals(group.getString("tag"), dns.getString("final"))
+        assertTrue(group.getJSONArray("servers").toString().contains("remote-dns"))
         val remote = (0 until dns.getJSONArray("servers").length())
             .map { dns.getJSONArray("servers").getJSONObject(it) }
             .first { it.getString("tag") == "remote-dns" }
@@ -980,7 +1023,11 @@ class SingBoxDnsNormalizerTest {
         )
 
         val dns = config.getJSONObject("dns")
-        assertEquals("private-secure", dns.getString("final"))
+        val group = (0 until dns.getJSONArray("servers").length())
+            .map { dns.getJSONArray("servers").getJSONObject(it) }
+            .first { it.optString("type") == "group" }
+        assertEquals(group.getString("tag"), dns.getString("final"))
+        assertTrue(group.getJSONArray("servers").toString().contains("private-secure"))
         val rules = dns.getJSONArray("rules")
         val split = (0 until rules.length()).map { rules.getJSONObject(it) }
             .first { it.optJSONArray("domain_suffix")?.optString(0) == "internal.example" }
