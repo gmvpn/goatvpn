@@ -440,6 +440,73 @@ object SingBoxDnsNormalizer {
             }
         }
 
+        // Use the custom native DNS group transport for real upstream failover.
+        // Every member is encrypted DNS and uses the selected proxy detour; the
+        // group itself handles timeout, failure memory, and poisoned-answer filtering.
+        if (addRemoteDnsWhenMissing && !proxyDnsDetour.isNullOrBlank()) {
+            val remoteMembers = linkedSetOf<String>()
+            for (index in 0 until servers.length()) {
+                val server = servers.optJSONObject(index) ?: continue
+                if (server.optString("type") !in secureRemoteDnsTypes) continue
+                val tag = server.optString("tag").takeIf(String::isNotBlank) ?: continue
+                val detour = server.optString("detour")
+                if (detour.isBlank()) server.put("detour", proxyDnsDetour)
+                if (server.optString("detour") == proxyDnsDetour) remoteMembers += tag
+            }
+            injectionFallbackTag?.takeIf(String::isNotBlank)?.let(remoteMembers::add)
+
+            if (remoteMembers.size < 2) {
+                val primaryHost = (0 until servers.length())
+                    .mapNotNull { servers.optJSONObject(it) }
+                    .firstOrNull { it.optString("tag") == secureRemoteTag }
+                    ?.optString("server").orEmpty().lowercase()
+                val primarySni = (0 until servers.length())
+                    .mapNotNull { servers.optJSONObject(it) }
+                    .firstOrNull { it.optString("tag") == secureRemoteTag }
+                    ?.optJSONObject("tls")?.optString("server_name").orEmpty().lowercase()
+                val primaryIsCloudflare = primaryHost in setOf("1.1.1.1", "1.0.0.1") ||
+                    primaryHost.contains("cloudflare-dns.com") ||
+                    primarySni == "cloudflare-dns.com"
+                val backupHost = if (primaryIsCloudflare) "8.8.8.8" else "1.1.1.1"
+                val backupSni = if (primaryIsCloudflare) "dns.google" else "cloudflare-dns.com"
+                val backupTag = uniqueTag("gm-remote-dns-backup", existingTags)
+                val backup = JSONObject()
+                    .put("type", "https")
+                    .put("tag", backupTag)
+                    .put("server", backupHost)
+                    .put("server_port", 443)
+                    .put("path", "/dns-query")
+                    .put("tls", JSONObject().put("enabled", true).put("server_name", backupSni))
+                    .put("detour", proxyDnsDetour)
+                servers.put(backup)
+                existingTags.add(backupTag)
+                remoteMembers += backupTag
+                if (injectionFallbackTag == null) injectionFallbackTag = backupTag
+            }
+
+            if (remoteMembers.size >= 2) {
+                val groupTag = uniqueTag("gm-remote-dns-group", existingTags)
+                val members = JSONArray()
+                remoteMembers.forEach(members::put)
+                val group = JSONObject()
+                    .put("type", "group")
+                    .put("tag", groupTag)
+                    .put("servers", members)
+                    .put("mode", "sequential")
+                    .put("member_timeout", "3s")
+                    .put("error_ttl", "1m")
+                    .put(
+                        "ignore_ranges",
+                        JSONArray()
+                            .put("10.10.34.0/24")
+                            .put("2001:4188:2:600:10:10:34:0/120")
+                    )
+                servers.put(group)
+                existingTags.add(groupTag)
+                dns.put("final", groupTag)
+            }
+        }
+
         normalizeDnsRules(dns)
         attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null, normalizedIpFamily != "AUTO")
         val outboundTags = buildSet {
@@ -591,7 +658,7 @@ object SingBoxDnsNormalizer {
                         require(
                             type in setOf(
                                 "local", "fakeip", "hosts", "dhcp", "mdns",
-                                "tailscale", "openconnect", "openvpn", "ikev2",
+                                "tailscale", "openconnect", "openvpn", "ikev2", "group",
                                 "sstp", "resolved"
                             ) || value.optString("server").isNotBlank() || legacyAddress.isNotBlank()
                         ) { "Sing-box DNS server at index $index is missing its server address" }
