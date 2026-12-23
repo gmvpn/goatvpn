@@ -228,10 +228,8 @@ internal object XrayIpFamilyPolicy {
     }
 
     /**
-     * Physical reachability selects only the proxy-server bootstrap family.
-     * Destination DNS inside the VPN must always retain both A and AAAA records:
-     * the proxy can reach IPv6 destinations even when the phone's physical link
-     * itself has no IPv6 connectivity.
+     * Temporary IPv4-only diagnostic mode: use IPv4 for proxy bootstrap and
+     * application DNS so no AAAA destination is selected by the engine.
      */
     fun applicationDnsFamily(bootstrapFamily: String): String {
         require(bootstrapFamily == AUTO || bootstrapFamily == IPV4 || bootstrapFamily == IPV6) {
@@ -240,14 +238,14 @@ internal object XrayIpFamilyPolicy {
         return IPV4
     }
 
-    /** Global strategy retains both families for static hosts and Happy Eyeballs. */
+    /** Returns the Xray DNS strategy for the selected address family. */
     fun dnsQueryStrategy(family: String): String = when (family) {
         IPV4 -> "UseIPv4"
         IPV6, AUTO -> "UseIP"
         else -> throw IllegalArgumentException("Unsupported IP family: $family")
     }
 
-    /** App DNS retains both families in AUTO; IPV6 changes preference, not eligibility. */
+    /** Per-server DNS strategy follows the forced address family. */
     fun perServerDnsQueryStrategy(family: String): String = when (family) {
         IPV4 -> "UseIPv4"
         IPV6, AUTO -> "UseIP"
