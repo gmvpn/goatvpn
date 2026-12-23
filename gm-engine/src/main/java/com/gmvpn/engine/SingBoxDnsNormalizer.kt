@@ -296,7 +296,7 @@ object SingBoxDnsNormalizer {
                     server.optInt("server_port", 53) == endpoint.second
             }
         }
-        val resolverTag = if (directEndpoint != null) {
+        var resolverTag = if (directEndpoint != null) {
             if (existingDirect != null && existingDirect.optString("tag").isNotBlank()) {
                 existingDirect.optString("tag")
             } else {
@@ -313,6 +313,38 @@ object SingBoxDnsNormalizer {
             }
         } else {
             bootstrapTag
+        }
+
+        // Hiddify-style Direct DNS group: physical-network DNS first, Android's
+        // local resolver second. Both are direct/bootstrap resolvers, never
+        // detoured through the proxy whose hostname they may need to resolve.
+        if (directEndpoint != null && resolverTag != bootstrapTag) {
+            existingDirect?.remove("detour")
+            val existingDirectGroup = (0 until servers.length())
+                .mapNotNull { servers.optJSONObject(it) }
+                .firstOrNull {
+                    it.optString("type") == "group" &&
+                        it.optString("tag").startsWith("gm-direct-dns-group")
+                }
+            val groupTag = existingDirectGroup?.optString("tag")
+                ?.takeIf(String::isNotBlank)
+                ?: uniqueTag("gm-direct-dns-group", existingTags)
+            val group = existingDirectGroup ?: JSONObject()
+            group.put("type", "group")
+                .put("tag", groupTag)
+                .put("servers", JSONArray().put(resolverTag).put(bootstrapTag))
+                .put("mode", "sequential")
+                .put("member_timeout", "2s")
+                .put("error_ttl", "1m")
+                .put(
+                    "ignore_ranges",
+                    JSONArray()
+                        .put("10.10.34.0/24")
+                        .put("2001:4188:2:600:10:10:34:0/120")
+                )
+            if (existingDirectGroup == null) servers.put(group)
+            existingTags.add(groupTag)
+            resolverTag = groupTag
         }
 
         val outboundsForDns = config.optJSONArray("outbounds") ?: JSONArray()
