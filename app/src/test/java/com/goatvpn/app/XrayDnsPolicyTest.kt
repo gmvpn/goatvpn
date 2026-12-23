@@ -295,6 +295,25 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun autoModeKeepsBothIpv4AndIpv6DohBootstrapAddresses() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("protocol", "vless").put("tag", "node-proxy")
+            ))
+
+        XrayDnsPolicy.apply(config, XrayIpFamilyPolicy.AUTO)
+
+        val hosts = config.getJSONObject("dns").getJSONObject("hosts")
+        val cloudflare = hosts.getJSONArray("cloudflare-dns.com")
+        assertEquals("1.1.1.1", cloudflare.getString(0))
+        assertEquals("2606:4700:4700:0:0:0:0:1111", cloudflare.getString(1))
+        val google = hosts.getJSONArray("dns.google")
+        assertEquals("8.8.8.8", google.getString(0))
+        assertEquals("2001:4860:4860:0:0:0:0:8888", google.getString(1))
+        assertEquals("UseIP", config.getJSONObject("dns").getString("queryStrategy"))
+    }
+
+    @Test
     fun usesIpv6BootstrapAddressesForDohInIpv6Mode() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(
