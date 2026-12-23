@@ -355,9 +355,32 @@ object SingBoxDnsNormalizer {
             remoteTag = tag
         }
 
+        val secureRemoteTag = (0 until servers.length())
+            .mapNotNull { servers.optJSONObject(it) }
+            .firstOrNull { it.optString("type") in secureRemoteDnsTypes }
+            ?.optString("tag")
+            ?.takeIf(String::isNotBlank)
         val currentDnsFinalBeforeFallback = dns.optString("final")
+        val currentFinalServerBeforeFallback = (0 until servers.length())
+            .mapNotNull { servers.optJSONObject(it) }
+            .firstOrNull { it.optString("tag") == currentDnsFinalBeforeFallback }
         if (currentDnsFinalBeforeFallback.isBlank() || currentDnsFinalBeforeFallback !in existingTags) {
-            dns.put("final", remoteTag ?: firstUserServerTag ?: resolverTag)
+            dns.put(
+                "final",
+                remoteTag ?: if (addRemoteDnsWhenMissing && !proxyDnsDetour.isNullOrBlank()) {
+                    secureRemoteTag
+                } else null ?: firstUserServerTag ?: resolverTag
+            )
+        } else if (
+            addRemoteDnsWhenMissing &&
+            !proxyDnsDetour.isNullOrBlank() &&
+            currentFinalServerBeforeFallback?.optString("type") == "local" &&
+            !secureRemoteTag.isNullOrBlank()
+        ) {
+            // A local/Go resolver inside the VPN can recurse back into the TUN
+            // DNS address. Prefer an encrypted upstream over the selected proxy
+            // for the default TUN resolver; explicit split-DNS rules are kept.
+            dns.put("final", secureRemoteTag)
         }
         val finalServerTag = dns.optString("final")
         val finalServer = (0 until servers.length())
