@@ -6,6 +6,7 @@ on:
       - update-test
     paths:
       - "tools/libbox-probe-native/**"
+      - "tools/libbox-native/**"
       - ".github/workflows/build-probe-libbox.yml"
 
 permissions:
@@ -63,9 +64,18 @@ jobs:
       - name: Compute immutable native patch release tag
         shell: bash
         run: |
-          PATCH_SHA="$(sha256sum tools/libbox-probe-native/probe_speedtest.go | awk '{print $1}')"
+          PATCH_SHA="$(cat tools/libbox-probe-native/probe_speedtest.go tools/libbox-native/dns_group.go tools/libbox-native/dns_group_test.go tools/libbox-native/apply.py | sha256sum | awk '{print $1}')"
           echo "PROBE_LIBBOX_PATCH_SHA=$PATCH_SHA" >> "$GITHUB_ENV"
           echo "PROBE_LIBBOX_RELEASE_TAG=probe-libbox-native-1.14.9-$PATCH_SHA" >> "$GITHUB_ENV"
+
+      - name: Apply GoatVPN DNS group extension
+        run: |
+          python3 tools/libbox-native/apply.py sing-box
+          gofmt -w sing-box/dns/transport/group.go sing-box/dns/transport/group_goatvpn_test.go \
+            sing-box/constant/dns.go sing-box/option/dns.go sing-box/include/registry.go
+          cd sing-box
+          go mod download
+          go test ./dns/transport
 
       - name: Inject Probe direct-outbound API
         run: |
