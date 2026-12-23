@@ -34,16 +34,115 @@ android {
     }
 }
 
+// The Probe's native speed RPC is added to a pinned sing-box v1.14.9 build.
+// Key the release URL by the exact Go patch bytes so an Android build can never
+// accidentally consume an older native API while a new patch is being built.
+val probeNativePatchFile = rootProject.file("tools/libbox-probe-native/probe_speedtest.go")
+if (!probeNativePatchFile.isFile) {
+    throw GradleException("Missing Probe native libbox source patch: ${probeNativePatchFile.absolutePath}")
+}
+val probeNativePatchSha = java.security.MessageDigest.getInstance("SHA-256")
+    .digest(probeNativePatchFile.readBytes())
+    .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+val probeNativeReleaseTag = "probe-libbox-native-1.14.9-$probeNativePatchSha"
+val probeNativeReleaseBase =
+    "https://github.com/gmvpn/goatvpn/releases/download/$probeNativeReleaseTag"
+val probeNativeLibboxAar = file("libs/libbox-probe-native.aar")
+val probeNativeLibboxShaFile = file("libs/libbox-probe-native.aar.sha256")
+
+fun probeNativeFileSha256(target: java.io.File): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    target.inputStream().use { input ->
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val count = input.read(buffer)
+            if (count < 0) break
+            digest.update(buffer, 0, count)
+        }
+    }
+    return digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+}
+
+val downloadProbeNativeLibbox by tasks.registering {
+    outputs.file(probeNativeLibboxAar)
+    outputs.file(probeNativeLibboxShaFile)
+    outputs.upToDateWhen { false }
+    doLast {
+        fun downloadWithRetry(url: String, destination: java.io.File) {
+            var lastError: Exception? = null
+            destination.parentFile.mkdirs()
+            for (attempt in 1..60) {
+                try {
+                    destination.delete()
+                    val connection = java.net.URL(url).openConnection().apply {
+                        connectTimeout = 30_000
+                        readTimeout = 600_000
+                    }
+                    connection.getInputStream().use { input ->
+                        destination.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    if (destination.length() <= 0L) {
+                        throw GradleException("Downloaded file is empty: $url")
+                    }
+                    return
+                } catch (error: Exception) {
+                    lastError = error
+                    destination.delete()
+                    if (attempt < 60) {
+                        logger.lifecycle(
+                            "Waiting for Probe native libbox release asset ($attempt/60): ${error.message}"
+                        )
+                        Thread.sleep(15_000L)
+                    }
+                }
+            }
+            throw GradleException(
+                "Could not download Probe native libbox asset from $url after 60 attempts",
+                lastError
+            )
+        }
+
+        // The Android Build workflow may start before the native build finishes.
+        // Retry the small checksum asset until the exact patch-hash release exists.
+        downloadWithRetry(
+            "$probeNativeReleaseBase/libbox.aar.sha256",
+            probeNativeLibboxShaFile
+        )
+        val expectedSha = probeNativeLibboxShaFile.readText().trim().lowercase()
+        if (!expectedSha.matches(Regex("[0-9a-f]{64}"))) {
+            throw GradleException("Invalid Probe native libbox SHA-256 manifest")
+        }
+        val currentSha = if (probeNativeLibboxAar.isFile) {
+            probeNativeFileSha256(probeNativeLibboxAar)
+        } else {
+            ""
+        }
+        if (currentSha != expectedSha) {
+            downloadWithRetry("$probeNativeReleaseBase/libbox.aar", probeNativeLibboxAar)
+        }
+        val actualSha = probeNativeFileSha256(probeNativeLibboxAar)
+        if (actualSha != expectedSha) {
+            probeNativeLibboxAar.delete()
+            throw GradleException(
+                "Probe native libbox SHA-256 mismatch: expected=$expectedSha actual=$actualSha"
+            )
+        }
+        logger.lifecycle(
+            "Verified Probe native libbox v1.14.9 release=$probeNativeReleaseTag sha256=$actualSha"
+        )
+    }
+}
+
+tasks.configureEach {
+    if (name.startsWith("preBuild")) {
+        dependsOn(downloadProbeNativeLibbox)
+    }
+}
+
 dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    // Prefer the Probe-specific libbox build exporting DownloadTest. The
-    // Maven dependency is a bootstrap fallback before CI commits the custom AAR.
-    val probeNativeLibbox = file("libs/libbox-probe-native.aar")
-    if (probeNativeLibbox.exists()) {
-        implementation(files(probeNativeLibbox))
-    } else {
-        implementation("com.github.singbox-android:libbox:1.14.9")
-    }
+    // This AAR exports CommandServer.downloadTest(), backed by direct Outbound.DialContext.
+    implementation(files(probeNativeLibboxAar))
     implementation("org.yaml:snakeyaml:2.4")
     implementation(project(":gm-engine"))
     testImplementation("junit:junit:4.13.2")

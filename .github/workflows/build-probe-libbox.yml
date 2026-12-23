@@ -60,6 +60,13 @@ jobs:
           go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.12
           go install github.com/sagernet/gomobile/cmd/gobind@v0.1.12
 
+      - name: Compute immutable native patch release tag
+        shell: bash
+        run: |
+          PATCH_SHA="$(sha256sum tools/libbox-probe-native/probe_speedtest.go | awk '{print $1}')"
+          echo "PROBE_LIBBOX_PATCH_SHA=$PATCH_SHA" >> "$GITHUB_ENV"
+          echo "PROBE_LIBBOX_RELEASE_TAG=probe-libbox-native-1.14.9-$PATCH_SHA" >> "$GITHUB_ENV"
+
       - name: Inject Probe direct-outbound API
         run: |
           cp tools/libbox-probe-native/probe_speedtest.go sing-box/experimental/libbox/probe_speedtest.go
@@ -72,22 +79,27 @@ jobs:
           go run ./cmd/internal/build_libbox -target android
           test -s libbox.aar
 
-      - name: Install custom libbox in Probe module
+      - name: Create AAR checksum
         run: |
-          mkdir -p probe/libs
-          cp sing-box/libbox.aar probe/libs/libbox-probe-native.aar
-          test -s probe/libs/libbox-probe-native.aar
-          ls -lh probe/libs/libbox-probe-native.aar
+          sha256sum sing-box/libbox.aar | awk '{print $1}' > sing-box/libbox.aar.sha256
+          test -s sing-box/libbox.aar
+          test -s sing-box/libbox.aar.sha256
+          ls -lh sing-box/libbox.aar sing-box/libbox.aar.sha256
 
-      - name: Commit generated AAR to update-test
+      - name: Publish custom libbox release asset
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add probe/libs/libbox-probe-native.aar
-          if git diff --cached --quiet; then
-            echo "Custom libbox AAR is already up to date."
-            exit 0
+          set -euo pipefail
+          if gh release view "$PROBE_LIBBOX_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$PROBE_LIBBOX_RELEASE_TAG" sing-box/libbox.aar sing-box/libbox.aar.sha256 \
+              --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$PROBE_LIBBOX_RELEASE_TAG" sing-box/libbox.aar sing-box/libbox.aar.sha256 \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Probe native libbox 1.14.9" \
+              --notes "Probe-specific sing-box v1.14.9 AAR with direct Outbound.DialContext DownloadTest. Native patch SHA-256: $PROBE_LIBBOX_PATCH_SHA" \
+              --target "$GITHUB_SHA"
           fi
-          git commit -m "build(probe): add native direct-outbound libbox"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          gh release view "$PROBE_LIBBOX_RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets

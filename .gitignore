@@ -38,3 +38,7 @@ goatvpn_database.db
 goatvpn_database-shm
 goatvpn_database-wal
 goatvpn_database-journal
+
+# Downloaded, checksum-verified Probe native libbox release assets
+/probe/libs/libbox-probe-native.aar
+/probe/libs/libbox-probe-native.aar.sha256
