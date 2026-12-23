@@ -21,7 +21,7 @@ shutil.copyfile(group_source, root / "dns/transport/group.go")
 
 replace_once(
     "constant/dns.go",
-    '\tDNSTypeOpenVPN    = "openvpn"\n',
+    '\tDNSTypeOpenVPN     = "openvpn"\n',
     '\tDNSTypeOpenVPN    = "openvpn"\n\tDNSTypeGroup      = "group"\n',
 )
 replace_once(
