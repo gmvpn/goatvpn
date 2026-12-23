@@ -772,6 +772,25 @@ class GoatVpnService : VpnService() {
     }
 
     private fun selectPhysicalIpFamily(): String {
+        // Temporary diagnostic mode: force IPv4 for proxy bootstrap and all
+        // application DNS. Do not adapt to physical IPv6 reachability.
+        DiagnosticLogger.record(
+            category = "DNS",
+            event = "IP_FAMILY_POLICY_SELECTED",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "selectedPolicy" to XrayIpFamilyPolicy.IPV4,
+                "bootstrapIpFamily" to XrayIpFamilyPolicy.IPV4,
+                "applicationDnsFamily" to XrayIpFamilyPolicy.IPV4,
+                "mode" to "IPV4_ONLY",
+                "tunIpv4Enabled" to true,
+                "tunIpv6Enabled" to false,
+                "ipv6Blocked" to true
+            )
+        )
+        return XrayIpFamilyPolicy.IPV4
+
+        @Suppress("UNREACHABLE_CODE")
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val network = physicalNetworkCandidates(manager).firstOrNull()
             ?: run {
@@ -2086,7 +2105,7 @@ class GoatVpnService : VpnService() {
 
     private fun createTunInterface(): Boolean {
         DiagnosticLogger.record("NETWORK", "ANDROID_TUN_CREATE_BEGIN", module = "GoatVpnService",
-            fields = mapOf("ipv4Address" to "10.0.0.1/30", "ipv6Address" to "fd00:676f:6174::1/126",
+            fields = mapOf("ipv4Address" to "10.0.0.1/30", "ipFamilyMode" to "IPV4_ONLY", "ipv6Blocked" to true,
                 "mtu" to 1300, "dnsServers" to listOf("1.1.1.1", "8.8.8.8"),
                 "network" to physicalNetworkDiagnosticSnapshot()))
         val builder = Builder()
@@ -2098,9 +2117,9 @@ class GoatVpnService : VpnService() {
         builder.addAddress("10.0.0.1", 30)
         addIpv4RoutesBypassingLan(builder)
 
-        // IPv6
-        builder.addAddress("fd00:676f:6174::1", 126)
-        addIpv6RoutesBypassingLan(builder)
+        // IPv4-only test mode: capture IPv6 in the VPN interface without
+        // assigning an IPv6 address, preventing fallback to the physical link.
+        builder.addRoute("::", 0)
 
         // The active core owns DNS interception (sing-box hijack-dns or
         // Xray's DNS inbound). These addresses are only the VPN's advertised
@@ -2178,10 +2197,12 @@ class GoatVpnService : VpnService() {
                 "fdAvailable" to (tunInterface?.fd != null),
                 "mtu" to 1300,
                 "ipv4Enabled" to true,
-                "ipv6Enabled" to true,
+                "ipv6Enabled" to false,
+                "ipv6Blocked" to true,
+                "ipFamilyMode" to "IPV4_ONLY",
                 "excludedAppCount" to selectedApps.size,
                 "ipv4Address" to "10.0.0.1/30",
-                "ipv6Address" to "fd00:676f:6174::1/126",
+                "ipv6Address" to null,
                 "dnsServers" to listOf("1.1.1.1", "8.8.8.8"),
                 "network" to physicalNetworkDiagnosticSnapshot()
             )
@@ -2189,7 +2210,7 @@ class GoatVpnService : VpnService() {
 
         Log.i(
             "GoatVPN",
-            "IPV4_TUN_ENABLED=true, IPV6_TUN_ENABLED=true"
+            "IPV4_TUN_ENABLED=true, IPV6_TUN_ENABLED=false, IPV6_BLOCKED=true"
         )
 
         Log.i(
