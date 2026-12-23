@@ -500,6 +500,15 @@ class GoatVpnService : VpnService() {
             .joinToString("|") { server ->
                 "${server.optString("tag")}:${server.optString("type")}:${server.optString("server")}:${server.optString("detour")}:${server.optJSONObject("domain_resolver")?.optString("server").orEmpty()}"
             }
+        val dnsGroupSummary = (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
+            .filter { it.optString("type") == "group" }
+            .joinToString("|") { group ->
+                val members = group.optJSONArray("servers") ?: JSONArray()
+                val memberTags = (0 until members.length()).joinToString(",") { members.optString(it) }
+                val ignoredRanges = group.optJSONArray("ignore_ranges") ?: JSONArray()
+                val ranges = (0 until ignoredRanges.length()).joinToString(",") { ignoredRanges.optString(it) }
+                "${group.optString("tag")}:mode=${group.optString("mode")}:members=$memberTags:memberTimeout=${group.optString("member_timeout")}:errorTtl=${group.optString("error_ttl")}:winTtl=${group.optString("win_ttl")}:ignoreRanges=$ranges"
+            }
         val route = config.optJSONObject("route") ?: JSONObject()
         val rules = route.optJSONArray("rules") ?: JSONArray()
         val firstRule = rules.optJSONObject(0)
@@ -528,7 +537,7 @@ class GoatVpnService : VpnService() {
         }
         Log.i(
             "GoatVPN",
-            "SINGBOX_DNS_NORMALIZED stage=$stage final=$finalTag finalType=${finalServer?.optString("type")} finalServer=${finalServer?.optString("server")} finalDetour=${finalServer?.optString("detour")} defaultResolver=${route.optString("default_domain_resolver")} serverCount=${servers.length()} servers=$serverSummary firstRouteAction=${firstRule?.optString("action").orEmpty()} outboundResolverCount=$resolverCount tunDnsRules=$tunDnsRuleCount routeHijackDnsRules=$routeHijackDnsCount"
+            "SINGBOX_DNS_NORMALIZED stage=$stage final=$finalTag finalType=${finalServer?.optString("type")} finalServer=${finalServer?.optString("server")} finalDetour=${finalServer?.optString("detour")} defaultResolver=${route.optString("default_domain_resolver")} serverCount=${servers.length()} servers=$serverSummary dnsGroups=$dnsGroupSummary firstRouteAction=${firstRule?.optString("action").orEmpty()} outboundResolverCount=$resolverCount tunDnsRules=$tunDnsRuleCount routeHijackDnsRules=$routeHijackDnsCount"
         )
         DiagnosticLogger.record(
             category = "DNS",
@@ -544,6 +553,7 @@ class GoatVpnService : VpnService() {
                 "finalDetour" to finalServer?.optString("detour"),
                 "serverCount" to servers.length(),
                 "serverSummary" to serverSummary,
+                "dnsGroupSummary" to dnsGroupSummary,
                 "dnsRuleCount" to dnsRules.length(),
                 "tunDnsRuleCount" to tunDnsRuleCount,
                 "routeHijackDnsRuleCount" to routeHijackDnsCount,
