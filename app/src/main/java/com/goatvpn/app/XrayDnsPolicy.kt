@@ -150,7 +150,7 @@ internal object XrayDnsPolicy {
                 val resolved = runCatching { resolveDnsHost(hostname, bootstrapFamily) }.getOrDefault(emptyList())
                     .distinctBy { it.hostAddress }
                     .filter { address ->
-                        XrayIpFamilyPolicy.isUsableResolvedAddress(address) && when (ipFamily) {
+                        XrayIpFamilyPolicy.isUsableResolvedAddress(address) && when (bootstrapFamily) {
                             XrayIpFamilyPolicy.IPV4 -> address is Inet4Address
                             XrayIpFamilyPolicy.IPV6, XrayIpFamilyPolicy.AUTO -> true
                             else -> false
