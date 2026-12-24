@@ -27,7 +27,7 @@ class SingBoxSubscriptionAdapterTest {
         assertFalse(tun.getBoolean("strict_route"))
         assertEquals("system", tun.getString("stack"))
         assertEquals(
-            listOf("10.0.0.1/30", "fd00:676f:6174::1/126"),
+            listOf("10.0.0.1/30"),
             (0 until tun.getJSONArray("address").length()).map { tun.getJSONArray("address").getString(it) }
         )
     }
