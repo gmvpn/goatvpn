@@ -369,15 +369,19 @@ class XrayDnsPolicyTest {
             .put("dns", JSONObject().put("servers", JSONArray().put(
                 "https://resolver.example/dns-query?name=example.org"
             )))
-        var resolvedHost = ""
+        val resolvedHosts = mutableListOf<String>()
 
         XrayDnsPolicy.apply(config, XrayIpFamilyPolicy.AUTO) { hostname, family ->
-            resolvedHost = hostname
+            resolvedHosts += hostname
             assertEquals(XrayIpFamilyPolicy.AUTO, family)
             listOf(java.net.InetAddress.getByName("203.0.113.53"))
         }
 
-        assertEquals("resolver.example", resolvedHost)
+        // XrayDnsPolicy resolves every custom secure upstream, not only the
+        // imported resolver. Assert the requested host was included instead
+        // of assuming it is the final callback in iteration order.
+        assertTrue("resolver.example must be bootstrapped on the physical network",
+            "resolver.example" in resolvedHosts)
         assertEquals("203.0.113.53", config.getJSONObject("dns")
             .getJSONObject("hosts").getString("resolver.example"))
     }
