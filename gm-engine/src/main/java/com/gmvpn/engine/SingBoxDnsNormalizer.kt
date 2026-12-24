@@ -418,6 +418,7 @@ object SingBoxDnsNormalizer {
         // final fallback. Keep the profile resolver chain even when the imported
         // profile already supplied its own secure DNS server.
         val profileResolverTags = linkedSetOf<String>()
+        var profileGoogleResolverTag: String? = null
         if (addRemoteDnsWhenMissing && !proxyDnsDetour.isNullOrBlank()) {
             val profileSpecs = listOf(
                 Triple("google", "8.8.8.8", "dns.google"),
@@ -455,7 +456,10 @@ object SingBoxDnsNormalizer {
                 if (existing == null) servers.put(server)
                 existingTags.add(tag)
                 profileResolverTags.add(tag)
-                if (name == "google") googleTag = tag
+                if (name == "google") {
+                    googleTag = tag
+                    profileGoogleResolverTag = tag
+                }
             }
         }
 
@@ -641,7 +645,11 @@ object SingBoxDnsNormalizer {
         }
 
         normalizeDnsRules(dns)
-        attachDomainResolverToDnsServers(servers, bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null, normalizedIpFamily != "AUTO")
+        attachDomainResolverToDnsServers(
+            servers, bootstrapTag, resolverTag, domainStrategy, existingTags,
+            directEndpoint != null, normalizedIpFamily != "AUTO",
+            proxyDnsDetour, profileGoogleResolverTag
+        )
         val outboundTags = buildSet {
             val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
             for (index in 0 until outbounds.length()) {
@@ -1343,26 +1351,33 @@ object SingBoxDnsNormalizer {
         strategy: String,
         validTags: Set<String>,
         forceBootstrap: Boolean,
-        forceStrategy: Boolean
+        forceStrategy: Boolean,
+        proxyDnsDetour: String?,
+        proxyResolverTag: String?
     ) {
         for (index in 0 until servers.length()) {
             val server = servers.optJSONObject(index) ?: continue
             val host = server.optString("server")
             if (host.isBlank() || isIpLiteral(host)) continue
+            val targetResolverTag = if (
+                !proxyDnsDetour.isNullOrBlank() &&
+                server.optString("detour") == proxyDnsDetour &&
+                !proxyResolverTag.isNullOrBlank()
+            ) proxyResolverTag else resolverTag
             if (!server.has("domain_resolver")) {
-                server.put("domain_resolver", resolver(resolverTag, strategy))
+                server.put("domain_resolver", resolver(targetResolverTag, strategy))
             } else {
                 when (val rawResolver = server.opt("domain_resolver")) {
                     is JSONObject -> {
                         val serverTag = rawResolver.optString("server")
                         if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
-                            (serverTag == bootstrapTag && resolverTag != bootstrapTag)
-                        ) rawResolver.put("server", resolverTag)
+                            (serverTag == bootstrapTag && targetResolverTag != bootstrapTag)
+                        ) rawResolver.put("server", targetResolverTag)
                         if (forceStrategy || !rawResolver.has("strategy")) rawResolver.put("strategy", strategy)
                     }
                     is String -> {
                         val tag = if (forceBootstrap || rawResolver == bootstrapTag || rawResolver !in validTags) {
-                            resolverTag
+                            targetResolverTag
                         } else {
                             rawResolver
                         }
