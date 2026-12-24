@@ -1186,15 +1186,9 @@ class SingBoxDnsNormalizerTest {
                 it.optString("tag").startsWith("gm-remote-dns")
         }
         assertEquals("proxy", defaultRemoteUdp.getString("detour"))
-        val google = byTag.values.first {
-            it.optString("type") == "https" && it.optString("server") == "8.8.8.8"
-        }
-        val rethink = byTag.values.first {
-            it.optString("type") == "https" && it.optString("server") == "sky.rethinkdns.com"
-        }
-        val cloudflare = byTag.values.first {
-            it.optString("type") == "https" && it.optString("server") == "1.1.1.1"
-        }
+        val google = byTag.values.first { it.optString("tag").startsWith("gm-profile-dns-google") }
+        val rethink = byTag.values.first { it.optString("tag").startsWith("gm-profile-dns-rethink") }
+        val cloudflare = byTag.values.first { it.optString("tag").startsWith("gm-profile-dns-cloudflare") }
         assertEquals("proxy", google.getString("detour"))
         assertEquals("proxy", rethink.getString("detour"))
         assertEquals("proxy", cloudflare.getString("detour"))
@@ -1212,6 +1206,10 @@ class SingBoxDnsNormalizerTest {
         val members = remoteGroup.getJSONArray("servers")
         assertEquals(9, members.length())
         val memberTags = (0 until members.length()).map { members.getString(it) }.toSet()
+        val injectionFallback = byTag.values.firstOrNull {
+            it.optString("tag").startsWith("gm-dns-injection-fallback")
+        }
+        assertFalse(injectionFallback?.optString("tag") in memberTags)
         val firstRemote = byTag.getValue(members.getString(0))
         val secondRemote = byTag.getValue(members.getString(1))
         assertEquals("tcp", firstRemote.getString("type"))
