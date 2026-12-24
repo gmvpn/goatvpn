@@ -1,0 +1,75 @@
+name: Hiddify Adapter Compile
+
+on:
+  push:
+    branches:
+      - update-test
+    paths:
+      - "app/src/main/java/com/goatvpn/app/engine/hiddify/**"
+      - "app/build.gradle.kts"
+      - ".github/workflows/hiddify-adapter-compile.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hiddify-adapter-compile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout GoatVPN
+        uses: actions/checkout@v4
+
+      - name: Checkout pinned Hiddify Core
+        uses: actions/checkout@v4
+        with:
+          repository: hiddify/hiddify-core
+          ref: f36157bd3b550f39e591776a34ad260c1330261d
+          path: hiddify-core
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: false
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
+
+      - name: Install pinned Android NDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+
+      - name: Build pinned Hiddify Core AAR
+        env:
+          GOTOOLCHAIN: local
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
+        run: |
+          set -euo pipefail
+          test "$(git -C hiddify-core rev-parse HEAD)" = "f36157bd3b550f39e591776a34ad260c1330261d"
+          make -C hiddify-core android
+          test -s hiddify-core/bin/hiddify-core.aar
+          mkdir -p app/libs
+          cp hiddify-core/bin/hiddify-core.aar app/libs/hiddify-core.aar
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compile app Kotlin sources against the real Hiddify AAR
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :app:compileDebugKotlin
