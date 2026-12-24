@@ -318,7 +318,7 @@ object SingBoxDnsNormalizer {
         // Hiddify's default Direct DNS is 1.1.1.1, with the system resolver
         // as a local fallback. Keep the physical Android resolver as an extra
         // bootstrap fallback because carrier networks may block public UDP/53.
-        if (directEndpoint != null) {
+        run {
             val existingCloudflareDirect = (0 until servers.length())
                 .mapNotNull { servers.optJSONObject(it) }
                 .firstOrNull {
