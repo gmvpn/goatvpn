@@ -1083,6 +1083,30 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
+    @Test
+    fun ipv4ClientDnsKeepsDualStackCoreDomainResolverStrategy() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("type", "vless").put("tag", "proxy").put("server", "proxy.example").put("server_port", 443)
+            ))
+            .put("route", JSONObject().put("final", "proxy"))
+            .put("dns", JSONObject().put("servers", JSONArray()))
+
+        SingBoxDnsNormalizer.normalize(
+            config, remoteDnsDetour = "proxy", ipFamily = "IPV4",
+            ensureDnsHijack = true, addRemoteDnsWhenMissing = true
+        )
+
+        val dns = config.getJSONObject("dns")
+        assertEquals("ipv4_only", dns.getString("strategy"))
+        val defaultResolver = config.getJSONObject("route").getJSONObject("default_domain_resolver")
+        assertEquals("prefer_ipv4", defaultResolver.getString("strategy"))
+        val remoteGroup = (0 until dns.getJSONArray("servers").length())
+            .map { dns.getJSONArray("servers").getJSONObject(it) }
+            .first { it.optString("tag") == dns.getString("final") }
+        assertEquals("group", remoteGroup.getString("type"))
+    }
+
     fun replacesPlainDefaultDnsWithSecureProxyRoutedDnsButKeepsSplitDns() {
         val config = JSONObject()
             .put("dns", JSONObject()
