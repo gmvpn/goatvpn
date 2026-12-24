@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/sagernet/sing-box/option"
 	mDNS "github.com/miekg/dns"
@@ -103,4 +104,39 @@ func TestGoatVPNGroupDoesNotAcceptCnameOnlyForAddressQuery(t *testing.T) {
 	if hasGroupAnswer(message) {
 		t.Fatal("CNAME-only response must not satisfy an A query")
 	}
+
+func TestGoatVPNSequentialGroupRemembersSuccessfulResolverFirst(t *testing.T) {
+	group := &GroupTransport{
+		serverTags: []string{"google", "rethink", "cloudflare"},
+		mode: C.DNSGroupModeSequential,
+		failedUntil: make(map[string]time.Time),
+		winTTL: 10 * time.Minute,
+	}
+	group.recordSuccess("rethink", false)
+	healthy, failed := group.orderedMembers()
+	if len(failed) != 0 {
+		t.Fatalf("expected no failed members, got %v", failed)
+	}
+	if len(healthy) != 3 || healthy[0] != "rethink" ||
+		healthy[1] != "google" || healthy[2] != "cloudflare" {
+		t.Fatalf("expected last successful resolver first with all fallbacks preserved, got %v", healthy)
+	}
+}
+
+func TestGoatVPNSequentialGroupExpiresSuccessfulResolverPreference(t *testing.T) {
+	group := &GroupTransport{
+		serverTags: []string{"google", "rethink", "cloudflare"},
+		mode: C.DNSGroupModeSequential,
+		current: "rethink",
+		currentUntil: time.Now().Add(-time.Second),
+		failedUntil: make(map[string]time.Time),
+	}
+	healthy, _ := group.orderedMembers()
+	if len(healthy) != 3 || healthy[0] != "google" {
+		t.Fatalf("expected original order after preference expiry, got %v", healthy)
+	}
+	if group.current != "" {
+		t.Fatal("expected expired preferred resolver to be cleared")
+	}
+}
 }
