@@ -392,6 +392,53 @@ object SingBoxDnsNormalizer {
             .firstOrNull { it.optString("type") in secureRemoteDnsTypes }
             ?.optString("tag")
             ?.takeIf(String::isNotBlank)
+        // Hiddify-compatible remote DNS tail: these resolvers are reached only
+        // through the selected proxy. Google is an IP-literal bootstrap for
+        // the hostname-based RethinkDNS endpoint; Cloudflare is an independent
+        // final fallback. Keep the profile resolver chain even when the imported
+        // profile already supplied its own secure DNS server.
+        val profileResolverTags = linkedSetOf<String>()
+        if (addRemoteDnsWhenMissing && !proxyDnsDetour.isNullOrBlank()) {
+            val profileSpecs = listOf(
+                Triple("google", "8.8.8.8", "dns.google"),
+                Triple("rethinkdns", "sky.rethinkdns.com", "sky.rethinkdns.com"),
+                Triple("cloudflare", "1.1.1.1", "cloudflare-dns.com")
+            )
+            var googleTag: String? = null
+            for ((name, host, serverName) in profileSpecs) {
+                val existing = (0 until servers.length())
+                    .mapNotNull { servers.optJSONObject(it) }
+                    .firstOrNull {
+                        it.optString("type") == "https" &&
+                            it.optString("server") == host &&
+                            it.optInt("server_port", 443) == 443 &&
+                            it.optString("detour") == proxyDnsDetour
+                    }
+                val tag = existing?.optString("tag")?.takeIf(String::isNotBlank)
+                    ?: uniqueTag("gm-profile-dns-$name", existingTags)
+                val server = existing ?: JSONObject()
+                server.put("type", "https")
+                    .put("tag", tag)
+                    .put("server", host)
+                    .put("server_port", 443)
+                    .put("path", "/dns-query")
+                    .put("tls", JSONObject().put("enabled", true).put("server_name", serverName))
+                    .put("detour", proxyDnsDetour)
+                if (name == "rethinkdns") {
+                    val resolver = googleTag ?: profileResolverTags.firstOrNull()
+                    if (!resolver.isNullOrBlank()) {
+                        server.put("domain_resolver", JSONObject()
+                            .put("server", resolver)
+                            .put("strategy", domainStrategy))
+                    }
+                }
+                if (existing == null) servers.put(server)
+                existingTags.add(tag)
+                profileResolverTags.add(tag)
+                if (name == "google") googleTag = tag
+            }
+        }
+
         val currentDnsFinalBeforeFallback = dns.optString("final")
         val currentFinalServerBeforeFallback = (0 until servers.length())
             .mapNotNull { servers.optJSONObject(it) }
@@ -557,7 +604,8 @@ object SingBoxDnsNormalizer {
                         .put("tag", groupTag)
                         .put("servers", members)
                         .put("mode", "sequential")
-                        .put("member_timeout", "2s")
+                        // Match Hiddify's group budget: leave member_timeout unset
+                        // so the DNS query's remaining deadline is shared fairly.
                         .put("error_ttl", "1m")
                         .put(
                             "ignore_ranges",
@@ -611,6 +659,9 @@ object SingBoxDnsNormalizer {
             }
             validateDnsRuleServerReferences(dns, existingTags)
         }
+        // Hiddify core keeps DNS answers past their advertised TTL by default.
+        // Keep the independent cache opt-in unchanged (Hiddify default: false).
+        dns.put("disable_expire", true)
         dns.put("servers", servers)
         config.put("dns", dns)
 
