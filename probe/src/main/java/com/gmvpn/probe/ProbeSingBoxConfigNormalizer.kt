@@ -181,7 +181,26 @@ internal object ProbeSingBoxConfigNormalizer {
         config.put("route", route)
 
         SingBoxDnsNormalizer.migrateLegacyDnsServers(config)
-        configureCellularDns(config, cellularDnsServers)
+        configureCellularDns(config, cellularDnsServers, selectedFinalTag)
+
+        // Preserve explicit direct DNS detours from the imported profile.
+        val explicitDnsDetours = buildMap {
+            val importedServers = config.optJSONObject("dns")?.optJSONArray("servers") ?: JSONArray()
+            val directOutboundTags = buildSet {
+                for (index in 0 until outbounds.length()) {
+                    val outbound = outbounds.optJSONObject(index) ?: continue
+                    if (outbound.optString("type").equals("direct", true)) {
+                        outbound.optString("tag").takeIf(String::isNotBlank)?.let(::add)
+                    }
+                }
+            }
+            for (index in 0 until importedServers.length()) {
+                val server = importedServers.optJSONObject(index) ?: continue
+                val tag = server.optString("tag")
+                val detour = server.optString("detour")
+                if (tag.isNotBlank() && detour in directOutboundTags) put(tag, detour)
+            }
+        }
 
         val bootstrapHost = selectUsableCellularDnsAddress(cellularDnsServers)
         val bootstrapEndpoint = bootstrapHost?.let {
@@ -196,6 +215,11 @@ internal object ProbeSingBoxConfigNormalizer {
             ipFamily = "IPV4",
             dnsInboundTag = probeInboundTag
         )
+        val normalizedServers = config.optJSONObject("dns")?.optJSONArray("servers") ?: JSONArray()
+        for (index in 0 until normalizedServers.length()) {
+            val server = normalizedServers.optJSONObject(index) ?: continue
+            explicitDnsDetours[server.optString("tag")]?.let { server.put("detour", it) }
+        }
         return pinResult
     }
 
@@ -234,7 +258,11 @@ internal object ProbeSingBoxConfigNormalizer {
      * cellular Network. sing-box uses its implicit direct dialer for DNS
      * bootstrap here; an explicit detour to an empty direct outbound is invalid.
      */
-    private fun configureCellularDns(config: JSONObject, cellularDnsServers: List<String>) {
+    private fun configureCellularDns(
+        config: JSONObject,
+        cellularDnsServers: List<String>,
+        remoteDnsDetour: String
+    ) {
         // Never feed loopback, wildcard, multicast or link-local addresses back
         // into the isolated Go resolver. Some Android ROMs advertise 127.0.0.1
         // or ::1 in LinkProperties even though no resolver listens in this process.
@@ -248,6 +276,7 @@ internal object ProbeSingBoxConfigNormalizer {
             val host = server.optString("server")
             val replace = type.equals("local", ignoreCase = true) || isUnusableDnsAddress(host)
             if (!replace) continue
+            val wasDefault = dns.optString("final") == server.optString("tag")
 
             if (dnsAddress != null) {
                 server.put("type", "udp")
@@ -272,11 +301,38 @@ internal object ProbeSingBoxConfigNormalizer {
             server.remove("path")
             server.remove("headers")
             server.remove("client_subnet")
+            if (wasDefault) dns.remove("final")
         }
 
-        // Do not create a plain UDP final merely because the profile omitted
-        // DNS servers. The shared normalizer will install the proxy-routed DoH
-        // fallback and use dnsAddress only for bootstrap resolution.
+        // The cellular resolver is bootstrap-only. Probe's remote default is
+        // encrypted DoH routed through the selected proxy.
+        val hasProxyRoutedDns = (0 until servers.length()).any { index ->
+            val server = servers.optJSONObject(index) ?: return@any false
+            server.optString("type") in setOf("udp", "tcp", "tls", "https", "quic", "h3") &&
+                server.optString("detour") == remoteDnsDetour
+        }
+        if (dnsAddress != null && !hasProxyRoutedDns) {
+            val existingTags = buildSet {
+                for (index in 0 until servers.length()) {
+                    servers.optJSONObject(index)?.optString("tag")
+                        ?.takeIf(String::isNotBlank)?.let(::add)
+                }
+            }
+            var tag = SingBoxDnsNormalizer.REMOTE_TAG
+            var suffix = 2
+            while (tag in existingTags) {
+                tag = "${SingBoxDnsNormalizer.REMOTE_TAG}-$suffix"
+                suffix++
+            }
+            servers.put(JSONObject()
+                .put("type", "https")
+                .put("tag", tag)
+                .put("server", "1.1.1.1")
+                .put("server_port", 443)
+                .put("path", "/dns-query")
+                .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
+                .put("detour", remoteDnsDetour))
+        }
         dns.put("servers", servers)
         config.put("dns", dns)
     }
