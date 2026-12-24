@@ -961,7 +961,7 @@ class SingBoxDnsNormalizerTest {
             val memberTag = group.getJSONArray("servers").getString(index)
             val member = (0 until servers.length()).map { servers.getJSONObject(it) }
                 .first { it.optString("tag") == memberTag }
-            assertTrue(member.optString("type") in setOf("https", "tls", "quic", "h3"))
+            assertTrue(member.optString("type") in setOf("udp", "tcp", "https", "tls", "quic", "h3"))
             assertEquals("proxy", member.getString("detour"))
         }
     }
@@ -1143,6 +1143,10 @@ class SingBoxDnsNormalizerTest {
         val byTag = (0 until servers.length()).map { servers.getJSONObject(it) }
             .associateBy { it.getString("tag") }
 
+        val defaultRemoteUdp = byTag.values.first {
+            it.optString("type") == "udp" && it.optString("server") == "1.1.1.1"
+        }
+        assertEquals("proxy", defaultRemoteUdp.getString("detour"))
         val google = byTag.values.first {
             it.optString("type") == "https" && it.optString("server") == "8.8.8.8"
         }
