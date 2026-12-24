@@ -631,7 +631,8 @@ object SingBoxRenderer {
      */
     fun renderVpnConfig(
         descriptors: List<Map<String, Any?>>,
-        mtu: Int = 1300
+        mtu: Int = 9000,
+        enableIpv6Tun: Boolean = true
     ): Map<String, Any?> {
         if (descriptors.isEmpty()) throw ConversionException("INVALID_CONFIG", "outbounds")
         if (mtu !in 576..9000) throw ConversionException("INVALID_CONFIG", "mtu")
@@ -649,12 +650,12 @@ object SingBoxRenderer {
         val tunInbound = linkedMapOf<String, Any?>(
             "type" to "tun",
             "tag" to "tun-in",
-            "address" to listOf("10.0.0.1/30"),
+            "address" to (listOf("10.0.0.1/30") + if (enableIpv6Tun) listOf("fdfe:dcba:9876::1/126") else emptyList()),
             "mtu" to mtu,
             // GoatVpnService already owns the Android routes and per-app policy.
             // libbox receives a duplicate of that TUN descriptor via Binder.
             "auto_route" to false,
-            "strict_route" to false,
+            "strict_route" to true,
             "stack" to "system"
         )
         return linkedMapOf(
