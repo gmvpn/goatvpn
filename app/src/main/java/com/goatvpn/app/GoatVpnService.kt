@@ -692,6 +692,7 @@ class GoatVpnService : VpnService() {
         val previous = preferredPhysicalNetwork
         if (selected == previous) return
         preferredPhysicalNetwork = selected
+        updateVpnUnderlyingNetwork(selected)
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val caps = selected?.let { runCatching { manager.getNetworkCapabilities(it) }.getOrNull() }
         val transport = when {
@@ -724,6 +725,18 @@ class GoatVpnService : VpnService() {
                     message = error.message.orEmpty(), error = error
                 )
             }
+    }
+
+    private fun updateVpnUnderlyingNetwork(network: Network?) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || tunInterface == null) return
+        val success = runCatching {
+            setUnderlyingNetworks(network?.let { arrayOf(it) })
+        }.getOrDefault(false)
+        DiagnosticLogger.record(
+            category = "NETWORK", event = "VPN_UNDERLYING_NETWORK_UPDATED",
+            level = if (success) "INFO" else "WARN", module = "GoatVpnService",
+            fields = mapOf("networkHandle" to network?.networkHandle, "success" to success)
+        )
     }
 
     private fun physicalNetworkCandidates(manager: ConnectivityManager): List<Network> {
