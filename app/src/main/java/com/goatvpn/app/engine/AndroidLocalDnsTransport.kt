@@ -63,7 +63,7 @@ internal class AndroidLocalDnsTransport(
         val callback = object : DnsResolver.Callback<List<InetAddress>> {
             override fun onAnswer(answer: List<InetAddress>, rcode: Int) {
                 if (!finished.compareAndSet(false, true)) return
-                if (rcode != 0 && answer.isEmpty()) {
+                if (rcode != 0) {
                     context.errorCode(rcode)
                 } else {
                     context.success(answer.joinToString("\n") { it.hostAddress.orEmpty() })
@@ -76,10 +76,16 @@ internal class AndroidLocalDnsTransport(
                 val cause = error.cause
                 if (cause is ErrnoException) {
                     context.errnoCode(cause.errno)
-                } else if (error.rcode != 0) {
-                    context.errorCode(error.rcode)
                 } else {
-                    context.errnoCode(OsConstants.ETIMEDOUT)
+                    // DnsException.code is an Android resolver error category
+                    // (ERROR_PARSE / ERROR_SYSTEM), not a DNS response RCODE.
+                    // Preserve that distinction instead of passing it to errorCode().
+                    val errno = if (error.code == DnsResolver.ERROR_PARSE) {
+                        OsConstants.EPROTO
+                    } else {
+                        OsConstants.EIO
+                    }
+                    context.errnoCode(errno)
                 }
                 done.countDown()
             }
@@ -139,10 +145,16 @@ internal class AndroidLocalDnsTransport(
                 val cause = error.cause
                 if (cause is ErrnoException) {
                     context.errnoCode(cause.errno)
-                } else if (error.rcode != 0) {
-                    context.errorCode(error.rcode)
                 } else {
-                    context.errnoCode(OsConstants.ETIMEDOUT)
+                    // DnsException.code is an Android resolver error category
+                    // (ERROR_PARSE / ERROR_SYSTEM), not a DNS response RCODE.
+                    // Preserve that distinction instead of passing it to errorCode().
+                    val errno = if (error.code == DnsResolver.ERROR_PARSE) {
+                        OsConstants.EPROTO
+                    } else {
+                        OsConstants.EIO
+                    }
+                    context.errnoCode(errno)
                 }
                 done.countDown()
             }
