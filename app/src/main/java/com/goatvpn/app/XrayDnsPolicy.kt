@@ -12,9 +12,9 @@ import java.net.Inet6Address
  * engine. Upstream resolution uses DoH over the already-selected proxy
  * outbound, avoiding dependence on UDP/53 support on the remote proxy.
  *
- * The family argument describes application DNS, not the phone's physical
- * bootstrap link. Production passes AUTO so both A and AAAA remain available
- * even when the phone has no native IPv6; the remote proxy may still reach IPv6.
+ * The family argument describes application DNS. Core/bootstrap DNS endpoint
+ * resolution is independently dual-stack (IPv4 preferred), while Hiddify's
+ * default client DNS policy remains IPv4-only.
  */
 internal object XrayDnsPolicy {
     const val OUTBOUND_TAG = "goat-dns-out"
@@ -23,6 +23,9 @@ internal object XrayDnsPolicy {
     // The DNS outbound itself is routed through the selected proxy.
     private val upstreams = listOf(
         "1.1.1.1",
+        "tcp://1.1.1.1",
+        "8.8.8.8",
+        "tcp://8.8.8.8",
         "https://dns.google/dns-query",
         "https://sky.rethinkdns.com/dns-query",
         "https://cloudflare-dns.com/dns-query"
@@ -95,9 +98,8 @@ internal object XrayDnsPolicy {
         }
         upstreams.filterNot { it in existingServerStrings }.forEach { servers.put(it) }
 
-        // Both global and per-server policies retain A and AAAA in AUTO.
-        // Filtering per-server DNS to IPv4 made IPv6-only/IPv6-working CDN
-        // destinations unreachable even when the tunnel supported IPv6.
+        // Client DNS follows the selected app policy (IPv4-only by default).
+        // Proxy-server and DNS-upstream bootstrap above remain dual-stack.
         val perServerStrategy = XrayIpFamilyPolicy.perServerDnsQueryStrategy(ipFamily)
         for (index in 0 until servers.length()) {
             when (val server = servers.opt(index)) {
@@ -119,12 +121,13 @@ internal object XrayDnsPolicy {
         val hosts = dns.optJSONObject("hosts")?.let { JSONObject(it.toString()) } ?: JSONObject()
         // In IPv6-preferred mode keep the IPv4 resolver address as a real
         // bootstrap fallback. A single IPv6 literal would defeat Happy Eyeballs.
-        val cloudflareBootstrap: Any = when (ipFamily) {
+        val bootstrapFamily = if (ipFamily == XrayIpFamilyPolicy.IPV4) XrayIpFamilyPolicy.AUTO else ipFamily
+        val cloudflareBootstrap: Any = when (bootstrapFamily) {
             XrayIpFamilyPolicy.IPV4 -> "1.1.1.1"
             XrayIpFamilyPolicy.IPV6 -> JSONArray().put("2606:4700:4700::1111").put("1.1.1.1")
             else -> JSONArray().put("1.1.1.1").put("2606:4700:4700::1111")
         }
-        val googleBootstrap: Any = when (ipFamily) {
+        val googleBootstrap: Any = when (bootstrapFamily) {
             XrayIpFamilyPolicy.IPV4 -> "8.8.8.8"
             XrayIpFamilyPolicy.IPV6 -> JSONArray().put("2001:4860:4860::8888").put("8.8.8.8")
             else -> JSONArray().put("8.8.8.8").put("2001:4860:4860::8888")
@@ -144,7 +147,7 @@ internal object XrayDnsPolicy {
                 }
                 val hostname = extractDnsServerHostname(rawAddress) ?: continue
                 if (hosts.has(hostname)) continue
-                val resolved = runCatching { resolveDnsHost(hostname, ipFamily) }.getOrDefault(emptyList())
+                val resolved = runCatching { resolveDnsHost(hostname, bootstrapFamily) }.getOrDefault(emptyList())
                     .distinctBy { it.hostAddress }
                     .filter { address ->
                         XrayIpFamilyPolicy.isUsableResolvedAddress(address) && when (ipFamily) {
@@ -156,7 +159,7 @@ internal object XrayDnsPolicy {
                     .mapNotNull { it.hostAddress?.substringBefore('%') }
                     .distinct()
                     .let { addresses ->
-                        when (ipFamily) {
+                        when (bootstrapFamily) {
                             XrayIpFamilyPolicy.IPV6 -> addresses.sortedBy {
                                 if (it.contains(":")) 0 else 1
                             }
