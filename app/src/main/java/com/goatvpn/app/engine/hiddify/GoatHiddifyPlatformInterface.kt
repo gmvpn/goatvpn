@@ -2,6 +2,7 @@ package com.goatvpn.app.engine.hiddify
 
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Network
 import android.net.VpnService
 import android.content.Context
 import android.os.Build
@@ -43,7 +44,55 @@ import java.security.KeyStore
  */
 class GoatHiddifyPlatformInterface(
     private val vpnService: VpnService,
+    private val preferredPhysicalNetwork: () -> Network? = { null },
 ) : PlatformInterface, AutoCloseable {
+
+    @Volatile
+    private var defaultInterfaceListener: InterfaceUpdateListenerRef? = null
+
+    /**
+     * Called by GoatVpnService's existing physical-network monitor after a
+     * Wi-Fi/cellular handover. Never use ConnectivityManager.activeNetwork
+     * here: while VPN is active it can refer to the VPN itself.
+     */
+    fun publishPhysicalNetworkChanged(network: Network? = preferredPhysicalNetwork()) {
+        val listener = defaultInterfaceListener ?: return
+        if (network == null) {
+            runCatching { listener.updateDefaultInterface("", 0, false, false) }
+                .onFailure { Log.w(TAG, "Unable to clear Hiddify default interface", it) }
+            return
+        }
+
+        val manager = vpnService.getSystemService(ConnectivityManager::class.java)
+        val capabilities = runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
+        val linkProperties = runCatching { manager.getLinkProperties(network) }.getOrNull()
+        val interfaceName = linkProperties?.interfaceName
+        if (capabilities == null || interfaceName.isNullOrBlank() ||
+            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        ) {
+            Log.w(TAG, "Ignoring unavailable or non-physical default network")
+            return
+        }
+
+        val interfaceIndex = runCatching {
+            JavaNetworkInterface.getByName(interfaceName)?.index ?: 0
+        }.getOrDefault(0)
+        if (interfaceIndex <= 0) {
+            Log.w(TAG, "Physical interface index unavailable for $interfaceName")
+            return
+        }
+
+        runCatching {
+            listener.updateDefaultInterface(
+                interfaceName,
+                interfaceIndex,
+                !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+                false,
+            )
+        }.onFailure { Log.w(TAG, "Hiddify default-interface update failed", it) }
+    }
 
     @Volatile
     private var coreTun: ParcelFileDescriptor? = null
@@ -132,6 +181,9 @@ class GoatHiddifyPlatformInterface(
 
     /** The descriptor is retained here until Core has stopped and the service closes this adapter. */
     override fun close() {
+        val listener = defaultInterfaceListener
+        defaultInterfaceListener = null
+        runCatching { listener?.close() }
         val descriptor = coreTun
         coreTun = null
         runCatching { descriptor?.close() }
@@ -210,11 +262,13 @@ class GoatHiddifyPlatformInterface(
         .getOrDefault(emptyList())
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
-        // Intentionally not advertised as a production-ready monitor yet. The next service
-        // integration change will bridge this callback to GoatVPN's physical-network monitor.
+        defaultInterfaceListener?.takeIf { it !== listener }?.close()
+        defaultInterfaceListener = listener
+        publishPhysicalNetworkChanged()
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
+        if (defaultInterfaceListener === listener) defaultInterfaceListener = null
         listener?.close()
     }
 
