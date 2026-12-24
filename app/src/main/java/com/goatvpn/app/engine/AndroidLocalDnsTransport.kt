@@ -108,7 +108,7 @@ internal class AndroidLocalDnsTransport(
                 done.countDown()
             }
         }
-        awaitResult(done, signal, finished)
+        awaitResult(done, signal, finished, context)
     }
 
     override fun exchange(context: ExchangeContext, message: ByteArray) {
@@ -182,7 +182,8 @@ internal class AndroidLocalDnsTransport(
     private fun awaitResult(
         done: CountDownLatch,
         signal: CancellationSignal,
-        finished: AtomicBoolean
+        finished: AtomicBoolean,
+        context: ExchangeContext
     ) {
         try {
             done.await()
