@@ -65,7 +65,7 @@ class XrayDnsPolicyTest {
         assertEquals("https://8.8.8.8/dns-query", servers.getJSONObject(1).getString("address"))
         assertEquals("https://sky.rethinkdns.com/dns-query", servers.getJSONObject(2).getString("address"))
         assertEquals("https://1.1.1.1/dns-query", servers.getJSONObject(3).getString("address"))
-        assertEquals("10.0.0.1", servers.getJSONObject(3).getString("address"))
+        assertEquals("10.0.0.1", servers.getJSONObject(4).getString("address"))
         assertFalse(config.getJSONObject("dns").getBoolean("enableParallelQuery"))
     }
 
