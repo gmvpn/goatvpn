@@ -1,0 +1,277 @@
+package com.goatvpn.app.engine.hiddify
+
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.system.OsConstants
+import android.util.Log
+import com.hiddify.core.AutoRedirectHandlerRef
+import com.hiddify.core.AutoRedirectSession
+import com.hiddify.core.BridgeOptions
+import com.hiddify.core.BridgeSession
+import com.hiddify.core.ConnectionOwner
+import com.hiddify.core.InterfaceTypeCellular
+import com.hiddify.core.InterfaceTypeEthernet
+import com.hiddify.core.InterfaceTypeOther
+import com.hiddify.core.InterfaceTypeWIFI
+import com.hiddify.core.InterfaceUpdateListenerRef
+import com.hiddify.core.LocalDNSTransport
+import com.hiddify.core.NeighborUpdateListenerRef
+import com.hiddify.core.Notification
+import com.hiddify.core.PlatformInterface
+import com.hiddify.core.PlatformUser
+import com.hiddify.core.ShellSession
+import com.hiddify.core.TunOptions
+import com.hiddify.core.WIFIState
+import com.hiddify.core.RoutePrefix
+import com.hiddify.core.NetworkInterface as CoreNetworkInterface
+import java.net.Inet6Address
+import java.net.InetSocketAddress
+import java.net.InterfaceAddress
+import java.net.NetworkInterface as JavaNetworkInterface
+import java.security.KeyStore
+import java.util.Base64
+
+/**
+ * Android host adapter for the pinned Hiddify Core ABI.
+ *
+ * This class deliberately does not start Core or replace GoatVpnService's current engine.
+ * The service must explicitly own this adapter and adopt its TUN descriptor in a later
+ * integration step after lifecycle, DNS transport and network-monitor behavior are wired.
+ */
+class GoatHiddifyPlatformInterface(
+    private val vpnService: VpnService,
+) : PlatformInterface, AutoCloseable {
+
+    @Volatile
+    private var coreTun: ParcelFileDescriptor? = null
+
+    override fun openTun(options: TunOptions): Int {
+        check(coreTun == null) { "Hiddify Core requested a TUN while one is already open" }
+        val builder = VpnService.Builder()
+            .setSession("GoatVPN")
+            .setMtu(options.mtu)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
+
+        options.inet4Address.forEach { builder.addAddress(it.address, it.prefix) }
+        options.inet6Address.forEach { builder.addAddress(it.address, it.prefix) }
+
+        if (options.autoRoute) {
+            if (options.dnsMode != com.hiddify.core.DNSModeDisabled) {
+                options.dnsServerAddress.forEach { builder.addDnsServer(it) }
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (options.inet4RouteAddress.isEmpty()) builder.addRoute("0.0.0.0", 0)
+                else options.inet4RouteAddress.forEach { builder.addRoute(it.toAndroidPrefix()) }
+
+                if (options.inet6RouteAddress.isEmpty()) builder.addRoute("::", 0)
+                else options.inet6RouteAddress.forEach { builder.addRoute(it.toAndroidPrefix()) }
+
+                options.inet4RouteExcludeAddress.forEach { builder.excludeRoute(it.toAndroidPrefix()) }
+                options.inet6RouteExcludeAddress.forEach { builder.excludeRoute(it.toAndroidPrefix()) }
+            } else {
+                options.inet4RouteRange.forEach { builder.addRoute(it.address, it.prefix) }
+                options.inet6RouteRange.forEach { builder.addRoute(it.address, it.prefix) }
+            }
+
+            if (options.includePackage.isNotEmpty()) {
+                options.includePackage.forEach { builder.addAllowedApplication(it) }
+            } else {
+                options.excludePackage.forEach { builder.addDisallowedApplication(it) }
+                // A VPN must not route its own control-plane traffic back into itself.
+                builder.addDisallowedApplication(vpnService.packageName)
+            }
+        }
+
+        if (options.httpProxyEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setHttpProxy(
+                android.net.ProxyInfo.buildDirectProxy(
+                    options.httpProxyServer,
+                    options.httpProxyServerPort,
+                ),
+            )
+        }
+
+        val descriptor = builder.establish()
+            ?: error("Android refused to establish the Hiddify Core TUN")
+        coreTun = descriptor
+        Log.i(TAG, "Hiddify Core TUN established fd=${descriptor.fd}, mtu=${options.mtu}")
+        return descriptor.fd
+    }
+
+    /** The descriptor is retained here until Core has stopped and the service closes this adapter. */
+    override fun close() {
+        val descriptor = coreTun
+        coreTun = null
+        runCatching { descriptor?.close() }
+            .onFailure { Log.w(TAG, "Failed to close Hiddify TUN descriptor", it) }
+    }
+
+    override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
+
+    // The pinned Hiddify Android host delegates this to its default-network controller.
+    // GoatVPN's equivalent controller is wired in the service integration step.
+    override fun autoDetectInterfaceControl(fd: Int) = Unit
+
+    override fun getInterfaces(): List<CoreNetworkInterface> {
+        val manager = vpnService.getSystemService(ConnectivityManager::class.java)
+        val javaInterfaces = runCatching { JavaNetworkInterface.getNetworkInterfaces().toList() }
+            .getOrDefault(emptyList())
+        return manager.allNetworks.mapNotNull { network ->
+            val links = manager.getLinkProperties(network) ?: return@mapNotNull null
+            val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            val name = links.interfaceName ?: return@mapNotNull null
+            val iface = javaInterfaces.firstOrNull { it.name == name } ?: return@mapNotNull null
+            val type = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> InterfaceTypeOther
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> InterfaceTypeWIFI
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> InterfaceTypeCellular
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> InterfaceTypeEthernet
+                else -> InterfaceTypeOther
+            }
+            var flags = 0
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                flags = flags or OsConstants.IFF_UP or OsConstants.IFF_RUNNING
+            }
+            if (iface.isLoopback) flags = flags or OsConstants.IFF_LOOPBACK
+            if (iface.isPointToPoint) flags = flags or OsConstants.IFF_POINTOPOINT
+            if (runCatching { iface.supportsMulticast() }.getOrDefault(false)) {
+                flags = flags or OsConstants.IFF_MULTICAST
+            }
+            CoreNetworkInterface(
+                index = iface.index,
+                mtu = runCatching { iface.mtu }.getOrDefault(0),
+                name = name,
+                addresses = iface.interfaceAddresses.map { it.toPrefix() },
+                flags = flags,
+                type = type,
+                dnsServer = links.dnsServers.mapNotNull { it.hostAddress },
+                dnsSearchDomain = emptyList(),
+                gateway = emptyList(),
+                metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
+            )
+        }
+    }
+
+    override fun includeAllNetworks(): Boolean = false
+    override fun localDNSTransport(): LocalDNSTransport? = null
+    override fun readWIFIState(): WIFIState = WIFIState("", "")
+    override fun registerMyInterface(name: String) = Unit
+    override fun clearDNSCache() = Unit
+
+    override fun systemCertificates(): List<String> = runCatching {
+        val store = KeyStore.getInstance("AndroidCAStore")
+        store.load(null, null)
+        val aliases = store.aliases()
+        buildList {
+            while (aliases.hasMoreElements()) {
+                val certificate = store.getCertificate(aliases.nextElement()) ?: continue
+                add(
+                    "-----BEGIN CERTIFICATE-----\n" +
+                        Base64.getMimeEncoder(64, byteArrayOf(10)).encodeToString(certificate.encoded) +
+                        "\n-----END CERTIFICATE-----",
+                )
+            }
+        }
+    }.onFailure { Log.w(TAG, "Unable to enumerate Android system certificates", it) }
+        .getOrDefault(emptyList())
+
+    override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
+        // Intentionally not advertised as a production-ready monitor yet. The next service
+        // integration change will bridge this callback to GoatVPN's physical-network monitor.
+    }
+
+    override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
+        listener?.close()
+    }
+
+    override fun startNeighborMonitor(listener: NeighborUpdateListenerRef?) {
+        listener?.close()
+    }
+
+    override fun closeNeighborMonitor(listener: NeighborUpdateListenerRef?) {
+        listener?.close()
+    }
+
+    override fun findConnectionOwner(
+        ipProtocol: Int,
+        sourceAddress: String,
+        sourcePort: Int,
+        destinationAddress: String,
+        destinationPort: Int,
+    ): ConnectionOwner {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            return ConnectionOwner(-1, "", "", emptyList(), emptyList())
+        }
+        val manager = vpnService.getSystemService(ConnectivityManager::class.java)
+        val uid = runCatching {
+            manager.getConnectionOwnerUid(
+                ipProtocol,
+                InetSocketAddress(sourceAddress, sourcePort),
+                InetSocketAddress(destinationAddress, destinationPort),
+            )
+        }.getOrDefault(-1)
+        val packages = if (uid >= 0) {
+            vpnService.packageManager.getPackagesForUid(uid)?.toList().orEmpty()
+        } else emptyList()
+        return ConnectionOwner(uid, packages.firstOrNull().orEmpty(), "", emptyList(), packages)
+    }
+
+    override fun sendNotification(notification: Notification) {
+        Log.d(TAG, "Core notification bridge is not enabled yet")
+    }
+
+    override fun cancelNotification(identifier: String, typeID: Int) = Unit
+
+    override fun usePlatformAutoRedirect(): Boolean = false
+    override fun createAutoRedirect(options: ByteArray, handler: AutoRedirectHandlerRef?): AutoRedirectSession? {
+        handler?.close()
+        error("GoatVPN does not provide the optional platform auto-redirect helper")
+    }
+
+    override fun usePlatformBridge(): Boolean = false
+    override fun createBridge(options: BridgeOptions): BridgeSession? {
+        error("GoatVPN does not provide the optional platform bridge helper")
+    }
+
+    override fun usePlatformShell(): Boolean = false
+    override fun checkPlatformShell() = error("Platform shell is not supported on Android")
+    override fun lookupUser(username: String): PlatformUser = error("Platform shell is not supported on Android")
+    override fun openShellSession(
+        user: PlatformUser,
+        command: String,
+        environ: List<String>,
+        term: String,
+        rows: Int,
+        cols: Int,
+    ): ShellSession? = error("Platform shell is not supported on Android")
+    override fun lookupSFTPServer(): String = error("Platform SFTP is not supported on Android")
+    override fun readSystemSSHHostKey(): String = error("Platform SSH host keys are not supported on Android")
+
+    override fun tailscaleHostname(): String =
+        android.provider.Settings.Global.getString(
+            vpnService.contentResolver,
+            android.provider.Settings.Global.DEVICE_NAME,
+        )?.takeIf { it.isNotBlank() } ?: "${Build.MANUFACTURER} ${Build.MODEL}"
+
+    override fun underAppStore(): Boolean = false
+    override fun underNetworkExtension(): Boolean = false
+
+    private fun InterfaceAddress.toPrefix(): String {
+        val address = if (address is Inet6Address) address.hostAddress else address.hostAddress
+        return "${address}/$networkPrefixLength"
+    }
+
+    private fun RoutePrefix.toAndroidPrefix(): android.net.IpPrefix =
+        android.net.IpPrefix(java.net.InetAddress.getByName(address), prefix)
+
+    private companion object {
+        const val TAG = "GoatHiddifyPlatform"
+    }
+}
