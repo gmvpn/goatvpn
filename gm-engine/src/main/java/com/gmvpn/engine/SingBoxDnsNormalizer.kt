@@ -854,8 +854,9 @@ object SingBoxDnsNormalizer {
         }
         config.put("route", route)
 
-        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags, false, false, directEndpointTag)
-        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy, existingTags, false, false, directEndpointTag)
+        val bootstrapAliases = directDnsGroupMembers + listOfNotNull(directEndpointTag)
+        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags, false, false, bootstrapAliases)
+        attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy, existingTags, false, false, bootstrapAliases)
         validateSingBoxOutboundReferences(config, route, outboundTags)
         return config
     }
@@ -1470,7 +1471,7 @@ object SingBoxDnsNormalizer {
         validTags: Set<String>,
         forceBootstrap: Boolean,
         forceStrategy: Boolean,
-        directEndpointTag: String? = null
+        bootstrapAliases: Set<String> = emptySet()
     ) {
         if (outbounds == null) return
         for (i in 0 until outbounds.length()) {
@@ -1484,7 +1485,7 @@ object SingBoxDnsNormalizer {
                     is JSONObject -> {
                         val serverTag = rawResolver.optString("server")
                         if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
-                            (serverTag == directEndpointTag && resolverTag != directEndpointTag)
+                            (serverTag in bootstrapAliases)
                         ) rawResolver.put("server", resolverTag)
                         if (forceStrategy || !rawResolver.has("strategy")) rawResolver.put("strategy", strategy)
                     }
@@ -1505,7 +1506,7 @@ object SingBoxDnsNormalizer {
         validTags: Set<String>,
         forceBootstrap: Boolean,
         forceStrategy: Boolean,
-        directEndpointTag: String? = null
+        bootstrapAliases: Set<String> = emptySet()
     ) {
         if (endpoints == null) return
         for (i in 0 until endpoints.length()) {
