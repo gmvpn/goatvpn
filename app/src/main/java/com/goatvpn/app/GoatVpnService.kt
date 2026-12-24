@@ -533,6 +533,7 @@ class GoatVpnService : VpnService() {
         }
         // Record the actual TUN catch-all destination, not only the presence of
         // DNS rules/groups. A configured group is not proof that app queries use it.
+        // Include Hiddify parity group/cache fields so runtime behavior can be audited.
         val tunDnsCatchAll = (0 until dnsRules.length())
             .mapNotNull { dnsRules.optJSONObject(it) }
             .firstOrNull { rule ->
