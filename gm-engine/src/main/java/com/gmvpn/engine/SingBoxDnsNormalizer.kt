@@ -748,6 +748,9 @@ object SingBoxDnsNormalizer {
         config.put("dns", dns)
 
         val route = config.optJSONObject("route") ?: JSONObject()
+        // The Android platform callback binds outbound sockets to the current
+        // non-VPN Network and protects them from VPN recursion, matching Hiddify.
+        route.put("auto_detect_interface", false)
         if (route.has("rules") && route.optJSONArray("rules") == null) {
             throw IllegalArgumentException("Invalid sing-box route.rules: expected an array")
         }
