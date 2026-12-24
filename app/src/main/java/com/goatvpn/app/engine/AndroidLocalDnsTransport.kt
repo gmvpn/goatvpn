@@ -25,7 +25,6 @@ import java.util.concurrent.atomic.AtomicBoolean
  * LocalResolver, and cancellation is forwarded to DnsResolver.
  */
 internal class AndroidLocalDnsTransport(
-    private val connectivity: ConnectivityManager,
     private val networkProvider: () -> Network?
 ) : LocalDNSTransport {
 
@@ -62,8 +61,8 @@ internal class AndroidLocalDnsTransport(
         val done = CountDownLatch(1)
         context.onCancel(cancellationCallback(signal, done, finished))
 
-        val callback = object : DnsResolver.Callback<Collection<InetAddress>> {
-            override fun onAnswer(answer: Collection<InetAddress>, rcode: Int) {
+        val callback = object : DnsResolver.Callback<List<InetAddress>> {
+            override fun onAnswer(answer: List<InetAddress>, rcode: Int) {
                 if (!finished.compareAndSet(false, true)) return
                 if (rcode != 0 && answer.isEmpty()) {
                     context.errorCode(rcode)
