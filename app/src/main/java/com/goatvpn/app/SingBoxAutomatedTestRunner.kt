@@ -92,7 +92,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         shareLink: String,
         thresholdKbps: Double,
         timeoutMs: Long = 120_000L,
-        ipFamily: String = "IPV4"
+        ipFamily: String = "AUTO"
     ): XrayTestResult {
         require(shareLink.isNotBlank()) { "empty sing-box share link" }
         require(ipFamily.uppercase() in setOf("AUTO", "IPV4", "IPV6")) { "invalid sing-box test IP family: $ipFamily" }
@@ -120,11 +120,12 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     ): XrayTestResult {
         require(configJson.isNotBlank()) { "empty sing-box native config" }
         require(ipFamily.uppercase() in setOf("AUTO", "IPV4", "IPV6")) { "invalid sing-box test IP family: $ipFamily" }
-        // This branch is an explicit IPv4-only experiment. Do not let legacy
-        // callers that still pass AUTO silently re-enable dual-stack probing.
-        val effectiveIpFamily = "IPV4"
-        DiagnosticLogger.record("ENGINE", "SINGBOX_TEST_IP_FAMILY_FORCED", module = "SingBoxAutomatedTestRunner",
-            fields = mapOf("requestedIpFamily" to ipFamily.uppercase(), "effectiveIpFamily" to effectiveIpFamily))
+        // Match Hiddify's core policy: test proxy/bootstrap resolution on both
+        // families, preferring IPv4. Application DNS remains separately governed
+        // by the app's IPv6 mode.
+        val effectiveIpFamily = ipFamily.uppercase()
+        DiagnosticLogger.record("ENGINE", "SINGBOX_TEST_IP_FAMILY_SELECTED", module = "SingBoxAutomatedTestRunner",
+            fields = mapOf("requestedIpFamily" to effectiveIpFamily, "effectiveIpFamily" to effectiveIpFamily))
         return runWithConfig(thresholdKbps, timeoutMs, effectiveIpFamily) { port, network ->
             val root = JSONObject(configJson)
             val inbounds = org.json.JSONArray().put(
