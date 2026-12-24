@@ -614,7 +614,7 @@ class SingBoxRuntimeService : Service() {
                 "underNetworkExtension", "underAppStore", "includeAllNetworks",
                 "usePlatformShell", "usePlatformBridge", "useProcFS" -> false
                 "readWIFIState" -> Libbox.newWIFIState("", "")
-                "localDNSTransport" -> null
+                "localDNSTransport" -> AndroidLocalDnsTransport(::currentPhysicalNetworkForDns)
                 "tailscaleHostname" -> "GoatVPN"
                 "findConnectionOwner" -> throw UnsupportedOperationException("Connection owner lookup is not enabled")
                 "checkPlatformShell", "openShellSession", "lookupUser",
@@ -802,6 +802,23 @@ class SingBoxRuntimeService : Service() {
             "routeCount" to link?.routes?.size,
             "thread" to Thread.currentThread().name
         )
+    }
+
+    private fun currentPhysicalNetworkForDns(): Network? {
+        val monitored = synchronized(networkMonitorLock) { lastDefaultNetwork }
+        if (monitored != null && isPhysicalNetwork(monitored)) return monitored
+        return connectivity.allNetworks.asSequence()
+            .filter(::isPhysicalNetwork)
+            .sortedWith(compareByDescending<Network> { network ->
+                runCatching { connectivity.getNetworkCapabilities(network)
+                    ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+                }.getOrDefault(false)
+            }.thenByDescending { network ->
+                runCatching { connectivity.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+                }.getOrDefault(false)
+            })
+            .firstOrNull()
     }
 
     private fun isPhysicalNetwork(network: Network): Boolean {
