@@ -210,7 +210,7 @@ class SingBoxDnsNormalizerTest {
         SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
 
         val servers = config.getJSONObject("dns").getJSONArray("servers")
-        assertEquals(5, servers.length())
+        assertEquals(10, servers.length())
         val remote = (0 until servers.length()).map { servers.getJSONObject(it) }
             .first { it.getString("tag") == "remote" }
         assertEquals("gm-direct-dns-group", remote.getJSONObject("domain_resolver").getString("server"))
