@@ -562,10 +562,26 @@ object SingBoxDnsNormalizer {
                 ?.optJSONArray("servers")
                 ?.optString(0)
                 ?.takeIf(String::isNotBlank)
+            val importedGroupPrimaryTag = if (currentFinalType == "group") {
+                val members = currentFinalServer?.optJSONArray("servers") ?: JSONArray()
+                (0 until members.length()).asSequence()
+                    .map { members.optString(it) }
+                    .mapNotNull { memberTag ->
+                        (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
+                            .firstOrNull {
+                                it.optString("tag") == memberTag &&
+                                    it.optString("type") in secureRemoteDnsTypes &&
+                                    (it.optString("detour").isBlank() || it.optString("detour") == proxyDnsDetour)
+                            }
+                    }
+                    .firstOrNull()
+                    ?.optString("tag")
+                    ?.takeIf(String::isNotBlank)
+            } else null
             val primaryTag = when {
                 currentFinalType in secureRemoteDnsTypes -> currentFinalTag
                 currentFinalTag == existingManagedGroup?.optString("tag") -> managedPrimaryTag
-                currentFinalType == "group" -> null
+                currentFinalType == "group" -> importedGroupPrimaryTag
                 else -> secureRemoteTag
             }
             val primaryServer = primaryTag?.let { tag ->
