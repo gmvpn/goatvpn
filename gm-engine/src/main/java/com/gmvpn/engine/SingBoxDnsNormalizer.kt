@@ -385,22 +385,21 @@ object SingBoxDnsNormalizer {
             }
 
         val remoteDnsTypes = setOf("udp", "tcp", "tls", "https", "quic", "h3")
-        // Plain UDP/TCP DNS is not a protected upstream: carrier DNS injection
-        // can still affect it. Ensure a secure DoH/DoT default exists instead.
+        // Remote DNS may be UDP/TCP as in Hiddify's default (1.1.1.1),
+        // because its detour is the selected proxy. The profile DoH resolvers
+        // below are always appended as encrypted fallbacks.
         val secureRemoteDnsTypes = setOf("tls", "https", "quic", "h3")
         val hasRemoteDnsServer = (0 until servers.length()).any { index ->
-            servers.optJSONObject(index)?.optString("type") in secureRemoteDnsTypes
+            servers.optJSONObject(index)?.optString("type") in remoteDnsTypes
         }
         var remoteTag: String? = null
         if (addRemoteDnsWhenMissing && !hasRemoteDnsServer) {
             val tag = uniqueTag(REMOTE_TAG, existingTags)
             val remote = JSONObject()
-                .put("type", "https")
+                .put("type", "udp")
                 .put("tag", tag)
                 .put("server", "1.1.1.1")
-                .put("server_port", 443)
-                .put("path", "/dns-query")
-                .put("tls", JSONObject().put("enabled", true).put("server_name", "cloudflare-dns.com"))
+                .put("server_port", 53)
             if (!proxyDnsDetour.isNullOrBlank()) remote.put("detour", proxyDnsDetour)
             servers.put(remote)
             existingTags.add(tag)
@@ -471,7 +470,7 @@ object SingBoxDnsNormalizer {
         val canReplaceUnsafeDefault = addRemoteDnsWhenMissing &&
             !proxyDnsDetour.isNullOrBlank() &&
             !secureRemoteTag.isNullOrBlank() &&
-            currentFinalType in setOf("local", "udp", "tcp")
+            currentFinalType == "local"
         if (currentDnsFinalBeforeFallback.isBlank() || currentDnsFinalBeforeFallback !in existingTags) {
             val preferredSecureDefault = secureRemoteTag.takeIf {
                 addRemoteDnsWhenMissing && !proxyDnsDetour.isNullOrBlank()
@@ -488,7 +487,7 @@ object SingBoxDnsNormalizer {
             .mapNotNull { servers.optJSONObject(it) }
             .firstOrNull { it.optString("tag") == finalServerTag }
         if (finalServer != null &&
-            finalServer.optString("type") in secureRemoteDnsTypes &&
+            finalServer.optString("type") in remoteDnsTypes &&
             finalServer.optString("detour").isBlank() &&
             !proxyDnsDetour.isNullOrBlank()
         ) {
@@ -570,7 +569,7 @@ object SingBoxDnsNormalizer {
                         (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
                             .firstOrNull {
                                 it.optString("tag") == memberTag &&
-                                    it.optString("type") in secureRemoteDnsTypes &&
+                                    it.optString("type") in remoteDnsTypes &&
                                     (it.optString("detour").isBlank() || it.optString("detour") == proxyDnsDetour)
                             }
                     }
@@ -579,7 +578,7 @@ object SingBoxDnsNormalizer {
                     ?.takeIf(String::isNotBlank)
             } else null
             val primaryTag = when {
-                currentFinalType in secureRemoteDnsTypes -> currentFinalTag
+                currentFinalType in remoteDnsTypes -> currentFinalTag
                 currentFinalTag == existingManagedGroup?.optString("tag") -> managedPrimaryTag
                 currentFinalType == "group" -> importedGroupPrimaryTag
                 else -> secureRemoteTag
@@ -589,7 +588,7 @@ object SingBoxDnsNormalizer {
                     .mapNotNull { servers.optJSONObject(it) }
                     .firstOrNull {
                         it.optString("tag") == tag &&
-                            it.optString("type") in secureRemoteDnsTypes
+                            it.optString("type") in remoteDnsTypes
                     }
             }
             val primaryDetour = primaryServer?.optString("detour").orEmpty()
@@ -601,7 +600,7 @@ object SingBoxDnsNormalizer {
                 val remoteMembers = linkedSetOf(primaryTag)
                 for (index in 0 until servers.length()) {
                     val server = servers.optJSONObject(index) ?: continue
-                    if (server.optString("type") !in secureRemoteDnsTypes) continue
+                    if (server.optString("type") !in remoteDnsTypes) continue
                     val tag = server.optString("tag").takeIf(String::isNotBlank) ?: continue
                     if (tag != primaryTag && server.optString("detour") == proxyDnsDetour) {
                         remoteMembers += tag
