@@ -37,7 +37,8 @@ class XrayDnsPolicyTest {
         assertEquals("192.0.2.25", dns.getString("clientIp"))
         assertTrue(dns.getBoolean("disableCache"))
         val servers = dns.getJSONArray("servers")
-        assertEquals("https://dns.google/dns-query", servers.getJSONObject(0).getString("address"))
+        assertEquals("1.1.1.1", servers.getJSONObject(0).getString("address"))
+        assertEquals("https://dns.google/dns-query", servers.getJSONObject(1).getString("address"))
         assertEquals("UseIP", servers.getJSONObject(0).getString("queryStrategy"))
         assertTrue((0 until servers.length()).any {
             servers.optJSONObject(it)?.optString("address") == "https://resolver.example/dns-query"
@@ -62,10 +63,11 @@ class XrayDnsPolicyTest {
 
         val servers = config.getJSONObject("dns").getJSONArray("servers")
         assertEquals("https://internal.example/dns-query", servers.getJSONObject(0).getString("address"))
-        assertEquals("https://dns.google/dns-query", servers.getJSONObject(1).getString("address"))
-        assertEquals("https://sky.rethinkdns.com/dns-query", servers.getJSONObject(2).getString("address"))
-        assertEquals("https://cloudflare-dns.com/dns-query", servers.getJSONObject(3).getString("address"))
-        assertEquals("10.0.0.1", servers.getJSONObject(4).getString("address"))
+        assertEquals("1.1.1.1", servers.getJSONObject(1).getString("address"))
+        assertEquals("https://dns.google/dns-query", servers.getJSONObject(2).getString("address"))
+        assertEquals("https://sky.rethinkdns.com/dns-query", servers.getJSONObject(3).getString("address"))
+        assertEquals("https://cloudflare-dns.com/dns-query", servers.getJSONObject(4).getString("address"))
+        assertEquals("10.0.0.1", servers.getJSONObject(5).getString("address"))
         assertFalse(config.getJSONObject("dns").getBoolean("enableParallelQuery"))
     }
 
