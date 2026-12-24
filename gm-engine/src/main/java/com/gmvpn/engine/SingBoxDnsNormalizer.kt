@@ -223,13 +223,13 @@ object SingBoxDnsNormalizer {
         dnsInboundTag: String? = null
     ): JSONObject {
         val normalizedIpFamily = ipFamily.uppercase()
-        // AUTO keeps both address families and prefers IPv4. Unlike ipv4_only,
-        // prefer_ipv4 retains AAAA so applications/CDNs can fall back when an
-        // IPv4 destination path fails. IPV6 similarly prefers AAAA but keeps A.
+        // The core's own lookups (proxy hostnames and DNS upstreams) always
+        // retain both A and AAAA, preferring IPv4 by default. Client DNS is a
+        // separate policy below: Hiddify defaults clients to IPv4-only unless
+        // the user explicitly enables IPv6.
         val domainStrategy = when (normalizedIpFamily) {
-            "IPV4" -> "ipv4_only"
+            "IPV4", "AUTO" -> "prefer_ipv4"
             "IPV6" -> "prefer_ipv6"
-            "AUTO" -> "prefer_ipv4"
             else -> throw IllegalArgumentException("Unsupported sing-box IP family: $ipFamily")
         }
         if (config.has("outbounds") && config.optJSONArray("outbounds") == null) {
