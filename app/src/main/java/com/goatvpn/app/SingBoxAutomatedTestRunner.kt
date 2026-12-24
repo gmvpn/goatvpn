@@ -92,7 +92,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         shareLink: String,
         thresholdKbps: Double,
         timeoutMs: Long = 120_000L,
-        ipFamily: String = "AUTO"
+        ipFamily: String = "IPV4"
     ): XrayTestResult {
         require(shareLink.isNotBlank()) { "empty sing-box share link" }
         require(ipFamily.uppercase() in setOf("AUTO", "IPV4", "IPV6")) { "invalid sing-box test IP family: $ipFamily" }
@@ -116,7 +116,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
         configJson: String,
         thresholdKbps: Double,
         timeoutMs: Long = 120_000L,
-        ipFamily: String = "AUTO"
+        ipFamily: String = "IPV4"
     ): XrayTestResult {
         require(configJson.isNotBlank()) { "empty sing-box native config" }
         require(ipFamily.uppercase() in setOf("AUTO", "IPV4", "IPV6")) { "invalid sing-box test IP family: $ipFamily" }
