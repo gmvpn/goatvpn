@@ -1,0 +1,66 @@
+# Hiddify Core Android API audit
+
+- GoatVPN branch: `update-test`
+- GoatVPN source commit used to produce the AAR: `e62c036353dc02789c5ff80b7e9f35f50ccf2aca`
+- Hiddify Core: `f36157bd3b550f39e591776a34ad260c1330261d`
+- Artifact: `hiddify-core-android-aar-f36157bd`
+- Artifact ID: `17775307757`
+- AAR SHA-256 (from the AAR build): `f307f320bcab0d4127c761d12b22d181e70b137f74f54452c665ff9ad486d3c2`
+- Inspection method: extracted `classes.jar` from the exact uploaded AAR and inspected bytecode signatures with `jar tf` / `javap`.
+
+## Confirmed public entry points
+
+Package: `com.hiddify.core`
+
+- `HiddifyCoreKt.setup(SetupOptions)`
+- `HiddifyCoreKt.setupWithPlatform(SetupOptions, PlatformInterface)`
+- `HiddifyCoreKt.start(String, String)`
+- `HiddifyCoreKt.stop()`
+- `HiddifyCoreKt.close(int)`
+- `HiddifyCoreKt.cancelStart()`
+- `HiddifyCoreKt.setCoreStoppedListener(CoreStoppedListener)`
+- `HiddifyCoreKt.clearCoreStoppedListener()`
+- `HiddifyCoreKt.wake()` / `wakeNow()`
+- `HiddifyCoreKt.pause()`
+
+The generated AAR contains `HiddifyCoreKt.class`, `PlatformInterface.class`, and native libraries including `jni/arm64-v8a/libhiddifycore.so`.
+
+## PlatformInterface contract
+
+The Android host must implement all of the following methods:
+
+- `openTun(TunOptions): Int`
+- `getInterfaces(): List<NetworkInterface>`
+- `includeAllNetworks(): Boolean`
+- `localDNSTransport(): LocalDNSTransport`
+- `readWIFIState(): WIFIState`
+- `registerMyInterface(String)`
+- `clearDNSCache()`
+- `systemCertificates(): List<String>`
+- `usePlatformAutoDetectInterfaceControl(): Boolean`
+- `autoDetectInterfaceControl(Int)`
+- `startDefaultInterfaceMonitor(InterfaceUpdateListenerRef)` / `closeDefaultInterfaceMonitor(InterfaceUpdateListenerRef)`
+- `startNeighborMonitor(NeighborUpdateListenerRef)` / `closeNeighborMonitor(NeighborUpdateListenerRef)`
+- `findConnectionOwner(Int, String, Int, String, Int): ConnectionOwner`
+- `sendNotification(Notification)` / `cancelNotification(String, Int)`
+- `usePlatformAutoRedirect(): Boolean` / `createAutoRedirect(ByteArray, AutoRedirectHandlerRef)`
+- `usePlatformBridge(): Boolean` / `createBridge(BridgeOptions)`
+- `usePlatformShell(): Boolean`, `checkPlatformShell()`, `lookupUser(String)`, `openShellSession(...)`, `lookupSFTPServer()`, `readSystemSSHHostKey()`
+- `tailscaleHostname(): String`
+- `underAppStore(): Boolean`
+- `underNetworkExtension(): Boolean`
+
+Several callbacks and session types are part of the ABI. They must not be replaced with fake success/no-op behavior without checking the corresponding Core feature path.
+
+## Required GoatVPN integration design
+
+1. Keep `GoatVpnService` as the Android `VpnService` and foreground-service owner.
+2. Add a dedicated Kotlin implementation of `PlatformInterface`. Its `openTun(TunOptions)` must translate the supplied IPv4/IPv6 addresses, DNS, MTU, routes, route exclusions, and package include/exclude lists into an Android `VpnService.Builder`, call `establish()`, retain the resulting `ParcelFileDescriptor`, and return the correct FD ownership expected by this Core version.
+3. Preserve `protect(fd)`, physical-network binding/monitoring, notifications, and service lifecycle in the Android host. Implement unsupported optional platform capabilities explicitly and conservatively.
+4. Initialize Core with `setupWithPlatform`, then use the exact start/stop lifecycle and callback semantics verified against the pinned Core source before enabling production traffic.
+5. Keep current Xray/Sing-box runtime code and Probe paths untouched until the Hiddify path builds and passes device tests. Do not start a second production engine in parallel.
+6. Before switching traffic, test full-tunnel routing, per-app exclusions, IPv4/IPv6, DNS, UDP/QUIC, network handover, reconnect, shutdown/FD cleanup, and Probe isolation.
+
+## Current migration boundary
+
+This audit is an ABI inspection, not a runtime integration. The AAR is confirmed built and inspectable, but the cancelled Android workflow did not finish building the GoatVPN APK. No production engine has been switched and no legacy engine has been removed.
