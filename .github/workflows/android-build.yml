@@ -37,6 +37,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Checkout pinned Hiddify Core and recursive submodules
+        uses: actions/checkout@v4
+        with:
+          repository: hiddify/hiddify-core
+          ref: f36157bd3b550f39e591776a34ad260c1330261d
+          path: hiddify-core
+          fetch-depth: 0
+          submodules: recursive
+
       - name: Checkout canonical GMVPN protocol fixtures
         uses: actions/checkout@v4
         with:
@@ -70,7 +79,7 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.27.3"
+          go-version: "1.27.5"
           cache: false
 
       - name: Test pinned libXray download engine
@@ -84,7 +93,7 @@ jobs:
 
       - name: Install Android platform for gomobile
         run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0"
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
 
       - name: Set up Android NDK
         id: ndk
@@ -93,6 +102,21 @@ jobs:
           ndk-version: r30
           add-to-path: true
 
+
+      - name: Build and stage pinned Hiddify Core AAR
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          test "$(git -C hiddify-core rev-parse HEAD)" = "f36157bd3b550f39e591776a34ad260c1330261d"
+          test -f hiddify-core/platform/ffi/ffi.json
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          test -d "$ANDROID_NDK_HOME"
+          make -C hiddify-core android
+          test -s hiddify-core/bin/hiddify-core.aar
+          mkdir -p app/libs
+          cp hiddify-core/bin/hiddify-core.aar app/libs/hiddify-core.aar
+          sha256sum app/libs/hiddify-core.aar
 
       - name: Install gomobile toolchain
         run: |
@@ -185,6 +209,7 @@ jobs:
           grep -F 'lib/arm64-v8a/libXray.so' /tmp/goatvpn-apk-files.txt
           grep -F 'lib/arm64-v8a/libxray_jni.so' /tmp/goatvpn-apk-files.txt
           grep -F 'lib/arm64-v8a/libbox.so' /tmp/goatvpn-apk-files.txt
+          grep -F 'lib/arm64-v8a/libhiddifycore.so' /tmp/goatvpn-apk-files.txt
 
       - name: Verify GoatVPN and Probe share the same signing certificate
         run: |
