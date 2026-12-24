@@ -683,7 +683,6 @@ class GoatVpnService : VpnService() {
         val caps = runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
             ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
     }
@@ -714,6 +713,17 @@ class GoatVpnService : VpnService() {
                 "networkSnapshot" to physicalNetworkDiagnosticSnapshot()
             )
         )
+        // Refresh libXray's physical bootstrap resolver immediately after a
+        // Wi-Fi/cellular handover. Do not require Android's VALIDATED bit: a
+        // captive or filtered network may still reach the selected proxy.
+        runCatching { ensureXrayDnsResolverConfigured() }
+            .onFailure { error ->
+                DiagnosticLogger.record(
+                    category = "DNS", event = "PHYSICAL_NETWORK_DNS_REFRESH_FAILED",
+                    level = "WARN", module = "GoatVpnService",
+                    message = error.message.orEmpty(), error = error
+                )
+            }
     }
 
     private fun physicalNetworkCandidates(manager: ConnectivityManager): List<Network> {
@@ -722,18 +732,18 @@ class GoatVpnService : VpnService() {
         return manager.allNetworks.mapNotNull { network ->
             val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
             if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
                 !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
             ) return@mapNotNull null
-            val priority = when {
-                network == preferred -> -2
-                network == active -> -1
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 0
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 1
-                else -> 2
+            val validationPriority = if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) 0 else 100
+            val preferencePriority = when {
+                network == preferred -> 0
+                network == active -> 1
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> 2
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> 3
+                else -> 4
             }
-            network to priority
+            network to (validationPriority + preferencePriority)
         }.sortedBy { it.second }.map { it.first }
     }
 
@@ -781,23 +791,26 @@ class GoatVpnService : VpnService() {
     }
 
     private fun selectPhysicalIpFamily(): String {
-        // Temporary diagnostic mode: force IPv4 for proxy bootstrap and all
-        // application DNS. Do not adapt to physical IPv6 reachability.
+        // Hiddify's default policy separates the core's bootstrap lookups from
+        // client DNS: resolve proxy and DNS endpoint hostnames on both families
+        // (IPv4 preferred), while client DNS and the Android TUN remain IPv4-only
+        // unless an explicit IPv6 mode is enabled.
         DiagnosticLogger.record(
             category = "DNS",
             event = "IP_FAMILY_POLICY_SELECTED",
             module = "GoatVpnService",
             fields = mapOf(
-                "selectedPolicy" to XrayIpFamilyPolicy.IPV4,
-                "bootstrapIpFamily" to XrayIpFamilyPolicy.IPV4,
+                "selectedPolicy" to XrayIpFamilyPolicy.AUTO,
+                "bootstrapIpFamily" to XrayIpFamilyPolicy.AUTO,
                 "applicationDnsFamily" to XrayIpFamilyPolicy.IPV4,
-                "mode" to "IPV4_ONLY",
+                "mode" to "HIDDIFY_DEFAULT_IPV4_CLIENTS_DUAL_STACK_CORE",
                 "tunIpv4Enabled" to true,
                 "tunIpv6Enabled" to false,
-                "ipv6Blocked" to true
+                "ipv6Blocked" to true,
+                "coreHappyEyeballs" to true
             )
         )
-        return XrayIpFamilyPolicy.IPV4
+        return XrayIpFamilyPolicy.AUTO
     }
 
     private fun resolveProxyHostOnPhysicalNetwork(hostname: String, family: String): List<InetAddress> {
@@ -849,7 +862,7 @@ class GoatVpnService : VpnService() {
         }
 
         throw IllegalStateException(
-            "Unable to resolve proxy server hostname on any validated physical network for $family: $hostname"
+            "Unable to resolve proxy server hostname on any eligible physical network for $family: $hostname"
         )
     }
 
@@ -861,7 +874,8 @@ class GoatVpnService : VpnService() {
                 // IPv4-only diagnostic mode: never hand an IPv6 resolver
                 // endpoint to the native Xray/sing-box bootstrap path.
                 val servers = manager.getLinkProperties(network)?.dnsServers.orEmpty()
-                    .filterIsInstance<Inet4Address>()
+                    .filter { it is Inet4Address || it is Inet6Address }
+                    .sortedBy { if (it is Inet4Address) 0 else 1 }
                 val selection = DirectDnsResolver.select(servers)
                 if (selection != null) return@runCatching selection.endpoint to selection.source
             }
