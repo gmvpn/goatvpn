@@ -149,8 +149,9 @@ class SingBoxDnsNormalizerTest {
             .first { it.optString("tag") == "gm-direct-dns-group" }
         assertEquals("group", directGroup.getString("type"))
         assertEquals("sequential", directGroup.getString("mode"))
-        assertEquals("gm-bootstrap-dns-direct", directGroup.getJSONArray("servers").getString(0))
-        assertEquals(SingBoxDnsNormalizer.BOOTSTRAP_TAG, directGroup.getJSONArray("servers").getString(1))
+        assertEquals("gm-direct-dns-cloudflare", directGroup.getJSONArray("servers").getString(0))
+        assertEquals("gm-bootstrap-dns-direct", directGroup.getJSONArray("servers").getString(1))
+        assertEquals(SingBoxDnsNormalizer.BOOTSTRAP_TAG, directGroup.getJSONArray("servers").getString(2))
         assertEquals("gm-direct-dns-group", config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("server"))
         assertEquals("gm-direct-dns-group", config.getJSONArray("outbounds").getJSONObject(0)
             .getJSONObject("domain_resolver").getString("server"))
@@ -171,9 +172,9 @@ class SingBoxDnsNormalizerTest {
             .filter { it.optString("type") == "group" }
         val directGroup = groups.first { it.optString("tag") == "gm-direct-dns-group" }
         assertEquals("sequential", directGroup.getString("mode"))
-        assertEquals("2s", directGroup.getString("member_timeout"))
-        assertEquals(2, directGroup.getJSONArray("servers").length())
-        assertEquals(3, servers.length())
+        assertFalse(directGroup.has("member_timeout"))
+        assertEquals(3, directGroup.getJSONArray("servers").length())
+        assertEquals(4, servers.length())
         val direct = (0 until servers.length()).map { servers.getJSONObject(it) }
             .first { it.optString("tag") == "gm-bootstrap-dns-direct" }
         assertFalse(direct.has("detour"))
@@ -474,7 +475,7 @@ class SingBoxDnsNormalizerTest {
         val managedGroup = (0 until config.getJSONObject("dns").getJSONArray("servers").length())
             .map { config.getJSONObject("dns").getJSONArray("servers").getJSONObject(it) }
             .first { it.optString("tag") == expectedPrimaryTag }
-        assertEquals("2s", managedGroup.getString("member_timeout"))
+        assertFalse(managedGroup.has("member_timeout"))
         assertTrue((0 until rules.length()).any {
             val rule = rules.getJSONObject(it)
             rule.optString("action") == "evaluate" &&
@@ -951,7 +952,7 @@ class SingBoxDnsNormalizerTest {
             .first { it.optString("type") == "group" }
         assertEquals(group.getString("tag"), dns.getString("final"))
         assertEquals("sequential", group.getString("mode"))
-        assertEquals("2s", group.getString("member_timeout"))
+        assertFalse(group.has("member_timeout"))
         assertEquals("1m", group.getString("error_ttl"))
         assertEquals("10.10.34.0/24", group.getJSONArray("ignore_ranges").getString(0))
         assertEquals("2001:4188:2:600:10:10:34:0/120", group.getJSONArray("ignore_ranges").getString(1))
