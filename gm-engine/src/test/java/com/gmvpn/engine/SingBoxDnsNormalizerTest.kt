@@ -1172,6 +1172,7 @@ class SingBoxDnsNormalizerTest {
                 it.optString("tag").startsWith("gm-remote-dns-group")
         }
         val members = remoteGroup.getJSONArray("servers")
+        assertEquals(4, members.length())
         val memberTags = (0 until members.length()).map { members.getString(it) }.toSet()
         assertTrue(memberTags.contains(google.getString("tag")))
         assertTrue(memberTags.contains(rethink.getString("tag")))
