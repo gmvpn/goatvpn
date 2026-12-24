@@ -793,8 +793,8 @@ class GoatVpnService : VpnService() {
     private fun selectPhysicalIpFamily(): String {
         // Hiddify's default policy separates the core's bootstrap lookups from
         // client DNS: resolve proxy and DNS endpoint hostnames on both families
-        // (IPv4 preferred), while client DNS and the Android TUN remain IPv4-only
-        // unless an explicit IPv6 mode is enabled.
+        // (IPv4 preferred), keep client DNS IPv4-only by default, and use a
+        // dual-stack TUN to capture IPv6 literals without physical-network leakage.
         DiagnosticLogger.record(
             category = "DNS",
             event = "IP_FAMILY_POLICY_SELECTED",
