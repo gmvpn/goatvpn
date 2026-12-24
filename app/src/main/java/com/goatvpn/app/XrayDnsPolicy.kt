@@ -502,7 +502,12 @@ internal object XrayDnsPolicy {
         val value = rawAddress.trim()
         if (value.isBlank()) return null
         val host = (if (value.contains("://")) {
-            runCatching { URI(value).host }.getOrNull()?.removePrefix("[")?.removeSuffix("]")
+            // URI.host can be null for resolver authorities that are valid
+            // to Android's URL stack but not accepted by java.net.URI's
+            // strict host parser. Fall back to URL parsing before giving up.
+            val parsed = runCatching { URI(value).host }.getOrNull()
+                ?: runCatching { java.net.URL(value).host }.getOrNull()
+            parsed?.removePrefix("[")?.removeSuffix("]")
         } else if (value.count { it == ':' } == 1 &&
             value.substringAfterLast(':').toIntOrNull() != null
         ) {
