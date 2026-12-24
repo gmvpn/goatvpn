@@ -567,6 +567,14 @@ class GoatVpnService : VpnService() {
                 "stage" to stage,
                 "tunInboundTags" to dnsInboundTagsForSummary.joinToString(","),
                 "appDnsStrategy" to dns.optString("strategy"),
+                "dnsDisableExpire" to dns.optBoolean("disable_expire", false),
+                "dnsIndependentCache" to dns.optBoolean("independent_cache", false),
+                "remoteDnsGroupTag" to (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
+                    .firstOrNull { it.optString("type") == "group" && it.optString("tag").startsWith("gm-remote-dns-group") }
+                    ?.optString("tag"),
+                "directDnsGroupTag" to (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
+                    .firstOrNull { it.optString("type") == "group" && it.optString("tag").startsWith("gm-direct-dns-group") }
+                    ?.optString("tag"),
                 "finalTag" to finalTag,
                 "finalType" to finalServer?.optString("type"),
                 "finalServer" to finalServer?.optString("server"),
