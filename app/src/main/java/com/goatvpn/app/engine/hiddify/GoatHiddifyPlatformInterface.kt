@@ -49,7 +49,7 @@ class GoatHiddifyPlatformInterface(
 
     override fun openTun(options: TunOptions): Int {
         check(coreTun == null) { "Hiddify Core requested a TUN while one is already open" }
-        val builder = VpnService.Builder()
+        val builder = vpnService.Builder()
             .setSession("GoatVPN")
             .setMtu(options.mtu)
 
