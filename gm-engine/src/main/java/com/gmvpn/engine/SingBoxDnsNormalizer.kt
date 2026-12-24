@@ -315,10 +315,29 @@ object SingBoxDnsNormalizer {
             bootstrapTag
         }
 
-        // Hiddify-style Direct DNS group: physical-network DNS first, Android's
-        // local resolver second. Both are direct/bootstrap resolvers, never
-        // detoured through the proxy whose hostname they may need to resolve.
-        if (directEndpoint != null && resolverTag != bootstrapTag) {
+        // Hiddify's default Direct DNS is 1.1.1.1, with the system resolver
+        // as a local fallback. Keep the physical Android resolver as an extra
+        // bootstrap fallback because carrier networks may block public UDP/53.
+        if (directEndpoint != null) {
+            val existingCloudflareDirect = (0 until servers.length())
+                .mapNotNull { servers.optJSONObject(it) }
+                .firstOrNull {
+                    it.optString("type") == "udp" &&
+                        it.optString("server") == "1.1.1.1" &&
+                        it.optInt("server_port", 53) == 53
+                }
+            val cloudflareDirectTag = existingCloudflareDirect?.optString("tag")
+                ?.takeIf(String::isNotBlank) ?: uniqueTag("gm-direct-dns-cloudflare", existingTags)
+            if (existingCloudflareDirect == null) {
+                servers.put(JSONObject()
+                    .put("type", "udp")
+                    .put("tag", cloudflareDirectTag)
+                    .put("server", "1.1.1.1")
+                    .put("server_port", 53))
+                existingTags.add(cloudflareDirectTag)
+            } else {
+                existingCloudflareDirect.remove("detour")
+            }
             existingDirect?.remove("detour")
             val existingDirectGroup = (0 until servers.length())
                 .mapNotNull { servers.optJSONObject(it) }
@@ -332,10 +351,9 @@ object SingBoxDnsNormalizer {
             val group = existingDirectGroup ?: JSONObject()
             group.put("type", "group")
                 .put("tag", groupTag)
-                .put("servers", JSONArray().put(resolverTag).put(bootstrapTag))
+                 .put("servers", JSONArray().put(cloudflareDirectTag).put(resolverTag).put(bootstrapTag))
                 .put("mode", "sequential")
-                .put("member_timeout", "2s")
-                .put("error_ttl", "1m")
+                 .put("error_ttl", "1m")
                 .put(
                     "ignore_ranges",
                     JSONArray()
