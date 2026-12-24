@@ -174,6 +174,16 @@ class SingBoxDnsNormalizerTest {
         assertEquals("sequential", directGroup.getString("mode"))
         assertFalse(directGroup.has("member_timeout"))
         assertEquals(8, directGroup.getJSONArray("servers").length())
+        val directMemberObjects = (0 until directGroup.getJSONArray("servers").length())
+            .map { memberIndex ->
+                val memberTag = directGroup.getJSONArray("servers").getString(memberIndex)
+                (0 until servers.length()).map { servers.getJSONObject(it) }
+                    .first { it.optString("tag") == memberTag }
+            }
+        assertEquals("udp", directMemberObjects.first().getString("type"))
+        assertEquals("1.1.1.1", directMemberObjects.first().getString("server"))
+        assertTrue(directMemberObjects.any { it.optString("type") == "tcp" && it.optString("server") == "8.8.8.8" })
+        assertTrue(directMemberObjects.any { it.optString("type") == "tls" && it.optString("server") == "1.1.1.1" })
         assertEquals(9, servers.length())
         val direct = (0 until servers.length()).map { servers.getJSONObject(it) }
             .first { it.optString("tag") == "gm-bootstrap-dns-direct" }
@@ -1101,6 +1111,7 @@ class SingBoxDnsNormalizerTest {
         assertEquals("ipv4_only", dns.getString("strategy"))
         val defaultResolver = config.getJSONObject("route").getJSONObject("default_domain_resolver")
         assertEquals("prefer_ipv4", defaultResolver.getString("strategy"))
+        assertFalse(config.getJSONObject("route").getBoolean("auto_detect_interface"))
         val remoteGroup = (0 until dns.getJSONArray("servers").length())
             .map { dns.getJSONArray("servers").getJSONObject(it) }
             .first { it.optString("tag") == dns.getString("final") }
