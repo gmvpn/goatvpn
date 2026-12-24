@@ -719,7 +719,7 @@ object SingBoxDnsNormalizer {
         attachDomainResolverToDnsServers(
             servers, bootstrapTag, resolverTag, domainStrategy, existingTags,
             false, false, proxyDnsDetour, profileGoogleResolverTag,
-            directDnsGroupMembers + listOfNotNull(directEndpointTag)
+            setOfNotNull(directEndpointTag)
         )
         val outboundTags = buildSet {
             val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
@@ -864,7 +864,7 @@ object SingBoxDnsNormalizer {
         }
         config.put("route", route)
 
-        val bootstrapAliases = directDnsGroupMembers + listOfNotNull(directEndpointTag)
+        val bootstrapAliases = setOfNotNull(directEndpointTag)
         attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags, false, false, bootstrapAliases)
         attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy, existingTags, false, false, bootstrapAliases)
         validateSingBoxOutboundReferences(config, route, outboundTags)
