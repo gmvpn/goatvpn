@@ -1209,7 +1209,7 @@ class SingBoxDnsNormalizerTest {
         val injectionFallback = byTag.values.firstOrNull {
             it.optString("tag").startsWith("gm-dns-injection-fallback")
         }
-        assertFalse(injectionFallback?.optString("tag") in memberTags)
+        assertTrue(injectionFallback == null || injectionFallback.optString("tag") !in memberTags)
         val firstRemote = byTag.getValue(members.getString(0))
         val secondRemote = byTag.getValue(members.getString(1))
         assertEquals("tcp", firstRemote.getString("type"))
