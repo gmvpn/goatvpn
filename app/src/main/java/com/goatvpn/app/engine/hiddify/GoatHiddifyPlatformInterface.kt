@@ -32,7 +32,6 @@ import java.net.InetSocketAddress
 import java.net.InterfaceAddress
 import java.net.NetworkInterface as JavaNetworkInterface
 import java.security.KeyStore
-import java.util.Base64
 
 /**
  * Android host adapter for the pinned Hiddify Core ABI.
@@ -81,11 +80,11 @@ class GoatHiddifyPlatformInterface(
             }
 
             if (options.includePackage.isNotEmpty()) {
-                options.includePackage.forEach { builder.addAllowedApplication(it) }
+                options.includePackage.forEach { packageName ->\n                    runCatching { builder.addAllowedApplication(packageName) }\n                        .onFailure { Log.w(TAG, "Ignoring unavailable included package: $packageName", it) }\n                }
             } else {
-                options.excludePackage.forEach { builder.addDisallowedApplication(it) }
+                options.excludePackage.forEach { packageName ->\n                    runCatching { builder.addDisallowedApplication(packageName) }\n                        .onFailure { Log.w(TAG, "Ignoring unavailable excluded package: $packageName", it) }\n                }
                 // A VPN must not route its own control-plane traffic back into itself.
-                builder.addDisallowedApplication(vpnService.packageName)
+                runCatching { builder.addDisallowedApplication(vpnService.packageName) }\n                    .onFailure { Log.w(TAG, "Could not exclude GoatVPN from its own tunnel", it) }
             }
         }
 
@@ -174,7 +173,7 @@ class GoatHiddifyPlatformInterface(
                 val certificate = store.getCertificate(aliases.nextElement()) ?: continue
                 add(
                     "-----BEGIN CERTIFICATE-----\n" +
-                        Base64.getMimeEncoder(64, byteArrayOf(10)).encodeToString(certificate.encoded) +
+                        android.util.Base64.encodeToString(certificate.encoded, android.util.Base64.NO_WRAP) +
                         "\n-----END CERTIFICATE-----",
                 )
             }
