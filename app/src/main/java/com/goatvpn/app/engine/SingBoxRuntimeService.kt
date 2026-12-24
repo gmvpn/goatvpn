@@ -492,10 +492,29 @@ class SingBoxRuntimeService : Service() {
                     recordDiagnostic("SINGBOX_SOCKET_PROTECT_BEGIN", fields = mapOf("fdAvailable" to true))
                     try {
                         val socket = ParcelFileDescriptor.fromFd(fd)
+                        val network = currentPhysicalNetworkForDns()
+                        val boundToPhysicalNetwork = try {
+                            if (network != null) {
+                                network.bindSocket(socket.fileDescriptor)
+                                true
+                            } else false
+                        } catch (bindError: Throwable) {
+                            recordDiagnostic("SINGBOX_SOCKET_NETWORK_BIND_FAILED", "WARN",
+                                bindError.message.orEmpty(), fields = mapOf(
+                                    "networkHandle" to network?.networkHandle,
+                                    "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)
+                                ), error = bindError)
+                            false
+                        }
                         val protected = try { host.protectSocket(socket) } finally { runCatching { socket.close() } }
                         recordDiagnostic("SINGBOX_SOCKET_PROTECT_RESULT",
                             level = if (protected) "INFO" else "ERROR",
-                            fields = mapOf("protected" to protected, "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)))
+                            fields = mapOf(
+                                "protected" to protected,
+                                "boundToPhysicalNetwork" to boundToPhysicalNetwork,
+                                "networkHandle" to network?.networkHandle,
+                                "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt)
+                            ))
                         if (!protected) throw IllegalStateException("VpnService.protect() rejected sing-box socket")
                         null
                     } catch (error: Throwable) {
