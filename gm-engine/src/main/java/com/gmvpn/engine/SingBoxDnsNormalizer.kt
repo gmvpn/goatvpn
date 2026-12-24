@@ -317,6 +317,41 @@ object SingBoxDnsNormalizer {
 
         val directEndpointTag = resolverTag.takeIf { directEndpoint != null }
 
+        // If the caller supplies the physical-network bootstrap resolver, replace
+        // only resolver references that currently point at an explicitly direct
+        // network DNS server. Keep local/custom bootstrap resolvers untouched.
+        val configuredResolverReferences = linkedSetOf<String>()
+        fun collectResolverReference(value: Any?) {
+            when (value) {
+                is String -> value.takeIf(String::isNotBlank)?.let(configuredResolverReferences::add)
+                is JSONObject -> value.optString("server")
+                    .takeIf(String::isNotBlank)?.let(configuredResolverReferences::add)
+            }
+        }
+        for (index in 0 until servers.length()) {
+            collectResolverReference(servers.optJSONObject(index)?.opt("domain_resolver"))
+        }
+        val configuredOutbounds = config.optJSONArray("outbounds") ?: JSONArray()
+        for (index in 0 until configuredOutbounds.length()) {
+            collectResolverReference(configuredOutbounds.optJSONObject(index)?.opt("domain_resolver"))
+        }
+        val configuredEndpoints = config.optJSONArray("endpoints") ?: JSONArray()
+        for (index in 0 until configuredEndpoints.length()) {
+            collectResolverReference(configuredEndpoints.optJSONObject(index)?.opt("domain_resolver"))
+        }
+        collectResolverReference(config.optJSONObject("route")?.opt("default_domain_resolver"))
+        val directConfiguredResolverAliases = if (directEndpoint != null) {
+            (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
+                .filter {
+                    it.optString("tag") in configuredResolverReferences &&
+                        it.optString("type") in setOf("udp", "tcp", "tls", "https", "quic", "h3") &&
+                        it.optString("detour").isBlank()
+                }
+                .mapNotNull { it.optString("tag").takeIf(String::isNotBlank) }
+                .toSet()
+        } else emptySet()
+        val bootstrapAliases = setOfNotNull(directEndpointTag) + directConfiguredResolverAliases
+
         val directDnsGroupMembers = linkedSetOf<String>()
 
         // Hiddify's default Direct DNS is 1.1.1.1, with the system resolver
@@ -352,12 +387,19 @@ object SingBoxDnsNormalizer {
             // Keep the full direct resolver transport fallback chain. The UDP
             // resolver is first, followed by its TCP/TLS/DoH alternatives, then
             // the physical-network resolver and finally Android's local resolver.
-            directDnsGroupMembers.addAll(appendDnsTransportVariants(
+            val directTransportMembers = appendDnsTransportVariants(
                 servers, cloudflareDirectTag, "gm-direct-dns-transport",
                 bootstrapTag, null, tcpFirst = false, existingTags = existingTags
-            ))
+            )
+            // Prefer Cloudflare UDP first, then the physical Android resolver,
+            // then Android's local resolver. Only after these bootstrap choices
+            // should transport variants be attempted.
+            directDnsGroupMembers.add(cloudflareDirectTag)
             directEndpointTag?.let(directDnsGroupMembers::add)
             directDnsGroupMembers.add(bootstrapTag)
+            directTransportMembers
+                .filter { it != cloudflareDirectTag && it != directEndpointTag && it != bootstrapTag }
+                .forEach(directDnsGroupMembers::add)
             // Preserve any valid members already present in an imported/previously
             // normalized direct group so normalization remains idempotent.
             existingDirectGroup?.optJSONArray("servers")?.let { previous ->
@@ -719,7 +761,7 @@ object SingBoxDnsNormalizer {
         attachDomainResolverToDnsServers(
             servers, bootstrapTag, resolverTag, domainStrategy, existingTags,
             false, false, proxyDnsDetour, profileGoogleResolverTag,
-            setOfNotNull(directEndpointTag)
+            bootstrapAliases
         )
         val outboundTags = buildSet {
             val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
@@ -728,19 +770,21 @@ object SingBoxDnsNormalizer {
                 if (tag.isNotBlank()) add(tag)
             }
         }
-        // AUTO is still IPv4-preferred for deterministic proxy hostname
-        // resolution; it does not mean inherit an imported IPv6-only strategy.
+        // DNS upstreams may retain an explicitly imported resolver strategy in
+        // AUTO mode. Proxy endpoint hostnames are different: pin their resolver
+        // to the app's deterministic family policy (IPv4 in AUTO).
         val forceResolverStrategy = normalizedIpFamily != "AUTO"
+        val forceProxyResolverStrategy = true
         validateDnsServerReferences(servers, existingTags, outboundTags, resolverTag, domainStrategy, forceResolverStrategy)
         // The app's proxy-server family policy is authoritative in every mode:
         // AUTO must not inherit an imported prefer_ipv6/ipv6_only outbound setting.
         normalizeDomainResolverReferences(
-            config.optJSONArray("outbounds"), existingTags, resolverTag, domainStrategy, forceResolverStrategy,
-            setOfNotNull(directEndpointTag)
+            config.optJSONArray("outbounds"), existingTags, resolverTag, domainStrategy, forceProxyResolverStrategy,
+            bootstrapAliases
         )
         normalizeDomainResolverReferences(
-            config.optJSONArray("endpoints"), existingTags, resolverTag, domainStrategy, forceResolverStrategy,
-            setOfNotNull(directEndpointTag)
+            config.optJSONArray("endpoints"), existingTags, resolverTag, domainStrategy, forceProxyResolverStrategy,
+            bootstrapAliases
         )
         validateDnsRuleServerReferences(dns, existingTags)
         if (effectiveDnsInboundTag != null) {
@@ -845,7 +889,7 @@ object SingBoxDnsNormalizer {
             is JSONObject -> {
                 val currentServer = currentDefaultResolver.optString("server")
                 if (currentServer.isBlank() || currentServer !in existingTags ||
-                    currentServer == directEndpointTag
+                    currentServer in bootstrapAliases
                 ) {
                     currentDefaultResolver.put("server", resolverTag)
                 }
@@ -856,7 +900,7 @@ object SingBoxDnsNormalizer {
             is String -> {
                 val serverTag = if (
                     currentDefaultResolver.isBlank() || currentDefaultResolver !in existingTags ||
-                    currentDefaultResolver == directEndpointTag
+                    currentDefaultResolver in bootstrapAliases
                 ) resolverTag else currentDefaultResolver
                 route.put("default_domain_resolver", resolver(serverTag, domainStrategy))
             }
@@ -864,7 +908,6 @@ object SingBoxDnsNormalizer {
         }
         config.put("route", route)
 
-        val bootstrapAliases = setOfNotNull(directEndpointTag)
         attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags, false, false, bootstrapAliases)
         attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy, existingTags, false, false, bootstrapAliases)
         validateSingBoxOutboundReferences(config, route, outboundTags)
