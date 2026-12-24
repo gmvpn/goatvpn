@@ -1093,7 +1093,6 @@ class SingBoxDnsNormalizerTest {
     }
 
     @Test
-    @Test
     fun ipv4ClientDnsKeepsDualStackCoreDomainResolverStrategy() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(
