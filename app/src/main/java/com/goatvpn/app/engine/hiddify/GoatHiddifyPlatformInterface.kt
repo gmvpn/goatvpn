@@ -80,11 +80,18 @@ class GoatHiddifyPlatformInterface(
             }
 
             if (options.includePackage.isNotEmpty()) {
-                options.includePackage.forEach { packageName ->\n                    runCatching { builder.addAllowedApplication(packageName) }\n                        .onFailure { Log.w(TAG, "Ignoring unavailable included package: $packageName", it) }\n                }
+                options.includePackage.forEach { packageName ->
+                    runCatching { builder.addAllowedApplication(packageName) }
+                        .onFailure { Log.w(TAG, "Ignoring unavailable included package: $packageName", it) }
+                }
             } else {
-                options.excludePackage.forEach { packageName ->\n                    runCatching { builder.addDisallowedApplication(packageName) }\n                        .onFailure { Log.w(TAG, "Ignoring unavailable excluded package: $packageName", it) }\n                }
+                options.excludePackage.forEach { packageName ->
+                    runCatching { builder.addDisallowedApplication(packageName) }
+                        .onFailure { Log.w(TAG, "Ignoring unavailable excluded package: $packageName", it) }
+                }
                 // A VPN must not route its own control-plane traffic back into itself.
-                runCatching { builder.addDisallowedApplication(vpnService.packageName) }\n                    .onFailure { Log.w(TAG, "Could not exclude GoatVPN from its own tunnel", it) }
+                runCatching { builder.addDisallowedApplication(vpnService.packageName) }
+                    .onFailure { Log.w(TAG, "Could not exclude GoatVPN from its own tunnel", it) }
             }
         }
 
@@ -172,9 +179,11 @@ class GoatHiddifyPlatformInterface(
             while (aliases.hasMoreElements()) {
                 val certificate = store.getCertificate(aliases.nextElement()) ?: continue
                 add(
-                    "-----BEGIN CERTIFICATE-----\n" +
+                    "-----BEGIN CERTIFICATE-----
+" +
                         android.util.Base64.encodeToString(certificate.encoded, android.util.Base64.NO_WRAP) +
-                        "\n-----END CERTIFICATE-----",
+                        "
+-----END CERTIFICATE-----",
                 )
             }
         }
