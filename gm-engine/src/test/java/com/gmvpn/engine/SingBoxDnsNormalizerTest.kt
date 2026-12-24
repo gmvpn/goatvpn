@@ -1173,4 +1173,40 @@ class SingBoxDnsNormalizerTest {
         assertTrue(memberTags.contains(cloudflare.getString("tag")))
         assertFalse(remoteGroup.has("member_timeout"))
     }
+
+    @Test
+    fun wrapsImportedSecureDnsGroupWithHiddifyProfileFallbackMembers() {
+        val config = JSONObject()
+            .put("dns", JSONObject()
+                .put("final", "imported-remote-group")
+                .put("servers", JSONArray()
+                    .put(JSONObject().put("type", "https").put("tag", "imported-doh")
+                        .put("server", "resolver.example").put("server_port", 443)
+                        .put("path", "/dns-query"))
+                    .put(JSONObject().put("type", "group").put("tag", "imported-remote-group")
+                        .put("servers", JSONArray().put("imported-doh")).put("mode", "sequential"))))
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = "proxy",
+            addRemoteDnsWhenMissing = true,
+            ipFamily = "IPV4",
+            ensureDnsHijack = true
+        )
+
+        val dns = config.getJSONObject("dns")
+        val servers = dns.getJSONArray("servers")
+        val group = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .first { it.optString("tag") == dns.getString("final") }
+        val members = (0 until group.getJSONArray("servers").length())
+            .map { group.getJSONArray("servers").getString(it) }.toSet()
+        assertTrue(group.getString("tag").startsWith("gm-remote-dns-group"))
+        assertTrue(members.contains("imported-doh"))
+        assertTrue(members.any { it.startsWith("gm-profile-dns-google") })
+        assertTrue(members.any { it.startsWith("gm-profile-dns-rethinkdns") })
+        assertTrue(members.any { it.startsWith("gm-profile-dns-cloudflare") })
+    }
 }
