@@ -886,13 +886,16 @@ class SingBoxDnsNormalizerTest {
         val remote = (0 until dns.getJSONArray("servers").length())
             .map { dns.getJSONArray("servers").getJSONObject(it) }
             .first { it.getString("tag") == SingBoxDnsNormalizer.REMOTE_TAG }
-        assertEquals("https", remote.getString("type"))
+        assertEquals("udp", remote.getString("type"))
         assertEquals("proxy", remote.getString("detour"))
         assertEquals("1.1.1.1", remote.getString("server"))
-        assertEquals(
-            "cloudflare-dns.com",
-            remote.getJSONObject("tls").getString("server_name")
-        )
+        val profileTags = (0 until dns.getJSONArray("servers").length())
+            .map { dns.getJSONArray("servers").getJSONObject(it) }
+            .filter { it.optString("tag").startsWith("gm-profile-dns-") }
+            .map { it.getString("tag") }
+        assertTrue(profileTags.any { it.contains("google") })
+        assertTrue(profileTags.any { it.contains("rethinkdns") })
+        assertTrue(profileTags.any { it.contains("cloudflare") })
     }
 
 
