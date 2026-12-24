@@ -1,6 +1,5 @@
 package com.goatvpn.app.engine
 
-import android.net.ConnectivityManager
 import android.net.DnsResolver
 import android.net.Network
 import android.os.Build
@@ -107,7 +106,7 @@ internal class AndroidLocalDnsTransport(
                 done.countDown()
             }
         }
-        awaitResult(done, signal, finished, context)
+        awaitResult(done, signal, finished)
     }
 
     override fun exchange(context: ExchangeContext, message: ByteArray) {
@@ -179,8 +178,7 @@ internal class AndroidLocalDnsTransport(
     private fun awaitResult(
         done: CountDownLatch,
         signal: CancellationSignal,
-        finished: AtomicBoolean,
-        context: ExchangeContext
+        finished: AtomicBoolean
     ) {
         try {
             done.await()
