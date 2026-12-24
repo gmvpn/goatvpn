@@ -51,9 +51,9 @@ jobs:
       - name: Build pinned Hiddify Core AAR
         env:
           GOTOOLCHAIN: local
-          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/28.2.13676358
         run: |
           set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           test "$(git -C hiddify-core rev-parse HEAD)" = "f36157bd3b550f39e591776a34ad260c1330261d"
           make -C hiddify-core android
           test -s hiddify-core/bin/hiddify-core.aar
