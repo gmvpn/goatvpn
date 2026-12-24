@@ -77,7 +77,7 @@ object SingBoxSubscriptionAdapter {
             .put("type", "tun")
             .put("tag", VPN_TUN_TAG)
             .put("interface_name", "goatvpn")
-            .put("address", JSONArray().put("10.0.0.1/30").put("fd00:676f:6174::1/126"))
+            .put("address", JSONArray().put("10.0.0.1/30"))
             .put("mtu", VPN_TUN_MTU)
             .put("auto_route", false)
             .put("strict_route", false)
