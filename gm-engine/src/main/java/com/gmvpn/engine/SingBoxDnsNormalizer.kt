@@ -790,7 +790,7 @@ object SingBoxDnsNormalizer {
         when (val currentDefaultResolver = route.opt("default_domain_resolver")) {
             is JSONObject -> {
                 val currentServer = currentDefaultResolver.optString("server")
-                if (directEndpoint != null || currentServer.isBlank() || currentServer !in existingTags ||
+                if (currentServer.isBlank() || currentServer !in existingTags ||
                     currentServer == bootstrapTag && resolverTag != bootstrapTag
                 ) {
                     currentDefaultResolver.put("server", resolverTag)
@@ -801,8 +801,7 @@ object SingBoxDnsNormalizer {
             }
             is String -> {
                 val serverTag = if (
-                    directEndpoint != null || currentDefaultResolver.isBlank() ||
-                    currentDefaultResolver !in existingTags ||
+                    currentDefaultResolver.isBlank() || currentDefaultResolver !in existingTags ||
                     currentDefaultResolver == bootstrapTag && resolverTag != bootstrapTag
                 ) resolverTag else currentDefaultResolver
                 route.put("default_domain_resolver", resolver(serverTag, domainStrategy))
@@ -811,7 +810,7 @@ object SingBoxDnsNormalizer {
         }
         config.put("route", route)
 
-        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null, true)
+        attachDomainResolverToOutbounds(config.optJSONArray("outbounds"), bootstrapTag, resolverTag, domainStrategy, existingTags, false, true)
         attachDomainResolverToEndpoints(config.optJSONArray("endpoints"), bootstrapTag, resolverTag, domainStrategy, existingTags, directEndpoint != null, true)
         validateSingBoxOutboundReferences(config, route, outboundTags)
         return config
