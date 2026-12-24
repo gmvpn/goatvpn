@@ -351,7 +351,9 @@ object SingBoxDnsNormalizer {
             val group = existingDirectGroup ?: JSONObject()
             group.put("type", "group")
                 .put("tag", groupTag)
-                 .put("servers", JSONArray().put(cloudflareDirectTag).put(resolverTag).put(bootstrapTag))
+                 .put("servers", JSONArray().apply {
+                    listOf(cloudflareDirectTag, resolverTag, bootstrapTag).distinct().forEach { put(it) }
+                })
                 .put("mode", "sequential")
                  .put("error_ttl", "1m")
                 .put(
