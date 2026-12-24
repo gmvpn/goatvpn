@@ -1488,29 +1488,35 @@ object SingBoxDnsNormalizer {
             val server = servers.optJSONObject(index) ?: continue
             val host = server.optString("server")
             if (host.isBlank() || isIpLiteral(host)) continue
-            // Resolve proxy-routed DNS upstream hostnames through the
-            // managed Direct DNS group. The RethinkDNS hostname is the sole
-            // exception: bootstrap it through the IP-literal Google DoH
-            // resolver to avoid a hostname-to-itself resolution cycle.
-            val targetResolverTag = if (
-                !proxyDnsDetour.isNullOrBlank() &&
-                server.optString("detour") == proxyDnsDetour &&
-                host.equals("sky.rethinkdns.com", ignoreCase = true) &&
-                !proxyResolverTag.isNullOrBlank()
-            ) proxyResolverTag else resolverTag
+            // Match Hiddify's DNS roles:
+            // - A proxy-routed DNS upstream hostname is resolved through the
+            //   IP-literal Google DoH fallback, itself reached through the proxy.
+            //   This avoids leaking the selected remote resolver's hostname to
+            //   the physical network and avoids hostname-to-itself recursion.
+            // - If that remote fallback is not part of this config, use the
+            //   bootstrap resolver rather than the DNS group being normalized.
+            // - Direct DNS upstream hostnames use the local/bootstrap resolver.
+            val proxyRoutedDns = !proxyDnsDetour.isNullOrBlank() &&
+                server.optString("detour") == proxyDnsDetour
+            val targetResolverTag = if (proxyRoutedDns && !proxyResolverTag.isNullOrBlank()) {
+                proxyResolverTag
+            } else {
+                bootstrapTag
+            }
+            val forceProxyBootstrap = proxyRoutedDns && !proxyResolverTag.isNullOrBlank()
             if (!server.has("domain_resolver")) {
                 server.put("domain_resolver", resolver(targetResolverTag, strategy))
             } else {
                 when (val rawResolver = server.opt("domain_resolver")) {
                     is JSONObject -> {
                         val serverTag = rawResolver.optString("server")
-                        if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
+                        if (forceBootstrap || forceProxyBootstrap || serverTag.isBlank() || serverTag !in validTags ||
                             (serverTag in bootstrapAliases && targetResolverTag !in bootstrapAliases)
                         ) rawResolver.put("server", targetResolverTag)
                         if (forceStrategy || !rawResolver.has("strategy")) rawResolver.put("strategy", strategy)
                     }
                     is String -> {
-                        val tag = if (forceBootstrap || rawResolver in bootstrapAliases || rawResolver !in validTags) {
+                        val tag = if (forceBootstrap || forceProxyBootstrap || rawResolver in bootstrapAliases || rawResolver !in validTags) {
                             targetResolverTag
                         } else {
                             rawResolver

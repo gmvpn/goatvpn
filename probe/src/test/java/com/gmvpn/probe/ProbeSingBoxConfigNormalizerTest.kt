@@ -139,7 +139,7 @@ class ProbeSingBoxConfigNormalizerTest {
     }
 
     @Test
-    fun leavesAlreadyModernDnsServerUntouched() {
+    fun routesProxyDnsHostnameBootstrapThroughIpLiteralGoogleDoh() {
         val server = JSONObject().put("type", "https").put("tag", "remote")
             .put("server", "dns.google").put("server_port", 443)
             .put("tls", JSONObject().put("enabled", true))
@@ -149,10 +149,17 @@ class ProbeSingBoxConfigNormalizerTest {
             .put("dns", JSONObject().put("servers", JSONArray().put(server)))
         ProbeSingBoxConfigNormalizer.prepare(config, "proxy", 12345)
 
-        val normalized = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(0)
+        val dns = config.getJSONObject("dns")
+        val normalized = dns.getJSONArray("servers").getJSONObject(0)
         assertEquals("https", normalized.getString("type"))
         assertEquals("dns.google", normalized.getString("server"))
-        assertEquals("gm-bootstrap-dns", normalized.getJSONObject("domain_resolver").getString("server"))
+        val resolverTag = normalized.getJSONObject("domain_resolver").getString("server")
+        assertEquals("gm-profile-dns-google", resolverTag)
+        val bootstrap = (0 until dns.getJSONArray("servers").length())
+            .map { dns.getJSONArray("servers").getJSONObject(it) }
+            .first { it.getString("tag") == resolverTag }
+        assertEquals("8.8.8.8", bootstrap.getString("server"))
+        assertEquals("proxy", bootstrap.getString("detour"))
     }
 
     @Test

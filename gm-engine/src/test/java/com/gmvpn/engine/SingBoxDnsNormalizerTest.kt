@@ -216,14 +216,23 @@ class SingBoxDnsNormalizerTest {
                 .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
             .put("route", JSONObject().put("final", "proxy"))
 
-        SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
-        SingBoxDnsNormalizer.normalize(config, bootstrapDnsEndpoint = "10.10.10.10:53")
+        SingBoxDnsNormalizer.normalize(
+            config, bootstrapDnsEndpoint = "10.10.10.10:53", addRemoteDnsWhenMissing = true
+        )
+        val firstPassServerCount = config.getJSONObject("dns").getJSONArray("servers").length()
+        SingBoxDnsNormalizer.normalize(
+            config, bootstrapDnsEndpoint = "10.10.10.10:53", addRemoteDnsWhenMissing = true
+        )
 
         val servers = config.getJSONObject("dns").getJSONArray("servers")
-        assertEquals(10, servers.length())
+        assertEquals(firstPassServerCount, servers.length())
         val remote = (0 until servers.length()).map { servers.getJSONObject(it) }
             .first { it.getString("tag") == "remote" }
-        assertEquals("gm-direct-dns-group", remote.getJSONObject("domain_resolver").getString("server"))
+        assertEquals("gm-profile-dns-google", remote.getJSONObject("domain_resolver").getString("server"))
+        val remoteBootstrap = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .first { it.getString("tag") == "gm-profile-dns-google" }
+        assertEquals("8.8.8.8", remoteBootstrap.getString("server"))
+        assertEquals("proxy", remoteBootstrap.getString("detour"))
         assertEquals("gm-direct-dns-group", config.getJSONObject("route").getJSONObject("default_domain_resolver").getString("server"))
     }
 
@@ -283,7 +292,9 @@ class SingBoxDnsNormalizerTest {
                 .getJSONObject("domain_resolver").getString("server")
         )
         val remote = config.getJSONObject("dns").getJSONArray("servers").getJSONObject(2)
-        assertEquals(resolverTag, remote.getJSONObject("domain_resolver").getString("server"))
+        // Without a proxy-routed IP-literal DNS fallback, the remote DNS
+        // hostname must bootstrap through the local Android resolver.
+        assertEquals("dns-local", remote.getJSONObject("domain_resolver").getString("server"))
     }
 
     @Test
