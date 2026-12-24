@@ -306,6 +306,26 @@ class XrayDnsPolicyTest {
     }
 
     @Test
+    fun ipv4ClientDnsKeepsDualStackDohBootstrapForCoreResolvers() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(
+                JSONObject().put("protocol", "vless").put("tag", "node-proxy")
+            ))
+        var requestedBootstrapFamily = ""
+
+        XrayDnsPolicy.apply(config, XrayIpFamilyPolicy.IPV4) { hostname, family ->
+            requestedBootstrapFamily = family
+            listOf(java.net.InetAddress.getByName("203.0.113.10"), java.net.InetAddress.getByName("2001:db8::10"))
+        }
+
+        val dns = config.getJSONObject("dns")
+        assertEquals("UseIPv4", dns.getString("queryStrategy"))
+        assertEquals("AUTO", requestedBootstrapFamily)
+        assertEquals("1.1.1.1", dns.getJSONObject("hosts").getJSONArray("cloudflare-dns.com").getString(0))
+        assertEquals("2606:4700:4700::1111", dns.getJSONObject("hosts").getJSONArray("cloudflare-dns.com").getString(1))
+    }
+
+    @Test
     fun autoModeKeepsBothIpv4AndIpv6DohBootstrapAddresses() {
         val config = JSONObject()
             .put("outbounds", JSONArray().put(
