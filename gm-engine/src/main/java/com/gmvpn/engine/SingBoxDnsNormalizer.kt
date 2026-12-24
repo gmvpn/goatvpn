@@ -349,13 +349,23 @@ object SingBoxDnsNormalizer {
                     it.optString("type") == "group" &&
                         it.optString("tag").startsWith("gm-direct-dns-group")
                 }
-            // Direct/bootstrap DNS must remain deterministic: try the public
-            // Cloudflare UDP resolver, then the physical Android network resolver,
-            // then the local resolver. Do not inject TCP/TLS variants ahead of the
-            // physical resolver; transport variants are reserved for proxy DNS.
-            directDnsGroupMembers.add(cloudflareDirectTag)
+            // Keep the full direct resolver transport fallback chain. The UDP
+            // resolver is first, followed by its TCP/TLS/DoH alternatives, then
+            // the physical-network resolver and finally Android's local resolver.
+            directDnsGroupMembers.addAll(appendDnsTransportVariants(
+                servers, cloudflareDirectTag, "gm-direct-dns-transport",
+                bootstrapTag, null, tcpFirst = false, existingTags = existingTags
+            ))
             directEndpointTag?.let(directDnsGroupMembers::add)
             directDnsGroupMembers.add(bootstrapTag)
+            // Preserve any valid members already present in an imported/previously
+            // normalized direct group so normalization remains idempotent.
+            existingDirectGroup?.optJSONArray("servers")?.let { previous ->
+                for (index in 0 until previous.length()) {
+                    val tag = previous.optString(index)
+                    if (tag.isNotBlank() && tag in existingTags) directDnsGroupMembers.add(tag)
+                }
+            }
             val groupTag = existingDirectGroup?.optString("tag")
                 ?.takeIf(String::isNotBlank)
                 ?: uniqueTag("gm-direct-dns-group", existingTags)
@@ -720,17 +730,17 @@ object SingBoxDnsNormalizer {
         }
         // AUTO is still IPv4-preferred for deterministic proxy hostname
         // resolution; it does not mean inherit an imported IPv6-only strategy.
-        val forceResolverStrategy = true
+        val forceResolverStrategy = normalizedIpFamily != "AUTO"
         validateDnsServerReferences(servers, existingTags, outboundTags, resolverTag, domainStrategy, forceResolverStrategy)
         // The app's proxy-server family policy is authoritative in every mode:
         // AUTO must not inherit an imported prefer_ipv6/ipv6_only outbound setting.
         normalizeDomainResolverReferences(
-            config.optJSONArray("outbounds"), existingTags, resolverTag, domainStrategy, true,
-            directDnsGroupMembers + listOfNotNull(directEndpointTag)
+            config.optJSONArray("outbounds"), existingTags, resolverTag, domainStrategy, forceResolverStrategy,
+            setOfNotNull(directEndpointTag)
         )
         normalizeDomainResolverReferences(
-            config.optJSONArray("endpoints"), existingTags, resolverTag, domainStrategy, true,
-            directDnsGroupMembers + listOfNotNull(directEndpointTag)
+            config.optJSONArray("endpoints"), existingTags, resolverTag, domainStrategy, forceResolverStrategy,
+            setOfNotNull(directEndpointTag)
         )
         validateDnsRuleServerReferences(dns, existingTags)
         if (effectiveDnsInboundTag != null) {
@@ -835,7 +845,7 @@ object SingBoxDnsNormalizer {
             is JSONObject -> {
                 val currentServer = currentDefaultResolver.optString("server")
                 if (currentServer.isBlank() || currentServer !in existingTags ||
-                    currentServer == directEndpointTag || currentServer in directDnsGroupMembers
+                    currentServer == directEndpointTag
                 ) {
                     currentDefaultResolver.put("server", resolverTag)
                 }
@@ -846,7 +856,7 @@ object SingBoxDnsNormalizer {
             is String -> {
                 val serverTag = if (
                     currentDefaultResolver.isBlank() || currentDefaultResolver !in existingTags ||
-                    currentDefaultResolver == directEndpointTag || currentDefaultResolver in directDnsGroupMembers
+                    currentDefaultResolver == directEndpointTag
                 ) resolverTag else currentDefaultResolver
                 route.put("default_domain_resolver", resolver(serverTag, domainStrategy))
             }
