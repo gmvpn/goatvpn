@@ -1144,7 +1144,8 @@ class SingBoxDnsNormalizerTest {
             .associateBy { it.getString("tag") }
 
         val defaultRemoteUdp = byTag.values.first {
-            it.optString("type") == "udp" && it.optString("server") == "1.1.1.1"
+            it.optString("type") == "udp" && it.optString("server") == "1.1.1.1" &&
+                it.optString("tag").startsWith("gm-remote-dns")
         }
         assertEquals("proxy", defaultRemoteUdp.getString("detour"))
         val google = byTag.values.first {
