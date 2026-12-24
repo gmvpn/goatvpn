@@ -22,9 +22,9 @@ internal object XrayDnsPolicy {
     // Keep the same protected profile fallback order as Hiddify core.
     // The DNS outbound itself is routed through the selected proxy.
     private val upstreams = listOf(
-        "https://8.8.8.8/dns-query",
+        "https://dns.google/dns-query",
         "https://sky.rethinkdns.com/dns-query",
-        "https://1.1.1.1/dns-query"
+        "https://cloudflare-dns.com/dns-query"
     )
 
     fun apply(
