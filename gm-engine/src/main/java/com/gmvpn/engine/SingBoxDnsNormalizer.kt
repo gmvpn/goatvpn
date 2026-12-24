@@ -584,7 +584,7 @@ object SingBoxDnsNormalizer {
             val primaryTag = when {
                 currentFinalType in remoteDnsTypes -> currentFinalTag
                 currentFinalTag == existingManagedGroup?.optString("tag") -> managedPrimaryTag
-                currentFinalType == "group" -> importedGroupPrimaryTag
+                currentFinalType == "group" -> importedGroupPrimaryTag ?: remoteTag ?: secureRemoteTag
                 else -> secureRemoteTag
             }
             val primaryServer = primaryTag?.let { tag ->
