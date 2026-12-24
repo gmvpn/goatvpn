@@ -2197,6 +2197,7 @@ class GoatVpnService : VpnService() {
         }
 
         tunInterface = builder.establish()
+        if (tunInterface != null) updateVpnUnderlyingNetwork(preferredPhysicalNetwork)
 
         Log.i(
             "GoatVPN",
