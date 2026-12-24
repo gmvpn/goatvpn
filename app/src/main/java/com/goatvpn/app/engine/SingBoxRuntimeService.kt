@@ -513,7 +513,7 @@ class SingBoxRuntimeService : Service() {
                     ))
                     try {
                         check(!options.autoRoute) { "sing-box requested auto_route, but GoatVpnService owns Android routes" }
-                        check(options.mtu == 1300) { "sing-box TUN MTU mismatch: " + options.mtu }
+                        check(options.mtu == 9000) { "sing-box TUN MTU mismatch: " + options.mtu }
                         val tun = host.duplicateTunFd()
                             ?: throw IllegalStateException("GoatVpnService did not provide an established TUN")
                         try {
