@@ -3,6 +3,7 @@ package com.goatvpn.app.engine.hiddify
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.VpnService
+import android.content.Context
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
@@ -79,19 +80,37 @@ class GoatHiddifyPlatformInterface(
                 options.inet6RouteRange.forEach { builder.addRoute(it.address, it.prefix) }
             }
 
+            // GoatVPN's persisted per-app setting is a bypass list: selected apps
+            // must stay outside the VPN while every other app uses the tunnel.
+            // Read it here because Hiddify Core owns the moment the TUN is created.
+            val preferences = vpnService.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
+            val storedBypassPackages = preferences.getStringSet("selected_apps", emptySet())
+                ?.toSet().orEmpty()
+            val bypassPackages = storedBypassPackages - vpnService.packageName
+
+            if (bypassPackages != storedBypassPackages) {
+                preferences.edit().putStringSet("selected_apps", bypassPackages).apply()
+                Log.w(TAG, "Removed GoatVPN itself from the per-app bypass list")
+            }
+
+            // Android forbids mixing allow-list and disallow-list rules on one Builder.
+            // The existing GoatVPN UI contract is a disallow-list (bypass selected apps),
+            // so refuse an ambiguous combination instead of silently routing apps wrongly.
+            check(options.includePackage.isEmpty() || bypassPackages.isEmpty()) {
+                "Hiddify includePackage conflicts with GoatVPN selected_apps bypass settings"
+            }
+
             if (options.includePackage.isNotEmpty()) {
                 options.includePackage.forEach { packageName ->
                     runCatching { builder.addAllowedApplication(packageName) }
                         .onFailure { Log.w(TAG, "Ignoring unavailable included package: $packageName", it) }
                 }
             } else {
-                options.excludePackage.forEach { packageName ->
-                    runCatching { builder.addDisallowedApplication(packageName) }
-                        .onFailure { Log.w(TAG, "Ignoring unavailable excluded package: $packageName", it) }
-                }
-                // A VPN must not route its own control-plane traffic back into itself.
-                runCatching { builder.addDisallowedApplication(vpnService.packageName) }
-                    .onFailure { Log.w(TAG, "Could not exclude GoatVPN from its own tunnel", it) }
+                (options.excludePackage.toSet() + bypassPackages + vpnService.packageName)
+                    .forEach { packageName ->
+                        runCatching { builder.addDisallowedApplication(packageName) }
+                            .onFailure { Log.w(TAG, "Ignoring unavailable excluded package: $packageName", it) }
+                    }
             }
         }
 
@@ -123,7 +142,9 @@ class GoatHiddifyPlatformInterface(
 
     // The pinned Hiddify Android host delegates this to its default-network controller.
     // GoatVPN's equivalent controller is wired in the service integration step.
-    override fun autoDetectInterfaceControl(fd: Int) = Unit
+    override fun autoDetectInterfaceControl(fd: Int) {
+        check(vpnService.protect(fd)) { "Android failed to protect Hiddify Core socket fd=$fd" }
+    }
 
     override fun getInterfaces(): List<CoreNetworkInterface> {
         val manager = vpnService.getSystemService(ConnectivityManager::class.java)
