@@ -104,6 +104,7 @@ func TestGoatVPNGroupDoesNotAcceptCnameOnlyForAddressQuery(t *testing.T) {
 	if hasGroupAnswer(message) {
 		t.Fatal("CNAME-only response must not satisfy an A query")
 	}
+}
 
 func TestGoatVPNSequentialGroupRemembersSuccessfulResolverFirst(t *testing.T) {
 	group := &GroupTransport{
@@ -138,5 +139,4 @@ func TestGoatVPNSequentialGroupExpiresSuccessfulResolverPreference(t *testing.T)
 	if group.current != "" {
 		t.Fatal("expected expired preferred resolver to be cleared")
 	}
-}
 }
