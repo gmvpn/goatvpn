@@ -644,7 +644,7 @@ object SingBoxDnsNormalizer {
                                 (it.optString("detour").isBlank() || it.optString("detour") == proxyDnsDetour)
                         } ?: continue
                     if (member.optString("detour").isBlank()) member.put("detour", proxyDnsDetour)
-                    remoteMembers += tag
+                    if (tag !in directDnsGroupMembers) remoteMembers += tag
                 }
                 profileResolverTags.forEach(remoteMembers::add)
                 // The injection fallback is already one of the profile DoH members;
