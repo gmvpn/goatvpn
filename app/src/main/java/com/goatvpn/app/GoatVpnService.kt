@@ -820,11 +820,11 @@ class GoatVpnService : VpnService() {
 
         for (network in candidates) {
             val capability = probePhysicalIpFamily(network)
-            val resolverFamily = if (family == XrayIpFamilyPolicy.AUTO) {
-                capability.preferredFamily
-            } else {
-                family
-            }
+            // AUTO is the Hiddify core policy: resolve both A and AAAA,
+            // order IPv4 first, and let Happy Eyeballs use IPv6 when it works.
+            // Do not collapse the answer set to the physical link's preferred
+            // family; that would remove the alternate path before the proxy dial.
+            val resolverFamily = family
             val result = PhysicalDnsResolver.resolve(hostname, resolverFamily, network)
             val addresses = result.addresses.filter { address ->
                 XrayIpFamilyPolicy.isUsableResolvedAddress(address) && when (family) {
