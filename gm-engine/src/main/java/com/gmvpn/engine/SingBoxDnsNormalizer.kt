@@ -495,7 +495,8 @@ object SingBoxDnsNormalizer {
                         it.optString("type") == "https" &&
                             it.optString("server") == host &&
                             it.optInt("server_port", 443) == 443 &&
-                            it.optString("detour") == proxyDnsDetour
+                            it.optString("detour") == proxyDnsDetour &&
+                            it.optString("path").ifBlank { "/dns-query" } == "/dns-query"
                     }
                 val tag = existing?.optString("tag")?.takeIf(String::isNotBlank)
                     ?: uniqueTag("gm-profile-dns-$name", existingTags)
@@ -1487,11 +1488,15 @@ object SingBoxDnsNormalizer {
             val server = servers.optJSONObject(index) ?: continue
             val host = server.optString("server")
             if (host.isBlank() || isIpLiteral(host)) continue
+            // Resolve upstream hostnames independently. dns.google must not
+            // use the Google DoH resolver to resolve itself; only RethinkDNS
+            // intentionally uses the IP-literal Google DoH bootstrap.
             val targetResolverTag = if (
                 !proxyDnsDetour.isNullOrBlank() &&
                 server.optString("detour") == proxyDnsDetour &&
+                host.equals("sky.rethinkdns.com", ignoreCase = true) &&
                 !proxyResolverTag.isNullOrBlank()
-            ) proxyResolverTag else resolverTag
+            ) proxyResolverTag else bootstrapTag
             if (!server.has("domain_resolver")) {
                 server.put("domain_resolver", resolver(targetResolverTag, strategy))
             } else {
