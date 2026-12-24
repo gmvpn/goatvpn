@@ -76,8 +76,10 @@ internal class AndroidLocalDnsTransport(
                 val cause = error.cause
                 if (cause is ErrnoException) {
                     context.errnoCode(cause.errno)
-                } else {
+                } else if (error.rcode != 0) {
                     context.errorCode(error.rcode)
+                } else {
+                    context.errnoCode(OsConstants.ETIMEDOUT)
                 }
                 done.countDown()
             }
@@ -137,8 +139,10 @@ internal class AndroidLocalDnsTransport(
                 val cause = error.cause
                 if (cause is ErrnoException) {
                     context.errnoCode(cause.errno)
-                } else {
+                } else if (error.rcode != 0) {
                     context.errorCode(error.rcode)
+                } else {
+                    context.errnoCode(OsConstants.ETIMEDOUT)
                 }
                 done.countDown()
             }
