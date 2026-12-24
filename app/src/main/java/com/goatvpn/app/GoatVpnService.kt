@@ -2338,7 +2338,10 @@ class GoatVpnService : VpnService() {
         XrayDnsPolicy.apply(
             config, appDnsFamily,
             proxyOutboundTag = preferredProxyTag,
-            resolveDnsHost = ::resolveProxyHostOnPhysicalNetwork
+            // Do not resolve DNS-upstream hostnames through Android's physical
+            // resolver here. Let Xray resolve them through its own proxy-routed
+            // DNS chain (IP-literal Google/Cloudflare bootstrap is already pinned).
+            resolveDnsHost = { _, _ -> emptyList() }
         )
         logXrayDnsPolicy(config, appDnsFamily, "generated", ipFamily)
 
@@ -2887,7 +2890,10 @@ class GoatVpnService : VpnService() {
             root, appDnsFamily,
             proxyOutboundTag = selectedXrayOutboundTag,
             mainInboundTag = tunTag,
-            resolveDnsHost = ::resolveProxyHostOnPhysicalNetwork
+            // Do not resolve DNS-upstream hostnames through Android's physical
+            // resolver here. Let Xray resolve them through its own proxy-routed
+            // DNS chain (IP-literal Google/Cloudflare bootstrap is already pinned).
+            resolveDnsHost = { _, _ -> emptyList() }
         )
         logXrayDnsPolicy(root, appDnsFamily, "native", ipFamily)
         ensureXrayMetricsPort()?.let { port ->
