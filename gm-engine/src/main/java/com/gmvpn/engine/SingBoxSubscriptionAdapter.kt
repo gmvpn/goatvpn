@@ -14,9 +14,9 @@ import org.json.JSONObject
  */
 object SingBoxSubscriptionAdapter {
     private const val VPN_TUN_TAG = "gm-goatvpn-tun"
-    private const val VPN_TUN_MTU = 1300
+    private const val VPN_TUN_MTU = 9000
 
-    fun parse(rawText: String): String? {
+    fun parse(rawText: String, enableIpv6Tun: Boolean = true): String? {
         val normalized = SubscriptionTextNormalizer.decode(rawText)
         val lines = normalized.replace("\r\n", "\n").lineSequence()
             .map { it.trim() }
@@ -77,10 +77,12 @@ object SingBoxSubscriptionAdapter {
             .put("type", "tun")
             .put("tag", VPN_TUN_TAG)
             .put("interface_name", "goatvpn")
-            .put("address", JSONArray().put("10.0.0.1/30"))
+            .put("address", JSONArray().put("10.0.0.1/30").apply {
+                if (enableIpv6Tun) put("fdfe:dcba:9876::1/126")
+            })
             .put("mtu", VPN_TUN_MTU)
             .put("auto_route", false)
-            .put("strict_route", false)
+            .put("strict_route", true)
             .put("stack", "system")
 
         val result = JSONObject()
