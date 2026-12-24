@@ -1,0 +1,111 @@
+name: Build pinned Hiddify Core Android AAR
+
+on:
+  push:
+    branches:
+      - update-test
+    paths:
+      - ".github/workflows/hiddify-core-android-aar.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hiddify-core-aar-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android-aar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout GoatVPN migration branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+
+      - name: Checkout pinned Hiddify Core and all recursive submodules
+        uses: actions/checkout@v4
+        with:
+          repository: hiddify/hiddify-core
+          ref: f36157bd3b550f39e591776a34ad260c1330261d
+          path: hiddify-core
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Set up Go required by pinned Hiddify Core
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: false
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
+
+      - name: Install Android platform, build tools and pinned NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          test -d "$ANDROID_HOME/ndk/28.2.13676358"
+
+      - name: Verify pinned Core and submodules
+        working-directory: hiddify-core
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "f36157bd3b550f39e591776a34ad260c1330261d"
+          git submodule status --recursive
+          test -f platform/ffi/ffi.json
+          grep -q '"java_package": "com.hiddify.core"' platform/ffi/ffi.json
+          grep -q 'go 1.27.5' go.mod
+
+      - name: Build Hiddify Core Android AAR
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          make -C hiddify-core android
+          test -s hiddify-core/bin/hiddify-core.aar
+
+      - name: Verify AAR Kotlin API and ARM64 native library
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/hiddify-core-aar
+          unzip -q hiddify-core/bin/hiddify-core.aar -d /tmp/hiddify-core-aar
+          test -s /tmp/hiddify-core-aar/classes.jar
+          jar tf /tmp/hiddify-core-aar/classes.jar > /tmp/hiddify-core-classes.txt
+          grep -Fxq 'com/hiddify/core/HiddifyCoreKt.class' /tmp/hiddify-core-classes.txt
+          grep -Fxq 'com/hiddify/core/PlatformInterface.class' /tmp/hiddify-core-classes.txt
+          find /tmp/hiddify-core-aar -type f -name '*.so' | tee /tmp/hiddify-core-native-libs.txt
+          grep -Eq '/(jni|lib)/arm64-v8a/.*\.so$' /tmp/hiddify-core-native-libs.txt
+          sha256sum hiddify-core/bin/hiddify-core.aar | tee hiddify-core/bin/hiddify-core.aar.sha256
+          {
+            echo "GoatVPN commit: ${{ github.sha }}"
+            echo "Hiddify Core commit: f36157bd3b550f39e591776a34ad260c1330261d"
+            echo "Go version: $(go version)"
+            echo "NDK: 28.2.13676358"
+            echo
+            echo "Submodules:"
+            git -C hiddify-core submodule status --recursive
+            echo
+            echo "Native libraries:"
+            cat /tmp/hiddify-core-native-libs.txt
+          } > hiddify-core/bin/build-metadata.txt
+
+      - name: Upload pinned Hiddify Core AAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: hiddify-core-android-aar-f36157bd
+          path: |
+            hiddify-core/bin/hiddify-core.aar
+            hiddify-core/bin/hiddify-core.aar.sha256
+            hiddify-core/bin/build-metadata.txt
+          if-no-files-found: error
+          retention-days: 14
