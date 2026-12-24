@@ -173,8 +173,8 @@ class SingBoxDnsNormalizerTest {
         val directGroup = groups.first { it.optString("tag") == "gm-direct-dns-group" }
         assertEquals("sequential", directGroup.getString("mode"))
         assertFalse(directGroup.has("member_timeout"))
-        assertEquals(3, directGroup.getJSONArray("servers").length())
-        assertEquals(4, servers.length())
+        assertEquals(8, directGroup.getJSONArray("servers").length())
+        assertEquals(9, servers.length())
         val direct = (0 until servers.length()).map { servers.getJSONObject(it) }
             .first { it.optString("tag") == "gm-bootstrap-dns-direct" }
         assertFalse(direct.has("detour"))
@@ -1199,8 +1199,14 @@ class SingBoxDnsNormalizerTest {
                 it.optString("tag").startsWith("gm-remote-dns-group")
         }
         val members = remoteGroup.getJSONArray("servers")
-        assertEquals(4, members.length())
+        assertEquals(9, members.length())
         val memberTags = (0 until members.length()).map { members.getString(it) }.toSet()
+        val firstRemote = byTag.getValue(members.getString(0))
+        val secondRemote = byTag.getValue(members.getString(1))
+        assertEquals("tcp", firstRemote.getString("type"))
+        assertEquals("1.1.1.1", firstRemote.getString("server"))
+        assertEquals("tcp", secondRemote.getString("type"))
+        assertEquals("8.8.8.8", secondRemote.getString("server"))
         assertTrue(memberTags.contains(google.getString("tag")))
         assertTrue(memberTags.contains(rethink.getString("tag")))
         assertTrue(memberTags.contains(cloudflare.getString("tag")))
