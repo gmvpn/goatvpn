@@ -120,7 +120,12 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
     ): XrayTestResult {
         require(configJson.isNotBlank()) { "empty sing-box native config" }
         require(ipFamily.uppercase() in setOf("AUTO", "IPV4", "IPV6")) { "invalid sing-box test IP family: $ipFamily" }
-        return runWithConfig(thresholdKbps, timeoutMs, ipFamily) { port, network ->
+        // This branch is an explicit IPv4-only experiment. Do not let legacy
+        // callers that still pass AUTO silently re-enable dual-stack probing.
+        val effectiveIpFamily = "IPV4"
+        DiagnosticLogger.record("ENGINE", "SINGBOX_TEST_IP_FAMILY_FORCED", module = "SingBoxAutomatedTestRunner",
+            fields = mapOf("requestedIpFamily" to ipFamily.uppercase(), "effectiveIpFamily" to effectiveIpFamily))
+        return runWithConfig(thresholdKbps, timeoutMs, effectiveIpFamily) { port, network ->
             val root = JSONObject(configJson)
             val inbounds = org.json.JSONArray().put(
                 JSONObject()
@@ -225,7 +230,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                 remoteDnsDetour = effectiveSelectedTag,
                 addRemoteDnsWhenMissing = dnsServerCount == 0,
                 bootstrapDnsEndpoint = bootstrapDnsEndpoint,
-                ipFamily = ipFamily,
+                ipFamily = effectiveIpFamily,
                 ensureDnsHijack = false
             )
             Log.i(
@@ -276,7 +281,7 @@ internal class SingBoxAutomatedTestRunner(context: Context) {
                     )
                 }
             }
-            recordPinnedProxyHosts(root, effectiveSelectedTag, ipFamily, network)
+            recordPinnedProxyHosts(root, effectiveSelectedTag, effectiveIpFamily, network)
             DiagnosticLogger.record(
                 "NETWORK", "SINGBOX_TEST_NETWORK_POLICY", module = "SingBoxAutomatedTestRunner",
                 fields = mapOf(
