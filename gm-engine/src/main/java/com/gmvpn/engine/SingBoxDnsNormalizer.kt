@@ -1525,7 +1525,7 @@ object SingBoxDnsNormalizer {
                     is JSONObject -> {
                         val serverTag = rawResolver.optString("server")
                         if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
-                            (serverTag == directEndpointTag && resolverTag != directEndpointTag)
+                            (serverTag in bootstrapAliases)
                         ) rawResolver.put("server", resolverTag)
                         if (forceStrategy || !rawResolver.has("strategy")) rawResolver.put("strategy", strategy)
                     }
