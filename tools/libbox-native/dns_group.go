@@ -449,6 +449,20 @@ func (t *GroupTransport) orderedMembers() ([]string, []string) {
 			healthy = append(healthy, tag)
 		}
 	}
+	// Hiddify's sequential remote group remembers the resolver that answered
+	// and moves it to the front, while still retaining every other member as
+	// a fallback. Expire that preference after the same win TTL as the group.
+	if t.current != "" && now.Before(t.currentUntil) {
+		for index, tag := range healthy {
+			if tag == t.current {
+				healthy = append([]string{tag}, append(healthy[:index], healthy[index+1:]...)...)
+				break
+			}
+		}
+	} else if t.current != "" {
+		t.current = ""
+		t.currentUntil = time.Time{}
+	}
 	if len(healthy) == 0 {
 		return append([]string(nil), t.serverTags...), nil
 	}
@@ -496,8 +510,9 @@ func (t *GroupTransport) recordSuccess(tag string, elect bool) {
 	if elect {
 		t.current = tag
 		t.currentUntil = time.Now().Add(t.winTTL)
-	} else if t.mode == C.DNSGroupModeStable {
+	} else if t.mode == C.DNSGroupModeStable || t.mode == C.DNSGroupModeSequential {
 		t.current = tag
+		t.currentUntil = time.Now().Add(t.winTTL)
 	}
 	t.access.Unlock()
 	if t.logger != nil {
