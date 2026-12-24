@@ -618,7 +618,8 @@ class SingBoxDnsNormalizerTest {
         val primaryMember = (0 until dns.getJSONArray("servers").length())
             .map { dns.getJSONArray("servers").getJSONObject(it) }
             .first { it.optString("tag") == primaryMemberTag }
-        assertEquals("udp", primaryMember.getString("type"))
+        // The managed remote-DNS chain deliberately tries TCP before UDP on carrier networks.
+        assertEquals("tcp", primaryMember.getString("type"))
         assertEquals("proxy", primaryMember.getString("detour"))
         assertTrue((0 until dns.getJSONArray("servers").length()).any {
             dns.getJSONArray("servers").getJSONObject(it).optString("tag") == "carrier-dns"
