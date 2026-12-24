@@ -708,7 +708,8 @@ object SingBoxDnsNormalizer {
         normalizeDnsRules(dns)
         attachDomainResolverToDnsServers(
             servers, bootstrapTag, resolverTag, domainStrategy, existingTags,
-            false, false, proxyDnsDetour, profileGoogleResolverTag, directEndpointTag
+            false, false, proxyDnsDetour, profileGoogleResolverTag,
+            directDnsGroupMembers + listOfNotNull(directEndpointTag)
         )
         val outboundTags = buildSet {
             val outbounds = config.optJSONArray("outbounds") ?: JSONArray()
@@ -1426,7 +1427,7 @@ object SingBoxDnsNormalizer {
         forceStrategy: Boolean,
         proxyDnsDetour: String?,
         proxyResolverTag: String?,
-        directEndpointTag: String?
+        bootstrapAliases: Set<String>
     ) {
         for (index in 0 until servers.length()) {
             val server = servers.optJSONObject(index) ?: continue
@@ -1444,12 +1445,12 @@ object SingBoxDnsNormalizer {
                     is JSONObject -> {
                         val serverTag = rawResolver.optString("server")
                         if (forceBootstrap || serverTag.isBlank() || serverTag !in validTags ||
-                            (serverTag == directEndpointTag && targetResolverTag != directEndpointTag)
+                            (serverTag in bootstrapAliases && targetResolverTag !in bootstrapAliases)
                         ) rawResolver.put("server", targetResolverTag)
                         if (forceStrategy || !rawResolver.has("strategy")) rawResolver.put("strategy", strategy)
                     }
                     is String -> {
-                        val tag = if (forceBootstrap || rawResolver == directEndpointTag || rawResolver !in validTags) {
+                        val tag = if (forceBootstrap || rawResolver in bootstrapAliases || rawResolver !in validTags) {
                             targetResolverTag
                         } else {
                             rawResolver
@@ -1488,7 +1489,7 @@ object SingBoxDnsNormalizer {
                         if (forceStrategy || !rawResolver.has("strategy")) rawResolver.put("strategy", strategy)
                     }
                     is String -> {
-                        val tag = if (forceBootstrap || rawResolver == directEndpointTag || rawResolver !in validTags) resolverTag else rawResolver
+                        val tag = if (forceBootstrap || rawResolver in bootstrapAliases || rawResolver !in validTags) resolverTag else rawResolver
                         outbound.put("domain_resolver", resolver(tag, strategy))
                     }
                 }
@@ -1528,7 +1529,7 @@ object SingBoxDnsNormalizer {
                         if (forceStrategy || !rawResolver.has("strategy")) rawResolver.put("strategy", strategy)
                     }
                     is String -> {
-                        val tag = if (forceBootstrap || rawResolver == directEndpointTag || rawResolver !in validTags) resolverTag else rawResolver
+                        val tag = if (forceBootstrap || rawResolver in bootstrapAliases || rawResolver !in validTags) resolverTag else rawResolver
                         endpoint.put("domain_resolver", resolver(tag, strategy))
                     }
                 }
