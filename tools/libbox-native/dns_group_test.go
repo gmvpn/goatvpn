@@ -108,7 +108,7 @@ func TestGoatVPNGroupDoesNotAcceptCnameOnlyForAddressQuery(t *testing.T) {
 func TestGoatVPNSequentialGroupRemembersSuccessfulResolverFirst(t *testing.T) {
 	group := &GroupTransport{
 		serverTags: []string{"google", "rethink", "cloudflare"},
-		mode: C.DNSGroupModeSequential,
+		mode: "sequential",
 		failedUntil: make(map[string]time.Time),
 		winTTL: 10 * time.Minute,
 	}
@@ -126,7 +126,7 @@ func TestGoatVPNSequentialGroupRemembersSuccessfulResolverFirst(t *testing.T) {
 func TestGoatVPNSequentialGroupExpiresSuccessfulResolverPreference(t *testing.T) {
 	group := &GroupTransport{
 		serverTags: []string{"google", "rethink", "cloudflare"},
-		mode: C.DNSGroupModeSequential,
+		mode: "sequential",
 		current: "rethink",
 		currentUntil: time.Now().Add(-time.Second),
 		failedUntil: make(map[string]time.Time),
