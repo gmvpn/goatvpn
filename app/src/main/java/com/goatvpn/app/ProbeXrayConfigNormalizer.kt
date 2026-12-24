@@ -109,7 +109,13 @@ internal object ProbeXrayConfigNormalizer {
             includeTunDnsRoute = false,
             proxyOutboundTag = selectedTag,
             mainInboundTag = "probe-socks-in",
-            resolveDnsHost = resolveHost
+            // Probe remains IPv4-only until its own IPv6 reachability has
+            // been measured. Do not inherit XrayDnsPolicy's dual-stack
+            // bootstrap default for the main app.
+            resolveDnsHost = { hostname, _ ->
+                resolveHost(hostname, XrayIpFamilyPolicy.IPV4)
+                    .filterIsInstance<java.net.Inet4Address>()
+            }
         )
 
         // XrayDnsPolicy normalizes imported DNS settings and may rebuild the
