@@ -618,7 +618,8 @@ object SingBoxDnsNormalizer {
                     remoteMembers += tag
                 }
                 profileResolverTags.forEach(remoteMembers::add)
-                injectionFallbackTag?.takeIf(String::isNotBlank)?.let(remoteMembers::add)
+                // The injection fallback is already one of the profile DoH members;
+                // keep its separate tag only for the response-poisoning rule.
 
                 if (remoteMembers.size < 2) {
                     val primaryHost = primaryServer.optString("server").lowercase()
