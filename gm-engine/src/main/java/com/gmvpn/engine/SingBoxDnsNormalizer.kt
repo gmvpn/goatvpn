@@ -317,6 +317,8 @@ object SingBoxDnsNormalizer {
 
         val directEndpointTag = resolverTag.takeIf { directEndpoint != null }
 
+        val directDnsGroupMembers = linkedSetOf<String>()
+
         // Hiddify's default Direct DNS is 1.1.1.1, with the system resolver
         // as a local fallback. Keep the physical Android resolver as an extra
         // bootstrap fallback because carrier networks may block public UDP/53.
@@ -347,23 +349,23 @@ object SingBoxDnsNormalizer {
                     it.optString("type") == "group" &&
                         it.optString("tag").startsWith("gm-direct-dns-group")
                 }
+            directDnsGroupMembers.addAll(appendDnsTransportVariants(
+                servers, cloudflareDirectTag, "gm-direct-dns-transport",
+                bootstrapTag, null, tcpFirst = false, existingTags = existingTags
+            ))
+            directEndpointTag?.let(directDnsGroupMembers::add)
+            directDnsGroupMembers.add(bootstrapTag)
             val groupTag = existingDirectGroup?.optString("tag")
                 ?.takeIf(String::isNotBlank)
                 ?: uniqueTag("gm-direct-dns-group", existingTags)
             val group = existingDirectGroup ?: JSONObject()
             group.put("type", "group")
                 .put("tag", groupTag)
-                 .put("servers", JSONArray().apply {
-                    listOf(cloudflareDirectTag, resolverTag, bootstrapTag).distinct().forEach { put(it) }
-                })
+                .put("servers", JSONArray().apply { directDnsGroupMembers.forEach { put(it) } })
                 .put("mode", "sequential")
-                 .put("error_ttl", "1m")
-                .put(
-                    "ignore_ranges",
-                    JSONArray()
-                        .put("10.10.34.0/24")
-                        .put("2001:4188:2:600:10:10:34:0/120")
-                )
+                .put("error_ttl", "1m")
+                .put("ignore_ranges", dnsGroupIgnoreRanges())
+                .put("win_ttl", "10m")
             if (existingDirectGroup == null) servers.put(group)
             existingTags.add(groupTag)
             resolverTag = groupTag
@@ -603,7 +605,12 @@ object SingBoxDnsNormalizer {
 
             if (canUsePrimary && primaryTag != null && primaryServer != null) {
                 if (primaryDetour.isBlank()) primaryServer.put("detour", proxyDnsDetour)
-                val remoteMembers = linkedSetOf(primaryTag)
+                val remoteMembers = linkedSetOf<String>()
+                remoteMembers.addAll(appendDnsTransportVariants(
+                    servers, primaryTag, "gm-remote-dns-transport",
+                    profileGoogleResolverTag ?: resolverTag, proxyDnsDetour,
+                    tcpFirst = true, existingTags = existingTags
+                ))
                 // Add unscoped user resolvers as fallbacks, but keep servers
                 // explicitly selected by split-DNS rules out of the global group.
                 val dnsRules = dns.optJSONArray("rules") ?: JSONArray()
@@ -616,7 +623,7 @@ object SingBoxDnsNormalizer {
                 for (serverIndex in 0 until servers.length()) {
                     val candidate = servers.optJSONObject(serverIndex) ?: continue
                     val tag = candidate.optString("tag")
-                    if (tag.isBlank() || tag == primaryTag || tag in ruleScopedServerTags) continue
+                    if (tag.isBlank() || tag == primaryTag || tag in ruleScopedServerTags || tag in directDnsGroupMembers) continue
                     if (candidate.optString("type") !in remoteDnsTypes) continue
                     val candidateDetour = candidate.optString("detour")
                     if (candidateDetour.isNotBlank() && candidateDetour != proxyDnsDetour) continue
@@ -1518,6 +1525,93 @@ object SingBoxDnsNormalizer {
                 }
             }
         }
+    }
+
+    private fun appendDnsTransportVariants(
+        servers: JSONArray,
+        selectedTag: String,
+        tagPrefix: String,
+        domainResolverTag: String,
+        detour: String?,
+        tcpFirst: Boolean,
+        existingTags: MutableSet<String>
+    ): List<String> {
+        val selected = (0 until servers.length())
+            .mapNotNull { servers.optJSONObject(it) }
+            .firstOrNull { it.optString("tag") == selectedTag } ?: return listOf(selectedTag)
+        val selectedType = selected.optString("type").lowercase()
+        val host = selected.optString("server").trim().removePrefix("[").removeSuffix("]")
+        if (selectedType !in setOf("udp", "tcp", "tls", "https") || host.isBlank()) return listOf(selectedTag)
+        val selectedPort = selected.optInt("server_port", when (selectedType) {
+            "https" -> 443
+            "tls" -> 853
+            else -> 53
+        })
+        val fallbackHost = if (host == "8.8.8.8") "1.1.1.1" else "8.8.8.8"
+        val candidates = linkedMapOf<Triple<String, String, Int>, Boolean>()
+        fun add(type: String, address: String, port: Int, isSelected: Boolean = false) {
+            val key = Triple(type, address, port)
+            candidates[key] = (candidates[key] == true) || isSelected
+        }
+        add(selectedType, host, selectedPort, true)
+        add("udp", host, 53)
+        add("tcp", host, 53)
+        add("tls", host, 853)
+        add("udp", fallbackHost, 53)
+        add("tcp", fallbackHost, 53)
+        add("tls", fallbackHost, 853)
+        val indexed = candidates.entries.withIndex()
+        val ordered = if (!tcpFirst) indexed.toList() else indexed.sortedWith(
+            compareBy<IndexedValue<Map.Entry<Triple<String, String, Int>, Boolean>>> {
+                when (it.value.key.first) { "tcp", "https" -> 0; "udp" -> 1; "tls" -> 2; else -> 3 }
+            }.thenBy { it.index }
+        )
+        val result = linkedSetOf<String>()
+        for (entry in ordered) {
+            val (type, address, port) = entry.value.key
+            if (entry.value.value) {
+                result += selectedTag
+                continue
+            }
+            val existing = (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
+                .firstOrNull { candidate ->
+                    candidate.optString("tag").startsWith("$tagPrefix-") &&
+                        candidate.optString("type") == type &&
+                        candidate.optString("server") == address &&
+                        candidate.optInt("server_port", port) == port &&
+                        candidate.optString("detour") == detour.orEmpty()
+                }
+            if (existing != null) {
+                result += existing.getString("tag")
+                continue
+            }
+            val safeHost = address.replace(Regex("[^A-Za-z0-9]+"), "-").trim('-').ifBlank { "resolver" }
+            val tag = uniqueTag("$tagPrefix-$type-$safeHost", existingTags)
+            val server = JSONObject()
+                .put("type", type)
+                .put("tag", tag)
+                .put("server", address)
+                .put("server_port", port)
+            if (type == "udp") server.put("connect_timeout", "5s")
+            if (type == "tls") {
+                val serverName = when (address) {
+                    "1.1.1.1" -> "cloudflare-dns.com"
+                    "8.8.8.8" -> "dns.google"
+                    else -> address.takeUnless(::isIpLiteral)
+                }
+                val tls = JSONObject().put("enabled", true)
+                if (!serverName.isNullOrBlank()) tls.put("server_name", serverName)
+                server.put("tls", tls)
+            }
+            if (!detour.isNullOrBlank()) server.put("detour", detour)
+            if (!isIpLiteral(address) && domainResolverTag.isNotBlank()) {
+                server.put("domain_resolver", JSONObject().put("server", domainResolverTag).put("strategy", "prefer_ipv4"))
+            }
+            servers.put(server)
+            existingTags += tag
+            result += tag
+        }
+        return result.toList()
     }
 
     private fun parseDnsEndpoint(value: String?): Pair<String, Int>? {
