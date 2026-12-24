@@ -1639,8 +1639,11 @@ object SingBoxDnsNormalizer {
             }
             val existing = (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
                 .firstOrNull { candidate ->
-                    candidate.optString("tag").startsWith("$tagPrefix-") &&
-                        candidate.optString("type") == type &&
+                    // Reuse an equivalent existing server even when it is the
+                    // original selected resolver rather than a generated variant.
+                    // This is essential when a second normalization selects a
+                    // different first group member (for example TCP before UDP).
+                    candidate.optString("type") == type &&
                         candidate.optString("server") == address &&
                         candidate.optInt("server_port", port) == port &&
                         candidate.optString("detour") == detour.orEmpty()
