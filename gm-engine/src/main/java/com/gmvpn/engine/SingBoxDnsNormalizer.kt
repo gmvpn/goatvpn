@@ -624,7 +624,8 @@ object SingBoxDnsNormalizer {
                 for (serverIndex in 0 until servers.length()) {
                     val candidate = servers.optJSONObject(serverIndex) ?: continue
                     val tag = candidate.optString("tag")
-                    if (tag.isBlank() || tag == primaryTag || tag in ruleScopedServerTags || tag in directDnsGroupMembers) continue
+                    if (tag.isBlank() || tag == primaryTag || tag == injectionFallbackTag ||
+                        tag in ruleScopedServerTags || tag in directDnsGroupMembers) continue
                     if (candidate.optString("type") !in remoteDnsTypes) continue
                     val candidateDetour = candidate.optString("detour")
                     if (candidateDetour.isNotBlank() && candidateDetour != proxyDnsDetour) continue
