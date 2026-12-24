@@ -389,8 +389,12 @@ object SingBoxDnsNormalizer {
         // because its detour is the selected proxy. The profile DoH resolvers
         // below are always appended as encrypted fallbacks.
         val secureRemoteDnsTypes = setOf("tls", "https", "quic", "h3")
+        val configuredFinalDnsTag = dns.optString("final")
         val hasRemoteDnsServer = (0 until servers.length()).any { index ->
-            servers.optJSONObject(index)?.optString("type") in remoteDnsTypes
+            val server = servers.optJSONObject(index) ?: return@any false
+            server.optString("type") in remoteDnsTypes &&
+                (server.optString("tag") == configuredFinalDnsTag ||
+                    (!proxyDnsDetour.isNullOrBlank() && server.optString("detour") == proxyDnsDetour))
         }
         var remoteTag: String? = null
         if (addRemoteDnsWhenMissing && !hasRemoteDnsServer) {
