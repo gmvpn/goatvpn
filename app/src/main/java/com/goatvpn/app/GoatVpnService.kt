@@ -805,8 +805,10 @@ class GoatVpnService : VpnService() {
                 "applicationDnsFamily" to XrayIpFamilyPolicy.IPV4,
                 "mode" to "HIDDIFY_DEFAULT_IPV4_CLIENTS_DUAL_STACK_CORE",
                 "tunIpv4Enabled" to true,
-                "tunIpv6Enabled" to false,
-                "ipv6Blocked" to true,
+                "tunIpv6Enabled" to supportsIpv6Tun(),
+                "ipv6Blocked" to false,
+                "ipv6CapturedByTun" to supportsIpv6Tun(),
+                "clientDnsIpv6Disabled" to true,
                 "coreHappyEyeballs" to true
             )
         )
@@ -2088,29 +2090,43 @@ class GoatVpnService : VpnService() {
     // ساخت TUN
     // ---------------------------------------------------------
 
+    private fun supportsIpv6Tun(): Boolean = runCatching {
+        // Match Hiddify's kernel capability check: physical-network IPv6 may be
+        // absent while the kernel still supports an IPv6 TUN and can capture it.
+        java.net.DatagramSocket(null).use { socket ->
+            socket.bind(java.net.InetSocketAddress(java.net.InetAddress.getByName("::1"), 0))
+        }
+        true
+    }.getOrDefault(false)
+
     private fun createTunInterface(): Boolean {
+        val ipv6TunEnabled = supportsIpv6Tun()
         DiagnosticLogger.record("NETWORK", "ANDROID_TUN_CREATE_BEGIN", module = "GoatVpnService",
-            fields = mapOf("ipv4Address" to "10.0.0.1/30", "ipFamilyMode" to "IPV4_ONLY", "ipv6Blocked" to true,
-                "mtu" to 1300, "dnsServers" to listOf("1.1.1.1", "8.8.8.8"),
+            fields = mapOf("ipv4Address" to "10.0.0.1/30",
+                "ipv6Address" to if (ipv6TunEnabled) "fdfe:dcba:9876::1/126" else null,
+                "ipFamilyMode" to "HIDDIFY_DEFAULT_IPV4_CLIENTS_DUAL_STACK_CORE",
+                "ipv6CapturedByTun" to ipv6TunEnabled, "clientDnsIpv6Disabled" to true,
+                "mtu" to 9000, "dnsServers" to listOf("10.0.0.2"),
                 "network" to physicalNetworkDiagnosticSnapshot()))
         val builder = Builder()
 
         builder.setSession("GoatVPN")
-        builder.setMtu(1300)
+        builder.setMtu(9000)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) builder.setMetered(false)
 
-        // IPv4
+        // Both address families belong to the TUN, even when client DNS is
+        // IPv4-only. This captures IPv6 literals and prevents physical leakage.
         builder.addAddress("10.0.0.1", 30)
-        addIpv4RoutesBypassingLan(builder)
+        builder.addRoute("0.0.0.0", 0)
+        if (ipv6TunEnabled) {
+            builder.addAddress("fdfe:dcba:9876::1", 126)
+            builder.addRoute("::", 0)
+        }
 
-        // IPv4-only test mode: capture IPv6 in the VPN interface without
-        // assigning an IPv6 address, preventing fallback to the physical link.
-        builder.addRoute("::", 0)
-
-        // The active core owns DNS interception (sing-box hijack-dns or
-        // Xray's DNS inbound). These addresses are only the VPN's advertised
-        // resolver endpoints; DNS policy/upstream selection lives in the core.
-        builder.addDnsServer("1.1.1.1")
-        builder.addDnsServer("8.8.8.8")
+        // Advertise the TUN's own resolver address. The core intercepts DNS
+        // packets and applies its remote/direct groups; public resolvers are
+        // never exposed as Android's VPN DNS endpoints.
+        builder.addDnsServer("10.0.0.2")
 
         val preferences = getSharedPreferences(
             "goatvpn_settings",
@@ -2180,22 +2196,24 @@ class GoatVpnService : VpnService() {
             fields = mapOf(
                 "established" to (tunInterface != null),
                 "fdAvailable" to (tunInterface?.fd != null),
-                "mtu" to 1300,
+                "mtu" to 9000,
                 "ipv4Enabled" to true,
-                "ipv6Enabled" to false,
-                "ipv6Blocked" to true,
-                "ipFamilyMode" to "IPV4_ONLY",
+                "ipv6Enabled" to ipv6TunEnabled,
+                "ipv6Blocked" to false,
+                "ipv6CapturedByTun" to ipv6TunEnabled,
+                "clientDnsIpv6Disabled" to true,
+                "ipFamilyMode" to "HIDDIFY_DEFAULT_IPV4_CLIENTS_DUAL_STACK_CORE",
                 "excludedAppCount" to selectedApps.size,
                 "ipv4Address" to "10.0.0.1/30",
-                "ipv6Address" to null,
-                "dnsServers" to listOf("1.1.1.1", "8.8.8.8"),
+                "ipv6Address" to if (ipv6TunEnabled) "fdfe:dcba:9876::1/126" else null,
+                "dnsServers" to listOf("10.0.0.2"),
                 "network" to physicalNetworkDiagnosticSnapshot()
             )
         )
 
         Log.i(
             "GoatVPN",
-            "IPV4_TUN_ENABLED=true, IPV6_TUN_ENABLED=false, IPV6_BLOCKED=true"
+            "IPV4_TUN_ENABLED=true, IPV6_TUN_ENABLED=$ipv6TunEnabled, IPV6_CAPTURED_BY_TUN=$ipv6TunEnabled, CLIENT_DNS_IPV6_DISABLED=true"
         )
 
         Log.i(
@@ -2240,7 +2258,7 @@ class GoatVpnService : VpnService() {
                 "settings",
                 JSONObject()
                     .put("name", "goatvpn")
-                    .put("mtu", 1300)
+                    .put("mtu", 9000)
             )
             .put(
                 "sniffing",
@@ -2434,7 +2452,7 @@ class GoatVpnService : VpnService() {
             CoreEngine.SING_BOX -> {
                 val json = when (plan.format) {
                     EngineRoutePlanner.InputFormat.SHARE_LINK -> {
-                        val subscriptionConfig = SingBoxSubscriptionAdapter.parse(rawConfig)
+                        val subscriptionConfig = SingBoxSubscriptionAdapter.parse(rawConfig, enableIpv6Tun = supportsIpv6Tun())
                             ?: throw IllegalArgumentException("Sing-box adapter could not preserve every share-link entry")
                         val config = JSONObject(subscriptionConfig)
                         val selectedProxyTag = config.optJSONObject("route")?.optString("final")
@@ -2504,7 +2522,7 @@ class GoatVpnService : VpnService() {
 
     private fun buildNativeSingBoxVpnConfig(rawConfig: String, ipFamily: String): String {
         val normalized = SubscriptionTextNormalizer.decode(rawConfig)
-        val adapted = runCatching { SingBoxSubscriptionAdapter.parse(normalized) }.getOrNull()
+        val adapted = runCatching { SingBoxSubscriptionAdapter.parse(normalized, enableIpv6Tun = supportsIpv6Tun()) }.getOrNull()
             ?: runCatching { ClashYamlParser.parse(normalized) }.getOrNull()
             ?: runCatching { WireGuardConfigParser.parse(normalized) }.getOrNull()
             ?: runCatching { ExtendedSingBoxUriParser.parse(normalized) }.getOrNull()
