@@ -602,14 +602,22 @@ object SingBoxDnsNormalizer {
             if (canUsePrimary && primaryTag != null && primaryServer != null) {
                 if (primaryDetour.isBlank()) primaryServer.put("detour", proxyDnsDetour)
                 val remoteMembers = linkedSetOf(primaryTag)
-                for (index in 0 until servers.length()) {
-                    val server = servers.optJSONObject(index) ?: continue
-                    if (server.optString("type") !in remoteDnsTypes) continue
-                    val tag = server.optString("tag").takeIf(String::isNotBlank) ?: continue
-                    if (tag != primaryTag && server.optString("detour") == proxyDnsDetour) {
-                        remoteMembers += tag
-                    }
+                // Preserve only members of the imported final DNS group. Do not
+                // pull unrelated split-DNS servers into the global remote group.
+                val importedMembers = currentFinalServer?.optJSONArray("servers") ?: JSONArray()
+                for (index in 0 until importedMembers.length()) {
+                    val tag = importedMembers.optString(index)
+                    val member = (0 until servers.length())
+                        .mapNotNull { servers.optJSONObject(it) }
+                        .firstOrNull {
+                            it.optString("tag") == tag &&
+                                it.optString("type") in remoteDnsTypes &&
+                                (it.optString("detour").isBlank() || it.optString("detour") == proxyDnsDetour)
+                        } ?: continue
+                    if (member.optString("detour").isBlank()) member.put("detour", proxyDnsDetour)
+                    remoteMembers += tag
                 }
+                profileResolverTags.forEach(remoteMembers::add)
                 injectionFallbackTag?.takeIf(String::isNotBlank)?.let(remoteMembers::add)
 
                 if (remoteMembers.size < 2) {
