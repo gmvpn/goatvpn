@@ -167,7 +167,12 @@ class SingBoxRuntimeService : Service() {
                         if (item.has("listen_port")) put("listenPort", item.optInt("listen_port"))
                         if (item.has("mtu")) put("mtu", item.optInt("mtu"))
                         if (item.has("auto_route")) put("autoRoute", item.optBoolean("auto_route"))
-                        item.optJSONArray("address")?.let { put("addressCount", it.length()) }
+                        item.optJSONArray("address")?.let { addresses ->
+                            val values = (0 until addresses.length()).map { addresses.optString(it) }
+                            put("addressCount", values.size)
+                            put("addresses", values)
+                            put("ipv6AddressCount", values.count { it.contains(":") })
+                        }
                     }
                 }
             }
