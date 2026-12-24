@@ -469,7 +469,7 @@ object SingBoxDnsNormalizer {
         val currentFinalType = currentFinalServerBeforeFallback?.optString("type").orEmpty()
         val canReplaceUnsafeDefault = addRemoteDnsWhenMissing &&
             !proxyDnsDetour.isNullOrBlank() &&
-            !secureRemoteTag.isNullOrBlank() &&
+            (!remoteTag.isNullOrBlank() || !secureRemoteTag.isNullOrBlank()) &&
             currentFinalType == "local"
         if (currentDnsFinalBeforeFallback.isBlank() || currentDnsFinalBeforeFallback !in existingTags) {
             val preferredSecureDefault = secureRemoteTag.takeIf {
@@ -477,10 +477,10 @@ object SingBoxDnsNormalizer {
             }
             dns.put("final", remoteTag ?: preferredSecureDefault ?: firstUserServerTag ?: resolverTag)
         } else if (canReplaceUnsafeDefault) {
-            // A plain/local default can be intercepted or recurse through the
-            // VPN's own advertised resolver. Keep explicit split-DNS rules,
-            // but make the catch-all/default use encrypted DNS over the proxy.
-            dns.put("final", secureRemoteTag)
+            // A local default can recurse through the VPN's advertised resolver.
+            // Keep explicit split-DNS rules, but move the catch-all to the
+            // proxy-routed remote DNS selected by the Hiddify policy.
+            dns.put("final", remoteTag ?: secureRemoteTag)
         }
         val finalServerTag = dns.optString("final")
         val finalServer = (0 until servers.length())
