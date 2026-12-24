@@ -89,7 +89,7 @@ object SingBoxSubscriptionAdapter {
             .put("log", JSONObject().put("disabled", false).put("level", "info").put("timestamp", true))
             .put("inbounds", JSONArray().put(tunInbound))
             .put("outbounds", orderedOutbounds)
-            .put("route", JSONObject().put("final", selectorTag).put("auto_detect_interface", true))
+            .put("route", JSONObject().put("final", selectorTag).put("auto_detect_interface", false))
         if (endpoints.length() > 0) result.put("endpoints", endpoints)
         return result.toString()
     }
