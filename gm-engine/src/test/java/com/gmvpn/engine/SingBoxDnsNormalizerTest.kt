@@ -1121,4 +1121,55 @@ class SingBoxDnsNormalizerTest {
         assertEquals("proxy", secure.getString("detour"))
     }
 
+
+    @Test
+    fun hiddifyRemoteDnsTailUsesGoogleRethinkAndCloudflareThroughProxyAndKeepsIpv4Only() {
+        val config = JSONObject()
+            .put("outbounds", JSONArray().put(JSONObject()
+                .put("type", "vless").put("tag", "proxy").put("server", "node.example.com")))
+            .put("route", JSONObject().put("final", "proxy"))
+
+        SingBoxDnsNormalizer.normalize(
+            config,
+            remoteDnsDetour = "proxy",
+            addRemoteDnsWhenMissing = true,
+            ipFamily = "IPV4",
+            ensureDnsHijack = true
+        )
+
+        val dns = config.getJSONObject("dns")
+        val servers = dns.getJSONArray("servers")
+        val byTag = (0 until servers.length()).map { servers.getJSONObject(it) }
+            .associateBy { it.getString("tag") }
+
+        val google = byTag.values.first {
+            it.optString("type") == "https" && it.optString("server") == "8.8.8.8"
+        }
+        val rethink = byTag.values.first {
+            it.optString("type") == "https" && it.optString("server") == "sky.rethinkdns.com"
+        }
+        val cloudflare = byTag.values.first {
+            it.optString("type") == "https" && it.optString("server") == "1.1.1.1"
+        }
+        assertEquals("proxy", google.getString("detour"))
+        assertEquals("proxy", rethink.getString("detour"))
+        assertEquals("proxy", cloudflare.getString("detour"))
+        assertEquals(
+            google.getString("tag"),
+            rethink.getJSONObject("domain_resolver").getString("server")
+        )
+        assertEquals("ipv4_only", dns.getString("strategy"))
+        assertTrue(dns.getBoolean("disable_expire"))
+
+        val remoteGroup = byTag.values.first {
+            it.optString("type") == "group" &&
+                it.optString("tag").startsWith("gm-remote-dns-group")
+        }
+        val members = remoteGroup.getJSONArray("servers")
+        val memberTags = (0 until members.length()).map { members.getString(it) }.toSet()
+        assertTrue(memberTags.contains(google.getString("tag")))
+        assertTrue(memberTags.contains(rethink.getString("tag")))
+        assertTrue(memberTags.contains(cloudflare.getString("tag")))
+        assertFalse(remoteGroup.has("member_timeout"))
+    }
 }
