@@ -2093,7 +2093,7 @@ class GoatVpnService : VpnService() {
     private fun supportsIpv6Tun(): Boolean = runCatching {
         // Match Hiddify's kernel capability check: physical-network IPv6 may be
         // absent while the kernel still supports an IPv6 TUN and can capture it.
-        java.net.DatagramSocket(null).use { socket ->
+        java.net.DatagramSocket(null as java.net.SocketAddress?).use { socket ->
             socket.bind(java.net.InetSocketAddress(java.net.InetAddress.getByName("::1"), 0))
         }
         true
