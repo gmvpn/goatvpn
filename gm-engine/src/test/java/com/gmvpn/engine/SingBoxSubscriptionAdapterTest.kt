@@ -22,15 +22,24 @@ class SingBoxSubscriptionAdapterTest {
         val tun = config.getJSONArray("inbounds").getJSONObject(0)
         assertEquals("tun", tun.getString("type"))
         assertEquals("gm-goatvpn-tun", tun.getString("tag"))
-        assertEquals(1300, tun.getInt("mtu"))
+        assertEquals(9000, tun.getInt("mtu"))
         assertFalse(tun.getBoolean("auto_route"))
-        assertFalse(tun.getBoolean("strict_route"))
+        assertTrue(tun.getBoolean("strict_route"))
         assertEquals("system", tun.getString("stack"))
-        assertEquals(1, tun.getJSONArray("address").length())
+        assertEquals(2, tun.getJSONArray("address").length())
         assertEquals(
-            listOf("10.0.0.1/30"),
+            listOf("10.0.0.1/30", "fdfe:dcba:9876::1/126"),
             (0 until tun.getJSONArray("address").length()).map { tun.getJSONArray("address").getString(it) }
         )
+    }
+
+
+    @Test fun canDisableIpv6TunAddressWhenKernelHasNoIpv6() {
+        val raw = "vless://11111111-1111-4111-8111-111111111111@example.com:443?encryption=none&security=tls&sni=example.com"
+        val config = JSONObject(SingBoxSubscriptionAdapter.parse(raw, enableIpv6Tun = false)!!)
+        val tun = config.getJSONArray("inbounds").getJSONObject(0)
+        assertEquals(listOf("10.0.0.1/30"),
+            (0 until tun.getJSONArray("address").length()).map { tun.getJSONArray("address").getString(it) })
     }
 
     @Test fun keepsWireGuardEndpointInSelector() {
