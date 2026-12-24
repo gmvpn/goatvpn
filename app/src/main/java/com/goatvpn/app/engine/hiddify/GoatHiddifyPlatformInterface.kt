@@ -179,11 +179,9 @@ class GoatHiddifyPlatformInterface(
             while (aliases.hasMoreElements()) {
                 val certificate = store.getCertificate(aliases.nextElement()) ?: continue
                 add(
-                    "-----BEGIN CERTIFICATE-----
-" +
+                    "-----BEGIN CERTIFICATE-----\n" +
                         android.util.Base64.encodeToString(certificate.encoded, android.util.Base64.NO_WRAP) +
-                        "
------END CERTIFICATE-----",
+                        "\n-----END CERTIFICATE-----",
                 )
             }
         }
