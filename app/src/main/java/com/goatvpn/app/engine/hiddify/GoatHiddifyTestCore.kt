@@ -13,6 +13,7 @@ import com.hiddify.core.cancelStart as coreCancelStart
 import com.hiddify.core.clearCoreStoppedListener
 import com.hiddify.core.close as coreClose
 import com.hiddify.core.setCoreStoppedListener
+import com.hiddify.core.setup as coreSetup
 import com.hiddify.core.setupWithPlatform as coreSetupWithPlatform
 import com.hiddify.core.start as coreStart
 import com.hiddify.core.stop as coreStop
@@ -30,8 +31,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * physical Network, and Hiddify's default non-TUN profile mode exposes the
  * local mixed/SOCKS listener on 127.0.0.1:12334.
  */
-internal class GoatHiddifyTestCore(private val vpnService: VpnService) {
-    private val app = vpnService.applicationContext
+internal class GoatHiddifyTestCore(context: Context) {
+    private val app = context.applicationContext
+    private val vpnService = context as? VpnService
     private val connectivityManager =
         app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     @Volatile private var platform: GoatHiddifyPlatformInterface? = null
@@ -73,13 +75,16 @@ internal class GoatHiddifyTestCore(private val vpnService: VpnService) {
 
     private fun setupLocked() {
         if (setupComplete) return
-        val adapter = GoatHiddifyPlatformInterface(
-            vpnService = vpnService,
-            preferredPhysicalNetwork = { connectivityManager.boundNetworkForProcess },
-            allowTun = false
-        )
+        val options = GoatHiddifySetupOptions.create(app)
+        val adapter = vpnService?.let { service ->
+            GoatHiddifyPlatformInterface(
+                vpnService = service,
+                preferredPhysicalNetwork = { connectivityManager.boundNetworkForProcess },
+                allowTun = false
+            )
+        }
         platform = adapter
-        coreSetupWithPlatform(GoatHiddifySetupOptions.create(app), adapter)
+        if (adapter != null) coreSetupWithPlatform(options, adapter) else coreSetup(options)
         setCoreStoppedListener(stoppedListener)
         setupComplete = true
     }
