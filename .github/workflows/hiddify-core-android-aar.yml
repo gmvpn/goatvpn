@@ -1,11 +1,6 @@
 name: Build pinned Hiddify Core Android AAR
 
 on:
-  push:
-    branches:
-      - update-test
-    paths:
-      - ".github/workflows/hiddify-core-android-aar.yml"
   workflow_dispatch:
 
 permissions:
