@@ -210,6 +210,8 @@ jobs:
           grep -F 'lib/arm64-v8a/libxray_jni.so' /tmp/goatvpn-apk-files.txt
           grep -F 'lib/arm64-v8a/libbox.so' /tmp/goatvpn-apk-files.txt
           grep -F 'lib/arm64-v8a/libhiddifycore.so' /tmp/goatvpn-apk-files.txt
+          unzip -l probe/build/outputs/apk/debug/probe-debug.apk | tee /tmp/goatvpn-probe-apk-files.txt
+          grep -F 'lib/arm64-v8a/libhiddifycore.so' /tmp/goatvpn-probe-apk-files.txt
 
       - name: Verify GoatVPN and Probe share the same signing certificate
         run: |
@@ -234,7 +236,7 @@ jobs:
       - name: Upload debug APKs
         uses: actions/upload-artifact@v4
         with:
-          name: goatvpn-and-probe-unified-xray-debug
+          name: goatvpn-and-probe-hiddify-debug
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             probe/build/outputs/apk/debug/probe-debug.apk
