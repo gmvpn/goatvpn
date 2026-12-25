@@ -1,13 +1,10 @@
 package com.goatvpn.app.engine.hiddify
 
-import android.app.ActivityManager
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
-import android.os.Build
 import android.util.Log
 import com.hiddify.core.CoreStoppedListener
-import com.hiddify.core.SetupOptions
 import com.hiddify.core.cancelStart as coreCancelStart
 import com.hiddify.core.clearCoreStoppedListener
 import com.hiddify.core.close as coreClose
@@ -15,7 +12,6 @@ import com.hiddify.core.setCoreStoppedListener
 import com.hiddify.core.setupWithPlatform as coreSetupWithPlatform
 import com.hiddify.core.start as coreStart
 import com.hiddify.core.stop as coreStop
-import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.MessageDigest
