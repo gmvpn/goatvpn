@@ -247,6 +247,13 @@ class GoatHiddifyPlatformInterface(
             if (runCatching { iface.supportsMulticast() }.getOrDefault(false)) {
                 flags = flags or OsConstants.IFF_MULTICAST
             }
+            val gateways = links.routes
+                .filter { it.isDefaultRoute }
+                .mapNotNull { it.gateway?.hostAddress }
+            val dnsSearchDomains = links.domains
+                ?.split(' ')
+                ?.filter { it.isNotBlank() }
+                .orEmpty()
             CoreNetworkInterface(
                 index = iface.index,
                 mtu = runCatching { iface.mtu }.getOrDefault(0),
@@ -255,8 +262,8 @@ class GoatHiddifyPlatformInterface(
                 flags = flags,
                 type = type,
                 dnsServer = links.dnsServers.mapNotNull { it.hostAddress },
-                dnsSearchDomain = emptyList(),
-                gateway = emptyList(),
+                dnsSearchDomain = dnsSearchDomains,
+                gateway = gateways,
                 metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
             )
         }
