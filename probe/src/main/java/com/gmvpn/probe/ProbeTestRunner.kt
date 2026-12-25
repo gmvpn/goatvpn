@@ -131,6 +131,7 @@ class ProbeTestRunner(
         } catch (_: TimeoutException) {
             ProbeCrashLog.mark(appContext, "RUNNER_TIMEOUT type=$normalizedType; cancelling active RPC and requesting orderly Hiddify Core stop")
             cancelActiveDownload("per-config timeout")
+            hiddifyProbeCore.cancelStart()
             task.cancel(true)
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
@@ -140,6 +141,7 @@ class ProbeTestRunner(
         } catch (_: InterruptedException) {
             ProbeCrashLog.mark(appContext, "RUNNER_INTERRUPTED type=$normalizedType; shutdown verification delegated to core worker")
             cancelActiveDownload("caller interrupted")
+            hiddifyProbeCore.cancelStart()
             task.cancel(true)
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
@@ -174,6 +176,7 @@ class ProbeTestRunner(
         } catch (_: TimeoutException) {
             ProbeCrashLog.mark(appContext, "RUNNER_COMBINED_TIMEOUT; cancelling active RPC and requesting orderly Hiddify Core stop")
             cancelActiveDownload("combined test timeout")
+            hiddifyProbeCore.cancelStart()
             task.cancel(true)
             CombinedResult(
                 inconclusive("HEALTH", "Per-config Health+Speed hard timeout reached; Hiddify Core shutdown requested"),
@@ -182,6 +185,7 @@ class ProbeTestRunner(
         } catch (_: InterruptedException) {
             ProbeCrashLog.mark(appContext, "RUNNER_COMBINED_INTERRUPTED; shutdown verification delegated to core worker")
             cancelActiveDownload("combined caller interrupted")
+            hiddifyProbeCore.cancelStart()
             task.cancel(true)
             CombinedResult(
                 inconclusive("HEALTH", "Probe stage was interrupted; Hiddify Core shutdown requested"),
