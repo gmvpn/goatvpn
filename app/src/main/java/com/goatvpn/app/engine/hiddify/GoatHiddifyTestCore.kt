@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.util.Log
+import com.goatvpn.app.DiagnosticLogger
 import com.hiddify.core.CoreStoppedListener
 import com.hiddify.core.cancelStart as coreCancelStart
 import com.hiddify.core.clearCoreStoppedListener
