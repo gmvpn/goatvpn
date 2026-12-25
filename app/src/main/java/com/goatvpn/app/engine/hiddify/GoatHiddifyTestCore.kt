@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Hiddify Core test runtime for the isolated :xray_test process.
+ * Hiddify Core test runtime for isolated full-test and Active/Reserve health processes.
  *
  * It never creates a TUN. The process is explicitly bound to a validated
  * physical Network, and Hiddify's default non-TUN profile mode exposes the
