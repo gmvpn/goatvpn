@@ -136,7 +136,16 @@ internal class HiddifyProbeCore(
                 app,
                 "HIDDIFY_PROBE_PROFILE_PARSE_BEGIN profileSha256=$digest inputChars=${rawProfile.length}"
             )
-            val normalizedConfig = coreParseConfig(rawProfile)
+            val normalizedConfig = try {
+                coreParseConfig(rawProfile)
+            } catch (error: Throwable) {
+                ProbeCrashLog.recordException(
+                    app,
+                    "HIDDIFY_PROBE_PROFILE_PARSE_FAILED profileSha256=$digest",
+                    error
+                )
+                throw error
+            }
             check(normalizedConfig.isNotBlank()) {
                 "Hiddify profile parser returned an empty sing-box configuration"
             }
