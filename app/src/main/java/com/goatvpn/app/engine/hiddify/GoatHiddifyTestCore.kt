@@ -2,7 +2,6 @@ package com.goatvpn.app.engine.hiddify
 
 import android.app.ActivityManager
 import android.content.Context
-import android.net.VpnService
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
@@ -13,7 +12,6 @@ import com.hiddify.core.cancelStart as coreCancelStart
 import com.hiddify.core.clearCoreStoppedListener
 import com.hiddify.core.close as coreClose
 import com.hiddify.core.setCoreStoppedListener
-import com.hiddify.core.setup as coreSetup
 import com.hiddify.core.setupWithPlatform as coreSetupWithPlatform
 import com.hiddify.core.start as coreStart
 import com.hiddify.core.stop as coreStop
@@ -32,8 +30,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * local mixed/SOCKS listener on 127.0.0.1:12334.
  */
 internal class GoatHiddifyTestCore(context: Context, private val storageNamespace: String) {
+    private val hostContext = context
     private val app = context.applicationContext
-    private val vpnService = context as? VpnService
     private val connectivityManager =
         app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     @Volatile private var platform: GoatHiddifyPlatformInterface? = null
@@ -77,16 +75,14 @@ internal class GoatHiddifyTestCore(context: Context, private val storageNamespac
     private fun setupLocked() {
         if (setupComplete) return
         val options = GoatHiddifySetupOptions.create(app, storageNamespace)
-        val adapter = vpnService?.let { service ->
-            GoatHiddifyPlatformInterface(
-                vpnService = service,
-                preferredPhysicalNetwork = { connectivityManager.boundNetworkForProcess },
-                allowTun = false
-            )
-        }
+        val adapter = GoatHiddifyPlatformInterface(
+            context = hostContext,
+            preferredPhysicalNetwork = { connectivityManager.boundNetworkForProcess },
+            allowTun = false
+        )
         platform = adapter
         try {
-            if (adapter != null) coreSetupWithPlatform(options, adapter) else coreSetup(options)
+            coreSetupWithPlatform(options, adapter)
             setCoreStoppedListener(stoppedListener)
             setupComplete = true
         } catch (error: Throwable) {
