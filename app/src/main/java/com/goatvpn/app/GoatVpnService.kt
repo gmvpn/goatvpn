@@ -1625,7 +1625,7 @@ class GoatVpnService : VpnService() {
                                 module = "GoatVpnService",
                                 fields = mapOf(
                                     "configId" to configId,
-                                    "engine" to activeEngine,
+                                    "engine" to if (isHiddifyEngineActive()) "HIDDIFY" else activeEngine.name,
                                     "target" to target,
                                     "bytesRead" to bytesRead,
                                     "httpStatus" to httpStatus,
@@ -1661,7 +1661,7 @@ class GoatVpnService : VpnService() {
                     module = "GoatVpnService",
                     fields = mapOf(
                         "configId" to configId,
-                        "engine" to activeEngine,
+                        "engine" to if (isHiddifyEngineActive()) "HIDDIFY" else activeEngine.name,
                         "target" to target,
                         "bytesRead" to bytesRead,
                         "httpStatus" to httpStatus,
@@ -1684,7 +1684,7 @@ class GoatVpnService : VpnService() {
                     module = "GoatVpnService",
                     fields = mapOf(
                         "configId" to configId,
-                        "engine" to activeEngine,
+                        "engine" to if (isHiddifyEngineActive()) "HIDDIFY" else activeEngine.name,
                         "status" to if (failedTargets.isEmpty()) "PASS" else "PASS_PARTIAL",
                         "successfulTargets" to successfulTargets,
                         "failedTargets" to failedTargets,
@@ -1703,7 +1703,7 @@ class GoatVpnService : VpnService() {
                 message = failures.joinToString("; "),
                 fields = mapOf(
                     "configId" to configId,
-                    "engine" to activeEngine,
+                    "engine" to if (isHiddifyEngineActive()) "HIDDIFY" else activeEngine.name,
                     "networkHandle" to vpnNetwork.networkHandle,
                     "vpnInterface" to vpnLinkProperties?.interfaceName,
                     "vpnDnsServers" to vpnDnsServers
