@@ -114,7 +114,7 @@ class ProbeForegroundService : Service() {
                 ProbeCrashLog.mark(this, "MANUAL_TEST_QUEUED requestId=${request.requestId} type=$type combined=$combined queueDepth=${pendingManualTests.size} automaticRunning=${testRunning.get()} networkReady=${networkController?.isReady() == true}")
                 broadcastStatus(networkController?.isReady() == true,
                     if (testRunning.get()) "Manual $type test queued; it will run between automatic config tests"
-                    else "Manual $type test queued; waiting for direct Wi-Fi/mobile Internet and sing-box",
+                    else "Manual $type test queued; waiting for direct Wi-Fi/mobile Internet and Hiddify Core",
                     requestId)
                 ensureNetwork()
             }
@@ -222,8 +222,8 @@ class ProbeForegroundService : Service() {
                 queuePollingEnabled = false
                 queueTask?.cancel(false)
                 queueTask = null
-                broadcastStatus(false, "Probe queue paused: sing-box shutdown is not verified; restart the Probe process before resuming")
-                updateNotification("Probe queue paused — sing-box state is uncertain")
+                broadcastStatus(false, "Probe queue paused: Hiddify Core shutdown is not verified; restart the Probe process before resuming")
+                updateNotification("Probe queue paused — Hiddify Core state is uncertain")
                 return
             }
             var checkpoint = store.loadActiveBatch()?.let { runCatching { JSONObject(it) }.getOrNull() }
@@ -285,7 +285,7 @@ class ProbeForegroundService : Service() {
                             throw InterruptedException("Probe service stopping; batch checkpoint retained")
                         }
                         if (runner?.canRunTests() != true) {
-                            throw IllegalStateException("sing-box worker is poisoned or unavailable; batch checkpoint retained")
+                            throw IllegalStateException("Hiddify Core worker is poisoned or unavailable; batch checkpoint retained")
                         }
                         if (!controller.isReady()) {
                             throw IllegalStateException("Direct network binding was lost; batch checkpoint retained")
@@ -294,7 +294,7 @@ class ProbeForegroundService : Service() {
                             throw IllegalStateException("Probe GitHub claim lease could not be renewed; batch checkpoint retained")
                         }
                         runQueuedManualTests()
-                        if (runner?.canRunTests() != true) throw IllegalStateException("sing-box shutdown is not verified after a queued manual test")
+                        if (runner?.canRunTests() != true) throw IllegalStateException("Hiddify Core shutdown is not verified after a queued manual test")
                         val config = job.configs[nextIndex]
                         val started = System.nanoTime()
                         ProbeCrashLog.mark(this, "PROBE_CONFIG_STARTED batch=${job.batchId} index=${nextIndex + 1}/${job.configs.size} jobId=${config.jobId}")
@@ -459,7 +459,7 @@ class ProbeForegroundService : Service() {
     }
 
     // Called only on the single testWorker thread: manual requests are run at
-    // safe boundaries between automatic configs, never concurrently with sing-box.
+    // safe boundaries between automatic configs, never concurrently with Hiddify Core.
     private fun runQueuedManualTests() {
         val controller = networkController ?: return
         while (!isServiceStopping) {
@@ -541,11 +541,11 @@ class ProbeForegroundService : Service() {
         testWorker.shutdownNow()
         val controller = networkController
         val capturedRunner = runner
-        // Do not unbind the process while a native sing-box call or download is
+        // Do not unbind the process while a native Hiddify Core call or download is
         // still unwinding. Release the network binding after the worker exits.
         Thread({
             try {
-                // Wait for both queue HTTP calls and sing-box/test work to finish
+                // Wait for both queue HTTP calls and Hiddify Core/test work to finish
                 // before releasing the process-wide network network binding.
                 while (!queueScheduler.isTerminated) {
                     queueScheduler.awaitTermination(1, TimeUnit.SECONDS)
@@ -556,7 +556,7 @@ class ProbeForegroundService : Service() {
                 while (!testWorker.isTerminated) {
                     testWorker.awaitTermination(1, TimeUnit.SECONDS)
                 }
-                // The runner owns a separate executor because native sing-box calls
+                // The runner owns a separate executor because native Hiddify Core calls
                 // may outlive the service's queue/test worker interruption.
                 capturedRunner?.shutdownAndAwait()
                 ProbeCrashLog.mark(this, "SERVICE_SHUTDOWN_RUNNER_FINISHED canRun=${capturedRunner?.canRunTests()}")
