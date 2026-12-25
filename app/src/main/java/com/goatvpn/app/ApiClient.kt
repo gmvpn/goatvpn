@@ -499,12 +499,13 @@ object ApiClient {
     private fun findActiveVpnNetwork(context: Context): Network? {
         return try {
             val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val vpnNetworks = manager.allNetworks.filter { network ->
-                val capabilities = manager.getNetworkCapabilities(network)
-                capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            // The request below intentionally uses URL.openConnection() and
+            // therefore follows the process default route. Only label it as a
+            // VPN attempt when the active default Network is actually a VPN.
+            manager.activeNetwork?.takeIf { active ->
+                manager.getNetworkCapabilities(active)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
             }
-            manager.activeNetwork?.takeIf { active -> vpnNetworks.any { it == active } }
-                ?: vpnNetworks.firstOrNull()
         } catch (error: Exception) {
             Log.w(TAG, "SUBSCRIPTION_VPN_NETWORK_LOOKUP_FAILED", error)
             null
