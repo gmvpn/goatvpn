@@ -1,0 +1,193 @@
+package com.gmvpn.probe
+
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Build
+import android.util.Log
+import com.hiddify.core.CoreStoppedListener
+import com.hiddify.core.SetupOptions
+import com.hiddify.core.cancelStart as coreCancelStart
+import com.hiddify.core.clearCoreStoppedListener
+import com.hiddify.core.close as coreClose
+import com.hiddify.core.setCoreStoppedListener
+import com.hiddify.core.setup as coreSetup
+import com.hiddify.core.start as coreStart
+import com.hiddify.core.stop as coreStop
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.io.File
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Probe-only Hiddify Core instance.
+ *
+ * The Probe app is a separate Android application/process already bound to
+ * the verified physical Network. It deliberately uses Hiddify's default
+ * non-TUN proxy mode (EnableTun=false) and its local mixed SOCKS/HTTP listener.
+ * No VpnService or second Android VPN interface is created here.
+ */
+internal class HiddifyProbeCore(
+    context: Context,
+    private val isNetworkReady: () -> Boolean
+) {
+    private val app = context.applicationContext
+
+    data class Session internal constructor(
+        val port: Int,
+        val profileSha256: String
+    )
+
+    companion object {
+        private const val TAG = "GMVPNProbeHiddify"
+        private const val MIXED_PORT = 12334
+        private const val MODE_OLD = 0
+        private val processLock = Any()
+        @Volatile private var setupComplete = false
+        @Volatile private var activeSession = false
+        @Volatile private var coreStopped = AtomicBoolean(false)
+    }
+
+    private val stoppedListener = object : CoreStoppedListener {
+        override fun onCoreStopped(messageType: Int, message: String) {
+            coreStopped.set(true)
+            ProbeCrashLog.mark(
+                app,
+                "HIDDIFY_PROBE_CORE_STOPPED messageType=$messageType message=${message.take(500)}"
+            )
+        }
+    }
+
+    private fun setupLocked() {
+        if (setupComplete) return
+        val base = File(app.filesDir, "hiddify-probe").apply { mkdirs() }
+        val working = File(app.getExternalFilesDir(null) ?: app.filesDir, "hiddify-probe").apply { mkdirs() }
+        val temp = File(app.cacheDir, "hiddify-probe").apply { mkdirs() }
+        val memory = ActivityManager.MemoryInfo().also {
+            (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
+        }
+        val options = SetupOptions().apply {
+            basePath = base.absolutePath
+            workingDir = working.absolutePath
+            tempDir = temp.absolutePath
+            listen = ""
+            secret = ""
+            debug = false
+            mode = MODE_OLD
+            fixAndroidStack = Build.VERSION.SDK_INT <= 25 || Build.VERSION.SDK_INT >= 28
+            memoryLimit = memory.totalMem / 4L
+            lowMemory = (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice ||
+                memory.totalMem < 2_500_000_000L
+            appVersion = "1"
+            appMarketingVersion = "0.1.0"
+        }
+        coreSetup(options)
+        setCoreStoppedListener(stoppedListener)
+        setupComplete = true
+        ProbeCrashLog.mark(
+            app,
+            "HIDDIFY_PROBE_SETUP_OK mode=$MODE_OLD tunEnabled=false mixedPort=$MIXED_PORT processBoundToPhysicalNetwork=true"
+        )
+    }
+
+    fun start(rawProfile: String): Session = synchronized(processLock) {
+        require(rawProfile.isNotBlank()) { "Hiddify Probe profile is empty" }
+        check(!activeSession) { "A Hiddify Probe session is already active" }
+        check(isNetworkReady()) { "Probe physical network is not ready before Hiddify start" }
+        check(!isSocksReady(MIXED_PORT)) {
+            "Hiddify Probe local mixed port $MIXED_PORT is already occupied"
+        }
+
+        setupLocked()
+        coreStopped.set(false)
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(rawProfile.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        ProbeCrashLog.mark(
+            app,
+            "HIDDIFY_PROBE_START_BEGIN profileSha256=$digest chars=${rawProfile.length} mixedPort=$MIXED_PORT"
+        )
+
+        try {
+            // Hiddify's pinned parser handles share links, Xray JSON, Clash YAML,
+            // sing-box JSON and supported subscription text in one path.
+            // DefaultHiddifyOptions has EnableTun=false and MixedPort=12334.
+            coreStart("", rawProfile)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
+            while (System.nanoTime() < deadline) {
+                check(isNetworkReady()) { "Probe physical network binding was lost during Hiddify start" }
+                check(!coreStopped.get()) { "Hiddify Probe Core stopped during startup" }
+                if (isSocksReady(MIXED_PORT)) {
+                    activeSession = true
+                    ProbeCrashLog.mark(
+                        app,
+                        "HIDDIFY_PROBE_READY profileSha256=$digest mixedPort=$MIXED_PORT tunEnabled=false"
+                    )
+                    return Session(MIXED_PORT, digest)
+                }
+                Thread.sleep(100L)
+            }
+            throw IllegalStateException("Hiddify local mixed/SOCKS listener did not become ready on $MIXED_PORT")
+        } catch (error: Throwable) {
+            ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_START_FAILED profileSha256=$digest", error)
+            runCatching { coreCancelStart() }
+            runCatching { coreStop() }
+            runCatching { coreClose(MODE_OLD) }
+            runCatching { clearCoreStoppedListener() }
+            setupComplete = false
+            activeSession = false
+            throw error
+        }
+    }
+
+    fun stop(session: Session): Boolean = synchronized(processLock) {
+        ProbeCrashLog.mark(
+            app,
+            "HIDDIFY_PROBE_STOP_BEGIN profileSha256=${session.profileSha256} mixedPort=${session.port}"
+        )
+        var stopCallSucceeded = false
+        try {
+            coreStop()
+            stopCallSucceeded = true
+        } catch (error: Throwable) {
+            ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_STOP_CALL_FAILED", error)
+        }
+
+        val closeCallSucceeded = runCatching { coreClose(MODE_OLD) }
+            .onFailure { ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_CLOSE_CALL_FAILED", it) }
+            .isSuccess
+        runCatching { clearCoreStoppedListener() }
+        activeSession = false
+        setupComplete = false
+
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
+        while (System.nanoTime() < deadline && isSocksReady(session.port)) {
+            try {
+                Thread.sleep(100L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+        }
+        val stopped = stopCallSucceeded && closeCallSucceeded && !isSocksReady(session.port)
+        ProbeCrashLog.mark(
+            app,
+            "HIDDIFY_PROBE_STOP_VERIFICATION profileSha256=${session.profileSha256} stopCall=$stopCallSucceeded closeCall=$closeCallSucceeded stopped=$stopped"
+        )
+        if (!stopped) Log.e(TAG, "HIDDIFY_PROBE_STOP_UNCONFIRMED port=${session.port}")
+        stopped
+    }
+
+    private fun isSocksReady(port: Int): Boolean = try {
+        Socket().use { socket ->
+            socket.connect(InetSocketAddress("127.0.0.1", port), 500)
+            socket.soTimeout = 500
+            socket.getOutputStream().write(byteArrayOf(0x05, 0x01, 0x00))
+            socket.getOutputStream().flush()
+            socket.getInputStream().read() == 0x05 &&
+                socket.getInputStream().read() == 0x00
+        }
+    } catch (_: Exception) {
+        false
+    }
+}
