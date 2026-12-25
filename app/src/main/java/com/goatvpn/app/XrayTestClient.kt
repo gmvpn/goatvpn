@@ -295,7 +295,7 @@ class XrayTestClient(
                                     json.optNullableLong(
                                         "directTransferElapsedMs"
                                     ),
-                                engine = json.optString("engine", "xray")
+                                engine = json.optString("engine", "hiddify")
                             )
 
                         } catch (e: Exception) {
