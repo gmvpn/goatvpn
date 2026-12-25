@@ -208,9 +208,14 @@ class GoatHiddifyPlatformInterface(
             // EXCLUDE is the product default; INCLUDE routes only selected apps.
             if (selectedPackages.isNotEmpty()) {
                 if (perAppMode == "INCLUDE") {
+                    var allowedApplicationCount = 0
                     selectedPackages.forEach { packageName ->
                         runCatching { builder.addAllowedApplication(packageName) }
+                            .onSuccess { allowedApplicationCount++ }
                             .onFailure { Log.w(TAG, "Ignoring unavailable included package: $packageName", it) }
+                    }
+                    check(allowedApplicationCount > 0) {
+                        "Per-app INCLUDE mode has no installed selected apps; refusing unrestricted VPN routing"
                     }
                 } else {
                     (selectedPackages + context.packageName).forEach { packageName ->
