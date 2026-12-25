@@ -14,7 +14,6 @@ on:
       - integration/unified-xray-26.10.31
       - goatvpn-speedtest-rpc
       - test
-      - update-test
   pull_request:
     branches:
       - main
