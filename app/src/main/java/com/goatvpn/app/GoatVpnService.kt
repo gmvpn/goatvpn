@@ -210,7 +210,7 @@ class GoatVpnService : VpnService() {
 
     private var configRepository: ConfigRepository? = null
 
-    private var hiddifyTestClient: HiddifyTestClient? = null
+    private var hiddifyTestClient: XrayTestClient? = null
     private var configTestScheduler: ConfigTestScheduler? = null
 
     private val configSwitchMutex = Mutex()
