@@ -85,6 +85,9 @@ jobs:
           jar tf /tmp/hiddify-core-aar/classes.jar > /tmp/hiddify-core-classes.txt
           grep -Fxq 'com/hiddify/core/HiddifyCoreKt.class' /tmp/hiddify-core-classes.txt
           grep -Fxq 'com/hiddify/core/PlatformInterface.class' /tmp/hiddify-core-classes.txt
+          javap -classpath /tmp/hiddify-core-aar/classes.jar com.hiddify.core.HiddifyCoreKt > /tmp/hiddify-core-api.txt
+          grep -q 'parseConfig(java.lang.String)' /tmp/hiddify-core-api.txt
+          grep -q 'setRuntimeOptions(boolean, int, int)' /tmp/hiddify-core-api.txt
           find /tmp/hiddify-core-aar -type f -name '*.so' | tee /tmp/hiddify-core-native-libs.txt
           grep -Eq '/(jni|lib)/arm64-v8a/.*\.so$' /tmp/hiddify-core-native-libs.txt
           sha256sum hiddify-core/bin/hiddify-core.aar | tee hiddify-core/bin/hiddify-core.aar.sha256
