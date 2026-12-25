@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * physical Network, and Hiddify's default non-TUN profile mode exposes the
  * local mixed/SOCKS listener on 127.0.0.1:12334.
  */
-internal class GoatHiddifyTestCore(context: Context) {
+internal class GoatHiddifyTestCore(context: Context, private val storageNamespace: String) {
     private val app = context.applicationContext
     private val vpnService = context as? VpnService
     private val connectivityManager =
@@ -76,7 +76,7 @@ internal class GoatHiddifyTestCore(context: Context) {
 
     private fun setupLocked() {
         if (setupComplete) return
-        val options = GoatHiddifySetupOptions.create(app)
+        val options = GoatHiddifySetupOptions.create(app, storageNamespace)
         val adapter = vpnService?.let { service ->
             GoatHiddifyPlatformInterface(
                 vpnService = service,
