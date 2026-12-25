@@ -1074,8 +1074,13 @@ class GoatVpnService : VpnService() {
         sendBroadcast(intent)
     }
 
+    /**
+     * Hiddify Core is the authoritative parser for every production profile
+     * format. The legacy EngineRoutePlanner must not reject inputs before
+     * Hiddify receives them; native parsing/validation happens at Core start.
+     */
     private fun isSupportedConfig(config: String): Boolean =
-        runCatching { EngineRoutePlanner.plan(config) }.isSuccess
+        config.isNotBlank() && config.length <= 1_000_000
 
     private suspend fun logDatabaseConfigReport() {
         val configs = configDao.getAllConfigs()
