@@ -13,8 +13,7 @@ import kotlinx.coroutines.sync.withLock
  * Hiddify creates its own TUN from PlatformInterface.openTun(); sharing the
  * legacy descriptor or starting both engines is explicitly rejected.
  *
- * This class is groundwork for the exclusive service startup branch. It does
- * not change production engine selection by itself.
+ * GoatVpnService uses this session as the exclusive production engine owner.
  */
 internal class GoatHiddifyEngineSession(
     context: Context,
