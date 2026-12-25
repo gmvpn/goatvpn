@@ -84,9 +84,16 @@ internal class HiddifyProbeCore(
             appVersion = "1"
             appMarketingVersion = "0.1.0"
         }
-        coreSetup(options)
-        setCoreStoppedListener(stoppedListener)
-        setupComplete = true
+        try {
+            coreSetup(options)
+            setCoreStoppedListener(stoppedListener)
+            setupComplete = true
+        } catch (error: Throwable) {
+            runCatching { clearCoreStoppedListener() }
+            runCatching { coreClose(MODE_OLD) }
+            setupComplete = false
+            throw error
+        }
         ProbeCrashLog.mark(
             app,
             "HIDDIFY_PROBE_SETUP_OK mode=$MODE_OLD tunEnabled=false mixedPort=$MIXED_PORT processBoundToPhysicalNetwork=true"
