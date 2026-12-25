@@ -23,7 +23,7 @@ import kotlinx.coroutines.sync.withLock
  */
 internal class GoatHiddifyCoreRuntime(
     private val platform: GoatHiddifyPlatformInterface,
-    private val closeMode: Int,
+    private val closeMode: Int = GoatHiddifySetupOptions.MODE_OLD,
     private val onCoreStopped: (messageType: Int, message: String) -> Unit = { _, _ -> },
 ) {
     private enum class State { NEW, SET_UP, STARTED, FAILED, CLOSED }
@@ -118,7 +118,7 @@ internal class GoatHiddifyCoreRuntime(
                 .onFailure { Log.w(TAG, "Unable to clear Hiddify stopped listener", it) }
             val coreCloseResult = runCatching { coreClose(closeMode) }
             if (coreCloseResult.isFailure) {
-                Log.e(TAG, "Hiddify Core close was not confirmed; retaining platform/TUN resources",
+                Log.e(TAG, "Hiddify Core close invocation failed; retaining platform/TUN resources",
                     coreCloseResult.exceptionOrNull())
                 throw coreCloseResult.exceptionOrNull()!!
             }
@@ -128,7 +128,7 @@ internal class GoatHiddifyCoreRuntime(
                 .onFailure { Log.e(TAG, "Unable to release Hiddify platform/TUN resources", it) }
             processOwner = null
             state = State.CLOSED
-            Log.i(TAG, "Hiddify Core closed; platform resources released")
+            Log.i(TAG, "Hiddify Core close call returned; platform resources released")
         }
     }
 
