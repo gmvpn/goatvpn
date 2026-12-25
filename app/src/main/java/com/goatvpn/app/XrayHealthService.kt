@@ -899,6 +899,7 @@ class XrayHealthService : Service() {
                     Log.e(TAG, "HIDDIFY_RESERVE_STOP_UNCONFIRMED reason=SESSION_HANDLE_MISSING")
                     return false
                 }
+            hiddifyTestCore.cancelStart()
             if (!hiddifyTestCore.stop(session)) {
                 Log.e(TAG, "HIDDIFY_RESERVE_STOP_UNCONFIRMED configId=$reserveConfigId port=${session.port}")
                 return false
