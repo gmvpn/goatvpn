@@ -45,8 +45,8 @@ import java.util.concurrent.atomic.AtomicReference
  * Lightweight Active/Reserve monitor, isolated from the full-test process.
  *
  * Active probes are explicitly bound to Android's live VPN Network.
- * Reserve probes use one persistent Xray or isolated sing-box instance owned
- * by this process. Full tests remain outside this worker.
+ * Reserve probes use one persistent non-TUN Hiddify Core instance owned by
+ * this process. Active probes bind directly to Android's live VPN Network.
  */
 class XrayHealthService : Service() {
 
