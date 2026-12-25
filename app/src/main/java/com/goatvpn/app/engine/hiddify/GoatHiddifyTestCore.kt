@@ -84,9 +84,18 @@ internal class GoatHiddifyTestCore(context: Context) {
             )
         }
         platform = adapter
-        if (adapter != null) coreSetupWithPlatform(options, adapter) else coreSetup(options)
-        setCoreStoppedListener(stoppedListener)
-        setupComplete = true
+        try {
+            if (adapter != null) coreSetupWithPlatform(options, adapter) else coreSetup(options)
+            setCoreStoppedListener(stoppedListener)
+            setupComplete = true
+        } catch (error: Throwable) {
+            runCatching { clearCoreStoppedListener() }
+            runCatching { coreClose(MODE_OLD) }
+            runCatching { platform?.close() }
+            platform = null
+            setupComplete = false
+            throw error
+        }
     }
 
     fun start(rawProfile: String, network: Network): Session = synchronized(processLock) {
