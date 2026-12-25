@@ -1,6 +1,7 @@
 package com.goatvpn.app.engine.hiddify
 
 import android.util.Log
+import com.goatvpn.app.DiagnosticLogger
 import com.hiddify.core.CoreStoppedListener
 import com.hiddify.core.SetupOptions
 import com.hiddify.core.cancelStart as coreCancelStart
@@ -94,14 +95,36 @@ internal class GoatHiddifyCoreRuntime(
                     "Starting Hiddify Core profile id=${profile.configId} " +
                         "protocol=${profile.protocol} bytes=${profile.contentBytes}"
                 )
-                val normalizedConfig = coreParseConfig(profile.content)
+                DiagnosticLogger.record(
+                    category = "ENGINE",
+                    event = "HIDDIFY_PROFILE_PARSE_BEGIN",
+                    module = TAG,
+                    fields = mapOf("configId" to profile.configId, "inputBytes" to profile.contentBytes)
+                )
+                val normalizedConfig = try {
+                    coreParseConfig(profile.content)
+                } catch (error: Throwable) {
+                    DiagnosticLogger.error(
+                        category = "ENGINE",
+                        event = "HIDDIFY_PROFILE_PARSE_FAILED",
+                        module = TAG,
+                        error = error,
+                        fields = mapOf("configId" to profile.configId, "inputBytes" to profile.contentBytes)
+                    )
+                    throw error
+                }
                 check(normalizedConfig.isNotBlank()) {
                     "Hiddify profile parser returned an empty sing-box configuration"
                 }
-                Log.i(
-                    TAG,
-                    "Hiddify profile normalized id=${profile.configId} " +
-                        "inputBytes=${profile.contentBytes} outputBytes=${normalizedConfig.toByteArray(Charsets.UTF_8).size}"
+                DiagnosticLogger.record(
+                    category = "ENGINE",
+                    event = "HIDDIFY_PROFILE_PARSE_SUCCEEDED",
+                    module = TAG,
+                    fields = mapOf(
+                        "configId" to profile.configId,
+                        "inputBytes" to profile.contentBytes,
+                        "normalizedBytes" to normalizedConfig.toByteArray(Charsets.UTF_8).size
+                    )
                 )
                 coreStart("", normalizedConfig)
                 state = State.STARTED
