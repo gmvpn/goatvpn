@@ -1,16 +1,6 @@
 package com.goatvpn.app
 
-import com.goatvpn.app.engine.NativeXrayBridge
 import com.goatvpn.app.engine.hiddify.GoatHiddifyTestCore
-import com.goatvpn.app.engine.NativeXrayProtectCallback
-import com.goatvpn.app.engine.ISingBoxVpnHost
-import com.goatvpn.app.engine.SingBoxReserveEngineClient
-import com.gmvpn.engine.EngineRoutePlanner
-import com.gmvpn.engine.SubscriptionTextNormalizer
-import com.gmvpn.engine.ShareLinkParser
-import com.gmvpn.engine.SingBoxRenderer
-import com.gmvpn.engine.SingBoxDnsNormalizer
-import com.gmvpn.engine.NativeOutboundRoutingPolicy
 
 import android.content.Context
 import android.content.Intent
@@ -24,7 +14,6 @@ import android.os.Looper
 import android.os.IBinder
 import android.os.Message
 import android.os.Messenger
-import android.os.ParcelFileDescriptor
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
@@ -33,7 +22,6 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
-import java.net.ServerSocket
 import java.net.URL
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -121,7 +109,6 @@ class XrayHealthService : Service() {
         Thread(runnable, "GoatVPN-HealthProbe").apply { isDaemon = true }
     }
     private val activeConnection = AtomicReference<HttpURLConnection?>(null)
-    private val bridgeLeaseAcquired = AtomicBoolean(false)
 
     @Volatile private var reserveConfigId: String? = null
     @Volatile private var reserveSocksPort: Int? = null
@@ -131,14 +118,6 @@ class XrayHealthService : Service() {
     @Volatile private var reserveNetworkHandle: Long? = null
     @Volatile private var reserveShareLinkHash: Int? = null
     @Volatile private var reserveEngine: String? = null
-    @Volatile private var reserveSingBoxClient: SingBoxReserveEngineClient? = null
-    @Volatile private var libXrayInitialized = false
-    private val libXrayInitLock = Any()
-
-    private val dialerController = object : NativeXrayProtectCallback {
-        override fun protectFd(fd: Long): Boolean = protectThroughBridge(fd)
-    }
-
     private val messenger by lazy {
         Messenger(Handler(Looper.getMainLooper()) { message ->
             when (message.what) {
@@ -328,10 +307,6 @@ class XrayHealthService : Service() {
             module = "XrayHealthService",
             fields = mapOf("pid" to android.os.Process.myPid())
         )
-
-        val bound = BridgeConnectionManager.acquire(applicationContext)
-        bridgeLeaseAcquired.set(bound)
-        Log.i(TAG, "BRIDGE_LEASE_REQUESTED acquired=$bound")
 
         Log.i(TAG, "HEALTH_SERVICE_READY process=:xray_health probeBytes=$PROBE_BYTES")
     }
@@ -758,124 +733,6 @@ class XrayHealthService : Service() {
         }
     }
 
-    private fun startSingBoxReserveCore(
-        configId: String,
-        shareLink: String,
-        dnsEndpoint: String,
-        networkHandle: Long?,
-        shareLinkHash: Int
-    ) {
-        val plan = EngineRoutePlanner.plan(shareLink)
-        require(plan.engine == EngineRoutePlanner.Engine.SING_BOX) {
-            "Reserve sing-box runtime cannot represent ${plan.engine}: ${plan.reason}"
-        }
-        // The planner may classify a raw share-link as SING_BOX_JSON after
-        // adapting it. Never feed that original ss:// / vless:// text to
-        // JSONObject; use the exact canonical adapter payload.
-        val canonicalJson = EngineRoutePlanner.toSingBoxConfigJson(shareLink)
-        val root = JSONObject(canonicalJson)
-        DiagnosticLogger.record(
-            category = "ENGINE",
-            event = "RESERVE_CANONICAL_SINGBOX_CONFIG_READY",
-            module = "XrayHealthService",
-            fields = mapOf(
-                "configId" to configId,
-                "inputFormat" to plan.format.name,
-                "routeReason" to plan.reason,
-                "outboundCount" to (root.optJSONArray("outbounds")?.length() ?: 0),
-                "endpointCount" to (root.optJSONArray("endpoints")?.length() ?: 0),
-                "sourceWasJson" to canonicalJson.trimStart().startsWith("{")
-            )
-        )
-        val outbounds = root.optJSONArray("outbounds")
-            ?: throw IllegalArgumentException("Reserve sing-box config has no outbounds")
-        NativeOutboundRoutingPolicy.normalizeSingBoxProxyGroups(outbounds)
-        val endpointTags = root.optJSONArray("endpoints")?.let { endpoints ->
-            (0 until endpoints.length()).mapNotNull { endpoints.optJSONObject(it)?.optString("tag")?.takeIf(String::isNotBlank) }.toSet()
-        }.orEmpty()
-        val selectedTag = NativeOutboundRoutingPolicy.selectSingBoxProxyOutbound(outbounds, endpointTags)
-        val port = ServerSocket(0).use { it.localPort }
-        root.put(
-            "inbounds",
-            JSONArray().put(
-                JSONObject()
-                    .put("type", "socks")
-                    .put("tag", "health-socks-in")
-                    .put("listen", "127.0.0.1")
-                    .put("listen_port", port)
-            )
-        )
-        val route = root.optJSONObject("route") ?: JSONObject().also { root.put("route", it) }
-        NativeOutboundRoutingPolicy.setSingBoxFinal(route, selectedTag, outbounds)
-        route.put("auto_detect_interface", false)
-        route.put("rules", JSONArray())
-        SingBoxDnsNormalizer.normalize(
-            root,
-            remoteDnsDetour = selectedTag,
-            addRemoteDnsWhenMissing = true,
-            bootstrapDnsEndpoint = dnsEndpoint,
-            ipFamily = "AUTO",
-            ensureDnsHijack = false
-        )
-
-        val client = SingBoxReserveEngineClient(applicationContext)
-        reserveSingBoxClient = client
-        reserveCoreRunning = true
-        reserveEngine = "SING_BOX"
-        reserveConfigId = configId
-        reserveSocksPort = port
-        reserveDnsServer = dnsEndpoint
-        reserveNetworkHandle = networkHandle
-        reserveShareLinkHash = shareLinkHash
-
-        val host = object : ISingBoxVpnHost.Stub() {
-            override fun duplicateTunFd(): ParcelFileDescriptor {
-                throw UnsupportedOperationException("Reserve sing-box runtime must not request a TUN")
-            }
-
-            override fun protectSocket(socket: ParcelFileDescriptor): Boolean {
-                return try {
-                    BridgeConnectionManager.protect(socket.fd.toLong())
-                } finally {
-                    runCatching { socket.close() }
-                }
-            }
-
-            override fun recordEngineLog(level: String, message: String) {
-                DiagnosticLogger.record(
-                    category = "ENGINE",
-                    event = "RESERVE_SINGBOX_NATIVE_LOG",
-                    level = level,
-                    module = "XrayHealthService",
-                    message = message.take(2000),
-                    fields = mapOf("configId" to configId)
-                )
-            }
-        }
-        val version = client.start(root.toString(), host)
-        check(client.isRunning()) { "Reserve sing-box runtime did not report running" }
-        val readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-        var socksReady = false
-        while (!socksReady && System.nanoTime() < readyDeadline) {
-            socksReady = isReserveSocksListenerAlive(port)
-            if (!socksReady) Thread.sleep(100L)
-        }
-        if (!socksReady) throw IllegalStateException("Reserve sing-box SOCKS listener did not become ready")
-        DiagnosticLogger.record(
-            category = "HEALTH",
-            event = "RESERVE_HEALTH_CORE_STARTED",
-            module = "XrayHealthService",
-            fields = mapOf(
-                "configId" to configId,
-                "configFingerprint" to EngineCompatibilityStore.fingerprint(shareLink),
-                "engine" to "SING_BOX",
-                "version" to version,
-                "socksPort" to port,
-                "networkHandle" to networkHandle
-            )
-        )
-    }
-
     private fun isReserveSocksListenerAlive(port: Int): Boolean {
         return try {
             Socket().use { socket ->
@@ -909,7 +766,6 @@ class XrayHealthService : Service() {
 
         reserveCoreRunning = false
         reserveEngine = null
-        reserveSingBoxClient = null
         reserveHiddifySession = null
         reserveConfigId = null
         reserveSocksPort = null
@@ -920,85 +776,6 @@ class XrayHealthService : Service() {
         return true
     }
 
-    private fun convertShareLink(shareLink: String): JSONArray {
-        // Keep Reserve lightweight probes on the exact same conversion path
-        // used by full tests and production Xray startup. This also applies
-        // legacy VMess normalization and validates non-empty outbound objects.
-        return XrayConfigConverter.convertShareLinksToOutbounds(
-            links = shareLink,
-            logTag = TAG
-        )
-    }
-
-    private fun getFreePort(): Int {
-        val response = invokeLibXray("getFreePorts", JSONObject().put("count", 1))
-        val ports = response.optJSONObject("data")?.optJSONArray("ports")
-            ?: throw IllegalStateException("No free port returned")
-        if (ports.length() == 0) throw IllegalStateException("No free port available")
-        return ports.getInt(0)
-    }
-
-    private fun invokeLibXray(method: String, payload: JSONObject = JSONObject()): JSONObject {
-        val startedAt = android.os.SystemClock.elapsedRealtime()
-        val trace = method in setOf("runXray", "stopXray", "setDNS", "resetDNS", "getFreePorts")
-        if (trace) DiagnosticLogger.record("ENGINE", "XRAY_HEALTH_NATIVE_CALL_BEGIN", module = "XrayHealthService",
-            fields = mapOf("method" to method, "payloadBytes" to payload.toString().toByteArray(Charsets.UTF_8).size))
-        val request = JSONObject()
-            .put("apiVersion", 3)
-            .put("method", method)
-            .put("payload", payload)
-        try {
-            val response = JSONObject(NativeXrayBridge.invokeNative(request.toString()))
-            if (!response.optBoolean("success")) throw IllegalStateException(response.optString("error", "$method failed"))
-            if (trace) DiagnosticLogger.record("ENGINE", "XRAY_HEALTH_NATIVE_CALL_SUCCEEDED", module = "XrayHealthService",
-                fields = mapOf("method" to method, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt)))
-            return response
-        } catch (error: Throwable) {
-            if (trace) DiagnosticLogger.error("ENGINE", "XRAY_HEALTH_NATIVE_CALL_FAILED", "XrayHealthService", error,
-                mapOf("method" to method, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt)))
-            throw error
-        }
-    }
-
-    private fun ensureLibXrayInitialized() {
-        if (libXrayInitialized) return
-        synchronized(libXrayInitLock) {
-            if (libXrayInitialized) return
-            NativeXrayBridge.registerProtectCallback(dialerController)
-            libXrayInitialized = true
-            Log.i(TAG, "HEALTH_LIBXRAY_INITIALIZED")
-        }
-    }
-
-    private fun ensureBridgeReady() {
-        if (!bridgeLeaseAcquired.get() || !BridgeConnectionManager.awaitReady()) {
-            throw IllegalStateException("Socket-protection bridge is disconnected")
-        }
-    }
-
-
-    private fun protectThroughBridge(fd: Long): Boolean {
-        // Native Core callbacks can arrive after this Service starts teardown.
-        // Use the process-scoped bridge directly rather than this instance's
-        // lease flag; the manager retains the binding for late callbacks.
-        val startedAt = android.os.SystemClock.elapsedRealtime()
-        return try {
-            val result = BridgeConnectionManager.protect(fd)
-            DiagnosticLogger.record("NETWORK", "XRAY_HEALTH_SOCKET_PROTECT_RESULT",
-                level = if (result) "INFO" else "ERROR", module = "XrayHealthService",
-                fields = mapOf("protected" to result, "fdAvailable" to (fd >= 0L),
-                    "bridgeLeaseAcquired" to bridgeLeaseAcquired.get(),
-                    "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt)))
-            result
-        } catch (error: Throwable) {
-            DiagnosticLogger.error("NETWORK", "XRAY_HEALTH_SOCKET_PROTECT_FAILED", "XrayHealthService", error,
-                mapOf("fdAvailable" to (fd >= 0L), "bridgeLeaseAcquired" to bridgeLeaseAcquired.get(),
-                    "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt)))
-            throw error
-        }
-    }
-
-
     private fun finishDestroyCleanup() {
         // This method is called only after the single-thread worker has
         // terminated, so no probe can still be using the Reserve Core.
@@ -1007,16 +784,12 @@ class XrayHealthService : Service() {
             Log.e(TAG, "HEALTH_SERVICE_DESTROY_CORE_STOP_UNCONFIRMED")
         }
         // Keep the process-scoped bridge lease until native shutdown is confirmed.
-        if (stopped && bridgeLeaseAcquired.compareAndSet(true, false)) {
-            BridgeConnectionManager.release()
-        }
     }
 
     override fun onDestroy() {
         activeConnection.getAndSet(null)?.let { runCatching { it.disconnect() } }
 
-        // BridgeConnectionManager owns the binding independently of this Service.
-        // Stop accepting work immediately. If a native operation ignores
+        // Stop accepting work immediately. If an operation ignores
         // interruption, finish core cleanup off the main thread; it no longer
         // owns or retains a ServiceConnection.
         worker.shutdownNow()
