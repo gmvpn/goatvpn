@@ -37,7 +37,7 @@ class ProbeTestRunner(
 ) {
     private val appContext = context.applicationContext
     private val coreExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "GMVPN-Probe-Core").apply { isDaemon = true } }
-    private val corePoisoned: Boolean get() = PROCESS_CORE_POISONED.get()
+    private val corePoisoned: Boolean get() = PROCESS_CORE_POISONED.get() || !hiddifyProbeCore.canRun()
     @Volatile private var healthFailureDetails: String = ""
     private val activeDownloadCall = AtomicReference<Call?>(null)
     private val hiddifyProbeCore = HiddifyProbeCore(appContext) { isNetworkBindingReady() }
@@ -490,152 +490,11 @@ class ProbeTestRunner(
     }
 
 
+    /** Hiddify Probe exposes the local mixed SOCKS listener for identical Health/Speed measurements. */
     private fun runSpeed(core: CoreSession): Result {
-        if (core.engine == "sing-box") {
-            val runtime = core.singBoxRuntime
-                ?: return inconclusive("SPEED", "Sing-box runtime handle is missing for native speed test")
-            return runSingBoxNativeSpeed(runtime)
-        }
+        requireNetworkReady()
+        requireNetworkBindingReady()
         return runSpeedViaSocks(core.port)
-    }
-
-    /**
-     * Hiddify-compatible native speed test for Sing-box only. The Go libbox
-     * method calls the selected Outbound.DialContext directly; Xray retains
-     * its existing SOCKS-based measurement path below.
-     */
-    private fun runSingBoxNativeSpeed(runtime: SingBoxProbeCore.Session): Result {
-        requireNetworkReady()
-        requireNetworkBindingReady()
-        val targetBytes = ProbeSpeedPolicy.SINGBOX_PROXY_TARGET_BYTES
-        ProbeCrashLog.mark(
-            appContext,
-            "SINGBOX_SPEED_STAGE_START route=NATIVE_OUTBOUND outbound=${runtime.outboundTag} " +
-                "target=CLOUDFLARE targetBytes=$targetBytes timeoutMs=${ProbeSpeedPolicy.hiddifyTimeoutMillis(targetBytes)}"
-        )
-        val networkLost = java.util.concurrent.atomic.AtomicBoolean(false)
-        val networkGuard = Executors.newSingleThreadScheduledExecutor { runnable ->
-            Thread(runnable, "GMVPN-Probe-SingBox-NetworkGuard").apply { isDaemon = true }
-        }
-        val networkGuardTask = networkGuard.scheduleAtFixedRate({
-            try {
-                if (!isNetworkBindingReady() && networkLost.compareAndSet(false, true)) {
-                    ProbeCrashLog.mark(
-                        appContext,
-                        "SINGBOX_NATIVE_SPEED_ABORT reason=selected-direct-network-binding-changed"
-                    )
-                    singBoxCore.abortSpeedTest(runtime)
-                }
-            } catch (error: Throwable) {
-                if (networkLost.compareAndSet(false, true)) {
-                    ProbeCrashLog.mark(
-                        appContext,
-                        "SINGBOX_NATIVE_SPEED_ABORT reason=network-guard-error type=${error.javaClass.simpleName}"
-                    )
-                    singBoxCore.abortSpeedTest(runtime)
-                }
-            }
-        }, 250L, 250L, TimeUnit.MILLISECONDS)
-        var primary: SingBoxProbeCore.NativeSpeedMeasurement? = null
-        var nativeError: Exception? = null
-        try {
-            primary = singBoxCore.downloadSpeedTest(runtime, targetBytes)
-        } catch (error: Exception) {
-            nativeError = error
-        } finally {
-            networkGuardTask.cancel(true)
-            networkGuard.shutdownNow()
-        }
-        if (networkLost.get()) {
-            return inconclusive("SPEED", "Selected direct network changed during native Sing-box download; measurement discarded")
-        }
-        if (nativeError != null) {
-            val message = nativeError.message ?: nativeError.javaClass.simpleName
-            ProbeCrashLog.mark(
-                appContext,
-                "SINGBOX_NATIVE_SPEED_CALL_FAILED outbound=${runtime.outboundTag} " +
-                    "errorType=${nativeError.javaClass.simpleName} reason=${message.take(300)}"
-            )
-            if (message.contains("NATIVE_SPEED_API_UNAVAILABLE") ||
-                message.contains("NATIVE_SPEED_LOCAL_ERROR") ||
-                message.contains("NATIVE_SPEED_EMPTY_RESULT")
-            ) {
-                return inconclusive("SPEED", message)
-            }
-            return singBoxSpeedFailure(
-                bytes = 0L,
-                speedKbps = null,
-                ttfbMs = null,
-                reason = message
-            )
-        }
-        val measured = primary
-            ?: return inconclusive("SPEED", "Native Sing-box speed test returned no measurement")
-        val speedKbps = measured.speedBytesPerSecond.takeIf { it > 0.0 }?.div(1000.0)
-        ProbeCrashLog.mark(
-            appContext,
-            "SPEED_TARGET_RESULT target=CLOUDFLARE route=NATIVE_OUTBOUND complete=${measured.complete} " +
-                "bytes=${measured.bytesRead}/$targetBytes speedKbps=$speedKbps ttfbMs=${measured.ttfbMs} " +
-                "transferMs=${measured.transferMs} status=${measured.statusCode} " +
-                "warmupBytes=${measured.warmupBytes} countedBytes=${measured.countedBytes} " +
-                "timeoutMs=${measured.timeoutMs} reason=${measured.error?.take(300)}"
-        )
-        if (measured.complete && measured.bytesRead > 0L) {
-            val partialNote = if (measured.bytesRead < targetBytes) {
-                "Accepted partial transfer: ${measured.bytesRead}/$targetBytes bytes (>50%)"
-            } else null
-            return Result(
-                "SPEED", "PASS", null, "CLOUDFLARE", speedKbps, null,
-                speedKbps, null, measured.bytesRead, measured.ttfbMs, partialNote
-            )
-        }
-        return singBoxSpeedFailure(
-            bytes = measured.bytesRead,
-            speedKbps = speedKbps,
-            ttfbMs = measured.ttfbMs.takeIf { it > 0L },
-            reason = measured.error ?: "Native Cloudflare transfer ended without a complete response"
-        )
-    }
-
-    private fun singBoxSpeedFailure(
-        bytes: Long,
-        speedKbps: Double?,
-        ttfbMs: Long?,
-        reason: String
-    ): Result {
-        requireNetworkReady()
-        requireNetworkBindingReady()
-        val directPrimary = download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
-        val direct = if (directPrimary.complete) directPrimary else {
-            val alternate = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null, useRange = true)
-            if (alternate.complete ||
-                (alternate.speedKbps ?: 0.0) > (directPrimary.speedKbps ?: 0.0)
-            ) alternate else directPrimary
-        }
-        val directHealthy = direct.complete
-        val status = if (directHealthy) "FAIL" else "INCONCLUSIVE"
-        ProbeCrashLog.mark(
-            appContext,
-            "SINGBOX_SPEED_DIRECT_CONTROL directControlPassed=$directHealthy directBytes=${direct.bytes} " +
-                "directSpeedKbps=${direct.speedKbps} proxyBytes=$bytes proxySpeedKbps=$speedKbps"
-        )
-        return Result(
-            type = "SPEED",
-            status = status,
-            directHealthy = directHealthy,
-            selectedTarget = if (bytes > 0L) "CLOUDFLARE" else null,
-            speedKbps = speedKbps,
-            directSpeedKbps = direct.speedKbps,
-            target1SpeedKbps = speedKbps,
-            target2SpeedKbps = null,
-            bytesRead = bytes,
-            ttfbMs = ttfbMs ?: direct.ttfbMs,
-            reason = if (directHealthy) {
-                "Native Sing-box Cloudflare download did not exceed 50% while direct download control passed: $reason"
-            } else {
-                "Native Sing-box Cloudflare download did not exceed 50%; direct download control also failed: $reason"
-            }
-        )
     }
 
     private fun runSpeedViaSocks(port: Int): Result {
@@ -791,53 +650,20 @@ class ProbeTestRunner(
             "CORE_STOP_REQUEST engine=${session.engine} port=${session.port} interruptedBeforeStop=$interruptedBeforeStop"
         )
         return try {
-            val closeRequested = session.hiddifyRuntime?.let { hiddifyProbeCore.stop(it) } ?: false
-            val stopped = closeRequested && !isSocksReady(session.port)
+            val stopped = session.hiddifyRuntime?.let { hiddifyProbeCore.stop(it) } ?: false
+            if (!stopped) PROCESS_CORE_POISONED.set(true)
             ProbeCrashLog.mark(
                 appContext,
                 "CORE_STOP_VERIFICATION engine=${session.engine} port=${session.port} stopped=$stopped"
             )
-            if (!stopped) {
-                PROCESS_CORE_POISONED.set(true)
-                Log.e(TAG, "CORE_STOP_UNVERIFIED engine=${session.engine} port=${session.port}")
-            }
-            stopped
-        } catch (error: Exception) {
-            PROCESS_CORE_POISONED.set(true)
-            ProbeCrashLog.recordException(
-                appContext,
-                "CORE_STOP_FAILED engine=${session.engine} port=${session.port}",
-                error
-            )
-            false
-        } finally {
-            if (interruptedBeforeStop) Thread.currentThread().interrupt()
-        }
-    }
-
-
-        val interruptedBeforeStop = Thread.interrupted()
-        ProbeCrashLog.mark(
-            appContext,
-            "CORE_STOP_REQUEST engine=${session.engine} port=${session.port} interruptedBeforeStop=$interruptedBeforeStop"
-        )
-        return try {
-            val closeRequested = when (session.engine) {
-                "sing-box" -> session.singBoxRuntime?.let { singBoxCore.stop(it) } ?: false
-                "xray" -> xrayProbeCore.stop()
-                else -> false
-            }
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (System.nanoTime() < deadline && isSocksReady(session.port)) {
-                Thread.sleep(100L)
-            }
-            val stopped = closeRequested && !isSocksReady(session.port)
-            ProbeCrashLog.mark(appContext, "CORE_STOP_VERIFICATION engine=${session.engine} port=${session.port} stopped=$stopped")
             if (!stopped) Log.e(TAG, "CORE_STOP_UNVERIFIED engine=${session.engine} port=${session.port}")
             stopped
         } catch (error: Exception) {
+            PROCESS_CORE_POISONED.set(true)
             ProbeCrashLog.recordException(appContext, "CORE_STOP_FAILED engine=${session.engine} port=${session.port}", error)
             false
+        } finally {
+            if (interruptedBeforeStop) Thread.currentThread().interrupt()
         }
     }
 
