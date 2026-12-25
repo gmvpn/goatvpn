@@ -17,11 +17,15 @@ import java.io.File
 internal object GoatHiddifySetupOptions {
     const val MODE_OLD = 0
 
-    fun create(context: Context): SetupOptions {
+    fun create(context: Context, storageNamespace: String? = null): SetupOptions {
         val appContext = context.applicationContext
-        val baseDir = appContext.filesDir
-        val workingDir = appContext.getExternalFilesDir(null) ?: appContext.filesDir
-        val tempDir = appContext.cacheDir
+        val baseRoot = appContext.filesDir
+        val workingRoot = appContext.getExternalFilesDir(null) ?: appContext.filesDir
+        val tempRoot = appContext.cacheDir
+        val namespace = storageNamespace?.trim()?.takeIf { it.isNotEmpty() }
+        val baseDir = namespace?.let { File(baseRoot, it) } ?: baseRoot
+        val workingDir = namespace?.let { File(workingRoot, it) } ?: workingRoot
+        val tempDir = namespace?.let { File(tempRoot, it) } ?: tempRoot
 
         listOf(baseDir, workingDir, tempDir).distinctBy { it.absolutePath }.forEach { directory ->
             check(directory.exists() || directory.mkdirs()) {
