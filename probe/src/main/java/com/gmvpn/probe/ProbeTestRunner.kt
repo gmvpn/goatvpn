@@ -40,8 +40,7 @@ class ProbeTestRunner(
     private val corePoisoned: Boolean get() = PROCESS_CORE_POISONED.get()
     @Volatile private var healthFailureDetails: String = ""
     private val activeDownloadCall = AtomicReference<Call?>(null)
-    private val singBoxCore = SingBoxProbeCore(appContext)
-    private val xrayProbeCore = XrayProbeCore(appContext)
+    private val hiddifyProbeCore = HiddifyProbeCore(appContext) { isNetworkBindingReady() }
 
     data class Result(
         val type: String,
@@ -95,7 +94,7 @@ class ProbeTestRunner(
         val reason: String?
     )
 
-    private data class CoreSession(val port: Int, val engine: String, val singBoxRuntime: SingBoxProbeCore.Session? = null)
+    private data class CoreSession(val port: Int, val engine: String, val hiddifyRuntime: HiddifyProbeCore.Session? = null)
 
     companion object {
         private const val TAG = "GMVPNProbeRunner"
@@ -746,215 +745,77 @@ class ProbeTestRunner(
      * - libXray is used only when the link cannot be represented by the current
      *   GM/sing-box adapter. Native startup failures are never retried in Xray.
      */
+    /**
+     * Every Probe config now uses the same pinned Hiddify Core parser and
+     * runtime as the production VPN. The Probe APK is a separate Android app
+     * process already bound to its selected physical Wi-Fi/cellular Network;
+     * Hiddify's default non-TUN mode exposes a local mixed/SOCKS listener.
+     */
     private fun startCore(shareLink: String): CoreSession {
         requireNetworkReady()
         val inputHash = MessageDigest.getInstance("SHA-256")
             .digest(shareLink.toByteArray()).joinToString("") { "%02x".format(it) }
-        ProbeCrashLog.mark(appContext, "CORE_INPUT_ANALYSIS_BEGIN chars=${shareLink.length} sha256=$inputHash")
-
-        // Native JSON is classified by its outbound schema, not by filename
-        // or a brittle first-field assumption. Both full configs and single
-        // outbound documents are supported.
-        val normalizedShareText = SubscriptionTextNormalizer.decode(shareLink)
-        val wireGuardConfig = WireGuardConfigParser.parse(normalizedShareText)
-        val yamlOrClashConfig = if (wireGuardConfig == null) ClashYamlParser.parse(normalizedShareText) else null
-        val extendedSingBoxConfig = if (wireGuardConfig == null && yamlOrClashConfig == null)
-            com.gmvpn.engine.SingBoxSubscriptionAdapter.parse(normalizedShareText) else null
-        val extendedXrayConfig = if (wireGuardConfig == null && yamlOrClashConfig == null && extendedSingBoxConfig == null)
-            ExtendedXrayUriParser.parse(normalizedShareText) else null
-        val nativeConfigText = wireGuardConfig ?: yamlOrClashConfig ?: extendedSingBoxConfig ?: extendedXrayConfig ?: normalizedShareText
-        val nativeConfig = NativeConfigClassifier.classify(nativeConfigText)
         ProbeCrashLog.mark(
             appContext,
-            "CORE_INPUT_CLASSIFIED decodedChars=${normalizedShareText.length} wireGuard=${wireGuardConfig != null} yamlOrClash=${yamlOrClashConfig != null} " +
-                "singBoxAdapter=${extendedSingBoxConfig != null} xrayAdapter=${extendedXrayConfig != null} nativeKind=${nativeConfig?.kind ?: "SHARE_URI_OR_UNKNOWN"}"
+            "ENGINE_ROUTE selected=hiddify mode=unified-profile-parser sha256=$inputHash"
         )
-        if (nativeConfig?.kind == NativeConfigClassifier.Kind.SING_BOX) {
-            ProbeCrashLog.mark(appContext, "ENGINE_ROUTE selected=sing-box mode=native-json")
-            val runtime = singBoxCore.startRawConfig(nativeConfigText)
-            val session = CoreSession(runtime.port, "sing-box", runtime)
-            try {
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-                while (System.nanoTime() < deadline) {
-                    requireNetworkReady()
-                    if (isSocksReady(session.port)) {
-                        ProbeCrashLog.mark(appContext, "CORE_READY engine=sing-box mode=native-json port=${session.port}")
-                        return session
-                    }
-                    Thread.sleep(100L)
-                }
-                throw IllegalStateException("sing-box native JSON SOCKS listener did not become ready")
-            } catch (error: Exception) {
-                if (!stopCore(session)) {
-                    PROCESS_CORE_POISONED.set(true)
-                    throw IllegalStateException("sing-box native JSON startup failed and shutdown is unconfirmed", error)
-                }
-                throw error
-            }
-        }
-        if (nativeConfig?.kind == NativeConfigClassifier.Kind.XRAY) {
-            ProbeCrashLog.mark(appContext, "ENGINE_ROUTE selected=xray mode=native-json")
-            val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val boundNetwork = connectivity.boundNetworkForProcess
-                ?: throw IllegalStateException("Probe has no process-bound direct Network for Xray JSON")
-            val runtime = xrayProbeCore.startRawConfig(nativeConfigText, boundNetwork)
-            val session = CoreSession(runtime.port, "xray")
-            try {
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-                while (System.nanoTime() < deadline) {
-                    requireNetworkReady()
-                    if (isSocksReady(session.port)) {
-                        ProbeCrashLog.mark(appContext, "CORE_READY engine=xray mode=native-json port=${session.port}")
-                        return session
-                    }
-                    Thread.sleep(100L)
-                }
-                throw IllegalStateException("Xray native JSON SOCKS listener did not become ready")
-            } catch (error: Exception) {
-                if (!stopCore(session)) {
-                    PROCESS_CORE_POISONED.set(true)
-                    throw IllegalStateException("Xray native JSON startup failed and shutdown is unconfirmed", error)
-                }
-                throw error
-            }
-        }
-        var descriptor: Map<String, Any?>? = null
-        var audit: ProbeEngineShadow.Audit? = null
-        var singBoxCapabilityFailure: String? = null
-        // Keep the locally decoded VMess outbound for lossless Xray fallback.
-        val legacyVmessOutbound = runCatching {
-            LegacyVmessDecoder.buildLegacyVmessOutbound(normalizedShareText)
-        }.onFailure { error ->
-            ProbeCrashLog.mark(appContext, "LEGACY_VMESS_DECODE_FAILED type=${error.javaClass.simpleName} message=${(error.message ?: "").take(120)}")
-        }.getOrNull()
-
+        val runtime = hiddifyProbeCore.start(shareLink)
+        val session = CoreSession(runtime.port, "hiddify", runtime)
         try {
-            descriptor = if (legacyVmessOutbound != null) {
-                ProbeEngineShadow.descriptorFromParserOutbound(legacyVmessOutbound)
-            } else {
-                ShareLinkParser.parseDescriptor(LegacyVmessDecoder.normalizeShareText(normalizedShareText))
-            }
-            audit = ProbeEngineShadow.auditDescriptor(descriptor)
-            ProbeCrashLog.mark(
-                appContext,
-                "ENGINE_CAPABILITY_CHECK engine=sing-box protocol=${descriptor["protocol"]} status=${audit.status} code=${audit.errorCode ?: "none"} field=${audit.errorField ?: "none"}"
-            )
-            if (audit.status != "RENDERED") {
-                singBoxCapabilityFailure = "${audit.errorCode ?: audit.status}:${audit.errorField ?: "unknown"}"
-            }
-        } catch (error: Exception) {
-            // Parsing is a local capability check. Let the Xray converter make
-            // an independent attempt; conversion errors remain INCONCLUSIVE.
-            singBoxCapabilityFailure = error.javaClass.simpleName + ":" +
-                (error.message ?: "sing-box adapter rejected the link").take(160)
-            ProbeCrashLog.mark(
-                appContext,
-                "ENGINE_CAPABILITY_CHECK engine=sing-box status=UNAVAILABLE errorType=${error.javaClass.simpleName}"
-            )
-        }
-
-        if (descriptor != null && audit?.status == "RENDERED") {
-            try {
-                singBoxCore.validateDescriptor(descriptor)
-            } catch (error: Exception) {
-                singBoxCapabilityFailure = "LIBBOX_CONFIG_REJECTED:" + error.javaClass.simpleName
-                ProbeCrashLog.mark(
-                    appContext,
-                    "ENGINE_CAPABILITY_CHECK engine=sing-box status=CONFIG_REJECTED errorType=${error.javaClass.simpleName}"
-                )
-                descriptor = null
-            }
-        }
-
-        if (descriptor != null && audit?.status == "RENDERED") {
-            val d = descriptor
-            val realityKey = d["publicKey"]?.toString()
-            val realityKeyFingerprint = if (realityKey.isNullOrBlank()) "none" else
-                MessageDigest.getInstance("SHA-256").digest(realityKey.toByteArray(Charsets.UTF_8))
-                    .take(6).joinToString("") { "%02x".format(it) }
-            val realityShortIdLength = d["shortId"]?.toString()?.length ?: 0
-            ProbeCrashLog.mark(
-                appContext,
-                "GM_ENGINE_RENDER status=RENDERED protocol=${d["protocol"]} engineVersion=1.14.9 " +
-                    "realityKeyFingerprint=$realityKeyFingerprint realityShortIdLength=$realityShortIdLength"
-            )
-            var session: CoreSession? = null
-            try {
-                val runtime = singBoxCore.start(d)
-                session = CoreSession(runtime.port, "sing-box", runtime)
-                ProbeCrashLog.mark(appContext, "CORE_START_REQUEST engine=sing-box port=${session.port} protocol=${d["protocol"]}")
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
-                while (System.nanoTime() < deadline) {
-                    requireNetworkReady()
-                    if (isSocksReady(session.port)) {
-                        ProbeCrashLog.mark(appContext, "CORE_READY engine=sing-box port=${session.port}")
-                        return session
-                    }
-                    Thread.sleep(100L)
-                }
-                throw IllegalStateException("sing-box did not open a working SOCKS5 listener on port ${session.port}")
-            } catch (error: Exception) {
-                if (session != null && !stopCore(session)) {
-                    PROCESS_CORE_POISONED.set(true)
-                    throw IllegalStateException("sing-box startup failed and native shutdown is unconfirmed; Xray fallback is unsafe", error)
-                }
-                singBoxCapabilityFailure = "LIBBOX_RUNTIME_START_FAILED:" +
-                    error.javaClass.simpleName + ":" + (error.message ?: "no SOCKS listener").take(180)
-                ProbeCrashLog.mark(
-                    appContext,
-                    "ENGINE_RUNTIME_FALLBACK engine=sing-box status=FAILED cleanupVerified=${session == null || !isSocksReady(session.port)} " +
-                        "reason=${singBoxCapabilityFailure?.take(240)}"
-                )
-            }
-        }
-
-        ProbeCrashLog.mark(
-            appContext,
-            "ENGINE_FALLBACK_REQUEST from=sing-box to=xray reason=${singBoxCapabilityFailure ?: "descriptor-not-renderable"}"
-        )
-        requireNetworkReady()
-        val connectivity = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        val boundNetwork = connectivity.boundNetworkForProcess
-            ?: throw IllegalStateException("Probe has no process-bound direct Network for Xray fallback")
-        val xraySession = if (legacyVmessOutbound != null) {
-            // The local decoder carries two Probe-only adapter hints which
-            // are not fields in native Xray JSON. Strip them before handing
-            // the outbound to libXray; preserve all protocol settings.
-            val nativeXrayOutbound = JSONObject(legacyVmessOutbound.toString()).apply {
-                remove("transportAlpnOverride")
-                remove("transportHttpMethod")
-            }
-            val rawXrayConfig = JSONObject()
-                .put("log", JSONObject().put("loglevel", "warning"))
-                .put("outbounds", org.json.JSONArray().put(nativeXrayOutbound))
-                .toString()
-            ProbeCrashLog.mark(appContext, "XRAY_FALLBACK_SOURCE local-legacy-vmess-json outboundCount=1")
-            xrayProbeCore.startRawConfig(rawXrayConfig, boundNetwork)
-        } else {
-            xrayProbeCore.start(normalizedShareText, boundNetwork)
-        }
-        val session = CoreSession(xraySession.port, "xray")
-        try {
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
             while (System.nanoTime() < deadline) {
                 requireNetworkReady()
                 if (isSocksReady(session.port)) {
-                    ProbeCrashLog.mark(appContext, "CORE_READY engine=xray port=${session.port}")
+                    ProbeCrashLog.mark(
+                        appContext,
+                        "CORE_READY engine=hiddify port=${session.port} profileSha256=${runtime.profileSha256}"
+                    )
                     return session
                 }
                 Thread.sleep(100L)
             }
-            throw IllegalStateException("Xray did not open a working SOCKS5 listener on port ${session.port}")
+            throw IllegalStateException("Hiddify Probe SOCKS listener did not remain ready")
         } catch (error: Exception) {
             if (!stopCore(session)) {
                 PROCESS_CORE_POISONED.set(true)
-                throw IllegalStateException("Xray startup failed and native shutdown is unconfirmed", error)
+                throw IllegalStateException("Hiddify Probe startup failed and Core shutdown is unconfirmed", error)
             }
             throw error
         }
     }
 
     private fun stopCore(session: CoreSession): Boolean {
+        val interruptedBeforeStop = Thread.interrupted()
+        ProbeCrashLog.mark(
+            appContext,
+            "CORE_STOP_REQUEST engine=${session.engine} port=${session.port} interruptedBeforeStop=$interruptedBeforeStop"
+        )
+        return try {
+            val closeRequested = session.hiddifyRuntime?.let { hiddifyProbeCore.stop(it) } ?: false
+            val stopped = closeRequested && !isSocksReady(session.port)
+            ProbeCrashLog.mark(
+                appContext,
+                "CORE_STOP_VERIFICATION engine=${session.engine} port=${session.port} stopped=$stopped"
+            )
+            if (!stopped) {
+                PROCESS_CORE_POISONED.set(true)
+                Log.e(TAG, "CORE_STOP_UNVERIFIED engine=${session.engine} port=${session.port}")
+            }
+            stopped
+        } catch (error: Exception) {
+            PROCESS_CORE_POISONED.set(true)
+            ProbeCrashLog.recordException(
+                appContext,
+                "CORE_STOP_FAILED engine=${session.engine} port=${session.port}",
+                error
+            )
+            false
+        } finally {
+            if (interruptedBeforeStop) Thread.currentThread().interrupt()
+        }
+    }
+
+
         val interruptedBeforeStop = Thread.interrupted()
         ProbeCrashLog.mark(
             appContext,
