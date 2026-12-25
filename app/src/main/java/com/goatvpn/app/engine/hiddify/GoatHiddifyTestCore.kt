@@ -12,6 +12,7 @@ import com.hiddify.core.close as coreClose
 import com.hiddify.core.setCoreStoppedListener
 import com.hiddify.core.setupWithPlatform as coreSetupWithPlatform
 import com.hiddify.core.start as coreStart
+import com.hiddify.core.parseConfig as coreParseConfig
 import com.hiddify.core.stop as coreStop
 import com.hiddify.core.setRuntimeOptions as coreSetRuntimeOptions
 import java.net.InetSocketAddress
@@ -131,10 +132,30 @@ internal class GoatHiddifyTestCore(
         )
 
         try {
-            // Hiddify's pinned parser is the single input path for links,
-            // Xray JSON, Clash YAML, sing-box JSON and supported subscriptions.
-            // DefaultHiddifyOptions uses EnableTun=false and MixedPort=12334.
-            coreStart("", rawProfile)
+            // Start() on the pinned FFI only accepts normalized sing-box JSON.
+            // Convert links / Xray JSON / Clash YAML / sing-box JSON through the
+            // exact Hiddify parser used by the production Core.
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = "HIDDIFY_PROFILE_PARSE_BEGIN",
+                module = TAG,
+                fields = mapOf("profileSha256" to digest, "inputChars" to rawProfile.length)
+            )
+            val normalizedConfig = coreParseConfig(rawProfile)
+            check(normalizedConfig.isNotBlank()) {
+                "Hiddify profile parser returned an empty sing-box configuration"
+            }
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = "HIDDIFY_PROFILE_PARSE_SUCCEEDED",
+                module = TAG,
+                fields = mapOf(
+                    "profileSha256" to digest,
+                    "inputChars" to rawProfile.length,
+                    "normalizedChars" to normalizedConfig.length
+                )
+            )
+            coreStart("", normalizedConfig)
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
             while (System.nanoTime() < deadline) {
                 check(!coreStopped.get()) { "Hiddify test Core stopped during startup" }
