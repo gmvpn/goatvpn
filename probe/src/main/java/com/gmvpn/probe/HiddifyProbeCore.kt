@@ -12,6 +12,7 @@ import com.hiddify.core.close as coreClose
 import com.hiddify.core.setCoreStoppedListener
 import com.hiddify.core.setupWithPlatform as coreSetupWithPlatform
 import com.hiddify.core.start as coreStart
+import com.hiddify.core.parseConfig as coreParseConfig
 import com.hiddify.core.stop as coreStop
 import com.hiddify.core.setRuntimeOptions as coreSetRuntimeOptions
 import java.net.InetSocketAddress
@@ -129,10 +130,21 @@ internal class HiddifyProbeCore(
         )
 
         try {
-            // Hiddify's pinned parser handles share links, Xray JSON, Clash YAML,
-            // sing-box JSON and supported subscription text in one path.
-            // DefaultHiddifyOptions has EnableTun=false and MixedPort=12334.
-            coreStart("", rawProfile)
+            // The pinned FFI Start() accepts normalized sing-box JSON only.
+            // Use the same Hiddify-native parser path as production and test cores.
+            ProbeCrashLog.mark(
+                app,
+                "HIDDIFY_PROBE_PROFILE_PARSE_BEGIN profileSha256=$digest inputChars=${rawProfile.length}"
+            )
+            val normalizedConfig = coreParseConfig(rawProfile)
+            check(normalizedConfig.isNotBlank()) {
+                "Hiddify profile parser returned an empty sing-box configuration"
+            }
+            ProbeCrashLog.mark(
+                app,
+                "HIDDIFY_PROBE_PROFILE_PARSE_SUCCEEDED profileSha256=$digest normalizedChars=${normalizedConfig.length}"
+            )
+            coreStart("", normalizedConfig)
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
             while (System.nanoTime() < deadline) {
                 check(isNetworkReady()) { "Probe physical network binding was lost during Hiddify start" }
