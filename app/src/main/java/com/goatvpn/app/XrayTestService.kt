@@ -4410,6 +4410,7 @@ class XrayTestService : VpnService() {
                             }
 
                             testCancelled.set(true)
+                            hiddifyTestCore.cancelStart()
 
                             Log.w(
                                 TAG,
@@ -5197,6 +5198,7 @@ class XrayTestService : VpnService() {
         synchronized(testStateLock) {
             testCancelled.set(true)
         }
+        hiddifyTestCore.cancelStart()
 
         cancelActiveDownloadRpc("SERVICE_DESTROYED")
         activeDownloadConnection.getAndSet(null)?.disconnect()
