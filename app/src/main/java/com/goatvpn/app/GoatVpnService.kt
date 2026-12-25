@@ -1508,8 +1508,8 @@ class GoatVpnService : VpnService() {
         hiddifyTrafficMonitor = null
     }
 
-    private suspend fun stopHiddifyCoreSafely(): Boolean {
-        return try {
+    private fun stopHiddifyCoreSafely(): Boolean = runBlocking {
+        try {
             stopHiddifyTrafficMonitor()
             hiddifyEngineSession?.stopAndClose()
             val stopped = hiddifyPlatformInterface?.isTunEstablished != true
