@@ -46,6 +46,7 @@ class GoatHiddifyPlatformInterface(
     private val vpnService: VpnService,
     private val preferredPhysicalNetwork: () -> Network? = { null },
     private val onTunEstablished: () -> Unit = {},
+    private val allowTun: Boolean = true,
 ) : PlatformInterface, AutoCloseable {
 
     @Volatile
@@ -105,6 +106,7 @@ class GoatHiddifyPlatformInterface(
         get() = coreTun?.fileDescriptor?.valid() == true
 
     override fun openTun(options: TunOptions): Int {
+        check(allowTun) { "TUN creation is disabled for this Hiddify non-VPN runtime" }
         check(coreTun == null) { "Hiddify Core requested a TUN while one is already open" }
         val builder = vpnService.Builder()
             .setSession("GoatVPN")
