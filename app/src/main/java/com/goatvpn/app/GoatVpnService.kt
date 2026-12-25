@@ -732,6 +732,16 @@ class GoatVpnService : VpnService() {
     }
 
     /**
+     * Attach the service-owned Hiddify platform adapter. The caller must only
+     * attach it after Core setup is serialized and must detach it after Core
+     * shutdown; this method does not alter the currently active legacy engine.
+     */
+    private fun attachHiddifyPlatformInterface(adapter: GoatHiddifyPlatformInterface?) {
+        hiddifyPlatformInterface = adapter
+        adapter?.publishPhysicalNetworkChanged(preferredPhysicalNetwork)
+    }
+
+    /**
      * Forward physical-network handovers to Hiddify only when its adapter is
      * owned by this service. The legacy engines remain untouched.
      */
