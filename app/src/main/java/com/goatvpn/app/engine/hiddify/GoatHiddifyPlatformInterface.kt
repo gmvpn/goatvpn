@@ -50,6 +50,8 @@ class GoatHiddifyPlatformInterface(
     @Volatile
     private var defaultInterfaceListener: InterfaceUpdateListenerRef? = null
 
+    private val localDnsTransport = GoatHiddifyLocalDnsTransport(preferredPhysicalNetwork)
+
     /**
      * Called by GoatVpnService's existing physical-network monitor after a
      * Wi-Fi/cellular handover. Never use ConnectivityManager.activeNetwork
@@ -239,7 +241,7 @@ class GoatHiddifyPlatformInterface(
     }
 
     override fun includeAllNetworks(): Boolean = false
-    override fun localDNSTransport(): LocalDNSTransport? = null
+    override fun localDNSTransport(): LocalDNSTransport = localDnsTransport
     override fun readWIFIState(): WIFIState = WIFIState("", "")
     override fun registerMyInterface(name: String) = Unit
     override fun clearDNSCache() = Unit
