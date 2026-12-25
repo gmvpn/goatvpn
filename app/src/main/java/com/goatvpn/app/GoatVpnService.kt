@@ -3049,7 +3049,8 @@ class GoatVpnService : VpnService() {
     ): Boolean = configSwitchMutex.withLock {
         val switchStartedAt = System.currentTimeMillis()
         DiagnosticLogger.record(
-            category = "SWITCH", event = "ACTIVE_SWITCH_REQUESTED",
+            category = "SWITCH",
+            event = "ACTIVE_SWITCH_REQUESTED",
             module = "GoatVpnService",
             fields = mapOf(
                 "oldActiveId" to activeConfigId,
@@ -3058,64 +3059,34 @@ class GoatVpnService : VpnService() {
                 "allowPersistedCandidate" to allowPersistedCandidate,
                 "allowFormerActiveAsReserve" to allowFormerActiveAsReserve,
                 "vpnReady" to connectionStarted,
-                "tunAvailable" to (tunInterface != null)
+                "hiddifyPlatformAttached" to (hiddifyPlatformInterface != null),
+                "legacyTunOpen" to (tunInterface?.fileDescriptor?.valid() == true)
             )
         )
 
-        if (!connectionStarted || (tunInterface == null && hiddifyPlatformInterface == null)) {
-            Log.e("GoatVPN", "Cannot switch config: VPN service/platform adapter is not connected")
+        if (!connectionStarted || hiddifyPlatformInterface == null || hiddifyEngineSession == null) {
+            Log.e("GoatVPN", "HIDDIFY_SWITCH_REJECTED serviceOrSessionNotReady=true")
             return@withLock false
         }
-
         if (!isSupportedConfig(newConfig.config)) {
-            Log.e(
-                "GoatVPN",
-                "Unsupported replacement config id=${newConfig.id}"
-            )
+            Log.e("GoatVPN", "HIDDIFY_SWITCH_REJECTED blankOrOversizedProfile id=${newConfig.id}")
             return@withLock false
         }
 
-        val latestConfig = configDao.getConfigById(newConfig.id)
-
-        if (latestConfig == null) {
-            Log.e(
-                "GoatVPN",
-                "Cannot switch: config not found id=${newConfig.id}"
-            )
+        val candidate = configDao.getConfigById(newConfig.id) ?: run {
+            Log.e("GoatVPN", "HIDDIFY_SWITCH_REJECTED configNotFound id=${newConfig.id}")
             return@withLock false
         }
-
         val previousBootstrapState = configDao.getBootstrapState()
         val isSavedActiveCandidate =
-            allowPersistedCandidate &&
-                previousBootstrapState?.activeConfigId == latestConfig.id
-
-        val testStatus = latestConfig.lastOverallTestStatus
-        val downloadSpeed = latestConfig.downloadSpeedKbps
-
-        val eligibleStatus =
-            testStatus == "PASS" || testStatus == "SLOW"
-
-        // PASS/SLOW status is the eligibility gate. The configured 40 KB/s
-        // threshold classifies SLOW; it is not a separate eviction rule here.
-        val validSpeed =
-            downloadSpeed != null &&
-                downloadSpeed.isFinite() &&
-                downloadSpeed > 0.0
-
-        val normalEligibility =
-            eligibleStatus && validSpeed
-
-        val bootstrapEligibility =
-            allowBootstrapSwitch &&
-                eligibleStatus &&
-                validSpeed
-
-        // A persisted role is not proof of health. The previous build restored
-        // an Active that had already failed every sing-box test, then advertised
-        // CORE_RUNNING merely because the native process started.
-        val persistedCandidateEligibility =
-            isSavedActiveCandidate && eligibleStatus && validSpeed
+            allowPersistedCandidate && previousBootstrapState?.activeConfigId == candidate.id
+        val testStatus = candidate.lastOverallTestStatus
+        val downloadSpeed = candidate.downloadSpeedKbps
+        val eligibleStatus = testStatus == "PASS" || testStatus == "SLOW"
+        val validSpeed = downloadSpeed != null && downloadSpeed.isFinite() && downloadSpeed > 0.0
+        val normalEligibility = eligibleStatus && validSpeed
+        val bootstrapEligibility = allowBootstrapSwitch && eligibleStatus && validSpeed
+        val persistedCandidateEligibility = isSavedActiveCandidate && eligibleStatus && validSpeed
 
         if (isSavedActiveCandidate && !persistedCandidateEligibility) {
             DiagnosticLogger.record(
@@ -3124,32 +3095,27 @@ class GoatVpnService : VpnService() {
                 level = "WARN",
                 module = "GoatVpnService",
                 fields = mapOf(
-                    "configId" to latestConfig.id,
+                    "configId" to candidate.id,
                     "historicalStatus" to testStatus,
                     "historicalDownloadKbps" to downloadSpeed,
                     "reason" to "PERSISTED_ACTIVE_NOT_PASS_OR_SLOW"
                 )
             )
         }
-
-        if (
-            !normalEligibility &&
-            !bootstrapEligibility &&
-            !persistedCandidateEligibility
-        ) {
-
-            Log.w(
-                "GoatVPN",
-                "SWITCH_REJECTED_INVALID_CANDIDATE " +
-                    "id=${latestConfig.id}, " +
-                    "status=$testStatus, " +
-                    "download=$downloadSpeed, " +
-                    "bootstrapAllowed=$allowBootstrapSwitch, " +
-                    "persistedCandidate=$isSavedActiveCandidate, " +
-                    "normalEligible=$normalEligibility, " +
-                    "bootstrapEligible=$bootstrapEligibility"
+        if (!normalEligibility && !bootstrapEligibility && !persistedCandidateEligibility) {
+            DiagnosticLogger.record(
+                category = "SWITCH",
+                event = "HIDDIFY_SWITCH_REJECTED_INELIGIBLE",
+                level = "WARN",
+                module = "GoatVpnService",
+                fields = mapOf(
+                    "candidateId" to candidate.id,
+                    "status" to testStatus,
+                    "downloadKbps" to downloadSpeed,
+                    "allowBootstrapSwitch" to allowBootstrapSwitch,
+                    "allowPersistedCandidate" to allowPersistedCandidate
+                )
             )
-
             return@withLock false
         }
 
@@ -3158,514 +3124,14 @@ class GoatVpnService : VpnService() {
             allowBootstrapSwitch -> "BOOTSTRAP"
             else -> "NORMAL"
         }
-
-        // Hiddify is the sole production engine. Return before any legacy
-        // TUN-FD, Xray renderer, or sing-box Binder path can be reached.
-        return@withLock switchActiveConfigWithHiddify(
-            candidate = latestConfig,
+        switchActiveConfigWithHiddify(
+            candidate = candidate,
             previousBootstrapState = previousBootstrapState,
             allowFormerActiveAsReserve = allowFormerActiveAsReserve,
             persistBootstrapRoles = persistBootstrapRoles,
             switchMode = switchMode,
             switchStartedAt = switchStartedAt
         )
-
-        val ping = latestConfig.probeLatencyMs
-
-        if (isSavedActiveCandidate) {
-            Log.i(
-                "GoatVPN",
-                "PERSISTED_ACTIVE_CANDIDATE_ACCEPTED_PENDING_HEALTH " +
-                    "id=${latestConfig.id}, " +
-                    "historicalStatus=$testStatus, " +
-                    "historicalDownload=$downloadSpeed, " +
-                    "historicalPing=$ping, " +
-                    "freshHealthCheckRequired=true"
-            )
-        } else {
-            Log.i(
-                "GoatVPN",
-                "SWITCH_CANDIDATE_VALIDATED " +
-                    "mode=$switchMode, " +
-                    "id=${latestConfig.id}, " +
-                    "status=$testStatus, " +
-                    "download=$downloadSpeed, " +
-                    "ping=$ping"
-            )
-        }
-
-        val oldConfig = activeConfig
-        val oldEngine = activeEngine
-
-        // Query the actual owning engine before any switch. Unknown state is
-        // never treated as a confirmed stop.
-        val oldCoreState: Boolean? = if (oldConfig != null) {
-            xrayStatsMutex.withLock {
-                runCatching { isCoreRunning(oldEngine) }
-                    .onFailure { error ->
-                        Log.e("GoatVPN", "OLD_CORE_STATE_UNKNOWN engine=$oldEngine id=${oldConfig.id}", error)
-                    }
-                    .getOrNull()
-            }
-        } else {
-            false
-        }
-
-        if (oldCoreState == null) {
-            Log.e("GoatVPN", "SWITCH_ABORTED_OLD_CORE_STATE_UNKNOWN old=${oldConfig?.id}")
-            return@withLock false
-        }
-        val oldCoreRunning = oldCoreState
-
-        if (oldConfig?.id == latestConfig.id && oldCoreRunning) {
-            Log.d(
-                "GoatVPN",
-                "Replacement config is already active and Core is running"
-            )
-            return@withLock true
-        }
-
-        val fd = tunInterface?.fd
-
-        if (fd == null) {
-            Log.e(
-                "GoatVPN",
-                "Cannot switch config: TUN FD unavailable"
-            )
-            return@withLock false
-        }
-
-        // Prepare the selected engine's native config before interrupting the
-        // currently active data plane. sing-box is preferred by EngineRoutePlanner;
-        // Xray is used only for native Xray input or a sing-box adapter gap.
-        // Physical IP-family detection is used only to resolve/pin proxy-server
-        // bootstrap hostnames on the phone's underlying network. Application DNS
-        // always stays dual-stack (A + AAAA), because remote proxy egress may have
-        // IPv6 even when the phone's own carrier/Wi-Fi does not.
-        val initialIpFamily = withContext(Dispatchers.IO) { selectPhysicalIpFamily() }
-        val newPreparedCore = try {
-            prepareCoreConfig(
-                fd = fd,
-                rawConfig = latestConfig.config,
-                ipFamily = initialIpFamily
-            )
-        } catch (error: Exception) {
-            Log.e("GoatVPN", "SWITCH_CONFIG_PREPARATION_FAILED id=${latestConfig.id}", error)
-            DiagnosticLogger.error(
-                category = "ENGINE", event = "ENGINE_CONFIG_PREPARATION_FAILED",
-                module = "GoatVpnService", error = error,
-                fields = mapOf("configId" to latestConfig.id)
-            )
-            return@withLock false
-        }
-
-        var selectedPreparedCore = newPreparedCore
-
-        // Prepare the previous engine/config rollback before stopping the old core.
-        val rollbackPreparedCore = try {
-            oldConfig?.let {
-                prepareCoreConfig(
-                    fd = fd,
-                    rawConfig = it.config,
-                    ipFamily = initialIpFamily,
-                    preferredEngine = oldEngine
-                )
-            }
-        } catch (error: Exception) {
-            Log.e(
-                "GoatVPN",
-                "ROLLBACK_CONFIG_PREPARATION_FAILED id=${oldConfig?.id}; keepingCurrentCore=true",
-                error
-            )
-            return@withLock false
-        }
-
-        Log.i(
-            "GoatVPN",
-            "SWITCH_START mode=$switchMode oldEngine=$oldEngine newEngine=${selectedPreparedCore.engine} " +
-                "old=${oldConfig?.id} new=${latestConfig.id}"
-        )
-        DiagnosticLogger.record(
-            category = "ENGINE", event = "ENGINE_ROUTE_SELECTED",
-            module = "GoatVpnService",
-            fields = mapOf(
-                "engine" to selectedPreparedCore.engine,
-                "protocol" to selectedPreparedCore.protocol,
-                "configId" to latestConfig.id,
-                "reason" to EngineRoutePlanner.plan(latestConfig.config).reason
-            )
-        )
-
-        // Track whether the replacement start was attempted so a stop failure
-        // cannot accidentally relabel the still-running old Core as the new one.
-        var replacementStartAttempted = false
-
-        xrayStatsMutex.withLock {
-            lastRxBytes = null
-            lastTxBytes = null
-            lastTunRxBytes = null
-            lastTunTxBytes = null
-
-            resetHealthTrafficCounters()
-
-            broadcastStats(0L, 0L)
-
-            try {
-                if (oldConfig != null && oldCoreRunning) {
-                    stopCoreStrict(oldEngine)
-                } else if (oldConfig != null) {
-                    Log.w(
-                        "GoatVPN",
-                        "SWITCH_OLD_CORE_ALREADY_STOPPED old=${oldConfig.id}; startingReplacement=true"
-                    )
-                } else {
-                    Log.i(
-                        "GoatVPN",
-                        "INITIAL_BOOTSTRAP_SWITCH_NO_EXISTING_CORE_TO_STOP"
-                    )
-                }
-                if (oldEngine == CoreEngine.XRAY && selectedPreparedCore.engine == CoreEngine.SING_BOX) {
-                    resetXrayDnsResolverSafely()
-                }
-
-                replacementStartAttempted = true
-                try {
-                    startCore(selectedPreparedCore.engine, selectedPreparedCore.json)
-                } catch (startError: Exception) {
-                    val classification = EngineFailureClassifier.classify(startError)
-                    val routePlan = EngineRoutePlanner.plan(latestConfig.config)
-                    val fallbackProtocols = setOf("vless", "vmess", "trojan", "shadowsocks", "ss", "socks")
-                    val protocols = routePlan.protocol.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-                    val xrayShareLinkCompatible =
-                        routePlan.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
-                            protocols.isNotEmpty() && protocols.all { it in fallbackProtocols }
-                    val xrayNativeShadowsocksCompatible =
-                        routePlan.format == EngineRoutePlanner.InputFormat.SING_BOX_JSON &&
-                            protocols == listOf("shadowsocks")
-                    val fallbackAllowedForProtocol =
-                        xrayShareLinkCompatible || xrayNativeShadowsocksCompatible
-                    val canFallbackToXray = selectedPreparedCore.engine == CoreEngine.SING_BOX &&
-                        classification.fallbackEligible &&
-                        fallbackAllowedForProtocol
-                    DiagnosticLogger.record(
-                        category = "ENGINE",
-                        event = if (canFallbackToXray) "VPN_SINGBOX_XRAY_FALLBACK_REQUESTED" else "VPN_SINGBOX_FALLBACK_REJECTED",
-                        level = if (canFallbackToXray) "WARN" else "ERROR",
-                        module = "GoatVpnService",
-                        message = classification.evidence,
-                        fields = mapOf(
-                            "configId" to latestConfig.id,
-                            "configFingerprint" to EngineCompatibilityStore.fingerprint(latestConfig.config),
-                            "selectedEngine" to selectedPreparedCore.engine.name,
-                            "failureKind" to classification.kind.name,
-                            "fallbackEligible" to classification.fallbackEligible,
-                            "fallbackAllowedForProtocol" to fallbackAllowedForProtocol,
-                            "fallbackCompatibilityPath" to when {
-                                xrayShareLinkCompatible -> "XRAY_SHARE_LINK_CONVERTER"
-                                xrayNativeShadowsocksCompatible -> "SINGBOX_SHADOWSOCKS_NATIVE_ADAPTER"
-                                else -> "NONE"
-                            },
-                            "protocol" to routePlan.protocol
-                        ),
-                        error = startError
-                    )
-                    if (!canFallbackToXray) throw startError
-                    val xrayPrepared = prepareCoreConfig(
-                        fd = fd,
-                        rawConfig = latestConfig.config,
-                        ipFamily = initialIpFamily,
-                        preferredEngine = CoreEngine.XRAY
-                    )
-                    selectedPreparedCore = xrayPrepared
-                    DiagnosticLogger.record(
-                        category = "ENGINE",
-                        event = "VPN_SINGBOX_XRAY_FALLBACK_STARTING",
-                        level = "WARN",
-                        module = "GoatVpnService",
-                        fields = mapOf(
-                            "configId" to latestConfig.id,
-                            "configFingerprint" to EngineCompatibilityStore.fingerprint(latestConfig.config),
-                            "fallbackEngine" to xrayPrepared.engine.name,
-                            "protocol" to xrayPrepared.protocol
-                        )
-                    )
-                    startCore(xrayPrepared.engine, xrayPrepared.json)
-                }
-
-                if (!isCoreRunning(selectedPreparedCore.engine)) {
-                    throw IllegalStateException(
-                        "Replacement " + selectedPreparedCore.engine + " engine is not running"
-                    )
-                }
-
-                activeConfig = latestConfig
-                activeConfigId = latestConfig.id
-                activeEngine = selectedPreparedCore.engine
-                // A running native process is not enough: verify that a real
-                // 16 KiB HTTPS response traverses Android's VPN Network before
-                // persisting or publishing this config as Active.
-                delay(1_500L)
-                if (!verifyActiveCoreDataPlane(latestConfig.id)) {
-                    throw IllegalStateException(
-                        "Replacement Core started but the VPN data plane failed its HTTPS smoke test"
-                    )
-                }
-                EngineCompatibilityStore.saveVpnRuntimeVerified(
-                    context = this@GoatVpnService,
-                    fingerprint = EngineCompatibilityStore.fingerprint(latestConfig.config),
-                    engine = selectedPreparedCore.engine.name,
-                    protocol = selectedPreparedCore.protocol,
-                    reason = "PRODUCTION_VPN_RUNTIME_STARTED_AND_HTTPS_DATA_PLANE_VERIFIED"
-                )
-
-                /*
-                 * Persist the new Active only after the Core is running and the
-                 * VPN data plane has completed a real HTTPS transfer.
-                 * If the selected config was the previous Reserve, the former
-                 * Active becomes Reserve only when the caller permits it.
-                 * Recovery from an inconclusive Active Health explicitly opts
-                 * out so an unvalidated former Active is never promoted.
-                 */
-                if (persistBootstrapRoles) {
-                    try {
-                        val nextReserveId =
-                            if (previousBootstrapState?.reserveConfigId == latestConfig.id) {
-                                oldConfig?.id.takeIf { allowFormerActiveAsReserve }
-                            } else {
-                                previousBootstrapState?.reserveConfigId
-                                    ?.takeUnless { it == latestConfig.id }
-                            }
-    
-                        configDao.updateBootstrapRoles(
-                            activeId = latestConfig.id,
-                            reserveId = nextReserveId,
-                            updatedAt = System.currentTimeMillis()
-                        )
-    
-                        Log.i(
-                            "GoatVPN",
-                            "BOOTSTRAP_ROLE_PERSISTED active=${latestConfig.id} " +
-                                "reserve=$nextReserveId"
-                        )
-                    } catch (roleError: Exception) {
-                        Log.e(
-                            "GoatVPN",
-                            "BOOTSTRAP_ROLE_PERSIST_FAILED active=${latestConfig.id}; rollingBackCore=true",
-                            roleError
-                        )
-                        throw IllegalStateException(
-                            "Failed to persist Bootstrap roles for Active ${latestConfig.id}",
-                            roleError
-                        )
-                    }
-    
-    
-                }
-
-                broadcastStatus(STATUS_CORE_RUNNING)
-
-                Log.i(
-                    "GoatVPN",
-                    "SWITCH_SUCCESS mode=$switchMode " +
-                        "active=${latestConfig.id}"
-                )
-                DiagnosticLogger.record(
-                    category = "SWITCH", event = "ACTIVE_SWITCH_SUCCEEDED",
-                    module = "GoatVpnService",
-                    fields = mapOf(
-                        "mode" to switchMode,
-                        "oldActiveId" to oldConfig?.id,
-                        "activeId" to latestConfig.id,
-                        "durationMs" to (System.currentTimeMillis() - switchStartedAt)
-                    )
-                )
-
-                true
-
-            } catch (switchError: Exception) {
-                Log.e(
-                    "GoatVPN",
-                    "SWITCH_FAILED new=${latestConfig.id}",
-                    switchError
-                )
-                DiagnosticLogger.error(
-                    category = "SWITCH", event = "ACTIVE_SWITCH_FAILED",
-                    module = "GoatVpnService", error = switchError,
-                    fields = mapOf(
-                        "oldActiveId" to oldConfig?.id,
-                        "candidateId" to latestConfig.id,
-                        "mode" to switchMode,
-                        "durationMs" to (System.currentTimeMillis() - switchStartedAt)
-                    )
-                )
-
-                val replacementStopped = stopCoreSafely(selectedPreparedCore.engine)
-                if (replacementStopped &&
-                    selectedPreparedCore.engine == CoreEngine.XRAY &&
-                    oldEngine == CoreEngine.SING_BOX
-                ) {
-                    resetXrayDnsResolverSafely()
-                }
-                if (!replacementStopped) {
-                    // Do not launch the old Core while the failed replacement
-                    // may still be alive. Keep the runtime pointer aligned with
-                    // the Core that is actually reported as running.
-                    val observedCoreRunning = runCatching { isCoreRunning(selectedPreparedCore.engine) }.getOrNull()
-                    when (observedCoreRunning) {
-                        true -> {
-                            val runningConfig = if (replacementStartAttempted) {
-                                latestConfig
-                            } else {
-                                oldConfig?.takeIf { oldCoreRunning }
-                            }
-                            activeConfig = runningConfig
-                            activeConfigId = runningConfig?.id
-                            activeEngine = if (replacementStartAttempted) selectedPreparedCore.engine else oldEngine
-                        }
-                        false, null -> {
-                            activeConfig = null
-                            activeConfigId = null
-                            activeEngine = selectedPreparedCore.engine
-                        }
-                    }
-                    broadcastStatus(STATUS_FAILED)
-                    Log.e(
-                        "GoatVPN",
-                        "ROLLBACK_ABORTED replacementCoreStopUnconfirmed=true " +
-                            "observedCoreRunning=$observedCoreRunning runtimeActive=$activeConfigId"
-                    )
-                    return@withLock false
-                }
-
-                if (oldConfig != null) {
-                    try {
-                        Log.w(
-                            "GoatVPN",
-                            "ROLLBACK_START id=${oldConfig.id}"
-                        )
-
-                        val oldCore = rollbackPreparedCore
-                            ?: throw IllegalStateException("Rollback config was not prepared")
-
-                        startCore(oldCore.engine, oldCore.json)
-
-                        if (!isCoreRunning(oldCore.engine)) {
-                            throw IllegalStateException(
-                                "Rollback " + oldCore.engine + " engine is not running"
-                            )
-                        }
-
-                        activeConfig = oldConfig
-                        activeConfigId = oldConfig.id
-                        activeEngine = oldCore.engine
-
-                        if (persistBootstrapRoles) {
-                            try {
-                                if (previousBootstrapState != null) {
-                                    configDao.saveBootstrapState(
-                                        previousBootstrapState.copy(
-                                            updatedAt = System.currentTimeMillis()
-                                        )
-                                    )
-                                } else {
-                                    configDao.updateBootstrapRoles(
-                                        activeId = oldConfig.id,
-                                        reserveId = null,
-                                        updatedAt = System.currentTimeMillis()
-                                    )
-                                }
-                            } catch (roleError: Exception) {
-                                Log.e(
-                                    "GoatVPN",
-                                    "BOOTSTRAP_ROLE_ROLLBACK_PERSIST_FAILED active=${oldConfig.id}",
-                                    roleError
-                                )
-                            }
-    
-    
-                        }
-
-                        Log.i(
-                            "GoatVPN",
-                            "ROLLBACK_SUCCESS id=${oldConfig.id}"
-                        )
-                        broadcastStatus(STATUS_CORE_RUNNING)
-                        DiagnosticLogger.record(
-                            category = "SWITCH", event = "ACTIVE_SWITCH_ROLLBACK_SUCCEEDED",
-                            level = "WARN", module = "GoatVpnService",
-                            fields = mapOf(
-                                "restoredActiveId" to oldConfig.id,
-                                "failedCandidateId" to latestConfig.id,
-                                "mode" to switchMode
-                            )
-                        )
-
-                    } catch (rollbackError: Exception) {
-                        Log.e(
-                            "GoatVPN",
-                            "ROLLBACK_FAILED",
-                            rollbackError
-                        )
-                        DiagnosticLogger.error(
-                            category = "SWITCH", event = "ACTIVE_SWITCH_ROLLBACK_FAILED",
-                            module = "GoatVpnService", error = rollbackError,
-                            fields = mapOf(
-                                "previousActiveId" to oldConfig.id,
-                                "failedCandidateId" to latestConfig.id,
-                                "mode" to switchMode
-                            )
-                        )
-
-                        activeConfig = null
-                        activeConfigId = null
-
-                        if (persistBootstrapRoles) {
-                            try {
-                                configDao.updateBootstrapRoles(
-                                    activeId = null,
-                                    reserveId = previousBootstrapState?.reserveConfigId,
-                                    updatedAt = System.currentTimeMillis()
-                                )
-                            } catch (roleError: Exception) {
-                                Log.e(
-                                    "GoatVPN",
-                                    "BOOTSTRAP_ROLE_CLEAR_FAILED",
-                                    roleError
-                                )
-                            }
-                        }
-
-                        broadcastStatus(STATUS_FAILED)
-                    }
-                } else {
-                    activeConfig = null
-                    activeConfigId = null
-
-                    if (persistBootstrapRoles) {
-                        try {
-                            configDao.updateBootstrapRoles(
-                                activeId = null,
-                                reserveId = previousBootstrapState?.reserveConfigId,
-                                updatedAt = System.currentTimeMillis()
-                            )
-                        } catch (roleError: Exception) {
-                            Log.e(
-                                "GoatVPN",
-                                "BOOTSTRAP_ROLE_CLEAR_FAILED",
-                                roleError
-                            )
-                        }
-                    }
-
-                    Log.w(
-                        "GoatVPN",
-                        "NO_OLD_ACTIVE_AVAILABLE_AFTER_SWITCH_FAILURE"
-                    )
-                }
-
-                false
-            }
-        }
     }
 
     /** Exclusive Hiddify activation with a verified stop/start/rollback sequence. */
