@@ -97,4 +97,34 @@ ffi_source = replace_once(
 )
 ffi_path.write_text(ffi_source)
 
-print("Applied Hiddify runtime options: TUN mode, LAN bypass, and process-local mixed/Clash API ports.")
+# Export Hiddify's own profile parser through gomobile. Start() accepts only
+# normalized sing-box JSON on this pinned Core revision; it does not parse
+# share links, Clash YAML, or Xray JSON itself.
+ffi_source = ffi_path.read_text()
+if "func ParseConfig(" in ffi_source:
+    raise SystemExit("Hiddify FFI profile parser is already applied")
+ffi_source = replace_once(
+    ffi_source,
+    'func Start(configPath string, configContent string) error {',
+    '''// ParseConfig converts a user profile (share links, sing-box/Hiddify JSON,
+ // Clash YAML, Xray JSON, or protected profile text) into normalized sing-box
+ // JSON using Hiddify's pinned parser. The returned JSON is then passed to Start.
+ func ParseConfig(configContent string) (string, error) {
+     ctx := libbox.BaseContext(nil)
+     options, err := config.ParseConfig(ctx, &config.ReadOptions{Content: configContent}, false, nil, false)
+     if err != nil {
+         return "", err
+     }
+     normalized, err := options.MarshalJSONContext(ctx)
+     if err != nil {
+         return "", err
+     }
+     return string(normalized), nil
+ }
+
+ func Start(configPath string, configContent string) error {''',
+    "FFI profile parser insertion",
+)
+ffi_path.write_text(ffi_source)
+
+print("Applied Hiddify runtime options and exported Hiddify's native profile parser through Android FFI.")
