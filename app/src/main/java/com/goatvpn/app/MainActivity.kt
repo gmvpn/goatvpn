@@ -194,15 +194,17 @@ fun GoatVPNApp() {
     var selectedPackages by remember {
         val storedSelection = preferences.getStringSet("selected_apps", emptySet())
             ?.toSet() ?: emptySet()
-        val safeSelection = storedSelection
-            .filterNot { it == context.packageName }
-            .toSet()
+        val safeSelection = storedSelection.filterNot { it == context.packageName }.toSet()
         if (safeSelection != storedSelection) {
-            preferences.edit()
-                .putStringSet("selected_apps", safeSelection)
-                .apply()
+            preferences.edit().putStringSet("selected_apps", safeSelection).apply()
         }
         mutableStateOf(safeSelection)
+    }
+    var perAppMode by remember {
+        mutableStateOf(preferences.getString("per_app_mode", "EXCLUDE") ?: "EXCLUDE")
+    }
+    var systemProxyEnabled by remember {
+        mutableStateOf(preferences.getBoolean("system_proxy_enabled", false))
     }
 
     BackHandler {
@@ -235,6 +237,11 @@ fun GoatVPNApp() {
             if (showPerApp) {
                 PerAppScreen(
                     selectedPackages = selectedPackages,
+                    mode = perAppMode,
+                    onModeChange = { mode ->
+                        perAppMode = mode
+                        preferences.edit().putString("per_app_mode", mode).apply()
+                    },
                     onSelectionSave = { newSelection ->
                         val committedSelection = newSelection
                             .filterNot { it == context.packageName }
@@ -257,6 +264,12 @@ fun GoatVPNApp() {
                 HomeScreen(
                     darkMode = darkMode,
                     onThemeChange = { darkMode = !darkMode },
+                    systemProxyEnabled = systemProxyEnabled,
+                    systemProxyAvailable = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q,
+                    onSystemProxyChange = { enabled ->
+                        systemProxyEnabled = enabled
+                        preferences.edit().putBoolean("system_proxy_enabled", enabled).apply()
+                    },
                     onPerAppClick = {
                         showPerApp = true
                     },
@@ -572,6 +585,8 @@ fun GoatVPNApp() {
 @Composable
 fun PerAppScreen(
     selectedPackages: Set<String>,
+    mode: String,
+    onModeChange: (String) -> Unit,
     onSelectionSave: (Set<String>) -> Unit,
     onBack: () -> Unit
 ) {
@@ -658,6 +673,20 @@ fun PerAppScreen(
         }
 
         Spacer(modifier = Modifier.height(12.dp))
+
+        Text("ROUTING MODE", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = mode != "INCLUDE",
+                onClick = { onModeChange("EXCLUDE") },
+                label = { Text("BYPASS SELECTED") },
+            )
+            FilterChip(
+                selected = mode == "INCLUDE",
+                onClick = { onModeChange("INCLUDE") },
+                label = { Text("ONLY SELECTED") },
+            )
+        }
 
         OutlinedTextField(
             value = searchQuery,
@@ -794,7 +823,15 @@ fun PerAppScreen(
         }
 
         Text(
-            "Selected apps bypass VPN; all others use VPN",
+            if (mode == "INCLUDE") {
+                if (draftSelectedPackages.isEmpty()) {
+                    "No apps selected: profile routing rules apply."
+                } else {
+                    "Only selected apps use VPN; all others bypass it."
+                }
+            } else {
+                "Selected apps bypass VPN; all others use VPN."
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 12.dp),
@@ -820,6 +857,9 @@ fun PerAppScreen(
 fun HomeScreen(
     darkMode: Boolean,
     onThemeChange: () -> Unit,
+    systemProxyEnabled: Boolean,
+    systemProxyAvailable: Boolean,
+    onSystemProxyChange: (Boolean) -> Unit,
     onPerAppClick: () -> Unit,
     onDiagnosticsClick: () -> Unit,
     message: String,
@@ -914,6 +954,34 @@ fun HomeScreen(
                 ) {
                     Text("PER-APP")
                 }
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = cardColor),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("SYSTEM HTTP PROXY", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    Text(
+                        if (systemProxyAvailable) {
+                            "Use the active profile's HTTP proxy for Android system apps. Reconnect to apply."
+                        } else {
+                            "Requires Android 10 or later."
+                        },
+                        fontSize = 11.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = systemProxyEnabled,
+                    onCheckedChange = onSystemProxyChange,
+                    enabled = systemProxyAvailable,
+                )
             }
         }
 

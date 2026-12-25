@@ -6,6 +6,10 @@ import android.net.Network
 import android.net.VpnService
 import android.content.Context
 import android.os.Build
+import java.util.concurrent.atomic.AtomicLong
+import com.hiddify.core.findConnectionOwnerUid
+import android.os.Looper
+import android.os.Handler
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
@@ -55,6 +59,8 @@ class GoatHiddifyPlatformInterface(
     @Volatile
     private var defaultInterfaceListener: InterfaceUpdateListenerRef? = null
 
+    private val defaultInterfaceHandler = Handler(Looper.getMainLooper())
+    private val defaultInterfaceGeneration = AtomicLong(0L)
     private val localDnsTransport = GoatHiddifyLocalDnsTransport(preferredPhysicalNetwork)
     private val myInterfaceNames = ConcurrentHashMap.newKeySet<String>()
 
@@ -65,30 +71,56 @@ class GoatHiddifyPlatformInterface(
      */
     fun publishPhysicalNetworkChanged(network: Network? = preferredPhysicalNetwork()) {
         val listener = defaultInterfaceListener ?: return
+        val generation = defaultInterfaceGeneration.incrementAndGet()
+        defaultInterfaceHandler.removeCallbacksAndMessages(null)
         if (network == null) {
             runCatching { listener.updateDefaultInterface("", -1, false, false) }
                 .onFailure { Log.w(TAG, "Unable to clear Hiddify default interface", it) }
             return
         }
+        publishPhysicalNetworkChangedAttempt(network, listener, generation, 0)
+    }
 
+    /**
+     * Android may publish a Network before LinkProperties and the kernel
+     * interface index are ready. Retry discovery rather than silently leaving
+     * Hiddify with a stale default interface.
+     */
+    private fun publishPhysicalNetworkChangedAttempt(
+        network: Network,
+        listener: InterfaceUpdateListenerRef,
+        generation: Long,
+        attempt: Int,
+    ) {
+        if (generation != defaultInterfaceGeneration.get() || defaultInterfaceListener !== listener) return
         val manager = context.getSystemService(ConnectivityManager::class.java)
         val capabilities = runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
         val linkProperties = runCatching { manager.getLinkProperties(network) }.getOrNull()
         val interfaceName = linkProperties?.interfaceName
-        if (capabilities == null || interfaceName.isNullOrBlank() ||
-            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-            !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
-            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-        ) {
-            Log.w(TAG, "Ignoring unavailable or non-physical default network")
+        val interfaceIndex = interfaceName?.let { name ->
+            runCatching { JavaNetworkInterface.getByName(name)?.index ?: 0 }.getOrDefault(0)
+        } ?: 0
+
+        if (capabilities == null || linkProperties == null || interfaceName.isNullOrBlank() || interfaceIndex <= 0) {
+            if (attempt < DEFAULT_INTERFACE_RETRY_ATTEMPTS - 1) {
+                defaultInterfaceHandler.postDelayed(
+                    { publishPhysicalNetworkChangedAttempt(network, listener, generation, attempt + 1) },
+                    DEFAULT_INTERFACE_RETRY_DELAY_MS,
+                )
+            } else {
+                Log.w(
+                    TAG,
+                    "Physical interface discovery failed after ${DEFAULT_INTERFACE_RETRY_ATTEMPTS} attempts " +
+                        "network=${network.networkHandle} interface=$interfaceName index=$interfaceIndex",
+                )
+            }
             return
         }
 
-        val interfaceIndex = runCatching {
-            JavaNetworkInterface.getByName(interfaceName)?.index ?: 0
-        }.getOrDefault(0)
-        if (interfaceIndex <= 0) {
-            Log.w(TAG, "Physical interface index unavailable for $interfaceName")
+        if (!capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) ||
+            capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        ) {
+            Log.w(TAG, "Ignoring non-physical default network handle=${network.networkHandle}")
             return
         }
 
@@ -157,53 +189,58 @@ class GoatHiddifyPlatformInterface(
                 options.inet6RouteRange.forEach { builder.addRoute(it.address, it.prefix) }
             }
 
-            // GoatVPN's persisted per-app setting is a bypass list: selected apps
-            // must stay outside the VPN while every other app uses the tunnel.
-            // Read it here because Hiddify Core owns the moment the TUN is created.
             val preferences = context.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
-            val storedBypassPackages = preferences.getStringSet("selected_apps", emptySet())
+            val storedPackages = preferences.getStringSet("selected_apps", emptySet())
                 ?.toSet().orEmpty()
-            val bypassPackages = storedBypassPackages - context.packageName
+            val selectedPackages = storedPackages - context.packageName
+            val perAppMode = preferences.getString("per_app_mode", "EXCLUDE")
+                ?.uppercase(java.util.Locale.ROOT) ?: "EXCLUDE"
 
-            if (bypassPackages != storedBypassPackages) {
-                preferences.edit().putStringSet("selected_apps", bypassPackages).apply()
-                Log.w(TAG, "Removed GoatVPN itself from the per-app bypass list")
+            if (selectedPackages != storedPackages) {
+                preferences.edit().putStringSet("selected_apps", selectedPackages).apply()
+                Log.w(TAG, "Removed GoatVPN itself from the per-app selection")
             }
 
-            // Match Hiddify Next's precedence: when app-based routing is active,
-            // its Android package selection overrides profile include/exclude lists.
-            // GoatVPN exposes bypass mode, so selected_apps wins over a profile
-            // includePackage allow-list instead of aborting VPN startup.
-            if (bypassPackages.isNotEmpty()) {
-                if (options.includePackage.isNotEmpty()) {
-                    Log.w(TAG, "GoatVPN app-bypass selection overrides profile includePackage allow-list")
-                }
-                (options.excludePackage.toSet() + bypassPackages + context.packageName)
-                    .forEach { packageName ->
+            // A non-empty app selection supersedes profile include/exclude rules.
+            // EXCLUDE is the product default; INCLUDE routes only selected apps.
+            if (selectedPackages.isNotEmpty()) {
+                if (perAppMode == "INCLUDE") {
+                    selectedPackages.forEach { packageName ->
+                        runCatching { builder.addAllowedApplication(packageName) }
+                            .onFailure { Log.w(TAG, "Ignoring unavailable included package: $packageName", it) }
+                    }
+                } else {
+                    (selectedPackages + context.packageName).forEach { packageName ->
                         runCatching { builder.addDisallowedApplication(packageName) }
                             .onFailure { Log.w(TAG, "Ignoring unavailable excluded package: $packageName", it) }
                     }
+                }
+                Log.i(TAG, "Per-app routing applied mode=$perAppMode selected=${selectedPackages.size}")
             } else if (options.includePackage.isNotEmpty()) {
                 options.includePackage.forEach { packageName ->
                     runCatching { builder.addAllowedApplication(packageName) }
-                        .onFailure { Log.w(TAG, "Ignoring unavailable included package: $packageName", it) }
+                        .onFailure { Log.w(TAG, "Ignoring unavailable profile include package: $packageName", it) }
                 }
             } else {
-                (options.excludePackage.toSet() + context.packageName)
-                    .forEach { packageName ->
-                        runCatching { builder.addDisallowedApplication(packageName) }
-                            .onFailure { Log.w(TAG, "Ignoring unavailable excluded package: $packageName", it) }
-                    }
+                (options.excludePackage.toSet() + context.packageName).forEach { packageName ->
+                    runCatching { builder.addDisallowedApplication(packageName) }
+                        .onFailure { Log.w(TAG, "Ignoring unavailable profile exclude package: $packageName", it) }
+                }
             }
         }
 
-        if (options.httpProxyEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        val systemProxyEnabled = context.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
+            .getBoolean("system_proxy_enabled", false)
+        if (options.httpProxyEnabled && systemProxyEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setHttpProxy(
                 android.net.ProxyInfo.buildDirectProxy(
                     options.httpProxyServer,
                     options.httpProxyServerPort,
                 ),
             )
+            Log.i(TAG, "Android system HTTP proxy enabled from Hiddify profile")
+        } else if (options.httpProxyEnabled && systemProxyEnabled) {
+            Log.w(TAG, "Android system HTTP proxy is unavailable below Android 10")
         }
 
         val descriptor = builder.establish()
@@ -219,6 +256,8 @@ class GoatHiddifyPlatformInterface(
     override fun close() {
         val listener = defaultInterfaceListener
         defaultInterfaceListener = null
+        defaultInterfaceGeneration.incrementAndGet()
+        defaultInterfaceHandler.removeCallbacksAndMessages(null)
         runCatching { listener?.close() }
         val descriptor = coreTun
         coreTun = null
@@ -247,7 +286,6 @@ class GoatHiddifyPlatformInterface(
         return networks.mapNotNull { network ->
             val links = manager.getLinkProperties(network) ?: return@mapNotNull null
             val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
-            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
             val name = links.interfaceName ?: return@mapNotNull null
             if (myInterfaceNames.contains(name)) return@mapNotNull null
             val iface = javaInterfaces.firstOrNull { it.name == name } ?: return@mapNotNull null
@@ -315,13 +353,19 @@ class GoatHiddifyPlatformInterface(
         .getOrDefault(emptyList())
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
+        defaultInterfaceGeneration.incrementAndGet()
+        defaultInterfaceHandler.removeCallbacksAndMessages(null)
         defaultInterfaceListener?.takeIf { it !== listener }?.close()
         defaultInterfaceListener = listener
         publishPhysicalNetworkChanged()
     }
 
     override fun closeDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
-        if (defaultInterfaceListener === listener) defaultInterfaceListener = null
+        if (defaultInterfaceListener === listener) {
+            defaultInterfaceListener = null
+            defaultInterfaceGeneration.incrementAndGet()
+            defaultInterfaceHandler.removeCallbacksAndMessages(null)
+        }
         listener?.close()
     }
 
@@ -340,16 +384,19 @@ class GoatHiddifyPlatformInterface(
         destinationAddress: String,
         destinationPort: Int,
     ): ConnectionOwner {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return ConnectionOwner(-1, "", "", emptyList(), emptyList())
-        }
         val manager = context.getSystemService(ConnectivityManager::class.java)
         val uid = runCatching {
-            manager.getConnectionOwnerUid(
-                ipProtocol,
-                InetSocketAddress(sourceAddress, sourcePort),
-                InetSocketAddress(destinationAddress, destinationPort),
-            )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                manager.getConnectionOwnerUid(
+                    ipProtocol,
+                    InetSocketAddress(sourceAddress, sourcePort),
+                    InetSocketAddress(destinationAddress, destinationPort),
+                )
+            } else {
+                findConnectionOwnerUid(
+                    ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort,
+                )
+            }
         }.getOrDefault(-1)
         val packages = if (uid >= 0) {
             context.packageManager.getPackagesForUid(uid)?.toList().orEmpty()
@@ -407,5 +454,7 @@ class GoatHiddifyPlatformInterface(
 
     private companion object {
         const val TAG = "GoatHiddifyPlatform"
+        const val DEFAULT_INTERFACE_RETRY_ATTEMPTS = 10
+        const val DEFAULT_INTERFACE_RETRY_DELAY_MS = 100L
     }
 }
