@@ -4,6 +4,7 @@ import com.goatvpn.app.engine.NativeXrayBridge
 import com.goatvpn.app.engine.NativeXrayProtectCallback
 import com.goatvpn.app.engine.ISingBoxVpnHost
 import com.goatvpn.app.engine.SingBoxEngineClient
+import com.goatvpn.app.engine.hiddify.GoatHiddifyPlatformInterface
 import com.gmvpn.engine.EngineRoutePlanner
 import com.gmvpn.engine.NativeOutboundRoutingPolicy
 import com.gmvpn.engine.ShareLinkParser
@@ -148,6 +149,7 @@ class GoatVpnService : VpnService() {
 
     private val physicalNetworkLock = Any()
     @Volatile private var preferredPhysicalNetwork: Network? = null
+    @Volatile private var hiddifyPlatformInterface: GoatHiddifyPlatformInterface? = null
     @Volatile private var physicalNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var physicalNetworkThread: HandlerThread? = null
     private var physicalNetworkHandler: Handler? = null
@@ -676,6 +678,7 @@ class GoatVpnService : VpnService() {
                 .onFailure { Log.w("GoatVPN", "PHYSICAL_NETWORK_MONITOR_CLOSE_FAILED", it) }
         }
         cleanup.second?.quitSafely()
+        publishHiddifyPhysicalNetworkChanged(null)
     }
 
     private fun isUsablePhysicalNetwork(network: Network): Boolean {
@@ -693,6 +696,7 @@ class GoatVpnService : VpnService() {
         if (selected == previous) return
         preferredPhysicalNetwork = selected
         updateVpnUnderlyingNetwork(selected)
+        publishHiddifyPhysicalNetworkChanged(selected)
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val caps = selected?.let { runCatching { manager.getNetworkCapabilities(it) }.getOrNull() }
         val transport = when {
@@ -725,6 +729,14 @@ class GoatVpnService : VpnService() {
                     message = error.message.orEmpty(), error = error
                 )
             }
+    }
+
+    /**
+     * Forward physical-network handovers to Hiddify only when its adapter is
+     * owned by this service. The legacy engines remain untouched.
+     */
+    private fun publishHiddifyPhysicalNetworkChanged(network: Network? = preferredPhysicalNetwork) {
+        hiddifyPlatformInterface?.publishPhysicalNetworkChanged(network)
     }
 
     private fun updateVpnUnderlyingNetwork(network: Network?) {
