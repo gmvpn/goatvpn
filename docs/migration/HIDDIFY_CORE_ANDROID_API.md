@@ -122,7 +122,7 @@ runtime must not be enabled by default.
 ## GoatVPN runtime-options patch
 
 The pinned Hiddify Core checkout is patched during both Android workflows with
-`tools/hiddify-core/runtime-options.patch`. The patch exposes
+`tools/hiddify-core/apply-runtime-options.py`. The patch exposes
 `HiddifyCoreKt.setRuntimeOptions(enableTun, mixedPort, clashApiPort)` and
 applies these values to `DefaultHiddifyOptions()` before profile parsing.
 
