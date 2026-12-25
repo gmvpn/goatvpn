@@ -66,7 +66,7 @@ class GoatHiddifyPlatformInterface(
     fun publishPhysicalNetworkChanged(network: Network? = preferredPhysicalNetwork()) {
         val listener = defaultInterfaceListener ?: return
         if (network == null) {
-            runCatching { listener.updateDefaultInterface("", 0, false, false) }
+            runCatching { listener.updateDefaultInterface("", -1, false, false) }
                 .onFailure { Log.w(TAG, "Unable to clear Hiddify default interface", it) }
             return
         }
