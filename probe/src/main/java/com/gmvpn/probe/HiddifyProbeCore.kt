@@ -45,8 +45,11 @@ internal class HiddifyProbeCore(
         private val processLock = Any()
         @Volatile private var setupComplete = false
         @Volatile private var activeSession = false
+        @Volatile private var poisoned = false
         @Volatile private var coreStopped = AtomicBoolean(false)
     }
+
+    fun canRun(): Boolean = !poisoned
 
     private val stoppedListener = object : CoreStoppedListener {
         override fun onCoreStopped(messageType: Int, message: String) {
@@ -92,6 +95,7 @@ internal class HiddifyProbeCore(
 
     fun start(rawProfile: String): Session = synchronized(processLock) {
         require(rawProfile.isNotBlank()) { "Hiddify Probe profile is empty" }
+        check(!poisoned) { "Previous Hiddify Probe Core shutdown was not confirmed" }
         check(!activeSession) { "A Hiddify Probe session is already active" }
         check(isNetworkReady()) { "Probe physical network is not ready before Hiddify start" }
         check(!isSocksReady(MIXED_PORT)) {
@@ -131,11 +135,20 @@ internal class HiddifyProbeCore(
         } catch (error: Throwable) {
             ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_START_FAILED profileSha256=$digest", error)
             runCatching { coreCancelStart() }
-            runCatching { coreStop() }
-            runCatching { coreClose(MODE_OLD) }
+            val stopOk = runCatching { coreStop() }.isSuccess
+            val closeOk = runCatching { coreClose(MODE_OLD) }.isSuccess
             runCatching { clearCoreStoppedListener() }
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (System.nanoTime() < deadline && isSocksReady(MIXED_PORT)) {
+                Thread.sleep(100L)
+            }
+            val listenerClosed = !isSocksReady(MIXED_PORT)
+            poisoned = !(stopOk && closeOk && listenerClosed)
             setupComplete = false
             activeSession = false
+            if (poisoned) {
+                Log.e(TAG, "HIDDIFY_PROBE_START_CLEANUP_UNCONFIRMED stop=$stopOk close=$closeOk listenerClosed=$listenerClosed")
+            }
             throw error
         }
     }
@@ -170,6 +183,7 @@ internal class HiddifyProbeCore(
             }
         }
         val stopped = stopCallSucceeded && closeCallSucceeded && !isSocksReady(session.port)
+        poisoned = !stopped
         ProbeCrashLog.mark(
             app,
             "HIDDIFY_PROBE_STOP_VERIFICATION profileSha256=${session.profileSha256} stopCall=$stopCallSucceeded closeCall=$closeCallSucceeded stopped=$stopped"
