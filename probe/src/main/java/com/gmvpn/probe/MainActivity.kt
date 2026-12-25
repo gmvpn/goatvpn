@@ -195,8 +195,8 @@ class MainActivity : Activity() {
             throw error
         }
         status.text = when (action) {
-            ProbeForegroundService.ACTION_TEST_HEALTH -> "Starting sing-box Health test over verified direct network…"
-            ProbeForegroundService.ACTION_TEST_SPEED -> "Starting sing-box Speed test over verified direct network…"
+            ProbeForegroundService.ACTION_TEST_HEALTH -> "Starting Hiddify Core Health test over verified direct network…"
+            ProbeForegroundService.ACTION_TEST_SPEED -> "Starting Hiddify Core Speed test over verified direct network…"
             ProbeForegroundService.ACTION_QUEUE_START -> "Connecting to GitHub Probe queue over verified direct network…"
             ProbeForegroundService.ACTION_STOP -> "Stopping Probe…"
             else -> "Starting Probe on Wi-Fi or mobile Internet…"

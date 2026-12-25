@@ -494,7 +494,7 @@ class ProbeTestRunner(
     }
 
 
-    /** Hiddify Probe exposes the local mixed SOCKS listener for identical Health/Speed measurements. */
+    /** Every Probe measurement is executed through the pinned Hiddify Core SOCKS listener. */
     private fun runSpeed(core: CoreSession): Result {
         requireNetworkReady()
         requireNetworkBindingReady()
@@ -601,13 +601,6 @@ class ProbeTestRunner(
         )
     }
 
-    /**
-     * Engine routing is capability-based:
-     * - Hiddify Core is the preferred runtime whenever the GM descriptor can be
-     *   rendered and validated.
-     * - libXray is used only when the link cannot be represented by the current
-     *   GM/Hiddify Core adapter. Native startup failures are never retried in Xray.
-     */
     /**
      * Every Probe config now uses the same pinned Hiddify Core parser and
      * runtime as the production VPN. The Probe APK is a separate Android app

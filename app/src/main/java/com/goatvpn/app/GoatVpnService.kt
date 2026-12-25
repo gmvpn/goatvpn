@@ -3,6 +3,7 @@ package com.goatvpn.app
 import com.goatvpn.app.engine.hiddify.GoatHiddifyPlatformInterface
 import com.goatvpn.app.engine.hiddify.GoatHiddifyEngineSession
 import com.goatvpn.app.engine.hiddify.GoatHiddifyTrafficMonitor
+import com.gmvpn.engine.PhysicalDnsResolver
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -209,7 +210,7 @@ class GoatVpnService : VpnService() {
 
     private var configRepository: ConfigRepository? = null
 
-    private var hiddifyTestClient: XrayTestClient? = null
+    private var hiddifyTestClient: HiddifyTestClient? = null
     private var configTestScheduler: ConfigTestScheduler? = null
 
     private val configSwitchMutex = Mutex()
