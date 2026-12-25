@@ -117,3 +117,29 @@ shutdown path must call Hiddify `cancelStart/stop/close` before releasing
 the adapter's `ParcelFileDescriptor`. Until that path and Active/Reserve
 switching are integrated, the production engine remains legacy and the Hiddify
 runtime must not be enabled by default.
+
+
+## GoatVPN runtime-options patch
+
+The pinned Hiddify Core checkout is patched during both Android workflows with
+`tools/hiddify-core/runtime-options.patch`. The patch exposes
+`HiddifyCoreKt.setRuntimeOptions(enableTun, mixedPort, clashApiPort)` and
+applies these values to `DefaultHiddifyOptions()` before profile parsing.
+
+This is required because the upstream defaults are non-TUN (`EnableTun=false`),
+use the same mixed-proxy port (`12334`) and Clash API port (`16756`) in every
+process. GoatVPN runs production VPN, full-test, Reserve-health and standalone
+Probe Core instances in isolated Android processes. Without per-process
+runtime options, production would not request a TUN and the test processes
+would collide on loopback ports.
+
+| Runtime owner | TUN | Mixed proxy | Clash API |
+|---|---:|---:|---:|
+| Production VPN | enabled | disabled | 16756 |
+| Full/General/IPv6 tests | disabled | 12334 | 16757 |
+| Reserve health | disabled | 12335 | 16758 |
+| Standalone Probe | disabled | 12336 | 16759 |
+
+The patch is applied to the pinned source commit at build time; it does not
+change the upstream pin. The resulting AAR must be rebuilt and compiled before
+the migration can be considered validated.
