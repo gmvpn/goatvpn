@@ -45,9 +45,7 @@ internal class GoatHiddifyEngineSession(
      */
     suspend fun start(config: ConfigEntity) {
         lifecycleMutex.withLock {
-            check(!legacyTunIsOpen()) {
-                "Hiddify activation refused: legacy TUN is still established"
-            }
+            GoatHiddifyActivationGuard.requireNoLegacyTun(legacyTunIsOpen())
             check(selectedConfigId == null) {
                 "Hiddify session already owns profile id=$selectedConfigId"
             }
@@ -91,5 +89,14 @@ internal class GoatHiddifyEngineSession(
 
     private companion object {
         const val TAG = "GoatHiddifySession"
+    }
+}
+
+/** Pure ownership guard, kept separate so the TUN exclusion rule is unit-testable. */
+internal object GoatHiddifyActivationGuard {
+    fun requireNoLegacyTun(legacyTunOpen: Boolean) {
+        check(!legacyTunOpen) {
+            "Hiddify activation refused: legacy TUN is still established"
+        }
     }
 }
