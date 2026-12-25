@@ -1,6 +1,7 @@
 package com.goatvpn.app.engine.hiddify
 
 import android.content.Context
+import com.hiddify.core.redirectStderr as coreRedirectStderr
 import android.net.ConnectivityManager
 import android.net.Network
 import android.util.Log
@@ -81,6 +82,8 @@ internal class GoatHiddifyTestCore(
         // before any Hiddify FFI entry point is called.
         GoatHiddifyCoreEnvironment.initialize()
         val options = GoatHiddifySetupOptions.create(app, storageNamespace)
+        runCatching { coreRedirectStderr(java.io.File(options.workingDir, "stderr.log").absolutePath) }
+            .onFailure { Log.w(TAG, "Unable to redirect Hiddify test Core stderr", it) }
         coreSetRuntimeOptions(false, mixedPort, clashApiPort)
         val adapter = GoatHiddifyPlatformInterface(
             context = hostContext,
