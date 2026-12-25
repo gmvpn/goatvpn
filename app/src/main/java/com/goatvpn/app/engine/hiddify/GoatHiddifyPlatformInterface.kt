@@ -38,9 +38,9 @@ import java.security.KeyStore
 /**
  * Android host adapter for the pinned Hiddify Core ABI.
  *
- * This class deliberately does not start Core or replace GoatVpnService's current engine.
- * The service must explicitly own this adapter and adopt its TUN descriptor in a later
- * integration step after lifecycle, DNS transport and network-monitor behavior are wired.
+ * This adapter is used by the production VPN session and isolated full-test
+ * process. Production mode lets Hiddify own the Android TUN; test mode forbids
+ * TUN creation while retaining physical-network DNS and interface integration.
  */
 class GoatHiddifyPlatformInterface(
     private val context: Context,
