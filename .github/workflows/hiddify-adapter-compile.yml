@@ -6,6 +6,7 @@ on:
       - update-test
     paths:
       - "app/src/main/java/com/goatvpn/app/engine/hiddify/**"
+      - "app/src/main/java/com/goatvpn/app/GoatVpnService.kt"
       - "app/build.gradle.kts"
       - ".github/workflows/hiddify-adapter-compile.yml"
   workflow_dispatch:
