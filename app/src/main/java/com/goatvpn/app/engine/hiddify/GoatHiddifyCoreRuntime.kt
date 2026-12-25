@@ -16,10 +16,10 @@ import kotlinx.coroutines.sync.withLock
 /**
  * Serialized lifecycle boundary for the process-global pinned Hiddify Core.
  *
- * This wrapper is intentionally not wired into GoatVpnService yet. It provides
- * a single owner and safe teardown ordering before the production engine switch.
- * Probe must not instantiate this runtime in another service/process until its
- * process-isolation design has been implemented and verified.
+ * GoatVpnService owns this runtime through GoatHiddifyEngineSession. The
+ * process-global lifecycle is serialized, and the platform/TUN resources are
+ * retained until the Core close invocation has returned.
+ * Isolated test and Probe processes use their own non-TUN Hiddify runtimes.
  */
 internal class GoatHiddifyCoreRuntime(
     private val platform: GoatHiddifyPlatformInterface,
