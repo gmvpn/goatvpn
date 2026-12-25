@@ -395,11 +395,13 @@ class XrayTestService : VpnService() {
         val directTtfbMs: Long? = null,
         val target1TransferElapsedMs: Long? = null,
         val target2TransferElapsedMs: Long? = null,
-        val directTransferElapsedMs: Long? = null
+        val directTransferElapsedMs: Long? = null,
+        val engine: String = "hiddify"
     ) {
 
         fun toJson(): String {
             return JSONObject().apply {
+                put("engine", engine)
                 put("status", status)
                 put("pingMs", pingMs ?: JSONObject.NULL)
                 put("directSpeedKbps", directSpeedKbps ?: JSONObject.NULL)
