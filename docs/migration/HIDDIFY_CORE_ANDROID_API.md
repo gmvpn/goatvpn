@@ -15,6 +15,7 @@ Package: `com.hiddify.core`
 - `HiddifyCoreKt.setup(SetupOptions)`
 - `HiddifyCoreKt.setupWithPlatform(SetupOptions, PlatformInterface)`
 - `HiddifyCoreKt.start(String, String)`
+- `HiddifyCoreKt.parseConfig(String)` (GoatVPN FFI extension; returns normalized sing-box JSON)
 - `HiddifyCoreKt.stop()`
 - `HiddifyCoreKt.close(int)`
 - `HiddifyCoreKt.cancelStart()`
@@ -54,26 +55,33 @@ Several callbacks and session types are part of the ABI. They must not be replac
 
 ## Confirmed profile input contract
 
-The pinned Core source at `platform/ffi/core.go` confirms that Android calls
-`Start(configPath, configContent)`, which forwards both values to
-`hcore.StartService`. An empty path with non-empty content is therefore the
-in-memory profile path; passing two empty strings is specifically the
-"start the last request again" behavior and must not be used for a first
-connection.
+The pinned Core source at `platform/ffi/core.go` confirms that Android's
+`Start(configPath, configContent)` forwards the content to
+`hcore.StartService`. On this revision, the normal Start path calls
+`config.ReadSingOptions`, which unmarshals the content as sing-box JSON.
+It does **not** call the user-profile parser for raw share links or Clash YAML.
+Passing `ss://...` directly to Start therefore fails JSON decoding with
+`invalid character 's' looking for beginning of value`.
 
-The pinned parser at `v2/config/parser.go` accepts:
-- sing-box / Hiddify Core JSON (full config or outbound list/object),
+The parser at `v2/config/parser.go` is a separate API. GoatVPN's pinned-source
+build patch now exposes it through `HiddifyCoreKt.parseConfig(String)`. This
+extension calls `config.ParseConfig` and marshals the parsed `option.Options`
+back to JSON without applying Hiddify's final runtime builder a second time.
+The parser accepts:
+- sing-box / Hiddify Core JSON,
 - Clash YAML,
 - Xray JSON (converted through ray2sing),
-- share-link text (converted through ray2sing).
+- share-link text (converted through ray2sing),
+- protected profile text handled by Hiddify's in-memory unprotect path.
 
-Consequently, GoatVPN should pass the selected `ConfigEntity.config` as
-`configContent` after validating that it is non-empty. It should not first
-force every profile through GoatVPN's narrower legacy sing-box renderer:
-Hiddify Core already owns the format conversion and final config build.
-This does not mean every protocol/feature is guaranteed to work at runtime;
-the pinned parser and the actual Core start still need representative fixture
-and device tests. Never log the profile body because it may contain UUIDs,
+The required sequence is now: validate non-empty `ConfigEntity.config`,
+call Hiddify's `parseConfig`, validate non-empty normalized JSON, then pass
+that normalized JSON to `Start("", normalizedJson)`. This sequence is shared
+by production runtime, full/health test runtime, and standalone Probe.
+GoatVPN must not force the original profile through its narrower legacy
+renderer. Parser acceptance still does not guarantee every protocol or
+feature works at runtime; representative fixture and device tests remain
+required. Never log the profile body because it may contain UUIDs,
 passwords, or tokens.
 
 ## Required GoatVPN integration design
@@ -121,10 +129,13 @@ runtime must not be enabled by default.
 
 ## GoatVPN runtime-options patch
 
-The pinned Hiddify Core checkout is patched during both Android workflows with
+The pinned Hiddify Core checkout is patched during the Android build workflow
+and the manual standalone AAR workflow with
 `tools/hiddify-core/apply-runtime-options.py`. The patch exposes
 `HiddifyCoreKt.setRuntimeOptions(enableTun, mixedPort, clashApiPort)` and
-applies these values to `DefaultHiddifyOptions()` before profile parsing.
+`HiddifyCoreKt.parseConfig(configContent)`. Runtime defaults are applied to
+`DefaultHiddifyOptions()` before profile parsing; `parseConfig` returns the
+parsed input as sing-box JSON for the subsequent Start call.
 
 This is required because the upstream defaults are non-TUN (`EnableTun=false`),
 use the same mixed-proxy port (`12334`) and Clash API port (`16756`) in every
