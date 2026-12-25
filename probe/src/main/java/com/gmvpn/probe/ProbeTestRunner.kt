@@ -24,7 +24,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
- * Runs real sing-box-backed Health and Speed checks.
+ * Runs real Hiddify Core-backed Health and Speed checks.
  *
  * The Probe process must already be bound to the verified direct network.
  * No request is allowed to use Android's default route unless the network
@@ -129,13 +129,13 @@ class ProbeTestRunner(
             )
             task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
-            ProbeCrashLog.mark(appContext, "RUNNER_TIMEOUT type=$normalizedType; cancelling active RPC and requesting orderly sing-box stop")
+            ProbeCrashLog.mark(appContext, "RUNNER_TIMEOUT type=$normalizedType; cancelling active RPC and requesting orderly Hiddify Core stop")
             cancelActiveDownload("per-config timeout")
             task.cancel(true)
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
                 null, null, 0, null,
-                "Per-config Health+Speed hard timeout reached; sing-box shutdown requested"
+                "Per-config Health+Speed hard timeout reached; Hiddify Core shutdown requested"
             )
         } catch (_: InterruptedException) {
             ProbeCrashLog.mark(appContext, "RUNNER_INTERRUPTED type=$normalizedType; shutdown verification delegated to core worker")
@@ -144,7 +144,7 @@ class ProbeTestRunner(
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
                 null, null, 0, null,
-                "Probe stage was interrupted; sing-box shutdown requested"
+                "Probe stage was interrupted; Hiddify Core shutdown requested"
             )
         } catch (error: Exception) {
             Result(
@@ -157,7 +157,7 @@ class ProbeTestRunner(
 
     /**
      * Runs independent Health and Speed measurements through one core session.
-     * The same SOCKS listener is reused; sing-box is shut down once at the end.
+     * The same SOCKS listener is reused; Hiddify Core is shut down once at the end.
      */
     fun runHealthAndSpeed(
         shareLink: String,
@@ -172,11 +172,11 @@ class ProbeTestRunner(
         return try {
             task.get(boundedTimeoutMillis, TimeUnit.MILLISECONDS)
         } catch (_: TimeoutException) {
-            ProbeCrashLog.mark(appContext, "RUNNER_COMBINED_TIMEOUT; cancelling active RPC and requesting orderly sing-box stop")
+            ProbeCrashLog.mark(appContext, "RUNNER_COMBINED_TIMEOUT; cancelling active RPC and requesting orderly Hiddify Core stop")
             cancelActiveDownload("combined test timeout")
             task.cancel(true)
             CombinedResult(
-                inconclusive("HEALTH", "Per-config Health+Speed hard timeout reached; sing-box shutdown requested"),
+                inconclusive("HEALTH", "Per-config Health+Speed hard timeout reached; Hiddify Core shutdown requested"),
                 null, null, null
             )
         } catch (_: InterruptedException) {
@@ -184,7 +184,7 @@ class ProbeTestRunner(
             cancelActiveDownload("combined caller interrupted")
             task.cancel(true)
             CombinedResult(
-                inconclusive("HEALTH", "Probe stage was interrupted; sing-box shutdown requested"),
+                inconclusive("HEALTH", "Probe stage was interrupted; Hiddify Core shutdown requested"),
                 null, null, null
             )
         } catch (error: Exception) {
@@ -341,7 +341,7 @@ class ProbeTestRunner(
             return Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
                 null, null, 0, null,
-                "Previous sing-box shutdown could not be verified; refusing to start another core"
+                "Previous Hiddify Core shutdown could not be verified; refusing to start another core"
             )
         }
 
@@ -385,7 +385,7 @@ class ProbeTestRunner(
                 status = "INCONCLUSIVE",
                 reason = listOfNotNull(
                     result.reason,
-                    "sing-box shutdown could not be verified; further tests are blocked"
+                    "Hiddify Core shutdown could not be verified; further tests are blocked"
                 ).joinToString("; ")
             )
         }
@@ -599,10 +599,10 @@ class ProbeTestRunner(
 
     /**
      * Engine routing is capability-based:
-     * - sing-box is the preferred runtime whenever the GM descriptor can be
+     * - Hiddify Core is the preferred runtime whenever the GM descriptor can be
      *   rendered and validated.
      * - libXray is used only when the link cannot be represented by the current
-     *   GM/sing-box adapter. Native startup failures are never retried in Xray.
+     *   GM/Hiddify Core adapter. Native startup failures are never retried in Xray.
      */
     /**
      * Every Probe config now uses the same pinned Hiddify Core parser and
@@ -780,8 +780,8 @@ class ProbeTestRunner(
     /**
      * Classifies the observable failure stage without claiming which remote hop
      * failed. A timeout near the configured connect deadline is separated from
-     * a later response/body timeout; native sing-box dial errors remain in the
-     * redacted SINGBOX_NATIVE diagnostic stream.
+     * a later response/body timeout; native Hiddify Core dial errors remain in the
+     * redacted HIDDIFY_NATIVE diagnostic stream.
      */
     private fun classifyHealthFailure(error: Throwable, elapsedMs: Long, route: String): String {
         val chain = generateSequence(error) { it.cause }.take(8).toList()
