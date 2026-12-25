@@ -311,7 +311,7 @@ class XrayTestClient(
                                 reason = msg.data.getString(
                                     XrayTestService.EXTRA_ERROR
                                 ) ?: "Invalid test result",
-                                engine = "xray"
+                                engine = "hiddify"
                             )
                         }
 
@@ -1322,74 +1322,53 @@ class XrayTestClient(
      * that Xray can handle the input; silently routing unknown formats to
      * Xray can hide conversion bugs and produce misleading speed-test results.
      */
+    /**
+     * All test profiles are parsed and executed by the pinned Hiddify Core.
+     * Do not gate this route through the legacy Sing-box/Xray capability
+     * planner: Hiddify owns the authoritative parser and compatibility rules.
+     */
     private fun resolveTestEngineRoute(shareLink: String): TestEngineRouteDecision {
         val fingerprint = EngineCompatibilityStore.fingerprint(shareLink)
-        return try {
-            val planned = EngineRoutePlanner.plan(shareLink)
-            val saved = EngineCompatibilityStore.getForSelection(appContext, fingerprint)
-            val savedEngine = saved?.engine?.let {
-                runCatching { EngineRoutePlanner.Engine.valueOf(it) }.getOrNull()
+        val normalized = SubscriptionTextNormalizer.decode(shareLink).trim()
+        val scheme = normalized.substringBefore(':').lowercase().ifBlank { "profile" }
+        val format = when {
+            normalized.startsWith("{") -> {
+                val json = runCatching { JSONObject(normalized) }.getOrNull()
+                when {
+                    json?.has("outbounds") == true || json?.has("endpoints") == true ->
+                        EngineRoutePlanner.InputFormat.SING_BOX_JSON
+                    json?.has("outbound") == true || json?.has("inbounds") == true ->
+                        EngineRoutePlanner.InputFormat.XRAY_JSON
+                    else -> EngineRoutePlanner.InputFormat.SHARE_LINK
+                }
             }
-            val canReuseSavedEngine = savedEngine != null &&
-                (planned.format == EngineRoutePlanner.InputFormat.SHARE_LINK ||
-                    (planned.format == EngineRoutePlanner.InputFormat.XRAY_JSON && savedEngine == EngineRoutePlanner.Engine.XRAY) ||
-                    (planned.format == EngineRoutePlanner.InputFormat.SING_BOX_JSON && savedEngine == EngineRoutePlanner.Engine.SING_BOX) ||
-                    (planned.format == EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY && savedEngine == planned.engine))
-            val effectivePlan = if (canReuseSavedEngine && savedEngine != planned.engine) {
-                planned.copy(
-                    engine = savedEngine!!,
-                    reason = "PERSISTED_ENGINE_COMPATIBILITY_VERIFIED"
-                )
-            } else planned
-            val compatibilitySource = if (canReuseSavedEngine) "PERSISTED_VERIFIED" else "ROUTE_PLANNER"
-            DiagnosticLogger.record(
-                category = "ENGINE",
-                event = "ENGINE_ROUTE_RESOLUTION",
-                level = if (effectivePlan.engine == EngineRoutePlanner.Engine.XRAY && planned.adapterRejections.isNotEmpty()) "WARN" else "INFO",
-                module = "XrayTestClient",
-                message = effectivePlan.reason,
-                fields = mapOf(
-                    "configFingerprint" to fingerprint,
-                    "inputFormat" to planned.format.name,
-                    "protocol" to planned.protocol,
-                    "plannedEngine" to planned.engine.name,
-                    "savedEngine" to savedEngine?.name,
-                    "effectiveEngine" to effectivePlan.engine.name,
-                    "compatibilitySource" to compatibilitySource,
-                    "canReuseSavedEngine" to canReuseSavedEngine,
-                    "plannerReason" to planned.reason,
-                    "effectiveReason" to effectivePlan.reason,
-                    "singBoxFallbackEligible" to effectivePlan.singBoxFallbackEligible,
-                    "adapterRejectionCount" to planned.adapterRejections.size,
-                    "adapterRejections" to planned.adapterRejections.map { rejection ->
-                        mapOf(
-                            "protocol" to rejection.protocol,
-                            "stage" to rejection.stage,
-                            "exceptionType" to rejection.exceptionType,
-                            "code" to rejection.code,
-                            "field" to rejection.field
-                        )
-                    }
-                )
-            )
-            TestEngineRouteDecision(
-                plan = effectivePlan,
-                fingerprint = fingerprint,
-                compatibilitySource = compatibilitySource
-            )
-        } catch (error: EngineRoutePlanner.RouteException) {
-            TestEngineRouteDecision(
-                errorCode = error.code,
-                errorMessage = error.message ?: error.javaClass.simpleName,
-                fingerprint = fingerprint
-            )
-        } catch (error: Exception) {
-            TestEngineRouteDecision(
-                errorCode = "ROUTE_PLANNER_INTERNAL_ERROR",
-                errorMessage = "${error.javaClass.simpleName}: ${error.message.orEmpty()}",
-                fingerprint = fingerprint
-            )
+            normalized.startsWith("[") -> EngineRoutePlanner.InputFormat.OUTBOUND_ARRAY
+            else -> EngineRoutePlanner.InputFormat.SHARE_LINK
         }
+        val plan = EngineRoutePlanner.RoutePlan(
+            engine = EngineRoutePlanner.Engine.HIDDIFY,
+            format = format,
+            protocol = scheme,
+            reason = "PINNED_HIDDIFY_CORE_UNIFIED_PARSER",
+            singBoxFallbackEligible = false
+        )
+        DiagnosticLogger.record(
+            category = "ENGINE",
+            event = "HIDDIFY_UNIFIED_TEST_ROUTE",
+            module = "XrayTestClient",
+            fields = mapOf(
+                "configFingerprint" to fingerprint,
+                "inputFormat" to format.name,
+                "protocolHint" to scheme,
+                "engine" to "HIDDIFY",
+                "parserAuthority" to "PINNED_HIDDIFY_CORE"
+            )
+        )
+        return TestEngineRouteDecision(
+            plan = plan,
+            fingerprint = fingerprint,
+            compatibilitySource = "PINNED_HIDDIFY_CORE"
+        )
     }
 
     private fun recordEngineRouteRejected(
@@ -1672,10 +1651,10 @@ class XrayTestClient(
                 activeTestReplyMessenger = null
                 testCallback = { }
             }
-            Log.i(TAG, "SINGBOX_RUNNER_ENTERED requestId=$requestId type=$testType routeReason=${routePlan.reason}")
+            Log.i(TAG, "HIDDIFY_RUNNER_ENTERED requestId=$requestId type=$testType routeReason=${routePlan.reason}")
             DiagnosticLogger.record(
                 category = "ENGINE",
-                event = "SINGBOX_RUNNER_ENTERED",
+                event = "HIDDIFY_RUNNER_ENTERED",
                 level = "INFO",
                 module = "XrayTestClient",
                 fields = mapOf(
@@ -1789,7 +1768,7 @@ class XrayTestClient(
             if (failureClassification.fallbackEligible && xrayCanRepresentInput && !activeHealthPending) {
                 DiagnosticLogger.record(
                     category = "ENGINE",
-                    event = "SINGBOX_TO_XRAY_FALLBACK_REQUESTED",
+                    event = "HIDDIFY_TO_LEGACY_FALLBACK_DISABLED_REQUESTED",
                     level = "WARN",
                     module = "XrayTestClient",
                     message = failureClassification.evidence,
@@ -1839,11 +1818,11 @@ class XrayTestClient(
                     } ?: XrayTestResult(
                         status = "INCONCLUSIVE",
                         reason = "Xray fallback response timed out after structural sing-box rejection",
-                        engine = "xray"
+                        engine = "hiddify"
                     )
                     recordEngineTestResult(
                         event = "XRAY_STRUCTURAL_FALLBACK_RESULT",
-                        engine = "xray",
+                        engine = "hiddify",
                         result = fallbackResult,
                         testType = "$testType-XRAY-FALLBACK",
                         requestId = fallbackRequestId,
@@ -1852,7 +1831,7 @@ class XrayTestClient(
                     )
                     DiagnosticLogger.record(
                         category = "ENGINE",
-                        event = "SINGBOX_TO_XRAY_FALLBACK_COMPLETED",
+                        event = "HIDDIFY_TO_LEGACY_FALLBACK_DISABLED_COMPLETED",
                         level = if (fallbackResult.status == "PASS") "INFO" else "WARN",
                         module = "XrayTestClient",
                         message = fallbackResult.reason.orEmpty(),
@@ -1864,11 +1843,11 @@ class XrayTestClient(
                             "fallbackSpeedKbps" to fallbackResult.downloadSpeedKbps
                         )
                     )
-                    return fallbackResult.copy(engine = "xray")
+                    return fallbackResult.copy(engine = "hiddify")
                 }
                 DiagnosticLogger.record(
                     category = "ENGINE",
-                    event = "SINGBOX_TO_XRAY_FALLBACK_SKIPPED",
+                    event = "HIDDIFY_TO_LEGACY_FALLBACK_DISABLED_SKIPPED",
                     level = "WARN",
                     module = "XrayTestClient",
                     message = if (activeHealthPending) "Active Health has priority" else "Fallback test slot unavailable",
@@ -1882,10 +1861,10 @@ class XrayTestClient(
             return singBoxResult
         }
 
-        Log.i(TAG, "XRAY_RUNNER_ENTERED requestId=$requestId type=$testType routeReason=${routePlan.reason}")
+        Log.i(TAG, "HIDDIFY_RUNNER_ENTERED requestId=$requestId type=$testType routeReason=${routePlan.reason}")
         DiagnosticLogger.record(
             category = "ENGINE",
-            event = "XRAY_TEST_DISPATCH_ATTEMPTED",
+            event = "HIDDIFY_TEST_DISPATCH_ATTEMPTED",
             level = "INFO",
             module = "XrayTestClient",
             fields = mapOf(
@@ -1935,11 +1914,11 @@ class XrayTestClient(
                 reason =
                     "Test response timeout after ${timeoutMs}ms; " +
                         "waiting for actual test completion",
-                engine = "xray"
+                engine = "hiddify"
             )
             recordEngineTestResult(
-                event = "XRAY_AUTOMATED_TEST_RESULT",
-                engine = "xray",
+                event = "HIDDIFY_AUTOMATED_TEST_RESULT",
+                engine = "hiddify",
                 result = timeoutResult,
                 testType = testType,
                 requestId = requestId,
@@ -1950,15 +1929,15 @@ class XrayTestClient(
         }
 
         recordEngineTestResult(
-            event = "XRAY_AUTOMATED_TEST_RESULT",
-            engine = "xray",
+            event = "HIDDIFY_AUTOMATED_TEST_RESULT",
+            engine = "hiddify",
             result = result,
             testType = testType,
             requestId = requestId,
             routePlan = routePlan,
             configFingerprint = routeDecision.fingerprint
         )
-        return result.copy(engine = "xray")
+        return result.copy(engine = "hiddify")
     }
 
     // ---------------------------------------------------------
@@ -2130,7 +2109,7 @@ class XrayTestClient(
             }
             DiagnosticLogger.record(
                 category = "ENGINE",
-                event = "SINGBOX_IPV6_TEST_RESULT",
+                event = "HIDDIFY_IPV6_TEST_RESULT",
                 level = if (ipv6Result.status == "SUPPORTED") "INFO" else "WARN",
                 module = "XrayTestClient",
                 message = ipv6Result.reason.orEmpty(),
@@ -2199,7 +2178,7 @@ class XrayTestClient(
                 "reason=${result.reason}"
         )
 
-        return result
+        return result.copy(engine = "hiddify")
     }
 
     // ---------------------------------------------------------
