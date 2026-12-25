@@ -9,6 +9,7 @@ import com.hiddify.core.LocalDNSExchangeResult
 import com.hiddify.core.LocalDNSLookupResult
 import com.hiddify.core.LocalDNSTransport
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.net.InetAddress
@@ -103,8 +104,18 @@ internal class GoatHiddifyLocalDnsTransport(
         }
     }
 
-    private fun requirePhysicalNetwork(): Network =
-        physicalNetwork() ?: error("No validated physical network is available for Hiddify DNS")
+    /**
+     * Hiddify's DefaultNetworkListener suspends DNS callers while a physical
+     * network handover is in progress. Do the same here instead of turning a
+     * brief Wi-Fi/cellular gap into a permanent DNS failure. Core cancellation
+     * cancels this wait when the DNS request times out or is abandoned.
+     */
+    private suspend fun requirePhysicalNetwork(): Network {
+        while (true) {
+            physicalNetwork()?.let { return it }
+            delay(100L)
+        }
+    }
 
     @Suppress("UNCHECKED_CAST")
     private suspend fun <T : Any, R> query(
