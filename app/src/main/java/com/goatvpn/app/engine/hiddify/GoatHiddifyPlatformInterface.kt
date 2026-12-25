@@ -8,8 +8,8 @@ import android.content.Context
 import android.os.Build
 import java.util.concurrent.atomic.AtomicLong
 import com.hiddify.core.findConnectionOwnerUid
-import android.os.Looper
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.system.OsConstants
 import android.util.Log
@@ -59,7 +59,8 @@ class GoatHiddifyPlatformInterface(
     @Volatile
     private var defaultInterfaceListener: InterfaceUpdateListenerRef? = null
 
-    private val defaultInterfaceHandler = Handler(Looper.getMainLooper())
+    private val defaultInterfaceThread = HandlerThread("GoatHiddifyDefaultNetwork").apply { start() }
+    private val defaultInterfaceHandler = Handler(defaultInterfaceThread.looper)
     private val defaultInterfaceGeneration = AtomicLong(0L)
     private val localDnsTransport = GoatHiddifyLocalDnsTransport(preferredPhysicalNetwork)
     private val myInterfaceNames = ConcurrentHashMap.newKeySet<String>()
@@ -264,6 +265,7 @@ class GoatHiddifyPlatformInterface(
         runCatching { descriptor?.close() }
             .onFailure { Log.w(TAG, "Failed to close Hiddify TUN descriptor", it) }
         myInterfaceNames.clear()
+        defaultInterfaceThread.quitSafely()
     }
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = vpnService != null

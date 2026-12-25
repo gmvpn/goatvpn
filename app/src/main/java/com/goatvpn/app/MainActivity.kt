@@ -201,7 +201,7 @@ fun GoatVPNApp() {
         mutableStateOf(safeSelection)
     }
     var perAppMode by remember {
-        mutableStateOf(preferences.getString("per_app_mode", "EXCLUDE") ?: "EXCLUDE")
+        mutableStateOf((preferences.getString("per_app_mode", "EXCLUDE") ?: "EXCLUDE").uppercase(java.util.Locale.ROOT))
     }
     var systemProxyEnabled by remember {
         mutableStateOf(preferences.getBoolean("system_proxy_enabled", false))
