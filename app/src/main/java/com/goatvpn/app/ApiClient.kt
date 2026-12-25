@@ -458,8 +458,11 @@ object ApiClient {
     }
 
     /**
-     * Fetch the public feed through the active VPN Network first. Only a failed
-     * VPN-bound request is retried through a protected physical-network socket.
+     * Fetch the public feed through Android's default route while the VPN is
+     * active. Do not call Network.openConnection() on the VPN Network: Android
+     * may attempt an explicit socket bind to the VPN Network and reject it with
+     * EPERM. The app's default route is already captured by VpnService, while
+     * the physical fallback below explicitly protects its socket.
      */
     suspend fun fetchSubscription(context: Context): SubscriptionFetchResult =
         withContext(Dispatchers.IO) {
@@ -511,7 +514,9 @@ object ApiClient {
     private fun fetchViaVpnNetwork(network: Network): SubscriptionFetchResult {
         var connection: HttpURLConnection? = null
         try {
-            connection = network.openConnection(URL(SUBSCRIPTION_URL)) as HttpURLConnection
+            // Use the process default route so Android applies the active VPN
+            // routing table without an explicit Network.bindSocket() operation.
+            connection = URL(SUBSCRIPTION_URL).openConnection() as HttpURLConnection
             connection.connectTimeout = 15_000
             connection.readTimeout = 30_000
             connection.requestMethod = "GET"
