@@ -96,17 +96,6 @@ jobs:
           cp hiddify-core/bin/hiddify-core.aar app/libs/hiddify-core.aar
           sha256sum app/libs/hiddify-core.aar
 
-      - name: Install gomobile toolchain
-        run: |
-          go install github.com/sagernet/gomobile/cmd/gomobile@v0.1.12
-          go install github.com/sagernet/gomobile/cmd/gobind@v0.1.12
-
-      - name: Set up JDK 17 for gomobile
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
       - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:

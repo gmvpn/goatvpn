@@ -54,16 +54,14 @@ class GoatVpnService : VpnService() {
         val ipv6Reachable: Boolean
     ) {
         val preferredFamily: String
-            get() = XrayIpFamilyPolicy.preferredFamily(ipv4Reachable, ipv6Reachable)
+            get() = IpFamilyPolicy.preferredFamily(ipv4Reachable, ipv6Reachable)
     }
 
     private val physicalIpFamilyCapabilityCache =
         ConcurrentHashMap<Long, Pair<Long, PhysicalIpFamilyCapability>>()
 
     companion object {
-        const val MAIN_CORE_LOG_NAME = "xray-main-error.log"
-        const val MAIN_CORE_ACCESS_LOG_NAME = "xray-main-access.log"
-
+                
         const val CHANNEL_ID = "goatvpn_channel"
         const val NOTIFICATION_ID = 1001
 
@@ -93,11 +91,11 @@ class GoatVpnService : VpnService() {
         /*
          * DNS endpoint used by the Android TUN configuration.
          *
-         * LibXray.SetDNS requires an IP endpoint containing a port.
-         * This resolver is used by Go/Xray itself and its DNS socket
+         * The bootstrap DNS fallback must be an IP endpoint containing a port.
+         * This endpoint is used only as a physical-network bootstrap DNS fallback.
          * is protected from the VPN tunnel.
          */
-        private const val XRAY_DNS_ENDPOINT = "1.1.1.1:53"
+        private const val BOOTSTRAP_DNS_ENDPOINT = "1.1.1.1:53"
 
         @Volatile
         private var activeInstance: GoatVpnService? = null
@@ -146,12 +144,12 @@ class GoatVpnService : VpnService() {
     private var statsJob: Job? = null
     @Volatile private var hiddifyTrafficMonitor: GoatHiddifyTrafficMonitor? = null
 
-    // Outbound counters describe traffic crossing Xray's proxy outbounds.
+    // Hiddify traffic monitor counters.
     private var lastRxBytes: Long? = null
     private var lastTxBytes: Long? = null
 
-    // The tun-in inbound counters provide the second observation point:
-    // traffic entering/leaving Xray at the Android TUN boundary.
+    // The Core traffic monitor does not expose per-TUN counters:
+    // traffic entering/leaving the Android TUN boundary.
     private var lastTunRxBytes: Long? = null
     private var lastTunTxBytes: Long? = null
 
@@ -196,7 +194,7 @@ class GoatVpnService : VpnService() {
     )
 
     // Independent scope: serviceJob is cancelled during shutdown.
-    // Native Xray teardown must never block Android's main thread.
+    // Hiddify Core teardown is serialized off the main thread.
     private val shutdownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     @Volatile
@@ -211,11 +209,11 @@ class GoatVpnService : VpnService() {
 
     private var configRepository: ConfigRepository? = null
 
-    private var xrayTestClient: XrayTestClient? = null
+    private var hiddifyTestClient: XrayTestClient? = null
     private var configTestScheduler: ConfigTestScheduler? = null
 
     private val configSwitchMutex = Mutex()
-    private val xrayStatsMutex = Mutex()
+    private val coreStateMutex = Mutex()
 
     override fun onCreate() {
         super.onCreate()
@@ -525,9 +523,9 @@ class GoatVpnService : VpnService() {
             event = "IP_FAMILY_POLICY_SELECTED",
             module = "GoatVpnService",
             fields = mapOf(
-                "selectedPolicy" to XrayIpFamilyPolicy.AUTO,
-                "bootstrapIpFamily" to XrayIpFamilyPolicy.AUTO,
-                "applicationDnsFamily" to XrayIpFamilyPolicy.IPV4,
+                "selectedPolicy" to IpFamilyPolicy.AUTO,
+                "bootstrapIpFamily" to IpFamilyPolicy.AUTO,
+                "applicationDnsFamily" to IpFamilyPolicy.IPV4,
                 "mode" to "HIDDIFY_DEFAULT_IPV4_CLIENTS_DUAL_STACK_CORE",
                 "tunIpv4Enabled" to true,
                 "tunIpv6Enabled" to supportsIpv6Tun(),
@@ -537,7 +535,7 @@ class GoatVpnService : VpnService() {
                 "coreHappyEyeballs" to true
             )
         )
-        return XrayIpFamilyPolicy.AUTO
+        return IpFamilyPolicy.AUTO
     }
 
     private fun resolveProxyHostOnPhysicalNetwork(hostname: String, family: String): List<InetAddress> {
@@ -554,9 +552,9 @@ class GoatVpnService : VpnService() {
             val resolverFamily = family
             val result = PhysicalDnsResolver.resolve(hostname, resolverFamily, network)
             val addresses = result.addresses.filter { address ->
-                XrayIpFamilyPolicy.isUsableResolvedAddress(address) && when (family) {
-                    XrayIpFamilyPolicy.IPV4 -> address is Inet4Address
-                    XrayIpFamilyPolicy.IPV6, XrayIpFamilyPolicy.AUTO -> true
+                IpFamilyPolicy.isUsableResolvedAddress(address) && when (family) {
+                    IpFamilyPolicy.IPV4 -> address is Inet4Address
+                    IpFamilyPolicy.IPV6, IpFamilyPolicy.AUTO -> true
                     else -> false
                 }
             }
@@ -599,15 +597,15 @@ class GoatVpnService : VpnService() {
                 as ConnectivityManager
             for (network in physicalNetworkCandidates(manager)) {
                 // IPv4-only diagnostic mode: never hand an IPv6 resolver
-                // endpoint to the native Xray/sing-box bootstrap path.
+                // endpoint to Hiddify's bootstrap resolver.
                 val servers = manager.getLinkProperties(network)?.dnsServers.orEmpty()
                     .filter { it is Inet4Address || it is Inet6Address }
                     .sortedBy { if (it is Inet4Address) 0 else 1 }
                 val selection = DirectDnsResolver.select(servers)
                 if (selection != null) return@runCatching selection.endpoint to selection.source
             }
-            XRAY_DNS_ENDPOINT to "FALLBACK_NO_PHYSICAL_DNS"
-        }.getOrElse { XRAY_DNS_ENDPOINT to "FALLBACK_ERROR" }
+            BOOTSTRAP_DNS_ENDPOINT to "FALLBACK_NO_PHYSICAL_DNS"
+        }.getOrElse { BOOTSTRAP_DNS_ENDPOINT to "FALLBACK_ERROR" }
     }
 
     private fun broadcastStatus(status: String) {
@@ -675,7 +673,7 @@ class GoatVpnService : VpnService() {
     }
 
     // ---------------------------------------------------------
-    // Xray API
+    // Hiddify Core API
     // ---------------------------------------------------------
 
     suspend fun consumeTrafficForHealth(): HealthTrafficSnapshot =
@@ -913,7 +911,7 @@ class GoatVpnService : VpnService() {
             false
         }
 
-    suspend fun isMainCoreRunning(): Boolean? = xrayStatsMutex.withLock {
+    suspend fun isMainCoreRunning(): Boolean? = coreStateMutex.withLock {
         if (!connectionStarted) return@withLock false
         isHiddifyEngineActive()
     }
@@ -1654,7 +1652,7 @@ class GoatVpnService : VpnService() {
                         )
                     }
 
-                    xrayTestClient = testClient
+                    hiddifyTestClient = testClient
 
                     // Hiddify creates the VPN TUN only after receiving the selected profile.
                     check(tunInterface == null) { "Legacy TUN must remain closed during Hiddify migration" }
@@ -1814,8 +1812,8 @@ class GoatVpnService : VpnService() {
                     schedulerToStop?.stop()
                     configTestScheduler = null
 
-                    xrayTestClient?.disconnect()
-                    xrayTestClient = null
+                    hiddifyTestClient?.disconnect()
+                    hiddifyTestClient = null
 
                     val schedulerStopped = try {
                         withTimeoutOrNull(2_500L) {
@@ -1925,7 +1923,7 @@ class GoatVpnService : VpnService() {
                     DiagnosticLogger.record(
                         category = "VPN", event = "VPN_SHUTDOWN_INCOMPLETE",
                         level = "ERROR", module = "GoatVpnService",
-                        fields = mapOf("reason" to "XRAY_STOP_UNCONFIRMED")
+                        fields = mapOf("reason" to "HIDDIFY_STOP_UNCONFIRMED")
                     )
                     broadcastStatus(STATUS_STOP_FAILED)
                     return@launch
@@ -1943,8 +1941,8 @@ class GoatVpnService : VpnService() {
                 statsJob?.cancel()
                 statsJob = null
                 configTestScheduler = null
-                xrayTestClient?.disconnect()
-                xrayTestClient = null
+                hiddifyTestClient?.disconnect()
+                hiddifyTestClient = null
                 configRepository = null
 
                 shutdownCompleted = true
@@ -1991,8 +1989,8 @@ class GoatVpnService : VpnService() {
         schedulerToStop?.stop()
         configTestScheduler = null
 
-        xrayTestClient?.disconnect()
-        xrayTestClient = null
+        hiddifyTestClient?.disconnect()
+        hiddifyTestClient = null
 
         configRepository = null
 

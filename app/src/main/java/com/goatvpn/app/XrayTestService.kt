@@ -62,7 +62,7 @@ class XrayTestService : VpnService() {
     // If native Core shutdown cannot be confirmed, keep the test slot poisoned.
     // This prevents another test from starting in the same process over a possibly live Core.
     private val testCoreShutdownUnconfirmed = AtomicBoolean(false)
-    // This service runs in its isolated :xray_test process. A poisoned native
+    // This service runs in its isolated :hiddify_test process. A poisoned native
     // Core can only be safely cleared by terminating that process.
     private val poisonedProcessRestartScheduled = AtomicBoolean(false)
 
@@ -582,7 +582,7 @@ class XrayTestService : VpnService() {
 
         // A validated physical network exists, but Android exposed no usable
         // unicast resolver. Use the same protected public fallback as the
-        // selector rather than passing ::1/127.0.0.1 into libXray.
+        // selector rather than passing ::1/127.0.0.1 into the Hiddify Core.
         val fallbackNetwork = orderedCandidates.firstOrNull()?.first
         if (fallbackNetwork != null) {
             val fallback = DirectDnsResolver.fallback(rejectedDnsServers)
@@ -878,7 +878,7 @@ class XrayTestService : VpnService() {
     /**
      * Diagnostic-only connection that measures transport setup separately.
      * Direct Network traces expose DNS/TCP/TLS individually. SOCKS traces
-     * cannot observe remote DNS inside Xray, so SOCKS connect is reported as
+     * cannot observe remote DNS inside Hiddify Core, so SOCKS connect is reported as
      * remote-DNS-plus-TCP rather than mislabelled as a local DNS measurement.
      */
     private fun recordTransportPhaseTrace(
@@ -2688,7 +2688,7 @@ class XrayTestService : VpnService() {
      *
      * از InetSocketAddress.createUnresolved استفاده می‌کنیم.
      * در نتیجه SOCKS5 نام میزبان را دریافت می‌کند و Resolve مقصد
-     * در مسیر Xray انجام می‌شود؛ نه اینکه ابتدا گوشی مقصد را Resolve
+     * در مسیر Hiddify Core انجام می‌شود؛ نه اینکه ابتدا گوشی مقصد را Resolve
      * کند و آدرس IPv4/IPv6 را به SOCKS تحویل دهد.
      *
      * مقصدهای IPv6 این تابع IPv6-only هستند.
@@ -2721,7 +2721,7 @@ class XrayTestService : VpnService() {
 
             activeIpv6Socket.set(proxySocket)
 
-            // آدرس حل‌نشده؛ DNS مقصد به SOCKS/Xray واگذار می‌شود.
+            // آدرس حل‌نشده؛ DNS مقصد به Hiddify SOCKS واگذار می‌شود.
             val unresolvedAddress =
                 InetSocketAddress.createUnresolved(host, 443)
 
@@ -2962,7 +2962,7 @@ class XrayTestService : VpnService() {
             }
 
             // -------------------------------------------------
-            // 1. دریافت DNS شبکه مستقیم برای پیکربندی Xray
+            // 1. دریافت DNS شبکه مستقیم برای پیکربندی Hiddify Core
             // -------------------------------------------------
 
             Log.i(
@@ -3232,7 +3232,7 @@ class XrayTestService : VpnService() {
     }
 
     // ---------------------------------------------------------
-    // Xray conversion
+    // Hiddify profile parsing
     // ---------------------------------------------------------
 
     private fun isTemporarySocksListenerAlive(port: Int): Boolean {
@@ -3267,7 +3267,7 @@ class XrayTestService : VpnService() {
         var dnsConfigured = false
         var hiddifyStartAttempted = false
         var hiddifyShutdownConfirmed = true
-        var xrayPort: Int? = null
+        var hiddifyPort: Int? = null
 
         var currentStage = "INITIALIZATION"
 
@@ -3434,7 +3434,7 @@ class XrayTestService : VpnService() {
                     Thread.sleep(100L)
                 }
                 if (!isTemporarySocksListenerAlive(port)) {
-                    throw IllegalStateException("General Xray SOCKS listener did not become ready")
+                    throw IllegalStateException("General Hiddify SOCKS listener did not become ready")
                 }
                 val report = NetworkPathDiagnosticRunner.run(
                     path = "GENERAL",
