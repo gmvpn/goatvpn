@@ -113,6 +113,20 @@ class GoatHiddifyPlatformInterface(
         check(allowTun) { "TUN creation is disabled for this Hiddify non-VPN runtime" }
         check(coreTun == null) { "Hiddify Core requested a TUN while one is already open" }
         val service = vpnService ?: error("Android VpnService is required to establish a Hiddify TUN")
+
+        // Mirror Hiddify Next's permission-race handling: Android may take a
+        // short interval to reflect the VPN grant when Core reaches openTun().
+        var hasVpnPermission = false
+        for (attempt in 0 until 20) {
+            if (VpnService.prepare(service) == null) {
+                hasVpnPermission = true
+                break
+            }
+            Log.w(TAG, "Waiting for Android VPN permission before TUN establish (attempt=" + (attempt + 1) + ")")
+            Thread.sleep(50L)
+        }
+        check(hasVpnPermission) { "Android VPN permission is missing or was revoked" }
+
         val builder = service.Builder()
             .setSession("GoatVPN")
             .setMtu(options.mtu)
