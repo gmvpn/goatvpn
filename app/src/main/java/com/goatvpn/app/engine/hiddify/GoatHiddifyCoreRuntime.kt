@@ -86,23 +86,28 @@ internal class GoatHiddifyCoreRuntime(
      * Hiddify Core then parses share links, sing-box JSON, Clash YAML, or
      * Xray JSON itself and builds its running configuration.
      */
-    suspend fun start(configContent: String) {
-        require(configContent.isNotBlank()) {
-            "Hiddify Core requires non-empty selected profile content"
-        }
+    suspend fun start(profile: GoatHiddifyProfileInput) {
         processMutex.withLock {
             check(processOwner === this && state == State.SET_UP) {
                 "Hiddify runtime cannot start from state=$state"
             }
             try {
-                val configBytes = configContent.toByteArray(Charsets.UTF_8).size
-                Log.i(TAG, "Starting Hiddify Core with in-memory profile bytes=$configBytes")
-                coreStart("", configContent)
+                Log.i(
+                    TAG,
+                    "Starting Hiddify Core profile id=${profile.configId} " +
+                        "protocol=${profile.protocol} bytes=${profile.contentBytes}"
+                )
+                coreStart("", profile.content)
                 state = State.STARTED
                 Log.i(TAG, "Hiddify Core start call returned")
             } catch (error: Throwable) {
                 state = State.FAILED
-                Log.e(TAG, "Hiddify Core start failed; TUN retained until shutdown", error)
+                Log.e(
+                    TAG,
+                    "Hiddify Core start failed for profile id=${profile.configId}; " +
+                        "TUN retained until shutdown",
+                    error
+                )
                 throw error
             }
         }
