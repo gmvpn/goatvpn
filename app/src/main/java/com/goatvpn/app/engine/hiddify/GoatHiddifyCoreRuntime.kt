@@ -8,6 +8,7 @@ import com.hiddify.core.clearCoreStoppedListener
 import com.hiddify.core.close as coreClose
 import com.hiddify.core.setCoreStoppedListener
 import com.hiddify.core.setupWithPlatform
+import com.hiddify.core.parseConfig as coreParseConfig
 import com.hiddify.core.start as coreStart
 import com.hiddify.core.stop as coreStop
 import com.hiddify.core.setRuntimeOptions as coreSetRuntimeOptions
@@ -82,12 +83,9 @@ internal class GoatHiddifyCoreRuntime(
      * before waiting for this lock, matching Hiddify Android's cancellation path.
      */
     /**
-     * Starts Hiddify Core from the selected profile's original content.
-     *
-     * The pinned FFI contract is Start(configPath, configContent). An empty
-     * path plus non-empty content is the supported in-memory profile path.
-     * Hiddify Core then parses share links, sing-box JSON, Clash YAML, or
-     * Xray JSON itself and builds its running configuration.
+     * Parse the selected profile with Hiddify's own parser, then start from
+     * normalized sing-box JSON. On the pinned Core revision Start() itself
+     * only reads sing-box JSON; it does not parse raw share links or YAML.
      */
     suspend fun start(profile: GoatHiddifyProfileInput) {
         processMutex.withLock {
@@ -100,7 +98,16 @@ internal class GoatHiddifyCoreRuntime(
                     "Starting Hiddify Core profile id=${profile.configId} " +
                         "protocol=${profile.protocol} bytes=${profile.contentBytes}"
                 )
-                coreStart("", profile.content)
+                val normalizedConfig = coreParseConfig(profile.content)
+                check(normalizedConfig.isNotBlank()) {
+                    "Hiddify profile parser returned an empty sing-box configuration"
+                }
+                Log.i(
+                    TAG,
+                    "Hiddify profile normalized id=${profile.configId} " +
+                        "inputBytes=${profile.contentBytes} outputBytes=${normalizedConfig.toByteArray(Charsets.UTF_8).size}"
+                )
+                coreStart("", normalizedConfig)
                 state = State.STARTED
                 Log.i(TAG, "Hiddify Core start call returned")
             } catch (error: Throwable) {
