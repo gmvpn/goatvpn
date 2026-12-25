@@ -78,15 +78,28 @@ internal class GoatHiddifyCoreRuntime(
      * The start call is serialized with setup/stop. stop() calls cancelStart()
      * before waiting for this lock, matching Hiddify Android's cancellation path.
      */
-    suspend fun start() {
+    /**
+     * Starts Hiddify Core from the selected profile's original content.
+     *
+     * The pinned FFI contract is Start(configPath, configContent). An empty
+     * path plus non-empty content is the supported in-memory profile path.
+     * Hiddify Core then parses share links, sing-box JSON, Clash YAML, or
+     * Xray JSON itself and builds its running configuration.
+     */
+    suspend fun start(configContent: String) {
+        require(configContent.isNotBlank()) {
+            "Hiddify Core requires non-empty selected profile content"
+        }
         processMutex.withLock {
             check(processOwner === this && state == State.SET_UP) {
                 "Hiddify runtime cannot start from state=$state"
             }
             try {
-                coreStart("", "")
+                val configBytes = configContent.toByteArray(Charsets.UTF_8).size
+                Log.i(TAG, "Starting Hiddify Core with in-memory profile bytes=$configBytes")
+                coreStart("", configContent)
                 state = State.STARTED
-                Log.i(TAG, "Hiddify Core start completed")
+                Log.i(TAG, "Hiddify Core start call returned")
             } catch (error: Throwable) {
                 state = State.FAILED
                 Log.e(TAG, "Hiddify Core start failed; TUN retained until shutdown", error)
