@@ -6,6 +6,7 @@ import com.goatvpn.app.engine.ISingBoxVpnHost
 import com.goatvpn.app.engine.SingBoxEngineClient
 import com.goatvpn.app.engine.hiddify.GoatHiddifyPlatformInterface
 import com.goatvpn.app.engine.hiddify.GoatHiddifyEngineSession
+import com.goatvpn.app.engine.hiddify.GoatHiddifyTrafficMonitor
 import com.gmvpn.engine.EngineRoutePlanner
 import com.gmvpn.engine.NativeOutboundRoutingPolicy
 import com.gmvpn.engine.ShareLinkParser
@@ -297,6 +298,7 @@ class GoatVpnService : VpnService() {
     private var activeConfig: ConfigEntity? = null
 
     private var statsJob: Job? = null
+    @Volatile private var hiddifyTrafficMonitor: GoatHiddifyTrafficMonitor? = null
 
     @Volatile
     private var xrayMetricsPort: Int? = null
@@ -3689,7 +3691,10 @@ class GoatVpnService : VpnService() {
         )
 
         try {
-            if (session.currentProfileId() != null || adapter.isTunEstablished) session.stopAndClose()
+            if (session.currentProfileId() != null || adapter.isTunEstablished) {
+                stopHiddifyTrafficMonitor()
+                session.stopAndClose()
+            }
             check(!adapter.isTunEstablished) { "Previous Hiddify TUN remains open; refusing a second TUN" }
             hiddifyCoreStoppedByCallback = false
             session.start(candidate)
@@ -3760,6 +3765,7 @@ class GoatVpnService : VpnService() {
                     }
                     activeConfig = previousConfig
                     activeConfigId = previousConfig.id
+                    startStatsMonitoring()
                     if (persistBootstrapRoles) {
                         if (previousBootstrapState != null) {
                             configDao.saveBootstrapState(previousBootstrapState.copy(updatedAt = System.currentTimeMillis()))
@@ -3837,6 +3843,7 @@ class GoatVpnService : VpnService() {
             if (hiddifyEngineSession?.currentProfileId() != null) {
                 val oldId = activeConfigId
                 return@withLock try {
+                    stopHiddifyTrafficMonitor()
                     hiddifyEngineSession?.stopAndClose()
                     check(hiddifyPlatformInterface?.isTunEstablished != true) {
                         "Hiddify TUN remained open after stop; recovery is unsafe"
@@ -3956,8 +3963,52 @@ class GoatVpnService : VpnService() {
         sendBroadcast(intent)
     }
 
+    private fun stopHiddifyTrafficMonitor() {
+        hiddifyTrafficMonitor?.stop()
+        hiddifyTrafficMonitor = null
+    }
+
     private fun startStatsMonitoring() {
         statsJob?.cancel()
+        statsJob = null
+
+        if (hiddifyEngineSession?.currentProfileId() != null) {
+            stopHiddifyTrafficMonitor()
+            lastRxBytes = null
+            lastTxBytes = null
+            lastTunRxBytes = null
+            lastTunTxBytes = null
+            totalUsage = 0L
+            connectionStartTime = SystemClock.elapsedRealtime()
+            serviceScope.launch { resetHealthTrafficCounters() }
+            hiddifyTrafficMonitor = GoatHiddifyTrafficMonitor(this) { downloadBytes, uploadBytes ->
+                if (isHiddifyEngineActive()) {
+                    synchronized(this) {
+                        totalUsage += downloadBytes + uploadBytes
+                    }
+                    serviceScope.launch {
+                        addHealthTraffic(
+                            downloadBytes = downloadBytes,
+                            uploadBytes = uploadBytes,
+                            tunDownloadBytes = 0L,
+                            tunUploadBytes = 0L,
+                            tunDownloadCounterAvailable = false,
+                            tunUploadCounterAvailable = false
+                        )
+                    }
+                    broadcastStats(downloadBytes, uploadBytes)
+                }
+            }.also { it.start() }
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = "HIDDIFY_TRAFFIC_MONITOR_STARTED",
+                module = "GoatVpnService",
+                fields = mapOf("api" to "CLASH_WEBSOCKET", "endpoint" to "127.0.0.1:16756/traffic")
+            )
+            return
+        }
+
+        stopHiddifyTrafficMonitor()
 
         lastRxBytes = null
         lastTxBytes = null
@@ -3990,10 +4041,6 @@ class GoatVpnService : VpnService() {
                 if (activeEngine == CoreEngine.XRAY && xrayMetricsPort == null) {
                     continue
                 }
-                // MODE_OLD currently has no wired Hiddify traffic-counter API.
-                // Never query legacy metrics or fabricate Hiddify byte deltas.
-                if (hiddifyEngineSession?.currentProfileId() != null) continue
-
                 xrayStatsMutex.withLock {
                     try {
                         val snapshot = getActiveCoreTrafficSnapshot()
@@ -4429,6 +4476,7 @@ class GoatVpnService : VpnService() {
 
                 val coreStopped = if (hiddifyEngineSession != null) {
                     runCatching {
+                        stopHiddifyTrafficMonitor()
                         hiddifyEngineSession?.stopAndClose()
                         hiddifyPlatformInterface?.isTunEstablished != true
                     }.onFailure { Log.e("GoatVPN", "HIDDIFY_GRACEFUL_SHUTDOWN_FAILED", it) }
@@ -4543,6 +4591,7 @@ class GoatVpnService : VpnService() {
         val coreStopped = if (teardownJobsStopped) {
             if (hiddifyEngineSession != null) {
                 runCatching {
+                    stopHiddifyTrafficMonitor()
                     hiddifyEngineSession?.stopAndClose()
                     hiddifyPlatformInterface?.isTunEstablished != true
                 }.onFailure { Log.e("GoatVPN", "HIDDIFY_DESTROY_STOP_FAILED", it) }
