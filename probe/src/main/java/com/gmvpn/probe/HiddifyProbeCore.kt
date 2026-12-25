@@ -10,7 +10,7 @@ import com.hiddify.core.cancelStart as coreCancelStart
 import com.hiddify.core.clearCoreStoppedListener
 import com.hiddify.core.close as coreClose
 import com.hiddify.core.setCoreStoppedListener
-import com.hiddify.core.setup as coreSetup
+import com.hiddify.core.setupWithPlatform as coreSetupWithPlatform
 import com.hiddify.core.start as coreStart
 import com.hiddify.core.stop as coreStop
 import java.net.InetSocketAddress
@@ -32,6 +32,7 @@ internal class HiddifyProbeCore(
     private val isNetworkReady: () -> Boolean
 ) {
     private val app = context.applicationContext
+    @Volatile private var platform: ProbeHiddifyPlatform? = null
 
     data class Session internal constructor(
         val port: Int,
@@ -85,13 +86,17 @@ internal class HiddifyProbeCore(
             appVersion = "1"
             appMarketingVersion = "0.1.0"
         }
+        val adapter = ProbeHiddifyPlatform(app)
+        platform = adapter
         try {
-            coreSetup(options)
+            coreSetupWithPlatform(options, adapter.platform)
             setCoreStoppedListener(stoppedListener)
             setupComplete = true
         } catch (error: Throwable) {
             runCatching { clearCoreStoppedListener() }
             runCatching { coreClose(MODE_OLD) }
+            runCatching { platform?.close() }
+            platform = null
             setupComplete = false
             throw error
         }
@@ -146,6 +151,8 @@ internal class HiddifyProbeCore(
             val stopOk = runCatching { coreStop() }.isSuccess
             val closeOk = runCatching { coreClose(MODE_OLD) }.isSuccess
             runCatching { clearCoreStoppedListener() }
+            runCatching { platform?.close() }
+            platform = null
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             while (System.nanoTime() < deadline && isSocksReady(MIXED_PORT)) {
                 Thread.sleep(100L)
@@ -179,6 +186,8 @@ internal class HiddifyProbeCore(
             .onFailure { ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_CLOSE_CALL_FAILED", it) }
             .isSuccess
         runCatching { clearCoreStoppedListener() }
+        runCatching { platform?.close() }
+        platform = null
         activeSession = false
         setupComplete = false
 
