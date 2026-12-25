@@ -45,6 +45,7 @@ import java.security.KeyStore
 class GoatHiddifyPlatformInterface(
     private val vpnService: VpnService,
     private val preferredPhysicalNetwork: () -> Network? = { null },
+    private val onTunEstablished: () -> Unit = {},
 ) : PlatformInterface, AutoCloseable {
 
     @Volatile
@@ -98,6 +99,10 @@ class GoatHiddifyPlatformInterface(
 
     @Volatile
     private var coreTun: ParcelFileDescriptor? = null
+
+    /** True only while this adapter still owns a live Android VPN descriptor. */
+    val isTunEstablished: Boolean
+        get() = coreTun?.fileDescriptor?.valid() == true
 
     override fun openTun(options: TunOptions): Int {
         check(coreTun == null) { "Hiddify Core requested a TUN while one is already open" }
@@ -177,6 +182,8 @@ class GoatHiddifyPlatformInterface(
         val descriptor = builder.establish()
             ?: error("Android refused to establish the Hiddify Core TUN")
         coreTun = descriptor
+        runCatching { onTunEstablished() }
+            .onFailure { Log.w(TAG, "Unable to publish Hiddify TUN underlying network", it) }
         Log.i(TAG, "Hiddify Core TUN established fd=${descriptor.fd}, mtu=${options.mtu}")
         return descriptor.fd
     }
