@@ -628,23 +628,33 @@ class GoatVpnService : VpnService() {
             physicalNetworkThread = HandlerThread("GoatVPN-Physical-Network").apply { start() }
             physicalNetworkHandler = Handler(physicalNetworkThread!!.looper)
         }
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+        // Match Hiddify Next's DefaultNetworkMonitor.start(): seed the physical
+        // default synchronously before the asynchronous NetworkCallback arrives.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            preferredPhysicalNetwork = manager.activeNetwork?.takeIf(::isUsablePhysicalNetwork)
+        }
+
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                updatePreferredPhysicalNetwork(network)
+                updatePreferredPhysicalNetwork(network, forceRefresh = true)
             }
 
             override fun onLost(network: Network) {
                 if (preferredPhysicalNetwork == network) {
-                    updatePreferredPhysicalNetwork(null)
+                    updatePreferredPhysicalNetwork(null, forceRefresh = true)
                 }
             }
 
+            // Hiddify forwards same-Network capability/link-property changes to
+            // the Core too. Do not drop them just because the Network handle is unchanged.
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                updatePreferredPhysicalNetwork(network)
+                updatePreferredPhysicalNetwork(network, forceRefresh = true)
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: android.net.LinkProperties) {
-                updatePreferredPhysicalNetwork(network)
+                updatePreferredPhysicalNetwork(network, forceRefresh = true)
             }
         }
         val handler: Handler = synchronized(physicalNetworkLock) {
@@ -714,12 +724,14 @@ class GoatVpnService : VpnService() {
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
     }
 
-    private fun updatePreferredPhysicalNetwork(network: Network?) {
+    private fun updatePreferredPhysicalNetwork(network: Network?, forceRefresh: Boolean = false) {
         val selected = network?.takeIf(::isUsablePhysicalNetwork)
         val previous = preferredPhysicalNetwork
-        if (selected == previous) return
+        if (selected == previous && !forceRefresh) return
         preferredPhysicalNetwork = selected
-        updateVpnUnderlyingNetwork(selected)
+        if (selected != previous) updateVpnUnderlyingNetwork(selected)
+        // Hiddify updates its default interface on both network changes and
+        // same-Network capability/link-property changes.
         publishHiddifyPhysicalNetworkChanged(selected)
         val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
         val caps = selected?.let { runCatching { manager.getNetworkCapabilities(it) }.getOrNull() }
