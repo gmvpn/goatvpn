@@ -1,0 +1,95 @@
+package com.goatvpn.app.engine.hiddify
+
+import android.content.Context
+import android.util.Log
+import com.goatvpn.app.data.ConfigEntity
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Service-facing owner for one Hiddify VPN session.
+ *
+ * The caller must choose this path before establishing the legacy TUN.
+ * Hiddify creates its own TUN from PlatformInterface.openTun(); sharing the
+ * legacy descriptor or starting both engines is explicitly rejected.
+ *
+ * This class is groundwork for the exclusive service startup branch. It does
+ * not change production engine selection by itself.
+ */
+internal class GoatHiddifyEngineSession(
+    context: Context,
+    private val platform: GoatHiddifyPlatformInterface,
+    private val legacyTunIsOpen: () -> Boolean,
+    private val onCoreStopped: (messageType: Int, message: String) -> Unit = { _, _ -> },
+) {
+    private val appContext = context.applicationContext
+    private val runtime = GoatHiddifyCoreRuntime(
+        platform = platform,
+        onCoreStopped = { type, message ->
+            Log.w(TAG, "Core stopped asynchronously: type=$type")
+            runCatching { onCoreStopped(type, message) }
+                .onFailure { Log.e(TAG, "Core-stopped observer failed", it) }
+        },
+    )
+    private val lifecycleMutex = Mutex()
+
+    @Volatile
+    private var selectedConfigId: String? = null
+
+    @Volatile
+    private var startCallReturned = false
+
+    /**
+     * Starts only when the legacy engine has not established a TUN.
+     * The raw database profile is handed to Hiddify without legacy rendering.
+     */
+    suspend fun start(config: ConfigEntity) {
+        lifecycleMutex.withLock {
+            check(!legacyTunIsOpen()) {
+                "Hiddify activation refused: legacy TUN is still established"
+            }
+            check(selectedConfigId == null) {
+                "Hiddify session already owns profile id=$selectedConfigId"
+            }
+
+            val profile = GoatHiddifyProfileInput.from(config)
+            Log.i(TAG, "Hiddify session setup requested for profile id=${profile.configId}")
+
+            try {
+                runtime.setup(GoatHiddifySetupOptions.create(appContext))
+                runtime.start(profile)
+                selectedConfigId = profile.configId
+                // This records only the synchronous FFI return, not data-plane health.
+                startCallReturned = true
+                Log.i(TAG, "Hiddify start call returned for profile id=${profile.configId}")
+            } catch (error: Throwable) {
+                Log.e(TAG, "Hiddify session start failed; attempting serialized teardown", error)
+                runCatching { runtime.stopAndClose() }
+                    .onFailure { closeError ->
+                        Log.e(TAG, "Hiddify failure teardown did not complete", closeError)
+                    }
+                throw error
+            }
+        }
+    }
+
+    /**
+     * Stops Core before releasing the platform adapter's retained TUN FD.
+     */
+    suspend fun stopAndClose() {
+        lifecycleMutex.withLock {
+            if (selectedConfigId == null && !startCallReturned) return
+            runtime.stopAndClose()
+            selectedConfigId = null
+            startCallReturned = false
+        }
+    }
+
+    fun currentProfileId(): String? = selectedConfigId
+
+    fun didStartCallReturn(): Boolean = startCallReturned
+
+    private companion object {
+        const val TAG = "GoatHiddifySession"
+    }
+}
