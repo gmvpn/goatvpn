@@ -1748,7 +1748,7 @@ class GoatVpnService : VpnService() {
 
         do {
             if (!activeConfigId.isNullOrBlank() && hiddifyEngineSession?.currentProfileId() != null) {
-                lastCoreState = hiddifyPlatformInterface?.isTunEstablished == true
+                lastCoreState = isHiddifyEngineActive()
                 if (lastCoreState == true && verifyActiveCoreDataPlane(activeConfigId!!)) {
                     DiagnosticLogger.record(
                         category = "VPN", event = "HIDDIFY_ACTIVE_TUNNEL_READY",
