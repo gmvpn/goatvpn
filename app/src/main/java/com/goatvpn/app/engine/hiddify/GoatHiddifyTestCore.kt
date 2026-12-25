@@ -141,7 +141,18 @@ internal class GoatHiddifyTestCore(
                 module = TAG,
                 fields = mapOf("profileSha256" to digest, "inputChars" to rawProfile.length)
             )
-            val normalizedConfig = coreParseConfig(rawProfile)
+            val normalizedConfig = try {
+                coreParseConfig(rawProfile)
+            } catch (error: Throwable) {
+                DiagnosticLogger.error(
+                    category = "ENGINE",
+                    event = "HIDDIFY_PROFILE_PARSE_FAILED",
+                    module = TAG,
+                    error = error,
+                    fields = mapOf("profileSha256" to digest, "inputChars" to rawProfile.length)
+                )
+                throw error
+            }
             check(normalizedConfig.isNotBlank()) {
                 "Hiddify profile parser returned an empty sing-box configuration"
             }
