@@ -37,6 +37,7 @@ android {
 dependencies {
     // Pinned Hiddify Core runtime; CI stages the AAR built from hiddify-core commit f36157bd.
     implementation(files("libs/hiddify-core.aar"))
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // Xray and sing-box native runtimes must remain in separate Android processes.
     implementation(project(":gm-engine"))
     // CI stages the patched sing-box v1.14.9 AAR here before Gradle runs.
