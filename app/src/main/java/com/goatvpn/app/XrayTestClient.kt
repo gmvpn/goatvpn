@@ -13,10 +13,6 @@ import android.os.Messenger
 import android.util.Log
 import com.gmvpn.engine.EngineRoutePlanner
 import com.gmvpn.engine.SubscriptionTextNormalizer
-import com.gmvpn.engine.SingBoxSubscriptionAdapter
-import com.gmvpn.engine.ClashYamlParser
-import com.gmvpn.engine.WireGuardConfigParser
-import com.gmvpn.engine.ExtendedSingBoxUriParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -104,8 +100,6 @@ class XrayTestClient(
     // ---------------------------------------------------------
 
     private val testSlotMutex = Mutex()
-
-    @Volatile private var activeSingBoxRunner: SingBoxAutomatedTestRunner? = null
 
     @Volatile
     private var serviceMessenger: Messenger? = null
@@ -1250,8 +1244,7 @@ class XrayTestClient(
         }
 
         if (typeToCancel != null) {
-            activeSingBoxRunner?.cancel()
-            Log.w(TAG, "ACTIVE_HEALTH_PREEMPT: sing-box test cancellation requested type=$typeToCancel")
+            Log.w(TAG, "ACTIVE_HEALTH_PREEMPT: Hiddify test cancellation requested type=$typeToCancel")
         }
 
         if (typeToCancel == null) {
@@ -1523,38 +1516,6 @@ class XrayTestClient(
         )
     }
 
-    private fun buildSingBoxNativeTestConfig(rawInput: String, plan: EngineRoutePlanner.RoutePlan): String {
-        val normalized = SubscriptionTextNormalizer.decode(rawInput).trim()
-        val jsonText = when {
-            normalized.lineSequence().any { it.trim().equals("[Interface]", ignoreCase = true) } ->
-                WireGuardConfigParser.parse(normalized)
-                    ?: throw IllegalArgumentException("WireGuard adapter rejected the configuration")
-            normalized.startsWith("{") || normalized.startsWith("[") -> normalized
-            plan.reason == "SING_BOX_SUBSCRIPTION_ADAPTER" ->
-                SingBoxSubscriptionAdapter.parse(normalized)
-                    ?: throw IllegalArgumentException("Sing-box subscription adapter rejected the configuration")
-            plan.reason == "CLASH_YAML_TO_SING_BOX" ->
-                ClashYamlParser.parse(normalized)
-                    ?: throw IllegalArgumentException("Clash YAML adapter rejected the configuration")
-            plan.reason == "SING_BOX_EXTENDED_URI" ->
-                ExtendedSingBoxUriParser.parse(normalized)
-                    ?: throw IllegalArgumentException("Extended sing-box URI adapter rejected the configuration")
-            else -> throw IllegalArgumentException("No lossless sing-box test adapter for ${plan.format}/${plan.reason}")
-        }
-        val parsed = JSONTokener(jsonText).nextValue()
-        return when (parsed) {
-            is JSONArray -> JSONObject().put("outbounds", parsed).toString()
-            is JSONObject -> {
-                if (parsed.has("type") && !parsed.has("outbounds") && !parsed.has("endpoints")) {
-                    JSONObject().put("outbounds", JSONArray().put(parsed)).toString()
-                } else {
-                    parsed.toString()
-                }
-            }
-            else -> throw IllegalArgumentException("Sing-box adapter did not produce a JSON object or outbound array")
-        }
-    }
-
     suspend fun testConfigDetailedAwait(
         shareLink: String,
         timeoutMs: Long = 120_000L,
@@ -1641,225 +1602,6 @@ class XrayTestClient(
         }
 
         recordEngineRouteDecision(routePlan, testType, requestId, isRetry, routeDecision.fingerprint, routeDecision.compatibilitySource)
-
-        if (routePlan.engine == EngineRoutePlanner.Engine.SING_BOX) {
-            val runner = SingBoxAutomatedTestRunner(appContext)
-            activeSingBoxRunner = runner
-            synchronized(stateLock) {
-                activeTestType = testType
-                activeRequestId = requestId
-                activeTestReplyMessenger = null
-                testCallback = { }
-            }
-            Log.i(TAG, "HIDDIFY_RUNNER_ENTERED requestId=$requestId type=$testType routeReason=${routePlan.reason}")
-            DiagnosticLogger.record(
-                category = "ENGINE",
-                event = "HIDDIFY_RUNNER_ENTERED",
-                level = "INFO",
-                module = "XrayTestClient",
-                fields = mapOf(
-                    "requestId" to requestId,
-                    "testType" to testType,
-                    "protocol" to routePlan.protocol,
-                    "inputFormat" to routePlan.format.name,
-                    "routeReason" to routePlan.reason
-                )
-            )
-            var completed = false
-            var singBoxFailure: Throwable? = null
-            val singBoxResult = try {
-                val measured = withTimeoutOrNull(timeoutMs) {
-                    withContext(Dispatchers.IO) {
-                        val trafficConfigId = coordinationConfigId
-                            ?.takeIf { it.isNotBlank() }
-                            ?: routeDecision.fingerprint
-                            ?: EngineCompatibilityStore.fingerprint(shareLink)
-                        val trafficLockKey = coordinationLockKey
-                            ?.takeIf { it.isNotBlank() }
-                            ?: trafficConfigId
-                        DiagnosticLogger.record(
-                            category = "SCHEDULER",
-                            event = "SINGBOX_FULL_TEST_TRAFFIC_LOCK_REQUESTED",
-                            module = "XrayTestClient",
-                            fields = mapOf(
-                                "requestId" to requestId,
-                                "testType" to testType,
-                                "configId" to trafficConfigId,
-                                "lockKey" to trafficLockKey
-                            )
-                        )
-                        ConfigTrafficGate.withRoleAndConfigLocks(
-                            context = appContext,
-                            configId = trafficConfigId,
-                            owner = "SINGBOX_FULL_TEST_$testType",
-                            roleLockKey = trafficLockKey
-                        ) {
-                            if (activeHealthPending) {
-                                XrayTestResult(
-                                    status = "CANCELLED",
-                                    reason = "Active Health became pending before sing-box traffic test",
-                                    engine = "sing-box"
-                                )
-                            } else if (routePlan.format == EngineRoutePlanner.InputFormat.SHARE_LINK) {
-                                runner.run(shareLink, slowThresholdKbps, timeoutMs)
-                            } else {
-                                val nativeConfig = buildSingBoxNativeTestConfig(shareLink, routePlan)
-                                runner.runNativeConfig(nativeConfig, slowThresholdKbps, timeoutMs)
-                            }
-                        }
-                    }
-                }
-                completed = measured != null
-                measured ?: XrayTestResult(
-                    status = "INCONCLUSIVE",
-                    reason = "sing-box test timed out after ${timeoutMs}ms",
-                    engine = "sing-box"
-                )
-            } catch (error: Exception) {
-                singBoxFailure = error
-                val classification = EngineFailureClassifier.classify(error)
-                DiagnosticLogger.record(
-                    category = "ENGINE",
-                    event = "SINGBOX_FAILURE_CLASSIFIED",
-                    level = if (classification.fallbackEligible) "WARN" else "ERROR",
-                    module = "XrayTestClient",
-                    message = classification.evidence,
-                    fields = mapOf(
-                        "requestId" to requestId,
-                        "testType" to testType,
-                        "configFingerprint" to routeDecision.fingerprint,
-                        "engine" to "sing-box",
-                        "failureKind" to classification.kind.name,
-                        "fallbackEligible" to classification.fallbackEligible,
-                        "fallbackExecuted" to false,
-                        "routeReason" to routePlan.reason
-                    )
-                )
-                XrayTestResult(
-                    status = "INCONCLUSIVE",
-                    reason = "sing-box test runner failed [${classification.kind}]: ${error.message.orEmpty()}",
-                    engine = "sing-box"
-                )
-            } finally {
-                if (!completed) runner.cancel()
-                activeSingBoxRunner = null
-                releaseTestSlotIfOwned(requestId)
-            }
-            Log.i(
-                TAG,
-                "SINGBOX_AUTOMATED_TEST_RESULT requestId=$requestId engine=sing-box type=$testType " +
-                    "status=${singBoxResult.status} speed=${singBoxResult.downloadSpeedKbps} " +
-                    "bytes=${singBoxResult.proxyBytesRead} reason=${singBoxResult.reason}"
-            )
-            recordEngineTestResult(
-                event = "SINGBOX_AUTOMATED_TEST_RESULT",
-                engine = "sing-box",
-                result = singBoxResult,
-                testType = testType,
-                requestId = requestId,
-                routePlan = routePlan,
-                configFingerprint = routeDecision.fingerprint
-            )
-            val failureClassification = EngineFailureClassifier.classify(singBoxFailure)
-            val xrayCompatibleProtocols = setOf("vless", "vmess", "trojan", "shadowsocks", "ss", "socks")
-            val protocolParts = routePlan.protocol.split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-            val xrayCanRepresentInput = routePlan.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
-                protocolParts.isNotEmpty() && protocolParts.all { it in xrayCompatibleProtocols }
-            if (failureClassification.fallbackEligible && xrayCanRepresentInput && !activeHealthPending) {
-                DiagnosticLogger.record(
-                    category = "ENGINE",
-                    event = "HIDDIFY_TO_LEGACY_FALLBACK_DISABLED_REQUESTED",
-                    level = "WARN",
-                    module = "XrayTestClient",
-                    message = failureClassification.evidence,
-                    fields = mapOf(
-                        "requestId" to requestId,
-                        "testType" to testType,
-                        "configFingerprint" to routeDecision.fingerprint,
-                        "fromEngine" to "sing-box",
-                        "toEngine" to "xray",
-                        "fallbackReason" to failureClassification.kind.name,
-                        "protocol" to routePlan.protocol
-                    )
-                )
-                val fallbackRequestId = acquireTestSlot(timeoutMs)
-                if (fallbackRequestId != null && !activeHealthPending) {
-                    val fallbackPlan = routePlan.copy(
-                        engine = EngineRoutePlanner.Engine.XRAY,
-                        reason = "SING_BOX_STRUCTURAL_REJECTION_XRAY_FALLBACK",
-                        singBoxFallbackEligible = false
-                    )
-                    recordEngineRouteDecision(
-                        fallbackPlan,
-                        "$testType-XRAY-FALLBACK",
-                        fallbackRequestId,
-                        isRetry = true,
-                        configFingerprint = routeDecision.fingerprint,
-                        compatibilitySource = "STRUCTURAL_SING_BOX_REJECTION"
-                    )
-                    val fallbackResult = withTimeoutOrNull(timeoutMs) {
-                        suspendCancellableCoroutine<XrayTestResult> { continuation ->
-                            continuation.invokeOnCancellation {
-                                cancelServiceTest(fallbackRequestId, "SINGBOX_STRUCTURAL_FALLBACK_CANCELLED")
-                            }
-                            startTestWithReservedSlot(
-                                requestId = fallbackRequestId,
-                                shareLink = shareLink,
-                                testType = "$testType-XRAY-FALLBACK",
-                                isRetry = true,
-                                slowThresholdKbps = slowThresholdKbps,
-                                coordinationConfigId = coordinationConfigId,
-                                coordinationLockKey = coordinationLockKey,
-                                diagnosticRunId = diagnosticRunId
-                            ) { result ->
-                                if (continuation.isActive) continuation.resume(result)
-                            }
-                        }
-                    } ?: XrayTestResult(
-                        status = "INCONCLUSIVE",
-                        reason = "Xray fallback response timed out after structural sing-box rejection",
-                        engine = "hiddify"
-                    )
-                    recordEngineTestResult(
-                        event = "XRAY_STRUCTURAL_FALLBACK_RESULT",
-                        engine = "hiddify",
-                        result = fallbackResult,
-                        testType = "$testType-XRAY-FALLBACK",
-                        requestId = fallbackRequestId,
-                        routePlan = fallbackPlan,
-                        configFingerprint = routeDecision.fingerprint
-                    )
-                    DiagnosticLogger.record(
-                        category = "ENGINE",
-                        event = "HIDDIFY_TO_LEGACY_FALLBACK_DISABLED_COMPLETED",
-                        level = if (fallbackResult.status == "PASS") "INFO" else "WARN",
-                        module = "XrayTestClient",
-                        message = fallbackResult.reason.orEmpty(),
-                        fields = mapOf(
-                            "requestId" to fallbackRequestId,
-                            "originalRequestId" to requestId,
-                            "configFingerprint" to routeDecision.fingerprint,
-                            "fallbackStatus" to fallbackResult.status,
-                            "fallbackSpeedKbps" to fallbackResult.downloadSpeedKbps
-                        )
-                    )
-                    return fallbackResult.copy(engine = "hiddify")
-                }
-                DiagnosticLogger.record(
-                    category = "ENGINE",
-                    event = "HIDDIFY_TO_LEGACY_FALLBACK_DISABLED_SKIPPED",
-                    level = "WARN",
-                    module = "XrayTestClient",
-                    message = if (activeHealthPending) "Active Health has priority" else "Fallback test slot unavailable",
-                    fields = mapOf(
-                        "requestId" to requestId,
-                        "configFingerprint" to routeDecision.fingerprint,
-                        "fallbackEligible" to true
-                    )
-                )
-            }
-            return singBoxResult
-        }
 
         Log.i(TAG, "HIDDIFY_RUNNER_ENTERED requestId=$requestId type=$testType routeReason=${routePlan.reason}")
         DiagnosticLogger.record(
@@ -2033,98 +1775,6 @@ class XrayTestClient(
                 "requestId=$requestId timeout=${timeoutMs}ms"
         )
         recordEngineRouteDecision(ipv6RoutePlan, "IPV6", requestId, isRetry = false, configFingerprint = ipv6RouteDecision.fingerprint, compatibilitySource = ipv6RouteDecision.compatibilitySource)
-
-        if (ipv6RoutePlan.engine == EngineRoutePlanner.Engine.SING_BOX) {
-            val runner = SingBoxAutomatedTestRunner(appContext)
-            activeSingBoxRunner = runner
-            var completed = false
-            val measured = try {
-                withTimeoutOrNull(timeoutMs) {
-                    withContext(Dispatchers.IO) {
-                        val configId = ipv6RouteDecision.fingerprint
-                            ?: EngineCompatibilityStore.fingerprint(shareLink)
-                        ConfigTrafficGate.withRoleAndConfigLocks(
-                            context = appContext,
-                            configId = configId,
-                            owner = "SINGBOX_IPV6_TEST",
-                            roleLockKey = configId
-                        ) {
-                            if (ipv6RoutePlan.format == EngineRoutePlanner.InputFormat.SHARE_LINK) {
-                                runner.run(
-                                    shareLink = shareLink,
-                                    thresholdKbps = 0.0,
-                                    timeoutMs = timeoutMs,
-                                    ipFamily = "IPV6"
-                                )
-                            } else {
-                                val nativeConfig = buildSingBoxNativeTestConfig(shareLink, ipv6RoutePlan)
-                                runner.runNativeConfig(
-                                    configJson = nativeConfig,
-                                    thresholdKbps = 0.0,
-                                    timeoutMs = timeoutMs,
-                                    ipFamily = "IPV6"
-                                )
-                            }
-                        }
-                    }
-                }.also { completed = it != null }
-            } catch (error: Exception) {
-                val classification = EngineFailureClassifier.classify(error)
-                DiagnosticLogger.record(
-                    category = "ENGINE",
-                    event = "SINGBOX_IPV6_FAILURE_CLASSIFIED",
-                    level = "WARN",
-                    module = "XrayTestClient",
-                    message = classification.evidence,
-                    fields = mapOf(
-                        "requestId" to requestId,
-                        "configFingerprint" to ipv6RouteDecision.fingerprint,
-                        "failureKind" to classification.kind.name,
-                        "fallbackEligible" to classification.fallbackEligible
-                    )
-                )
-                XrayTestResult(
-                    status = "INCONCLUSIVE",
-                    reason = "sing-box IPv6 test failed [${classification.kind}]: ${error.message.orEmpty()}",
-                    engine = "sing-box"
-                )
-            } finally {
-                if (!completed) runner.cancel()
-                activeSingBoxRunner = null
-                releaseTestSlotIfOwned(requestId)
-            }
-            val ipv6Result = when {
-                measured == null -> XrayTestResult(
-                    status = "INCONCLUSIVE",
-                    reason = "sing-box IPv6 test timed out after ${timeoutMs}ms",
-                    engine = "sing-box"
-                )
-                measured.status == "PASS" || measured.status == "SLOW" ->
-                    measured.copy(status = "SUPPORTED", engine = "sing-box")
-                else -> measured.copy(
-                    status = "INCONCLUSIVE",
-                    reason = "IPv6 capability was not proven; ${measured.reason.orEmpty()}",
-                    engine = "sing-box"
-                )
-            }
-            DiagnosticLogger.record(
-                category = "ENGINE",
-                event = "HIDDIFY_IPV6_TEST_RESULT",
-                level = if (ipv6Result.status == "SUPPORTED") "INFO" else "WARN",
-                module = "XrayTestClient",
-                message = ipv6Result.reason.orEmpty(),
-                fields = mapOf(
-                    "requestId" to requestId,
-                    "configFingerprint" to ipv6RouteDecision.fingerprint,
-                    "engine" to "sing-box",
-                    "ipFamily" to "IPV6",
-                    "status" to ipv6Result.status,
-                    "downloadSpeedKbps" to ipv6Result.downloadSpeedKbps,
-                    "proxyBytesRead" to ipv6Result.proxyBytesRead
-                )
-            )
-            return ipv6Result
-        }
 
         val result = withTimeoutOrNull(timeoutMs) {
 
@@ -2423,14 +2073,12 @@ class XrayTestClient(
      * reply or service-disconnect callback, never optimistically here.
      */
     private fun cancelActiveTestForPreemption(reason: String) {
-        val runner = activeSingBoxRunner
         val requestId = synchronized(stateLock) { activeSlotRequestId }
         DiagnosticLogger.record(category = "SCHEDULER", event = "TEST_CLIENT_PREEMPT_REQUESTED",
             level = "WARN", module = "XrayTestClient", message = reason,
             fields = mapOf("requestId" to requestId, "testType" to activeTestType,
-                "singBoxRunnerPresent" to (runner != null)))
-        if (runner != null) runner.cancel(reason)
-        else if (requestId != null) cancelServiceTest(requestId, reason, allowActiveHealth = true)
+                "engine" to "HIDDIFY"))
+        if (requestId != null) cancelServiceTest(requestId, reason, allowActiveHealth = true)
     }
 
     private fun cancelServiceTest(
