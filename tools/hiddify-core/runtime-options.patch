@@ -66,7 +66,7 @@ diff --git a/platform/ffi/core.go b/platform/ffi/core.go
  	hcore "github.com/hiddify/hiddify-core/v2/hcore"
  	"github.com/sagernet/sing-box/experimental/libbox"
  )
-@@ -31,3 +32,9 @@
+@@ -31,3 +32,10 @@
  }
  
 +// SetRuntimeOptions configures Android's process-local TUN and loopback ports
