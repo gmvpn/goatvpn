@@ -5,9 +5,10 @@ import com.goatvpn.app.data.ConfigEntity
 /**
  * Immutable handoff of the selected database profile to Hiddify Core.
  *
- * The profile body is deliberately kept opaque: Hiddify Core owns parsing and
- * conversion for share links, Xray JSON, Clash YAML and sing-box JSON. Do not
- * normalize it through GoatVPN's legacy renderer before passing it to Core.
+ * The profile body is deliberately kept opaque until it reaches Hiddify's
+ * exported native ParseConfig API. That pinned parser converts share links,
+ * Xray JSON, Clash YAML and sing-box JSON into normalized sing-box JSON before
+ * Start() is called. Never route it through GoatVPN's legacy renderer.
  */
 internal class GoatHiddifyProfileInput private constructor(
     val configId: String,
