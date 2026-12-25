@@ -89,6 +89,8 @@ internal class HiddifyProbeCore(
             appVersion = "1",
             appMarketingVersion = "0.1.0"
         )
+        // Hiddify sets these process properties before its first native Core call.
+        HiddifyProbeCoreEnvironment.initialize()
         coreSetRuntimeOptions(false, MIXED_PORT, CLASH_API_PORT)
         val adapter = ProbeHiddifyPlatform(app)
         platform = adapter
