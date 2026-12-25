@@ -427,7 +427,9 @@ class GoatVpnService : VpnService() {
         // engine selected until Hiddify setup/start and DNS transport are wired.
         // This makes physical-network state available as soon as Core is enabled.
         attachHiddifyPlatformInterface(
-            GoatHiddifyPlatformInterface(this) { preferredPhysicalNetwork }
+            GoatHiddifyPlatformInterface(this, { preferredPhysicalNetwork }) {
+                updateVpnUnderlyingNetwork(preferredPhysicalNetwork)
+            }
         )
         DiagnosticLogger.record(
             category = "ENGINE",
@@ -766,7 +768,11 @@ class GoatVpnService : VpnService() {
     }
 
     private fun updateVpnUnderlyingNetwork(network: Network?) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M || tunInterface == null) return
+        val legacyTunEstablished = tunInterface?.fileDescriptor?.valid() == true
+        val hiddifyTunEstablished = hiddifyPlatformInterface?.isTunEstablished == true
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            (!legacyTunEstablished && !hiddifyTunEstablished)
+        ) return
         val success = runCatching {
             setUnderlyingNetworks(network?.let { arrayOf(it) })
         }.getOrDefault(false)
