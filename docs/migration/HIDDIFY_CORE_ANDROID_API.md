@@ -95,7 +95,13 @@ passwords, or tokens.
 
 ## Current migration boundary
 
-This audit is an ABI inspection, not a runtime integration. The AAR is confirmed built and inspectable, but the cancelled Android workflow did not finish building the GoatVPN APK. No production engine has been switched and no legacy engine has been removed.
+This audit records source integration and the pinned ABI. The previous baseline
+GoatVPN build (before the new `parseConfig` FFI extension) completed CI, but
+the current patched AAR and APK have deliberately not been built yet. No
+successful device run of the Hiddify production data plane has been confirmed.
+The production service still owns its legacy TUN path; the Hiddify production
+runtime wrapper is prepared but has not been selected as the active engine.
+No legacy engine has been removed.
 
 ## Raw profile handoff and start semantics
 
