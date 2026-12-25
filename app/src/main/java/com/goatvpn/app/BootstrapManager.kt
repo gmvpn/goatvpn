@@ -513,6 +513,37 @@ class BootstrapManager(
             )
         }
 
+        // Hiddify MODE_OLD does not expose the legacy libXray TUN counters.
+        // For Hiddify, bracket the independent Active Health request with
+        // Android VPN-Network HTTPS checks instead of fabricating counters or
+        // treating missing Xray metrics as a configuration failure.
+        if (service.isHiddifyEngineActive()) {
+            val result = testClient.testActiveHealthDetailedAwait(
+                timeoutMs = ACTIVE_HEALTH_TIMEOUT_MS,
+                slowThresholdKbps = slowThresholdKbps,
+                configId = activeId
+            )
+            if (result.isCancelled || service.activeConfigId != activeId) return result
+            if (!service.verifyHiddifyActiveDataPlane()) {
+                return result.copy(
+                    status = "INCONCLUSIVE",
+                    reason = "Hiddify VPN HTTPS verification failed after Active Health; config was not judged"
+                )
+            }
+            DiagnosticLogger.record(
+                category = "ACTIVE",
+                event = "HIDDIFY_ACTIVE_HEALTH_VPN_PATH_VERIFIED",
+                module = "BootstrapManager",
+                fields = mapOf(
+                    "activeId" to activeId,
+                    "status" to result.status,
+                    "directHealthy" to result.directHealthy,
+                    "vpnPathVerifiedBeforeAndAfter" to true
+                )
+            )
+            return result
+        }
+
         val before = service.captureActiveTunnelTrafficSnapshot()
         if (
             before == null ||
