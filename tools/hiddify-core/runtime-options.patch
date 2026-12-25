@@ -1,18 +1,17 @@
 diff --git a/v2/config/hiddify_option.go b/v2/config/hiddify_option.go
 --- a/v2/config/hiddify_option.go
 +++ b/v2/config/hiddify_option.go
-@@ -3,8 +3,9 @@
+@@ -3,13 +3,32 @@
  import (
  	"fmt"
  	reflect "reflect"
  	"strconv"
  	"strings"
-+	"sync"
  
  	C "github.com/sagernet/sing-box/constant"
  	"github.com/sagernet/sing-box/option"
-+)
-+
+ )
+ 
 +var runtimeOptionsMu sync.RWMutex
 +var runtimeOptionsSet bool
 +var runtimeEnableTun bool
@@ -32,14 +31,14 @@ diff --git a/v2/config/hiddify_option.go b/v2/config/hiddify_option.go
 +	runtimeOptionsMu.Unlock()
 +}
 +
-+// The values of HiddifyOptions.DefaultProxy that do not start on the balance group; the others are
-+// in auto_mode.go.
-+const (
-@@ -315,2 +335,2 @@
+ // The values of HiddifyOptions.DefaultProxy that do not start on the balance group; the others are
+ // in auto_mode.go.
+ const (
+@@ -315,2 +334,2 @@
  func DefaultHiddifyOptions() *HiddifyOptions {
 -	return &HiddifyOptions{
 +	options := &HiddifyOptions{
-@@ -380,3 +400,12 @@
+@@ -380,3 +399,12 @@
  		UseXrayCoreWhenPossible: false,
  	}
 +	runtimeOptionsMu.RLock()
