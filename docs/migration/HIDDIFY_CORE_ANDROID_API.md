@@ -24,7 +24,11 @@ Package: `com.hiddify.core`
 - `HiddifyCoreKt.wake()` / `wakeNow()`
 - `HiddifyCoreKt.pause()`
 
-The generated AAR contains `HiddifyCoreKt.class`, `PlatformInterface.class`, and native libraries including `jni/arm64-v8a/libhiddifycore.so`.
+The previously inspected baseline AAR contains `HiddifyCoreKt.class`,
+`PlatformInterface.class`, and native libraries including
+`jni/arm64-v8a/libhiddifycore.so`. The newly added `parseConfig` entry point
+is part of the patched-source target and is **not yet confirmed in a built
+AAR**; the manual AAR workflow now verifies its generated JVM signature.
 
 ## PlatformInterface contract
 
