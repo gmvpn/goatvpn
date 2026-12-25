@@ -64,6 +64,13 @@ jobs:
           grep -q '"java_package": "com.hiddify.core"' platform/ffi/ffi.json
           grep -q 'go 1.27.5' go.mod
 
+      - name: Apply GoatVPN runtime and profile-parser FFI extensions
+        run: |
+          set -euo pipefail
+          python3 tools/hiddify-core/apply-runtime-options.py
+          grep -q 'func SetRuntimeOptions' hiddify-core/platform/ffi/core.go
+          grep -q 'func ParseConfig(configContent string) (string, error)' hiddify-core/platform/ffi/core.go
+
       - name: Build Hiddify Core Android AAR
         env:
           ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_HOME }}
