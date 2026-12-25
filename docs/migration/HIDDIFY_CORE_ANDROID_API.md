@@ -88,3 +88,32 @@ passwords, or tokens.
 ## Current migration boundary
 
 This audit is an ABI inspection, not a runtime integration. The AAR is confirmed built and inspectable, but the cancelled Android workflow did not finish building the GoatVPN APK. No production engine has been switched and no legacy engine has been removed.
+
+## Raw profile handoff and start semantics
+
+`GoatHiddifyProfileInput` is the typed boundary between Room's selected
+`ConfigEntity` and the Hiddify runtime. It preserves the original
+`config` string and carries only the config id, protocol and UTF-8 byte
+count as safe metadata. Its string representation must never include profile
+content. Runtime start accepts this type rather than an arbitrary rendered
+string, preventing accidental use of the legacy sing-box renderer.
+
+The pinned FFI's `Start` calls `hcore.StartService`. The pinned
+`StartService` implementation queues the operation and waits for its
+result; this differs from the separate internal `startInBackground`
+path. A returned Kotlin call therefore means the FFI start operation returned,
+not that the VPN data plane has passed connectivity/health checks. The
+`CoreStoppedListener` remains necessary for a subsequent self-stop or
+failed-start notification.
+
+## Service integration safety gate
+
+The service still establishes and owns the legacy TUN before Bootstrap and
+Active switching. Hiddify's `openTun` independently calls
+`VpnService.Builder.establish()`; both engines must never be started
+against overlapping TUN ownership. The next service integration must therefore
+select one exclusive startup path before either TUN is established, and its
+shutdown path must call Hiddify `cancelStart/stop/close` before releasing
+the adapter's `ParcelFileDescriptor`. Until that path and Active/Reserve
+switching are integrated, the production engine remains legacy and the Hiddify
+runtime must not be enabled by default.
