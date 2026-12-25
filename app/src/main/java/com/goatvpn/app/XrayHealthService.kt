@@ -114,7 +114,7 @@ class XrayHealthService : Service() {
         }.toString()
     }
 
-    private val hiddifyTestCore by lazy { GoatHiddifyTestCore(this, "hiddify-health-test") }
+    private val hiddifyTestCore by lazy { GoatHiddifyTestCore(this, "hiddify-health-test", 12335, 16758) }
     @Volatile private var reserveHiddifySession: GoatHiddifyTestCore.Session? = null
 
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
