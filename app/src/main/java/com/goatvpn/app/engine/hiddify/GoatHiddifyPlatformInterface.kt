@@ -45,8 +45,8 @@ import java.security.KeyStore
 class GoatHiddifyPlatformInterface(
     private val vpnService: VpnService,
     private val preferredPhysicalNetwork: () -> Network? = { null },
-    private val onTunEstablished: () -> Unit = {},
     private val allowTun: Boolean = true,
+    private val onTunEstablished: () -> Unit = {},
 ) : PlatformInterface, AutoCloseable {
 
     @Volatile
