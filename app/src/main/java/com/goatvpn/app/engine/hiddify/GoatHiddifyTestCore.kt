@@ -12,6 +12,7 @@ import com.hiddify.core.setCoreStoppedListener
 import com.hiddify.core.setupWithPlatform as coreSetupWithPlatform
 import com.hiddify.core.start as coreStart
 import com.hiddify.core.stop as coreStop
+import com.hiddify.core.setRuntimeOptions as coreSetRuntimeOptions
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.MessageDigest
@@ -25,7 +26,12 @@ import java.util.concurrent.atomic.AtomicBoolean
  * physical Network, and Hiddify's default non-TUN profile mode exposes the
  * local mixed/SOCKS listener on 127.0.0.1:12334.
  */
-internal class GoatHiddifyTestCore(context: Context, private val storageNamespace: String) {
+internal class GoatHiddifyTestCore(
+    context: Context,
+    private val storageNamespace: String,
+    private val mixedPort: Int,
+    private val clashApiPort: Int
+) {
     private val hostContext = context
     private val app = context.applicationContext
     private val connectivityManager =
@@ -39,7 +45,6 @@ internal class GoatHiddifyTestCore(context: Context, private val storageNamespac
 
     companion object {
         private const val TAG = "GoatHiddifyTestCore"
-        private const val MIXED_PORT = 12334
         private const val MODE_OLD = 0
         private val processLock = Any()
         @Volatile private var setupComplete = false
@@ -71,6 +76,7 @@ internal class GoatHiddifyTestCore(context: Context, private val storageNamespac
     private fun setupLocked() {
         if (setupComplete) return
         val options = GoatHiddifySetupOptions.create(app, storageNamespace)
+        coreSetRuntimeOptions(false, mixedPort, clashApiPort)
         val adapter = GoatHiddifyPlatformInterface(
             context = hostContext,
             preferredPhysicalNetwork = { connectivityManager.boundNetworkForProcess },
@@ -95,7 +101,7 @@ internal class GoatHiddifyTestCore(context: Context, private val storageNamespac
         require(rawProfile.isNotBlank()) { "Hiddify test profile is empty" }
         check(!poisoned) { "Previous Hiddify test Core shutdown is unconfirmed" }
         check(!activeSession) { "A Hiddify test session is already active" }
-        check(!isSocksReady(MIXED_PORT)) { "Hiddify test mixed port $MIXED_PORT is already occupied" }
+        check(!isSocksReady(mixedPort)) { "Hiddify test mixed port $mixedPort is already occupied" }
         check(connectivityManager.bindProcessToNetwork(network)) {
             "Unable to bind isolated Hiddify test process to selected physical Network"
         }
@@ -118,7 +124,7 @@ internal class GoatHiddifyTestCore(context: Context, private val storageNamespac
                 "profileSha256" to digest,
                 "profileChars" to rawProfile.length,
                 "networkHandle" to network.networkHandle,
-                "mixedPort" to MIXED_PORT,
+                "mixedPort" to mixedPort,
                 "tunEnabled" to false
             )
         )
@@ -132,7 +138,7 @@ internal class GoatHiddifyTestCore(context: Context, private val storageNamespac
             while (System.nanoTime() < deadline) {
                 check(!coreStopped.get()) { "Hiddify test Core stopped during startup" }
                 check(isBoundTo(network)) { "Selected physical Network binding changed during Hiddify startup" }
-                if (isSocksReady(MIXED_PORT)) {
+                if (isSocksReady(mixedPort)) {
                     activeSession = true
                     DiagnosticLogger.record(
                         category = "ENGINE",
@@ -141,15 +147,15 @@ internal class GoatHiddifyTestCore(context: Context, private val storageNamespac
                         fields = mapOf(
                             "profileSha256" to digest,
                             "networkHandle" to network.networkHandle,
-                            "port" to MIXED_PORT,
+                            "port" to mixedPort,
                             "tunEnabled" to false
                         )
                     )
-                    return Session(MIXED_PORT, digest)
+                    return Session(mixedPort, digest)
                 }
                 Thread.sleep(100L)
             }
-            throw IllegalStateException("Hiddify test SOCKS listener did not become ready on $MIXED_PORT")
+            throw IllegalStateException("Hiddify test SOCKS listener did not become ready on $mixedPort")
         } catch (error: Throwable) {
             DiagnosticLogger.error(
                 category = "ENGINE",
@@ -165,8 +171,8 @@ internal class GoatHiddifyTestCore(context: Context, private val storageNamespac
             runCatching { platform?.close() }
             platform = null
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (System.nanoTime() < deadline && isSocksReady(MIXED_PORT)) Thread.sleep(100L)
-            val listenerClosed = !isSocksReady(MIXED_PORT)
+            while (System.nanoTime() < deadline && isSocksReady(mixedPort)) Thread.sleep(100L)
+            val listenerClosed = !isSocksReady(mixedPort)
             poisoned = !(stopOk && closeOk && listenerClosed)
             activeSession = false
             setupComplete = false
