@@ -3652,7 +3652,7 @@ class GoatVpnService : VpnService() {
             !activeConfigId.isNullOrBlank()
         ) {
             (if (hiddifyEngineSession?.currentProfileId() != null) {
-                hiddifyPlatformInterface?.isTunEstablished == true
+                isHiddifyEngineActive()
             } else {
                 runCatching { isCoreRunning(activeEngine) }
                     .onFailure { error ->
