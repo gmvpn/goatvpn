@@ -12,7 +12,7 @@ import android.system.OsConstants
 import android.util.Base64
 import android.util.Log
 import com.hiddify.core.ConnectionOwner
-import com.hiddify.core.CoreNetworkInterface
+import com.hiddify.core.NetworkInterface as CoreNetworkInterface
 import com.hiddify.core.InterfaceTypeCellular
 import com.hiddify.core.InterfaceTypeEthernet
 import com.hiddify.core.InterfaceTypeOther
