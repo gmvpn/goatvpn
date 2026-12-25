@@ -10,6 +10,7 @@ import com.hiddify.core.setCoreStoppedListener
 import com.hiddify.core.setupWithPlatform
 import com.hiddify.core.start as coreStart
 import com.hiddify.core.stop as coreStop
+import com.hiddify.core.setRuntimeOptions as coreSetRuntimeOptions
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -54,6 +55,8 @@ internal class GoatHiddifyCoreRuntime(
             processOwner = this
             state = State.FAILED
             try {
+                // Production VPN owns the TUN; no loopback mixed proxy is exposed.
+                coreSetRuntimeOptions(true, 0, 16756)
                 setupWithPlatform(options, platform)
                 setCoreStoppedListener(stoppedListener)
                 state = State.SET_UP
