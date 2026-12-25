@@ -86,7 +86,7 @@ internal class HiddifyProbeCore(
             fixAndroidStack = Build.VERSION.SDK_INT <= 25 || Build.VERSION.SDK_INT >= 28,
             memoryLimit = memory.totalMem / 4L,
             lowMemory = (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice ||
-                memory.totalMem < 2_500_000_000L,
+                memory.totalMem in 1 until (2560L shl 20),
             appVersion = "1",
             appMarketingVersion = "0.1.0"
         )
