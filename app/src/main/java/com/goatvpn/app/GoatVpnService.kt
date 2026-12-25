@@ -423,6 +423,22 @@ class GoatVpnService : VpnService() {
 
         activeInstance = this
         startPhysicalNetworkMonitor()
+        // Create the service-owned platform adapter now, but keep the legacy
+        // engine selected until Hiddify setup/start and DNS transport are wired.
+        // This makes physical-network state available as soon as Core is enabled.
+        attachHiddifyPlatformInterface(
+            GoatHiddifyPlatformInterface(this) { preferredPhysicalNetwork }
+        )
+        DiagnosticLogger.record(
+            category = "ENGINE",
+            event = "HIDDIFY_PLATFORM_ADAPTER_ATTACHED",
+            module = "GoatVpnService",
+            fields = mapOf(
+                "coreStarted" to false,
+                "legacyEngineUnchanged" to true,
+                "physicalNetworkAvailable" to (preferredPhysicalNetwork != null)
+            )
+        )
         NativeXrayBridge.registerProtectCallback(dialerController)
 
         // Foreground VPN startup has priority over every VPN-off maintenance test.
@@ -4325,6 +4341,26 @@ class GoatVpnService : VpnService() {
         )
 
         stopPhysicalNetworkMonitor()
+        if (coreStopped) {
+            // Only release the future Core adapter after the active native
+            // engine has confirmed shutdown; it may own a TUN FD in later stages.
+            hiddifyPlatformInterface?.close()
+            attachHiddifyPlatformInterface(null)
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = "HIDDIFY_PLATFORM_ADAPTER_CLOSED",
+                module = "GoatVpnService",
+                fields = mapOf("coreStopConfirmed" to true)
+            )
+        } else {
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = "HIDDIFY_PLATFORM_ADAPTER_RETAINED",
+                level = "WARN",
+                module = "GoatVpnService",
+                fields = mapOf("reason" to "LEGACY_CORE_STOP_UNCONFIRMED")
+            )
+        }
         shutdownScope.cancel()
         super.onDestroy()
     }
