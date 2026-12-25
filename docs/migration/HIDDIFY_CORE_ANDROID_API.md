@@ -52,6 +52,30 @@ The Android host must implement all of the following methods:
 
 Several callbacks and session types are part of the ABI. They must not be replaced with fake success/no-op behavior without checking the corresponding Core feature path.
 
+## Confirmed profile input contract
+
+The pinned Core source at `platform/ffi/core.go` confirms that Android calls
+`Start(configPath, configContent)`, which forwards both values to
+`hcore.StartService`. An empty path with non-empty content is therefore the
+in-memory profile path; passing two empty strings is specifically the
+"start the last request again" behavior and must not be used for a first
+connection.
+
+The pinned parser at `v2/config/parser.go` accepts:
+- sing-box / Hiddify Core JSON (full config or outbound list/object),
+- Clash YAML,
+- Xray JSON (converted through ray2sing),
+- share-link text (converted through ray2sing).
+
+Consequently, GoatVPN should pass the selected `ConfigEntity.config` as
+`configContent` after validating that it is non-empty. It should not first
+force every profile through GoatVPN's narrower legacy sing-box renderer:
+Hiddify Core already owns the format conversion and final config build.
+This does not mean every protocol/feature is guaranteed to work at runtime;
+the pinned parser and the actual Core start still need representative fixture
+and device tests. Never log the profile body because it may contain UUIDs,
+passwords, or tokens.
+
 ## Required GoatVPN integration design
 
 1. Keep `GoatVpnService` as the Android `VpnService` and foreground-service owner.
