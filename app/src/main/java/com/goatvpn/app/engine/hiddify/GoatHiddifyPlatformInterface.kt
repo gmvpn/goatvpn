@@ -7,7 +7,6 @@ import android.net.VpnService
 import android.content.Context
 import android.os.Build
 import java.util.concurrent.atomic.AtomicLong
-import com.hiddify.core.findConnectionOwnerUid
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
@@ -35,6 +34,9 @@ import com.hiddify.core.RoutePrefix
 import com.hiddify.core.NetworkInterface as CoreNetworkInterface
 import java.net.Inet6Address
 import java.net.InetSocketAddress
+import java.util.Locale
+import java.net.InetAddress
+import java.io.File
 import java.net.InterfaceAddress
 import java.net.NetworkInterface as JavaNetworkInterface
 import java.security.KeyStore
@@ -395,7 +397,7 @@ class GoatHiddifyPlatformInterface(
                     InetSocketAddress(destinationAddress, destinationPort),
                 )
             } else {
-                findConnectionOwnerUid(
+                findConnectionOwnerUidFromProc(
                     ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort,
                 )
             }
@@ -404,6 +406,70 @@ class GoatHiddifyPlatformInterface(
             context.packageManager.getPackagesForUid(uid)?.toList().orEmpty()
         } else emptyList()
         return ConnectionOwner(uid, packages.firstOrNull().orEmpty(), "", emptyList(), packages)
+    }
+
+    /**
+     * Android 7-9 do not expose ConnectivityManager.getConnectionOwnerUid.
+     * Mirror Hiddify's fallback by matching the socket tuple in /proc/net.
+     */
+    private fun findConnectionOwnerUidFromProc(
+        ipProtocol: Int,
+        sourceAddress: String,
+        sourcePort: Int,
+        destinationAddress: String,
+        destinationPort: Int,
+    ): Int {
+        val table = when (ipProtocol) {
+            6 -> "tcp"
+            17 -> "udp"
+            else -> return -1
+        }
+        val sourceBytes = runCatching { InetAddress.getByName(sourceAddress).address }.getOrNull()
+            ?: return -1
+        val destinationBytes = runCatching { InetAddress.getByName(destinationAddress).address }.getOrNull()
+            ?: return -1
+        if (sourceBytes.size != destinationBytes.size || sourceBytes.size !in setOf(4, 16)) return -1
+
+        val suffix = if (sourceBytes.size == 16) "6" else ""
+        val file = File("/proc/net/$table$suffix")
+        if (!file.canRead()) return -1
+        val sourceEndpoint = procEndpoint(sourceBytes, sourcePort)
+        val destinationEndpoint = procEndpoint(destinationBytes, destinationPort)
+
+        return runCatching {
+            file.useLines { lines ->
+                lines.drop(1).firstNotNullOfOrNull { line ->
+                    val fields = line.trim().split(Regex("\\s+"))
+                    if (fields.size <= 7) return@firstNotNullOfOrNull null
+                    val direct = fields[1].equals(sourceEndpoint, ignoreCase = true) &&
+                        fields[2].equals(destinationEndpoint, ignoreCase = true)
+                    val reverse = fields[1].equals(destinationEndpoint, ignoreCase = true) &&
+                        fields[2].equals(sourceEndpoint, ignoreCase = true)
+                    if (direct || reverse) fields[7].toIntOrNull() else null
+                } ?: -1
+            }
+        }.getOrDefault(-1)
+    }
+
+    private fun procEndpoint(address: ByteArray, port: Int): String {
+        val bytes = address.copyOf()
+        if (bytes.size == 4) {
+            bytes.reverse()
+        } else {
+            for (offset in 0 until bytes.size step 4) {
+                val first = bytes[offset]
+                val second = bytes[offset + 1]
+                bytes[offset] = bytes[offset + 3]
+                bytes[offset + 1] = bytes[offset + 2]
+                bytes[offset + 2] = second
+                bytes[offset + 3] = first
+            }
+        }
+        val addressHex = bytes.joinToString("") {
+            String.format(Locale.ROOT, "%02X", it.toInt() and 0xFF)
+        }
+        val portHex = port.coerceIn(0, 65535).toString(16).uppercase(Locale.ROOT).padStart(4, '0')
+        return "$addressHex:$portHex"
     }
 
     override fun sendNotification(notification: Notification) {
