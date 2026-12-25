@@ -79,13 +79,9 @@ internal class GoatHiddifyCoreRuntime(
     }
 
     /**
-     * The start call is serialized with setup/stop. stop() calls cancelStart()
-     * before waiting for this lock, matching Hiddify Android's cancellation path.
-     */
-    /**
-     * Parse the selected profile with Hiddify's own parser, then start from
-     * normalized sing-box JSON. On the pinned Core revision Start() itself
-     * only reads sing-box JSON; it does not parse raw share links or YAML.
+     * Start is serialized with setup/stop. Normalize the profile with
+     * Hiddify's parser first; pinned Start() itself only reads sing-box JSON.
+     * stop() calls cancelStart() before waiting for this lock.
      */
     suspend fun start(profile: GoatHiddifyProfileInput) {
         processMutex.withLock {
