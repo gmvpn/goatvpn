@@ -77,6 +77,9 @@ internal class GoatHiddifyTestCore(
 
     private fun setupLocked() {
         if (setupComplete) return
+        // This service runs in its own Android process; initialize Go there too,
+        // before any Hiddify FFI entry point is called.
+        GoatHiddifyCoreEnvironment.initialize()
         val options = GoatHiddifySetupOptions.create(app, storageNamespace)
         coreSetRuntimeOptions(false, mixedPort, clashApiPort)
         val adapter = GoatHiddifyPlatformInterface(
