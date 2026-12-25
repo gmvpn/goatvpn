@@ -50,6 +50,7 @@ internal class HiddifyProbeCore(
     }
 
     fun canRun(): Boolean = !poisoned
+    fun cancelStart() { runCatching { coreCancelStart() } }
 
     private val stoppedListener = object : CoreStoppedListener {
         override fun onCoreStopped(messageType: Int, message: String) {
@@ -161,6 +162,7 @@ internal class HiddifyProbeCore(
     }
 
     fun stop(session: Session): Boolean = synchronized(processLock) {
+        runCatching { coreCancelStart() }
         ProbeCrashLog.mark(
             app,
             "HIDDIFY_PROBE_STOP_BEGIN profileSha256=${session.profileSha256} mixedPort=${session.port}"
