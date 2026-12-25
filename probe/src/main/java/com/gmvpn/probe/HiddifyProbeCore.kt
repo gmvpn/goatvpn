@@ -73,21 +73,21 @@ internal class HiddifyProbeCore(
         val memory = ActivityManager.MemoryInfo().also {
             (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
         }
-        val options = SetupOptions().apply {
-            basePath = base.absolutePath
-            workingDir = working.absolutePath
-            tempDir = temp.absolutePath
-            listen = ""
-            secret = ""
-            debug = false
-            mode = MODE_OLD
-            fixAndroidStack = Build.VERSION.SDK_INT <= 25 || Build.VERSION.SDK_INT >= 28
-            memoryLimit = memory.totalMem / 4L
+        val options = SetupOptions(
+            basePath = base.absolutePath,
+            workingDir = working.absolutePath,
+            tempDir = temp.absolutePath,
+            listen = "",
+            secret = "",
+            debug = false,
+            mode = MODE_OLD,
+            fixAndroidStack = Build.VERSION.SDK_INT <= 25 || Build.VERSION.SDK_INT >= 28,
+            memoryLimit = memory.totalMem / 4L,
             lowMemory = (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice ||
-                memory.totalMem < 2_500_000_000L
-            appVersion = "1"
+                memory.totalMem < 2_500_000_000L,
+            appVersion = "1",
             appMarketingVersion = "0.1.0"
-        }
+        )
         coreSetRuntimeOptions(false, MIXED_PORT, CLASH_API_PORT)
         val adapter = ProbeHiddifyPlatform(app)
         platform = adapter
