@@ -112,6 +112,9 @@ jobs:
           test -f hiddify-core/platform/ffi/ffi.json
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           test -d "$ANDROID_NDK_HOME"
+          git -C hiddify-core apply "$GITHUB_WORKSPACE/tools/hiddify-core/runtime-options.patch"
+          grep -q 'func SetRuntimeOptions' hiddify-core/platform/ffi/core.go
+          grep -q 'options.InboundOptions.EnableTun = runtimeEnableTun' hiddify-core/v2/config/hiddify_option.go
           make -C hiddify-core android
           test -s hiddify-core/bin/hiddify-core.aar
           mkdir -p app/libs
