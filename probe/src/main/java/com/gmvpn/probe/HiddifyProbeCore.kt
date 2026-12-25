@@ -13,6 +13,7 @@ import com.hiddify.core.setCoreStoppedListener
 import com.hiddify.core.setupWithPlatform as coreSetupWithPlatform
 import com.hiddify.core.start as coreStart
 import com.hiddify.core.stop as coreStop
+import com.hiddify.core.setRuntimeOptions as coreSetRuntimeOptions
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.io.File
@@ -41,7 +42,8 @@ internal class HiddifyProbeCore(
 
     companion object {
         private const val TAG = "GMVPNProbeHiddify"
-        private const val MIXED_PORT = 12334
+        private const val MIXED_PORT = 12336
+        private const val CLASH_API_PORT = 16759
         private const val MODE_OLD = 0
         private val processLock = Any()
         @Volatile private var setupComplete = false
@@ -86,6 +88,7 @@ internal class HiddifyProbeCore(
             appVersion = "1"
             appMarketingVersion = "0.1.0"
         }
+        coreSetRuntimeOptions(false, MIXED_PORT, CLASH_API_PORT)
         val adapter = ProbeHiddifyPlatform(app)
         platform = adapter
         try {
