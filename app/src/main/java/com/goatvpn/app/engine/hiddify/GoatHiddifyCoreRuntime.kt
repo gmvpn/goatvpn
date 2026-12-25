@@ -2,7 +2,6 @@ package com.goatvpn.app.engine.hiddify
 
 import android.util.Log
 import com.hiddify.core.CoreStoppedListener
-import com.hiddify.core.PlatformInterface
 import com.hiddify.core.SetupOptions
 import com.hiddify.core.cancelStart as coreCancelStart
 import com.hiddify.core.clearCoreStoppedListener
@@ -23,7 +22,7 @@ import kotlinx.coroutines.sync.withLock
  * process-isolation design has been implemented and verified.
  */
 internal class GoatHiddifyCoreRuntime(
-    private val platform: AutoCloseable,
+    private val platform: GoatHiddifyPlatformInterface,
     private val closeMode: Int,
     private val onCoreStopped: (messageType: Int, message: String) -> Unit = { _, _ -> },
 ) {
@@ -44,7 +43,7 @@ internal class GoatHiddifyCoreRuntime(
      * Setup and listener registration are one critical section. Hiddify Core
      * is process-global, so the lock is shared by every wrapper instance.
      */
-    suspend fun setup(options: SetupOptions, platformInterface: PlatformInterface) {
+    suspend fun setup(options: SetupOptions) {
         processMutex.withLock {
             check(state == State.NEW || state == State.CLOSED) {
                 "Hiddify runtime cannot setup from state=$state"
@@ -55,15 +54,21 @@ internal class GoatHiddifyCoreRuntime(
             processOwner = this
             state = State.FAILED
             try {
-                setupWithPlatform(options, platformInterface)
+                setupWithPlatform(options, platform)
                 setCoreStoppedListener(stoppedListener)
                 state = State.SET_UP
                 Log.i(TAG, "Hiddify Core setup completed")
             } catch (error: Throwable) {
                 runCatching { clearCoreStoppedListener() }
-                runCatching { coreClose(closeMode) }
-                processOwner = null
-                state = State.NEW
+                val coreClosed = runCatching { coreClose(closeMode) }.isSuccess
+                if (coreClosed) {
+                    runCatching { platform.close() }
+                    processOwner = null
+                    state = State.NEW
+                } else {
+                    // Keep the process owner and TUN descriptor: Core teardown was not confirmed.
+                    state = State.FAILED
+                }
                 throw error
             }
         }
@@ -104,27 +109,26 @@ internal class GoatHiddifyCoreRuntime(
             if (state == State.NEW || state == State.CLOSED) return
             check(processOwner === this) { "Hiddify process ownership changed unexpectedly" }
 
-            var closeConfirmed = false
-            try {
-                if (state == State.STARTED || state == State.FAILED) {
-                    coreStop()
-                }
-            } finally {
-                // Stop notifications are no longer relevant once teardown begins.
-                runCatching { clearCoreStoppedListener() }
-                    .onFailure { Log.w(TAG, "Unable to clear Hiddify stopped listener", it) }
-                // close(mode) tears down the process-global Core and its gRPC resources.
-                coreClose(closeMode)
-                closeConfirmed = true
+            if (state == State.STARTED || state == State.FAILED) {
+                runCatching { coreStop() }
+                    .onFailure { Log.w(TAG, "Hiddify stop returned an error; close will still be attempted", it) }
             }
 
-            if (closeConfirmed) {
-                runCatching { platform.close() }
-                    .onFailure { Log.e(TAG, "Unable to release Hiddify platform/TUN resources", it) }
-                processOwner = null
-                state = State.CLOSED
-                Log.i(TAG, "Hiddify Core closed; platform resources released")
+            runCatching { clearCoreStoppedListener() }
+                .onFailure { Log.w(TAG, "Unable to clear Hiddify stopped listener", it) }
+            val coreCloseResult = runCatching { coreClose(closeMode) }
+            if (coreCloseResult.isFailure) {
+                Log.e(TAG, "Hiddify Core close was not confirmed; retaining platform/TUN resources",
+                    coreCloseResult.exceptionOrNull())
+                throw coreCloseResult.exceptionOrNull()!!
             }
+
+            // Only release the TUN after the process-global Core close returned successfully.
+            runCatching { platform.close() }
+                .onFailure { Log.e(TAG, "Unable to release Hiddify platform/TUN resources", it) }
+            processOwner = null
+            state = State.CLOSED
+            Log.i(TAG, "Hiddify Core closed; platform resources released")
         }
     }
 
