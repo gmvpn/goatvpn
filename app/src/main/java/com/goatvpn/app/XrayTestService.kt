@@ -58,7 +58,7 @@ class XrayTestService : VpnService() {
     private lateinit var messenger: Messenger
 
     private val testIdCounter = AtomicLong(1)
-    private val hiddifyTestCore by lazy { GoatHiddifyTestCore(this, "hiddify-full-test") }
+    private val hiddifyTestCore by lazy { GoatHiddifyTestCore(this, "hiddify-full-test", 12334, 16757) }
     private val bridgeLeaseAcquired = AtomicBoolean(false)
 
     private val testRunning = AtomicBoolean(false)
