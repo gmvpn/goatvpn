@@ -471,7 +471,7 @@ object ApiClient {
             if (vpnNetwork != null) {
                 DiagnosticLogger.record(category = "SUBSCRIPTION", event = "SUBSCRIPTION_TUNNEL_ATTEMPT",
                     module = "ApiClient", fields = mapOf("networkHandle" to vpnNetwork.networkHandle))
-                when (val tunnelResult = fetchViaVpnNetwork(vpnNetwork)) {
+                when (val tunnelResult = fetchViaActiveVpnDefaultRoute(vpnNetwork)) {
                     is SubscriptionFetchResult.Success -> return@withContext tunnelResult
                     is SubscriptionFetchResult.Error -> {
                         vpnFailure = tunnelResult.message
@@ -511,7 +511,7 @@ object ApiClient {
         }
     }
 
-    private fun fetchViaVpnNetwork(network: Network): SubscriptionFetchResult {
+    private fun fetchViaActiveVpnDefaultRoute(network: Network): SubscriptionFetchResult {
         var connection: HttpURLConnection? = null
         try {
             // Use the process default route so Android applies the active VPN
@@ -538,7 +538,7 @@ object ApiClient {
                     "bytes" to body.toByteArray(Charsets.UTF_8).size))
             return SubscriptionFetchResult.Success(body)
         } catch (error: Exception) {
-            Log.w(TAG, "VPN-bound subscription request failed", error)
+            Log.w(TAG, "VPN-routed subscription request failed", error)
             DiagnosticLogger.error(category = "SUBSCRIPTION", event = "SUBSCRIPTION_TUNNEL_EXCEPTION",
                 module = "ApiClient", error = error,
                 fields = mapOf("networkHandle" to network.networkHandle))
