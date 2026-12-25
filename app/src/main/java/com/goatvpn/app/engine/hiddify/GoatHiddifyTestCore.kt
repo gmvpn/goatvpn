@@ -2,6 +2,7 @@ package com.goatvpn.app.engine.hiddify
 
 import android.app.ActivityManager
 import android.content.Context
+import android.net.VpnService
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Build
@@ -12,7 +13,7 @@ import com.hiddify.core.cancelStart as coreCancelStart
 import com.hiddify.core.clearCoreStoppedListener
 import com.hiddify.core.close as coreClose
 import com.hiddify.core.setCoreStoppedListener
-import com.hiddify.core.setup as coreSetup
+import com.hiddify.core.setupWithPlatform as coreSetupWithPlatform
 import com.hiddify.core.start as coreStart
 import com.hiddify.core.stop as coreStop
 import java.io.File
@@ -29,10 +30,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * physical Network, and Hiddify's default non-TUN profile mode exposes the
  * local mixed/SOCKS listener on 127.0.0.1:12334.
  */
-internal class GoatHiddifyTestCore(context: Context) {
-    private val app = context.applicationContext
+internal class GoatHiddifyTestCore(private val vpnService: VpnService) {
+    private val app = vpnService.applicationContext
     private val connectivityManager =
         app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    @Volatile private var platform: GoatHiddifyPlatformInterface? = null
 
     data class Session internal constructor(
         val port: Int,
@@ -71,28 +73,13 @@ internal class GoatHiddifyTestCore(context: Context) {
 
     private fun setupLocked() {
         if (setupComplete) return
-        val base = File(app.filesDir, "hiddify-test").apply { mkdirs() }
-        val working = File(app.getExternalFilesDir(null) ?: app.filesDir, "hiddify-test").apply { mkdirs() }
-        val temp = File(app.cacheDir, "hiddify-test").apply { mkdirs() }
-        val memory = ActivityManager.MemoryInfo().also {
-            (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
-        }
-        val manager = app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        val options = SetupOptions().apply {
-            basePath = base.absolutePath
-            workingDir = working.absolutePath
-            tempDir = temp.absolutePath
-            listen = ""
-            secret = ""
-            debug = false
-            mode = MODE_OLD
-            fixAndroidStack = Build.VERSION.SDK_INT <= 25 || Build.VERSION.SDK_INT >= 28
-            memoryLimit = memory.totalMem / 4L
-            lowMemory = manager.isLowRamDevice || memory.totalMem < 2_500_000_000L
-            appVersion = "1"
-            appMarketingVersion = "0.1.0"
-        }
-        coreSetup(options)
+        val adapter = GoatHiddifyPlatformInterface(
+            vpnService = vpnService,
+            preferredPhysicalNetwork = { connectivityManager.boundNetworkForProcess },
+            allowTun = false
+        )
+        platform = adapter
+        coreSetupWithPlatform(GoatHiddifySetupOptions.create(app), adapter)
         setCoreStoppedListener(stoppedListener)
         setupComplete = true
     }
@@ -163,6 +150,8 @@ internal class GoatHiddifyTestCore(context: Context) {
             val stopOk = runCatching { coreStop() }.isSuccess
             val closeOk = runCatching { coreClose(MODE_OLD) }.isSuccess
             runCatching { clearCoreStoppedListener() }
+            runCatching { platform?.close() }
+            platform = null
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             while (System.nanoTime() < deadline && isSocksReady(MIXED_PORT)) Thread.sleep(100L)
             val listenerClosed = !isSocksReady(MIXED_PORT)
@@ -189,6 +178,8 @@ internal class GoatHiddifyTestCore(context: Context) {
             .onFailure { DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_CLOSE_FAILED", module = TAG, error = it) }
             .isSuccess
         runCatching { clearCoreStoppedListener() }
+        runCatching { platform?.close() }
+        platform = null
         activeSession = false
         setupComplete = false
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
