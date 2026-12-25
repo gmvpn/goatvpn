@@ -107,7 +107,12 @@ internal class GoatHiddifyTestCore(context: Context) {
             "Unable to bind isolated Hiddify test process to selected physical Network"
         }
 
-        setupLocked()
+        try {
+            setupLocked()
+        } catch (error: Throwable) {
+            connectivityManager.bindProcessToNetwork(null)
+            throw error
+        }
         coreStopped.set(false)
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(rawProfile.toByteArray(Charsets.UTF_8))
