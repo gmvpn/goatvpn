@@ -300,7 +300,7 @@ class XrayHealthService : Service() {
     override fun onCreate() {
         super.onCreate()
         DiagnosticLogger.initialize(applicationContext)
-        DiagnosticLogger.recordHistoricalProcessExitInfo(applicationContext, "$packageName:xray_health")
+        DiagnosticLogger.recordHistoricalProcessExitInfo(applicationContext, "$packageName:hiddify_health")
         DiagnosticLogger.record(
             category = "HEALTH",
             event = "HEALTH_SERVICE_CREATED",

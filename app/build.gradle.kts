@@ -21,7 +21,6 @@ android {
     buildFeatures {
         buildConfig = true
         compose = true
-        aidl = true
     }
 
     compileOptions {
@@ -38,15 +37,6 @@ dependencies {
     // Pinned Hiddify Core runtime; CI stages the AAR built from hiddify-core commit f36157bd.
     implementation(files("libs/hiddify-core.aar"))
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    // Xray and sing-box native runtimes must remain in separate Android processes.
-    implementation(project(":gm-engine"))
-    // CI stages the patched sing-box v1.14.9 AAR here before Gradle runs.
-    // Keep the Maven artifact as a developer fallback when building without the native-source step.
-    if (file("libs/libbox.aar").isFile) {
-        implementation(files("libs/libbox.aar"))
-    } else {
-        implementation("com.github.singbox-android:libbox:1.14.9")
-    }
     implementation("androidx.compose.material:material-icons-extended")
     implementation(platform("androidx.compose:compose-bom:2025.10.00"))
     implementation("androidx.activity:activity-compose:1.10.1")

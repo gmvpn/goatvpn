@@ -413,7 +413,7 @@ class XrayTestService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         DiagnosticLogger.initialize(applicationContext)
-        DiagnosticLogger.recordHistoricalProcessExitInfo(applicationContext, "$packageName:xray_test")
+        DiagnosticLogger.recordHistoricalProcessExitInfo(applicationContext, "$packageName:hiddify_test")
         DiagnosticLogger.record(
             category = "TEST", event = "XRAY_TEST_SERVICE_CREATED",
             module = "XrayTestService", fields = mapOf("pid" to android.os.Process.myPid())

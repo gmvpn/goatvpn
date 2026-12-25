@@ -6,9 +6,6 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
-    <permission
-        android:name="com.goatvpn.app.permission.BIND_PROBE_XRAY"
-        android:protectionLevel="signature" />
 
     <queries>
         <intent>
@@ -51,32 +48,15 @@
 
         </service>
         <service
-            android:name=".engine.SingBoxRuntimeService"
-            android:process=":singbox_engine"
-            android:exported="false" />
-        <service
-            android:name=".engine.SingBoxTestRuntimeService"
-            android:process=":singbox_test"
-            android:exported="false" />
-        <service
-            android:name=".engine.SingBoxReserveRuntimeService"
-            android:process=":singbox_reserve"
-            android:exported="false" />
-        <service
             android:name=".BridgeService"
             android:exported="false" />
         <service
-            android:name=".ProbeXrayService"
-            android:process=":probe_xray_engine"
-            android:permission="com.goatvpn.app.permission.BIND_PROBE_XRAY"
-            android:exported="true" />
-        <service
             android:name=".XrayTestService"
-            android:process=":xray_test"
+            android:process=":hiddify_test"
             android:exported="false" />
         <service
             android:name=".XrayHealthService"
-            android:process=":xray_health"
+            android:process=":hiddify_health"
             android:exported="false" />
     </application>
 
