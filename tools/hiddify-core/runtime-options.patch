@@ -39,7 +39,7 @@ diff --git a/v2/config/hiddify_option.go b/v2/config/hiddify_option.go
  func DefaultHiddifyOptions() *HiddifyOptions {
 -	return &HiddifyOptions{
 +	options := &HiddifyOptions{
-@@ -380,3 +400,16 @@
+@@ -380,3 +400,17 @@
  		UseXrayCoreWhenPossible: false,
  	}
 +	runtimeOptionsMu.RLock()
@@ -50,6 +50,7 @@ diff --git a/v2/config/hiddify_option.go b/v2/config/hiddify_option.go
 +		options.InboundOptions.RedirectPort = 0
 +		options.InboundOptions.DirectPort = 0
 +		options.InboundOptions.LanSharingPort = 0
++		options.RouteOptions.BypassLAN = true
 +		options.EnableClashApi = runtimeClashApiPort > 0
 +		options.ClashApiPort = runtimeClashApiPort
 +	}
