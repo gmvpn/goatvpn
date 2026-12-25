@@ -3147,10 +3147,9 @@ class XrayTestService : VpnService() {
         testId: Long
     ): TestOutcome {
 
-        var dnsConfigured = false
-        var xrayStartAttempted = false
-        var xrayShutdownConfirmed = true
-        var xrayPort: Int? = null
+        var hiddifyStartAttempted = false
+        var hiddifyShutdownConfirmed = true
+        var hiddifySession: GoatHiddifyTestCore.Session? = null
 
         val testStartTime = System.nanoTime()
 
@@ -3208,51 +3207,18 @@ class XrayTestService : VpnService() {
             )
 
             // -------------------------------------------------
-            // 2. تبدیل کانفیگ
+            // 2. Start the same pinned Hiddify Core used by production.
             // -------------------------------------------------
 
             ensureTestNotCancelled()
-
-            val outbounds = XrayConfigConverter.convertShareLinksToOutbounds(
-                links = shareLink,
-                logTag = TAG
-            )
-
-            ensureTestNotCancelled()
-
-            Log.i(
-                TAG,
-                "IPV6_TEST[$testId] CONFIG_CONVERTED " +
-                    "outboundCount=${outbounds.length()}"
-            )
-
-            // -------------------------------------------------
-            // 3. تنظیم DNS و راه‌اندازی Xray موقت
-            // -------------------------------------------------
-
-            NativeXrayBridge.setDns(dnsServer)
-            dnsConfigured = true
+            val physicalNetwork = directNetworkInfo.network
+                ?: throw IllegalStateException("Selected physical Network is unavailable")
+            hiddifyStartAttempted = true
+            hiddifySession = hiddifyTestCore.start(shareLink, physicalNetwork)
+            val port = hiddifySession!!.port
 
             ensureTestNotCancelled()
-
-            val port = getFreePort()
-            xrayPort = port
-
-            ensureTestNotCancelled()
-
-            xrayStartAttempted = true
-            startXrayForDownload(
-                outbounds = outbounds,
-                port = port,
-                nativeConfig = XrayConfigConverter.nativeXrayConfig(shareLink)
-            )
-
-            ensureTestNotCancelled()
-
-            Log.i(
-                TAG,
-                "IPV6_TEST[$testId] XRAY_READY socksPort=$port"
-            )
+            Log.i(TAG, "IPV6_TEST[$testId] HIDDIFY_READY socksPort=$port")
 
             // -------------------------------------------------
             // 4. تست IPv6 روی مقصد اول
@@ -3447,27 +3413,12 @@ class XrayTestService : VpnService() {
                 }
             }
 
-            if (xrayStartAttempted) {
-                xrayShutdownConfirmed = stopTemporaryXray(xrayPort)
-                if (!xrayShutdownConfirmed) {
+            if (hiddifyStartAttempted) {
+                hiddifyShutdownConfirmed = hiddifySession?.let { hiddifyTestCore.stop(it) }
+                    ?: hiddifyTestCore.canRun()
+                if (!hiddifyShutdownConfirmed) {
                     testCoreShutdownUnconfirmed.set(true)
-                    Log.e(TAG, "IPV6_TEST[$testId] TEST_SLOT_POISONED coreShutdownUnconfirmed=true")
-                }
-            }
-
-            if (dnsConfigured && xrayShutdownConfirmed) {
-                try {
-                    NativeXrayBridge.resetDns()
-                    Log.i(
-                        TAG,
-                        "IPV6_TEST[$testId] DNS_RESET_SUCCESS"
-                    )
-                } catch (e: Exception) {
-                    Log.e(
-                        TAG,
-                        "IPV6_TEST[$testId] DNS_RESET_FAILED",
-                        e
-                    )
+                    Log.e(TAG, "IPV6_TEST[$testId] TEST_SLOT_POISONED hiddifyShutdownUnconfirmed=true")
                 }
             }
 
