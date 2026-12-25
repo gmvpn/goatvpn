@@ -57,6 +57,9 @@ internal class GoatHiddifyCoreRuntime(
             processOwner = this
             state = State.FAILED
             try {
+                // Match Hiddify Next: process-wide Go runtime properties must be set before
+                // the first call into the native Core library.
+                GoatHiddifyCoreEnvironment.initialize()
                 // Production VPN owns the TUN; no loopback mixed proxy is exposed.
                 coreSetRuntimeOptions(true, 0, 16756)
                 setupWithPlatform(options, platform)
