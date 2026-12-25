@@ -149,6 +149,8 @@ tasks.configureEach {
 }
 
 dependencies {
+    // Same pinned Hiddify Core AAR as GoatVPN; Probe runs it in its own app process.
+    implementation(files(rootProject.file("app/libs/hiddify-core.aar")))
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // This AAR exports CommandServer.downloadTest(), backed by direct Outbound.DialContext.
     implementation(files(probeNativeLibboxAar))
