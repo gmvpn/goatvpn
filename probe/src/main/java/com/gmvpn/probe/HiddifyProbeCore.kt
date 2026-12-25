@@ -1,6 +1,7 @@
 package com.gmvpn.probe
 
 import android.app.ActivityManager
+import com.hiddify.core.redirectStderr as coreRedirectStderr
 import android.content.Context
 import android.os.Build
 import android.util.Log
@@ -91,6 +92,8 @@ internal class HiddifyProbeCore(
         )
         // Hiddify sets these process properties before its first native Core call.
         HiddifyProbeCoreEnvironment.initialize()
+        runCatching { coreRedirectStderr(File(working.absolutePath, "stderr.log").absolutePath) }
+            .onFailure { Log.w(TAG, "Unable to redirect Hiddify Probe Core stderr", it) }
         coreSetRuntimeOptions(false, MIXED_PORT, CLASH_API_PORT)
         val adapter = ProbeHiddifyPlatform(app)
         platform = adapter
