@@ -1,9 +1,6 @@
 package com.goatvpn.app
 
-import com.goatvpn.app.engine.NativeXrayBridge
 import com.goatvpn.app.engine.hiddify.GoatHiddifyTestCore
-import com.goatvpn.app.engine.NativeXrayProtectCallback
-import com.gmvpn.engine.NativeOutboundRoutingPolicy
 
 import android.content.Context
 import android.content.Intent
@@ -16,7 +13,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.IBinder
 import android.os.Message
-import android.os.ParcelFileDescriptor
 import android.os.Messenger
 import android.util.Log
 import com.goatvpn.app.data.DatabaseProvider
@@ -59,7 +55,6 @@ class XrayTestService : VpnService() {
 
     private val testIdCounter = AtomicLong(1)
     private val hiddifyTestCore by lazy { GoatHiddifyTestCore(this, "hiddify-full-test", 12334, 16757) }
-    private val bridgeLeaseAcquired = AtomicBoolean(false)
 
     private val testRunning = AtomicBoolean(false)
     private val testCancelled = AtomicBoolean(false)
@@ -79,8 +74,6 @@ class XrayTestService : VpnService() {
     private val activeDownloadConnection =
         AtomicReference<java.net.HttpURLConnection?>(null)
 
-    private val activeDownloadOperationId =
-        AtomicReference<String?>(null)
     private val activeHiddifyTestSession = AtomicReference<GoatHiddifyTestCore.Session?>(null)
     private val activeHiddifyTestNetwork = AtomicReference<Network?>(null)
 
@@ -174,59 +167,6 @@ class XrayTestService : VpnService() {
         private const val IPV6_PROBE_READ_TIMEOUT_MS = 8_000
 
         private const val IPV6_TEST_DEFAULT_THRESHOLD = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS
-    }
-
-    private val dialerController = object : NativeXrayProtectCallback {
-        override fun protectFd(fd: Long): Boolean {
-            val startedAt = System.nanoTime()
-            var boundToSelectedNetwork: Boolean? = null
-            val selectedNetwork = selectedOutboundNetwork.get()
-            val protected = try {
-                val protectionResult = protectThroughBridge(fd)
-                if (protectionResult && selectedNetwork != null) {
-                    ParcelFileDescriptor.fromFd(fd.toInt()).use { descriptor ->
-                        selectedNetwork.bindSocket(descriptor.fileDescriptor)
-                    }
-                    boundToSelectedNetwork = true
-                }
-                protectionResult && (selectedNetwork == null || boundToSelectedNetwork == true)
-            } catch (error: Exception) {
-                DiagnosticLogger.error(
-                    category = "XRAY_SOCKET",
-                    event = "DIALER_PROTECT_OR_NETWORK_BIND_EXCEPTION",
-                    module = "XrayTestService",
-                    error = error,
-                    fields = mapOf(
-                        "bridgeLeaseAcquired" to bridgeLeaseAcquired.get(),
-                        "networkHandle" to selectedNetwork?.networkHandle,
-                        "bindAttempted" to (selectedNetwork != null)
-                    )
-                )
-                false
-            }
-            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
-            DiagnosticLogger.record(
-                category = "XRAY_SOCKET",
-                event = "DIALER_PROTECT_CALLBACK_RESULT",
-                level = if (protected) "INFO" else "ERROR",
-                module = "XrayTestService",
-                fields = mapOf(
-                    "protected" to protected,
-                    "boundToSelectedNetwork" to boundToSelectedNetwork,
-                    "networkHandle" to selectedNetwork?.networkHandle,
-                    "interfaceName" to selectedNetwork?.let { network ->
-                        runCatching {
-                            (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager)
-                                .getLinkProperties(network)?.interfaceName
-                        }.getOrNull()
-                    },
-                    "elapsedMs" to elapsedMs,
-                    "bridgeLeaseAcquired" to bridgeLeaseAcquired.get(),
-                    "testRunning" to testRunning.get()
-                )
-            )
-            return protected
-        }
     }
 
     private class TestCancelledException :
@@ -466,28 +406,6 @@ class XrayTestService : VpnService() {
     // Bridge protection
     // ---------------------------------------------------------
 
-    private fun protectThroughBridge(fd: Long): Boolean {
-        // Do not gate native callbacks on this Service instance's lease flag.
-        // LibXray may invoke the registered controller asynchronously after
-        // the worker finishes or this Service is destroyed. The process-scoped
-        // BridgeConnectionManager keeps the socket-protection channel alive.
-        val startedAt = android.os.SystemClock.elapsedRealtime()
-        return try {
-            val result = BridgeConnectionManager.protect(fd)
-            DiagnosticLogger.record("NETWORK", "XRAY_TEST_SOCKET_PROTECT_RESULT",
-                level = if (result) "INFO" else "ERROR", module = "XrayTestService",
-                fields = mapOf("protected" to result, "fdAvailable" to (fd >= 0L),
-                    "bridgeLeaseAcquired" to bridgeLeaseAcquired.get(),
-                    "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt)))
-            result
-        } catch (error: Throwable) {
-            DiagnosticLogger.error("NETWORK", "XRAY_TEST_SOCKET_PROTECT_FAILED", "XrayTestService", error,
-                mapOf("fdAvailable" to (fd >= 0L), "bridgeLeaseAcquired" to bridgeLeaseAcquired.get(),
-                    "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startedAt)))
-            throw error
-        }
-    }
-
     // ---------------------------------------------------------
     // Lifecycle
     // ---------------------------------------------------------
@@ -506,9 +424,6 @@ class XrayTestService : VpnService() {
             "PROCESS_CHECK pid=${android.os.Process.myPid()}"
         )
 
-        val bound = BridgeConnectionManager.acquire(applicationContext)
-        bridgeLeaseAcquired.set(bound)
-        NativeXrayBridge.registerProtectCallback(dialerController)
         Log.d(TAG, "Bridge lease requested: $bound")
         messenger = Messenger(IncomingHandler())
 
@@ -1087,14 +1002,9 @@ class XrayTestService : VpnService() {
         proxy: Proxy? = null
     ): DownloadMeasurement {
 
-        // Shared Go/libXray engine for ordinary Active Speed and
-        // temporary-Xray Reserve/General throughput tests. Keep explicit
-        // Android Network-bound controls on their existing bound path.
-        val selectedEngine = if (network == null && vpnNetwork == null) {
-            "LIBXRAY_RPC"
-        } else {
-            "KOTLIN_HTTP_NETWORK_BOUND"
-        }
+        // All proxied measurements use the local Hiddify SOCKS listener and
+        // Android's HTTP stack. Direct controls must carry an explicit Network.
+        val selectedEngine = if (proxy != null) "HIDDIFY_CORE_SOCKS_HTTP" else "ANDROID_NETWORK_BOUND_HTTP"
         DiagnosticLogger.record(
             category = "TEST",
             event = "SPEEDTEST_ENGINE_SELECTED",
@@ -1107,8 +1017,14 @@ class XrayTestService : VpnService() {
                 "targetUrl" to urlString
             )
         )
-        if (network == null && vpnNetwork == null) {
-            return downloadSpeedViaLibXray(urlString, proxy)
+        if (network == null && vpnNetwork == null && proxy == null) {
+            return DownloadMeasurement(
+                speedKbps = null,
+                bytesRead = 0L,
+                elapsedMs = 0L,
+                completed = false,
+                reason = "No explicit Android Network or Hiddify SOCKS proxy was supplied; refusing default-route fallback"
+            )
         }
 
         var connection: java.net.HttpURLConnection? = null
@@ -1692,146 +1608,6 @@ class XrayTestService : VpnService() {
                     null
                 )
             }
-        }
-    }
-
-    private fun downloadSpeedViaLibXray(
-        urlString: String,
-        proxy: Proxy?
-    ): DownloadMeasurement {
-        val operationId =
-            "goatvpn-${System.nanoTime()}-${Thread.currentThread().id}"
-        activeDownloadOperationId.set(operationId)
-
-        try {
-            ensureTestNotCancelled()
-
-            val payload = JSONObject()
-                .put("url", urlString)
-                .put("maxBytes", PROXY_DOWNLOAD_SIZE_BYTES)
-                .put("responseTimeoutMs", PROXY_RESPONSE_TIMEOUT_MS)
-                .put("transferTimeoutMs", PROXY_TRANSFER_TIMEOUT_MS)
-                .put("operationId", operationId)
-
-            if (proxy != null) {
-                val address = proxy.address() as? InetSocketAddress
-                    ?: throw IllegalArgumentException("Download proxy address is invalid")
-                if (proxy.type() != Proxy.Type.SOCKS) {
-                    throw IllegalArgumentException("Only the local SOCKS proxy is supported")
-                }
-                val host = address.hostString
-                val proxyHost = if (host.contains(":") && !host.startsWith("[")) {
-                    "[$host]"
-                } else {
-                    host
-                }
-                payload.put("proxy", "socks5://$proxyHost:${address.port}")
-            }
-
-            val response = invokeLibXray("downloadTest", payload)
-            val data = response.optJSONObject("data")
-                ?: throw IllegalStateException("downloadTest returned no measurement data")
-
-            ensureTestNotCancelled()
-
-            val bytesRead = data.optLong("bytesRead", 0L).coerceAtLeast(0L)
-            val rawSpeed = if (data.has("speedKbps") && !data.isNull("speedKbps")) {
-                data.optDouble("speedKbps", Double.NaN)
-            } else {
-                Double.NaN
-            }
-            val speed = rawSpeed.takeIf { it.isFinite() && it > 0.0 }
-            val reason = data.optString("error").takeIf { it.isNotBlank() }
-            val measurement = DownloadMeasurement(
-                speedKbps = speed,
-                bytesRead = bytesRead,
-                elapsedMs = data.optLong("elapsedMs", 0L).coerceAtLeast(0L),
-                completed = data.optBoolean("completed", false),
-                reason = reason,
-                ttfbMs = data.optLong("ttfbMs", 0L).takeIf { it > 0L },
-                transferElapsedMs = data.optLong(
-                    "transferElapsedMs",
-                    0L
-                ).takeIf { it > 0L },
-                transferTimedOut = data.optBoolean("timedOut", false),
-                warmupBytes = data.optLong("warmupBytes", 0L).coerceAtLeast(0L),
-                warmupElapsedMs = data.optLong("warmupElapsedMs", 0L).takeIf { it > 0L }
-            )
-
-            Log.i(
-                TAG,
-                "LIBXRAY_DOWNLOAD_RESULT url=$urlString " +
-                    "proxy=${proxy != null} " +
-                    "bytes=${measurement.bytesRead}/$PROXY_DOWNLOAD_SIZE_BYTES " +
-                    "speed=${measurement.speedKbps}KB/s " +
-                    "ttfb=${measurement.ttfbMs}ms " +
-                    "transferElapsed=${measurement.transferElapsedMs}ms " +
-                    "warmupBytes=${measurement.warmupBytes} " +
-                    "warmupElapsed=${measurement.warmupElapsedMs}ms " +
-                    "completed=${measurement.completed} " +
-                    "timedOut=${measurement.transferTimedOut} " +
-                    "reason=${measurement.reason}"
-            )
-            DiagnosticLogger.record(
-                category = "TEST",
-                event = "XRAY_DOWNLOAD_MEASUREMENT",
-                level = if (measurement.completed) "INFO" else "WARN",
-                module = "XrayTestService",
-                message = measurement.reason.orEmpty(),
-                fields = mapOf(
-                    "testType" to activeTestType,
-                    "path" to if (proxy != null) "PROXY_RPC" else "DEFAULT_RPC",
-                    "bytesRead" to measurement.bytesRead,
-                    "targetBytes" to PROXY_DOWNLOAD_SIZE_BYTES,
-                    "elapsedMs" to measurement.elapsedMs,
-                    "ttfbMs" to measurement.ttfbMs,
-                    "transferElapsedMs" to measurement.transferElapsedMs,
-                    "warmupBytes" to measurement.warmupBytes,
-                    "warmupElapsedMs" to measurement.warmupElapsedMs,
-                    "speedKbps" to measurement.speedKbps,
-                    "completed" to measurement.completed,
-                    "transferTimedOut" to measurement.transferTimedOut,
-                    "engine" to "libXray.downloadTest"
-                )
-            )
-            return measurement
-        } catch (error: Exception) {
-            if (testCancelled.get() || Thread.currentThread().isInterrupted) {
-                throw TestCancelledException()
-            }
-            Log.e(TAG, "LIBXRAY_DOWNLOAD_FAILED url=$urlString", error)
-            return DownloadMeasurement(
-                speedKbps = null,
-                bytesRead = 0L,
-                elapsedMs = 0L,
-                completed = false,
-                reason = "${error.javaClass.simpleName}: ${error.message ?: "Download RPC failed"}"
-            )
-        } finally {
-            activeDownloadOperationId.compareAndSet(operationId, null)
-        }
-    }
-
-    private fun cancelActiveDownloadRpc(reason: String) {
-        val operationId = activeDownloadOperationId.get() ?: return
-        try {
-            val response = invokeLibXray(
-                "cancelDownloadTest",
-                JSONObject().put("operationId", operationId)
-            )
-            val cancelled = response.optJSONObject("data")
-                ?.optBoolean("cancelled", false) == true
-            Log.i(
-                TAG,
-                "LIBXRAY_DOWNLOAD_CANCEL reason=$reason " +
-                    "operationId=$operationId cancelled=$cancelled"
-            )
-        } catch (error: Exception) {
-            Log.w(
-                TAG,
-                "LIBXRAY_DOWNLOAD_CANCEL_FAILED operationId=$operationId",
-                error
-            )
         }
     }
 
@@ -3459,189 +3235,6 @@ class XrayTestService : VpnService() {
     // Xray conversion
     // ---------------------------------------------------------
 
-    // ---------------------------------------------------------
-    // libXray helper
-    // ---------------------------------------------------------
-
-    private fun invokeLibXray(
-        method: String,
-        payload: JSONObject = JSONObject()
-    ): JSONObject {
-
-        val traceNativeCall = method in setOf("runXray", "stopXray", "setDNS", "resetDNS", "getFreePorts")
-        val nativeCallStartedAt = android.os.SystemClock.elapsedRealtime()
-        if (traceNativeCall) DiagnosticLogger.record("ENGINE", "XRAY_NATIVE_CALL_BEGIN", module = "XrayTestService",
-            fields = mapOf("method" to method, "payloadBytes" to payload.toString().toByteArray(Charsets.UTF_8).size))
-        val request = JSONObject()
-            .put("apiVersion", 3)
-            .put("method", method)
-            .put("payload", payload)
-
-        try {
-            val response = JSONObject(NativeXrayBridge.invokeNative(request.toString()))
-            if (!response.optBoolean("success")) {
-                throw IllegalStateException(response.optString("error", "$method failed"))
-            }
-            if (traceNativeCall) DiagnosticLogger.record("ENGINE", "XRAY_NATIVE_CALL_SUCCEEDED", module = "XrayTestService",
-                fields = mapOf("method" to method, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - nativeCallStartedAt)))
-            return response
-        } catch (error: Throwable) {
-            if (traceNativeCall) DiagnosticLogger.error("ENGINE", "XRAY_NATIVE_CALL_FAILED", "XrayTestService", error,
-                mapOf("method" to method, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - nativeCallStartedAt)))
-            throw error
-        }
-    }
-
-    // ---------------------------------------------------------
-    // Start Xray with local SOCKS inbound
-    // ---------------------------------------------------------
-
-    private fun getFreePort(): Int {
-
-        val response = invokeLibXray(
-            "getFreePorts",
-            JSONObject().put("count", 1)
-        )
-
-        val ports = response
-            .optJSONObject("data")
-            ?.optJSONArray("ports")
-            ?: throw IllegalStateException("No free port returned")
-
-        if (ports.length() == 0) {
-            throw IllegalStateException("No available local port")
-        }
-
-        return ports.getInt(0)
-    }
-
-    private fun startXrayForDownload(
-        outbounds: JSONArray,
-        port: Int,
-        nativeConfig: JSONObject? = null
-    ) {
-
-        ensureTestNotCancelled()
-
-        val inbound = JSONObject()
-            .put("tag", "socks-in")
-            .put("listen", "127.0.0.1")
-            .put("port", port)
-            .put("protocol", "socks")
-            .put(
-                "settings",
-                JSONObject()
-                    .put("auth", "noauth")
-                    .put("udp", false)
-                    .put("ip", "127.0.0.1")
-            )
-
-        val errorLogFile = File(filesDir, "xray-test-error.log")
-        val accessLogFile = File(filesDir, "xray-test-access.log")
-        // Every temporary Core test gets a clean log boundary. Old DNS or
-        // transport errors must not be appended to a later test's evidence.
-        runCatching {
-            errorLogFile.writeText("")
-            accessLogFile.writeText("")
-        }.onFailure { error ->
-            Log.w(TAG, "TEST_CORE_LOG_RESET_FAILED", error)
-        }
-        val errorLogPath = errorLogFile.absolutePath
-        val accessLogPath = accessLogFile.absolutePath
-
-        val logConfig = JSONObject()
-            .put("loglevel", "debug")
-            .put("error", errorLogPath)
-            .put("access", accessLogPath)
-            .put("dnsLog", true)
-
-        val xrayConfig = JSONObject()
-            .put("log", logConfig)
-            .put("inbounds", JSONArray().put(inbound))
-            .put("outbounds", outbounds)
-        nativeConfig?.let { source ->
-            val keys = source.keys()
-            while (keys.hasNext()) {
-                val key = keys.next()
-                if (key !in setOf("inbounds", "outbounds", "log", "env", "metrics")) {
-                    xrayConfig.put(key, source.get(key))
-                }
-            }
-        }
-        xrayConfig.optJSONObject("routing")?.let {
-            NativeOutboundRoutingPolicy.remapXrayInboundRules(it, "socks-in")
-        }
-
-        val selectedOutbound = NativeOutboundRoutingPolicy.ensureXrayFallback(xrayConfig, "socks-in")
-        DiagnosticLogger.record("ENGINE", "XRAY_TEST_CONFIG_READY", module = "XrayTestService",
-            fields = mapOf(
-                "socksPort" to port, "selectedOutboundTag" to selectedOutbound,
-                "inboundCount" to (xrayConfig.optJSONArray("inbounds")?.length() ?: 0),
-                "outboundCount" to (xrayConfig.optJSONArray("outbounds")?.length() ?: 0),
-                "routingRuleCount" to (xrayConfig.optJSONObject("routing")?.optJSONArray("rules")?.length() ?: 0),
-                "dnsConfigured" to xrayConfig.has("dns"),
-                "nativeConfigPresent" to (nativeConfig != null),
-                "errorLogReady" to errorLogFile.exists(), "accessLogReady" to accessLogFile.exists()
-            ))
-        Log.i(TAG, "TEST_PROXY_OUTBOUND_SELECTED tag=$selectedOutbound")
-
-        val payload = JSONObject()
-            .put("xrayJson", xrayConfig.toString())
-
-        Log.d(TAG, "Xray error log: $errorLogPath")
-        Log.d(TAG, "Xray access log: $accessLogPath")
-        Log.d(TAG, "Starting temporary Xray on port $port")
-
-        val startAt = android.os.SystemClock.elapsedRealtime()
-        DiagnosticLogger.record("ENGINE", "XRAY_TEST_START_REQUESTED", module = "XrayTestService",
-            fields = mapOf("socksPort" to port, "payloadBytes" to payload.toString().toByteArray(Charsets.UTF_8).size))
-        try {
-            invokeLibXray("runXray", payload)
-            DiagnosticLogger.record("ENGINE", "XRAY_TEST_START_SUCCEEDED", module = "XrayTestService",
-                fields = mapOf("socksPort" to port, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startAt)))
-        } catch (error: Throwable) {
-            DiagnosticLogger.error("ENGINE", "XRAY_TEST_START_FAILED", "XrayTestService", error,
-                mapOf("socksPort" to port, "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - startAt)))
-            throw error
-        }
-
-        Log.d(TAG, "Temporary Xray started")
-    }
-
-    private fun stopTemporaryXray(port: Int?): Boolean {
-        if (port == null) {
-            Log.e(TAG, "Temporary Xray stop cannot be verified: SOCKS port is unknown")
-            return false
-        }
-
-        try {
-            invokeLibXray("stopXray")
-        } catch (error: Exception) {
-            // A closed listener alone cannot prove the native Core stopped:
-            // it may have failed before binding its inbound.
-            Log.e(TAG, "TEMPORARY_XRAY_STOP_UNCONFIRMED reason=STOP_CALL_FAILED port=$port", error)
-            return false
-        }
-
-        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(2)
-        while (System.nanoTime() < deadline) {
-            if (!isTemporarySocksListenerAlive(port)) {
-                Log.d(TAG, "Temporary Xray stop confirmed port=$port")
-                return true
-            }
-            try {
-                Thread.sleep(100L)
-            } catch (interrupted: InterruptedException) {
-                Thread.currentThread().interrupt()
-                Log.e(TAG, "TEMPORARY_XRAY_STOP_UNCONFIRMED reason=INTERRUPTED port=$port")
-                return false
-            }
-        }
-
-        Log.e(TAG, "TEMPORARY_XRAY_STOP_UNCONFIRMED reason=SOCKS_LISTENER_STILL_ALIVE port=$port")
-        return false
-    }
-
     private fun isTemporarySocksListenerAlive(port: Int): Boolean {
         return try {
             java.net.Socket().use { socket ->
@@ -4426,9 +4019,6 @@ class XrayTestService : VpnService() {
 
                             activeWorker.get()
                         }
-
-                    cancelActiveDownloadRpc("TEST_CANCELLED")
-
                     activeDownloadConnection.getAndSet(null)?.let { connection ->
 
                         try {
@@ -5188,9 +4778,6 @@ class XrayTestService : VpnService() {
     // ---------------------------------------------------------
 
     private fun releaseBridgeLeaseIfSafe() {
-        if (bridgeLeaseAcquired.compareAndSet(true, false)) {
-            BridgeConnectionManager.release()
-        }
     }
 
     override fun onDestroy() {
@@ -5199,8 +4786,6 @@ class XrayTestService : VpnService() {
             testCancelled.set(true)
         }
         hiddifyTestCore.cancelStart()
-
-        cancelActiveDownloadRpc("SERVICE_DESTROYED")
         activeDownloadConnection.getAndSet(null)?.disconnect()
 
         activeIpv6Socket.getAndSet(null)?.let {
