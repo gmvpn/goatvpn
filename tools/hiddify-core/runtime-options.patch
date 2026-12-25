@@ -39,13 +39,17 @@ diff --git a/v2/config/hiddify_option.go b/v2/config/hiddify_option.go
  func DefaultHiddifyOptions() *HiddifyOptions {
 -	return &HiddifyOptions{
 +	options := &HiddifyOptions{
-@@ -380,3 +400,12 @@
+@@ -380,3 +400,16 @@
  		UseXrayCoreWhenPossible: false,
  	}
 +	runtimeOptionsMu.RLock()
 +	if runtimeOptionsSet {
 +		options.InboundOptions.EnableTun = runtimeEnableTun
 +		options.InboundOptions.MixedPort = runtimeMixedPort
++		options.InboundOptions.TProxyPort = 0
++		options.InboundOptions.RedirectPort = 0
++		options.InboundOptions.DirectPort = 0
++		options.InboundOptions.LanSharingPort = 0
 +		options.EnableClashApi = runtimeClashApiPort > 0
 +		options.ClashApiPort = runtimeClashApiPort
 +	}
