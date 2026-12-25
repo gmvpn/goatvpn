@@ -4063,7 +4063,7 @@ class GoatVpnService : VpnService() {
             if (hiddifyEngineSession != null) {
                 runCatching {
                     stopHiddifyTrafficMonitor()
-                    hiddifyEngineSession?.stopAndClose()
+                    runBlocking { hiddifyEngineSession?.stopAndClose() }
                     hiddifyPlatformInterface?.isTunEstablished != true
                 }.onFailure { Log.e("GoatVPN", "HIDDIFY_DESTROY_STOP_FAILED", it) }
                     .getOrDefault(false).also { hiddifyCoreStoppedByCallback = it }
