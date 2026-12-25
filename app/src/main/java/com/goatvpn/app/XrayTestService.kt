@@ -82,6 +82,7 @@ class XrayTestService : VpnService() {
     private val activeDownloadOperationId =
         AtomicReference<String?>(null)
     private val activeHiddifyTestSession = AtomicReference<GoatHiddifyTestCore.Session?>(null)
+    private val activeHiddifyTestNetwork = AtomicReference<Network?>(null)
 
     // سوکت مستقل تست IPv6 برای امکان لغو فوری توسط Active Health
     private val activeIpv6Socket =
@@ -237,6 +238,17 @@ class XrayTestService : VpnService() {
             Thread.currentThread().isInterrupted
         ) {
             throw TestCancelledException()
+        }
+        val selectedNetwork = activeHiddifyTestNetwork.get()
+        if (selectedNetwork != null && !hiddifyTestCore.isBoundTo(selectedNetwork)) {
+            DiagnosticLogger.record(
+                category = "NETWORK",
+                event = "HIDDIFY_TEST_PHYSICAL_NETWORK_BINDING_LOST",
+                level = "WARN",
+                module = "XrayTestService",
+                fields = mapOf("networkHandle" to selectedNetwork.networkHandle)
+            )
+            throw IllegalStateException("Selected physical Network binding changed during Hiddify test")
         }
     }
 
@@ -3215,6 +3227,7 @@ class XrayTestService : VpnService() {
             ensureTestNotCancelled()
             val physicalNetwork = directNetworkInfo.network
                 ?: throw IllegalStateException("Selected physical Network is unavailable")
+            activeHiddifyTestNetwork.set(physicalNetwork)
             hiddifyStartAttempted = true
             hiddifySession = hiddifyTestCore.start(shareLink, physicalNetwork)
             val port = hiddifySession!!.port
@@ -3418,6 +3431,7 @@ class XrayTestService : VpnService() {
             if (hiddifyStartAttempted) {
                 hiddifyShutdownConfirmed = hiddifySession?.let { hiddifyTestCore.stop(it) }
                     ?: hiddifyTestCore.canRun()
+                activeHiddifyTestNetwork.set(null)
                 if (!hiddifyShutdownConfirmed) {
                     testCoreShutdownUnconfirmed.set(true)
                     Log.e(TAG, "IPV6_TEST[$testId] TEST_SLOT_POISONED hiddifyShutdownUnconfirmed=true")
@@ -3796,6 +3810,7 @@ class XrayTestService : VpnService() {
 
             val physicalNetwork = directNetworkInfo.network
                 ?: throw IllegalStateException("Selected physical Network is unavailable")
+            activeHiddifyTestNetwork.set(physicalNetwork)
             hiddifyStartAttempted = true
             val hiddifySession = hiddifyTestCore.start(shareLink, physicalNetwork)
             activeHiddifyTestSession.set(hiddifySession)
@@ -4230,6 +4245,7 @@ class XrayTestService : VpnService() {
                 val activeSession = activeHiddifyTestSession.getAndSet(null)
                 hiddifyShutdownConfirmed = activeSession?.let { hiddifyTestCore.stop(it) }
                     ?: hiddifyTestCore.canRun()
+                activeHiddifyTestNetwork.set(null)
                 if (!hiddifyShutdownConfirmed) {
                     testCoreShutdownUnconfirmed.set(true)
                     Log.e(TAG, "TEST[$testId] TEST_SLOT_POISONED hiddifyShutdownUnconfirmed=true")
