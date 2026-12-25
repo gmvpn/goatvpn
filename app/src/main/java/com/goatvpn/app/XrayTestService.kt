@@ -1,6 +1,7 @@
 package com.goatvpn.app
 
 import com.goatvpn.app.engine.NativeXrayBridge
+import com.goatvpn.app.engine.hiddify.GoatHiddifyTestCore
 import com.goatvpn.app.engine.NativeXrayProtectCallback
 import com.gmvpn.engine.NativeOutboundRoutingPolicy
 
@@ -57,6 +58,7 @@ class XrayTestService : VpnService() {
     private lateinit var messenger: Messenger
 
     private val testIdCounter = AtomicLong(1)
+    private val hiddifyTestCore by lazy { GoatHiddifyTestCore(this) }
     private val bridgeLeaseAcquired = AtomicBoolean(false)
 
     private val testRunning = AtomicBoolean(false)
@@ -79,6 +81,7 @@ class XrayTestService : VpnService() {
 
     private val activeDownloadOperationId =
         AtomicReference<String?>(null)
+    private val activeHiddifyTestSession = AtomicReference<GoatHiddifyTestCore.Session?>(null)
 
     // سوکت مستقل تست IPv6 برای امکان لغو فوری توسط Active Health
     private val activeIpv6Socket =
@@ -3702,8 +3705,8 @@ class XrayTestService : VpnService() {
     ): TestOutcome {
 
         var dnsConfigured = false
-        var xrayStartAttempted = false
-        var xrayShutdownConfirmed = true
+        var hiddifyStartAttempted = false
+        var hiddifyShutdownConfirmed = true
         var xrayPort: Int? = null
 
         var currentStage = "INITIALIZATION"
@@ -3723,7 +3726,7 @@ class XrayTestService : VpnService() {
                     "result=$result elapsed=${elapsed}ms"
             )
             DiagnosticLogger.record(
-                category = "TEST", event = "XRAY_TEST_STAGE_FINISHED",
+                category = "TEST", event = "HIDDIFY_TEST_STAGE_FINISHED",
                 module = "XrayTestService",
                 fields = mapOf(
                     "testId" to testId, "testType" to testType,
@@ -3749,7 +3752,7 @@ class XrayTestService : VpnService() {
 
             Log.i(TAG, "TEST[$testId] >>> STAGE: $name")
             DiagnosticLogger.record(
-                category = "TEST", event = "XRAY_TEST_STAGE_STARTED",
+                category = "TEST", event = "HIDDIFY_TEST_STAGE_STARTED",
                 module = "XrayTestService",
                 fields = mapOf("testId" to testId, "testType" to testType, "stage" to name)
             )
@@ -3765,7 +3768,7 @@ class XrayTestService : VpnService() {
                 "TEST[$testId] <<< SUCCESS: $name (${elapsed}ms)"
             )
             DiagnosticLogger.record(
-                category = "TEST", event = "XRAY_TEST_STAGE_SUCCEEDED",
+                category = "TEST", event = "HIDDIFY_TEST_STAGE_SUCCEEDED",
                 module = "XrayTestService",
                 fields = mapOf(
                     "testId" to testId, "testType" to testType,
@@ -3832,80 +3835,23 @@ class XrayTestService : VpnService() {
 
             stageSuccess("GET_DIRECT_NETWORK_INFO", stepStart)
 
-            // 2. Convert config
-
-            stage("CONFIG_CONVERSION")
-
-            stepStart = System.nanoTime()
-
-            ensureTestNotCancelled()
-
-            val outbounds = XrayConfigConverter.convertShareLinksToOutbounds(
-                links = shareLink,
-                logTag = TAG
-            )
-
-            ensureTestNotCancelled()
-
-            Log.i(
-                TAG,
-                "TEST[$testId] CONVERSION_SUCCESS " +
-                    "outboundCount=${outbounds.length()}"
-            )
-
-            stageSuccess("CONFIG_CONVERSION", stepStart)
-
-            // 3. Configure DNS
-
-            stage("CONFIGURE_DNS")
+            // 2. Start the pinned Hiddify Core in non-TUN test mode.
+            stage("HIDDIFY_CORE_START")
 
             stepStart = System.nanoTime()
-
-            NativeXrayBridge.setDns(dnsServer)
-
-            dnsConfigured = true
-
             ensureTestNotCancelled()
 
-            Log.i(TAG, "TEST[$testId] DNS_CONFIGURED=true")
-
-            stageSuccess("CONFIGURE_DNS", stepStart)
-
-            // 4. Get free port
-
-            stage("GET_FREE_PORT")
-
-            stepStart = System.nanoTime()
-
-            val port = getFreePort()
+            val physicalNetwork = directNetworkInfo.network
+                ?: throw IllegalStateException("Selected physical Network is unavailable")
+            hiddifyStartAttempted = true
+            val hiddifySession = hiddifyTestCore.start(shareLink, physicalNetwork)
+            activeHiddifyTestSession.set(hiddifySession)
+            val port = hiddifySession.port
             xrayPort = port
 
             ensureTestNotCancelled()
-
-            Log.i(TAG, "TEST[$testId] SOCKS_PORT=$port")
-
-            stageSuccess("GET_FREE_PORT", stepStart)
-
-            // 5. Start temporary Xray
-
-            stage("START_TEMPORARY_XRAY")
-
-            stepStart = System.nanoTime()
-
-            // Mark before entering native startup: runXray can partially start
-            // and then throw, in which case cleanup must still stop it.
-            xrayStartAttempted = true
-            startXrayForDownload(
-                outbounds = outbounds,
-                port = port,
-                nativeConfig = XrayConfigConverter.nativeXrayConfig(shareLink)
-            )
-
-            ensureTestNotCancelled()
-
-            Log.i(TAG, "TEST[$testId] XRAY_STARTED=true")
-
-            stageSuccess("START_TEMPORARY_XRAY", stepStart)
+            Log.i(TAG, "TEST[$testId] HIDDIFY_CORE_STARTED=true socksPort=$port")
+            stageSuccess("HIDDIFY_CORE_START", stepStart)
 
             // 6. Create SOCKS proxy. No preflight or ping stages.
 
@@ -4326,24 +4272,17 @@ class XrayTestService : VpnService() {
 
             Log.i(TAG, "TEST[$testId] CLEANUP_START")
 
-            if (xrayStartAttempted) {
-                Log.i(TAG, "TEST[$testId] STOPPING_TEMPORARY_XRAY")
-                xrayShutdownConfirmed = stopTemporaryXray(xrayPort)
-                if (!xrayShutdownConfirmed) {
+            if (hiddifyStartAttempted) {
+                Log.i(TAG, "TEST[$testId] STOPPING_HIDDIFY_CORE")
+                val activeSession = activeHiddifyTestSession.getAndSet(null)
+                hiddifyShutdownConfirmed = activeSession?.let { hiddifyTestCore.stop(it) }
+                    ?: hiddifyTestCore.canRun()
+                if (!hiddifyShutdownConfirmed) {
                     testCoreShutdownUnconfirmed.set(true)
-                    Log.e(TAG, "TEST[$testId] TEST_SLOT_POISONED coreShutdownUnconfirmed=true")
+                    Log.e(TAG, "TEST[$testId] TEST_SLOT_POISONED hiddifyShutdownUnconfirmed=true")
                 }
             } else {
-                Log.i(TAG, "TEST[$testId] XRAY_START_NOT_ATTEMPTED")
-            }
-
-            if (dnsConfigured && xrayShutdownConfirmed) {
-                try {
-                    NativeXrayBridge.resetDns()
-                    Log.i(TAG, "TEST[$testId] DNS_RESET_SUCCESS")
-                } catch (e: Exception) {
-                    Log.e(TAG, "TEST[$testId] DNS_RESET_FAILED", e)
-                }
+                Log.i(TAG, "TEST[$testId] HIDDIFY_START_NOT_ATTEMPTED")
             }
 
             val cleanupElapsed =
