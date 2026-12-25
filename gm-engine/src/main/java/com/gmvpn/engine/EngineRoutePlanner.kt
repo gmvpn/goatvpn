@@ -14,7 +14,7 @@ import org.json.JSONTokener
  * Xray: doing so can hide broken credentials, network outages and core bugs.
  */
 object EngineRoutePlanner {
-    enum class Engine { SING_BOX, XRAY }
+    enum class Engine { HIDDIFY, SING_BOX, XRAY }
     enum class InputFormat { SHARE_LINK, SING_BOX_JSON, XRAY_JSON, OUTBOUND_ARRAY }
 
     data class AdapterRejection(
