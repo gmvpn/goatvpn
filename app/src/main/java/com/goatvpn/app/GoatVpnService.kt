@@ -3083,7 +3083,9 @@ class GoatVpnService : VpnService() {
         val testStatus = candidate.lastOverallTestStatus
         val downloadSpeed = candidate.downloadSpeedKbps
         val eligibleStatus = testStatus == "PASS" || testStatus == "SLOW"
-        val validSpeed = downloadSpeed != null && downloadSpeed.isFinite() && downloadSpeed > 0.0
+        val validSpeed = downloadSpeed != null &&
+            downloadSpeed.isFinite() &&
+            downloadSpeed >= TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS
         val normalEligibility = eligibleStatus && validSpeed
         val bootstrapEligibility = allowBootstrapSwitch && eligibleStatus && validSpeed
         val persistedCandidateEligibility = isSavedActiveCandidate && eligibleStatus && validSpeed
