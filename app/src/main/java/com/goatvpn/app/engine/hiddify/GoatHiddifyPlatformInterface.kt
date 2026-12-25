@@ -43,11 +43,13 @@ import java.security.KeyStore
  * integration step after lifecycle, DNS transport and network-monitor behavior are wired.
  */
 class GoatHiddifyPlatformInterface(
-    private val vpnService: VpnService,
+    private val context: Context,
     private val preferredPhysicalNetwork: () -> Network? = { null },
     private val allowTun: Boolean = true,
     private val onTunEstablished: () -> Unit = {},
 ) : PlatformInterface, AutoCloseable {
+
+    private val vpnService: VpnService? = context as? VpnService
 
     @Volatile
     private var defaultInterfaceListener: InterfaceUpdateListenerRef? = null
@@ -67,7 +69,7 @@ class GoatHiddifyPlatformInterface(
             return
         }
 
-        val manager = vpnService.getSystemService(ConnectivityManager::class.java)
+        val manager = context.getSystemService(ConnectivityManager::class.java)
         val capabilities = runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
         val linkProperties = runCatching { manager.getLinkProperties(network) }.getOrNull()
         val interfaceName = linkProperties?.interfaceName
@@ -108,7 +110,8 @@ class GoatHiddifyPlatformInterface(
     override fun openTun(options: TunOptions): Int {
         check(allowTun) { "TUN creation is disabled for this Hiddify non-VPN runtime" }
         check(coreTun == null) { "Hiddify Core requested a TUN while one is already open" }
-        val builder = vpnService.Builder()
+        val service = vpnService ?: error("Android VpnService is required to establish a Hiddify TUN")
+        val builder = service.Builder()
             .setSession("GoatVPN")
             .setMtu(options.mtu)
 
@@ -141,10 +144,10 @@ class GoatHiddifyPlatformInterface(
             // GoatVPN's persisted per-app setting is a bypass list: selected apps
             // must stay outside the VPN while every other app uses the tunnel.
             // Read it here because Hiddify Core owns the moment the TUN is created.
-            val preferences = vpnService.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
+            val preferences = context.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
             val storedBypassPackages = preferences.getStringSet("selected_apps", emptySet())
                 ?.toSet().orEmpty()
-            val bypassPackages = storedBypassPackages - vpnService.packageName
+            val bypassPackages = storedBypassPackages - context.packageName
 
             if (bypassPackages != storedBypassPackages) {
                 preferences.edit().putStringSet("selected_apps", bypassPackages).apply()
@@ -164,7 +167,7 @@ class GoatHiddifyPlatformInterface(
                         .onFailure { Log.w(TAG, "Ignoring unavailable included package: $packageName", it) }
                 }
             } else {
-                (options.excludePackage.toSet() + bypassPackages + vpnService.packageName)
+                (options.excludePackage.toSet() + bypassPackages + context.packageName)
                     .forEach { packageName ->
                         runCatching { builder.addDisallowedApplication(packageName) }
                             .onFailure { Log.w(TAG, "Ignoring unavailable excluded package: $packageName", it) }
@@ -201,16 +204,16 @@ class GoatHiddifyPlatformInterface(
             .onFailure { Log.w(TAG, "Failed to close Hiddify TUN descriptor", it) }
     }
 
-    override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
+    override fun usePlatformAutoDetectInterfaceControl(): Boolean = vpnService != null
 
     // The pinned Hiddify Android host delegates this to its default-network controller.
     // GoatVPN's equivalent controller is wired in the service integration step.
     override fun autoDetectInterfaceControl(fd: Int) {
-        check(vpnService.protect(fd)) { "Android failed to protect Hiddify Core socket fd=$fd" }
+        vpnService?.let { service -> check(service.protect(fd)) { "Android failed to protect Hiddify Core socket fd=$fd" } }
     }
 
     override fun getInterfaces(): List<CoreNetworkInterface> {
-        val manager = vpnService.getSystemService(ConnectivityManager::class.java)
+        val manager = context.getSystemService(ConnectivityManager::class.java)
         val javaInterfaces = runCatching { JavaNetworkInterface.getNetworkInterfaces().toList() }
             .getOrDefault(emptyList())
         return manager.allNetworks.mapNotNull { network ->
@@ -301,7 +304,7 @@ class GoatHiddifyPlatformInterface(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
             return ConnectionOwner(-1, "", "", emptyList(), emptyList())
         }
-        val manager = vpnService.getSystemService(ConnectivityManager::class.java)
+        val manager = context.getSystemService(ConnectivityManager::class.java)
         val uid = runCatching {
             manager.getConnectionOwnerUid(
                 ipProtocol,
@@ -310,7 +313,7 @@ class GoatHiddifyPlatformInterface(
             )
         }.getOrDefault(-1)
         val packages = if (uid >= 0) {
-            vpnService.packageManager.getPackagesForUid(uid)?.toList().orEmpty()
+            context.packageManager.getPackagesForUid(uid)?.toList().orEmpty()
         } else emptyList()
         return ConnectionOwner(uid, packages.firstOrNull().orEmpty(), "", emptyList(), packages)
     }
@@ -348,7 +351,7 @@ class GoatHiddifyPlatformInterface(
 
     override fun tailscaleHostname(): String =
         android.provider.Settings.Global.getString(
-            vpnService.contentResolver,
+            context.contentResolver,
             android.provider.Settings.Global.DEVICE_NAME,
         )?.takeIf { it.isNotBlank() } ?: "${Build.MANUFACTURER} ${Build.MODEL}"
 
