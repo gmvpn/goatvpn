@@ -34,6 +34,7 @@ import java.net.InetSocketAddress
 import java.net.InterfaceAddress
 import java.net.NetworkInterface as JavaNetworkInterface
 import java.security.KeyStore
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Android host adapter for the pinned Hiddify Core ABI.
@@ -55,6 +56,7 @@ class GoatHiddifyPlatformInterface(
     private var defaultInterfaceListener: InterfaceUpdateListenerRef? = null
 
     private val localDnsTransport = GoatHiddifyLocalDnsTransport(preferredPhysicalNetwork)
+    private val myInterfaceNames = ConcurrentHashMap.newKeySet<String>()
 
     /**
      * Called by GoatVpnService's existing physical-network monitor after a
@@ -202,6 +204,7 @@ class GoatHiddifyPlatformInterface(
         coreTun = null
         runCatching { descriptor?.close() }
             .onFailure { Log.w(TAG, "Failed to close Hiddify TUN descriptor", it) }
+        myInterfaceNames.clear()
     }
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = vpnService != null
@@ -216,10 +219,17 @@ class GoatHiddifyPlatformInterface(
         val manager = context.getSystemService(ConnectivityManager::class.java)
         val javaInterfaces = runCatching { JavaNetworkInterface.getNetworkInterfaces().toList() }
             .getOrDefault(emptyList())
-        return manager.allNetworks.mapNotNull { network ->
+        val networks = if (allowTun) {
+            manager.allNetworks.toList()
+        } else {
+            listOfNotNull(preferredPhysicalNetwork())
+        }
+        return networks.mapNotNull { network ->
             val links = manager.getLinkProperties(network) ?: return@mapNotNull null
             val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@mapNotNull null
             val name = links.interfaceName ?: return@mapNotNull null
+            if (myInterfaceNames.contains(name)) return@mapNotNull null
             val iface = javaInterfaces.firstOrNull { it.name == name } ?: return@mapNotNull null
             val type = when {
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> InterfaceTypeOther
@@ -255,7 +265,9 @@ class GoatHiddifyPlatformInterface(
     override fun includeAllNetworks(): Boolean = false
     override fun localDNSTransport(): LocalDNSTransport = localDnsTransport
     override fun readWIFIState(): WIFIState = WIFIState("", "")
-    override fun registerMyInterface(name: String) = Unit
+    override fun registerMyInterface(name: String) {
+        if (name.isNotBlank()) myInterfaceNames.add(name)
+    }
     override fun clearDNSCache() = Unit
 
     override fun systemCertificates(): List<String> = runCatching {
