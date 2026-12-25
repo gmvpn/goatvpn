@@ -156,20 +156,26 @@ class GoatHiddifyPlatformInterface(
                 Log.w(TAG, "Removed GoatVPN itself from the per-app bypass list")
             }
 
-            // Android forbids mixing allow-list and disallow-list rules on one Builder.
-            // The existing GoatVPN UI contract is a disallow-list (bypass selected apps),
-            // so refuse an ambiguous combination instead of silently routing apps wrongly.
-            check(options.includePackage.isEmpty() || bypassPackages.isEmpty()) {
-                "Hiddify includePackage conflicts with GoatVPN selected_apps bypass settings"
-            }
-
-            if (options.includePackage.isNotEmpty()) {
+            // Match Hiddify Next's precedence: when app-based routing is active,
+            // its Android package selection overrides profile include/exclude lists.
+            // GoatVPN exposes bypass mode, so selected_apps wins over a profile
+            // includePackage allow-list instead of aborting VPN startup.
+            if (bypassPackages.isNotEmpty()) {
+                if (options.includePackage.isNotEmpty()) {
+                    Log.w(TAG, "GoatVPN app-bypass selection overrides profile includePackage allow-list")
+                }
+                (options.excludePackage.toSet() + bypassPackages + context.packageName)
+                    .forEach { packageName ->
+                        runCatching { builder.addDisallowedApplication(packageName) }
+                            .onFailure { Log.w(TAG, "Ignoring unavailable excluded package: $packageName", it) }
+                    }
+            } else if (options.includePackage.isNotEmpty()) {
                 options.includePackage.forEach { packageName ->
                     runCatching { builder.addAllowedApplication(packageName) }
                         .onFailure { Log.w(TAG, "Ignoring unavailable included package: $packageName", it) }
                 }
             } else {
-                (options.excludePackage.toSet() + bypassPackages + context.packageName)
+                (options.excludePackage.toSet() + context.packageName)
                     .forEach { packageName ->
                         runCatching { builder.addDisallowedApplication(packageName) }
                             .onFailure { Log.w(TAG, "Ignoring unavailable excluded package: $packageName", it) }
