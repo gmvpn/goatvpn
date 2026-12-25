@@ -1,0 +1,79 @@
+diff --git a/v2/config/hiddify_option.go b/v2/config/hiddify_option.go
+index 0000000..0000000 100644
+--- a/v2/config/hiddify_option.go
++++ b/v2/config/hiddify_option.go
+@@ -5,10 +5,34 @@ import (
+ 	"reflect"
+ 	"strconv"
+ 	"strings"
++	"sync"
+ 
+ 	C "github.com/sagernet/sing-box/constant"
+ 	"github.com/sagernet/sing-box/option"
+ )
+ 
++var runtimeOptionsMu sync.RWMutex
++var runtimeOptionsSet bool
++var runtimeEnableTun bool
++var runtimeMixedPort uint16
++var runtimeClashApiPort uint16
++
++// SetRuntimeOptions sets per-process defaults before a profile is parsed.
++// Android hosts multiple isolated Hiddify processes; each needs its own
++// loopback proxy and Clash API ports, while only the production VPN process
++// is allowed to create a TUN.
++func SetRuntimeOptions(enableTun bool, mixedPort uint16, clashApiPort uint16) {
++	runtimeOptionsMu.Lock()
++	runtimeEnableTun = enableTun
++	runtimeMixedPort = mixedPort
++	runtimeClashApiPort = clashApiPort
++	runtimeOptionsSet = true
++	runtimeOptionsMu.Unlock()
++}
++
+ // The values of HiddifyOptions.DefaultProxy that do not start on the balance group; the others are
+ // in auto_mode.go.
+ const (
+@@ -??,?? +??,?? @@
+ func DefaultHiddifyOptions() *HiddifyOptions {
+-	return &HiddifyOptions{
++	options := &HiddifyOptions{
+@@
+ 		UseXrayCoreWhenPossible: false,
+ 	}
++	runtimeOptionsMu.RLock()
++	if runtimeOptionsSet {
++		options.InboundOptions.EnableTun = runtimeEnableTun
++		options.InboundOptions.MixedPort = runtimeMixedPort
++		options.EnableClashApi = runtimeClashApiPort > 0
++		options.ClashApiPort = runtimeClashApiPort
++	}
++	runtimeOptionsMu.RUnlock()
++	return options
+ }
+ 
+ // Recursively set the fields marked as overridable
+diff --git a/platform/ffi/core.go b/platform/ffi/core.go
+index 0000000..0000000 100644
+--- a/platform/ffi/core.go
++++ b/platform/ffi/core.go
+@@ -8,6 +8,7 @@ package ffi
+ 
+ import (
++	"github.com/hiddify/hiddify-core/v2/config"
+ 	hcore "github.com/hiddify/hiddify-core/v2/hcore"
+ 	"github.com/sagernet/sing-box/experimental/libbox"
+ )
+@@
+ type SetupOptions struct {
+@@
+ }
+ 
++// SetRuntimeOptions configures Android's process-local TUN and loopback ports
++// before Setup/Start. mixedPort=0 disables the local mixed listener;
++// clashApiPort=0 disables the Clash API.
++func SetRuntimeOptions(enableTun bool, mixedPort int32, clashApiPort int32) {
++	config.SetRuntimeOptions(enableTun, uint16(mixedPort), uint16(clashApiPort))
++}
++
+ // Setup sets up a core that runs no VPN (the app's front core) and starts its gRPC server.
