@@ -1,6 +1,7 @@
 package com.goatvpn.app
 
 import com.goatvpn.app.engine.NativeXrayBridge
+import com.goatvpn.app.engine.hiddify.GoatHiddifyTestCore
 import com.goatvpn.app.engine.NativeXrayProtectCallback
 import com.goatvpn.app.engine.ISingBoxVpnHost
 import com.goatvpn.app.engine.SingBoxReserveEngineClient
@@ -112,6 +113,9 @@ class XrayHealthService : Service() {
             put("networkHandle", networkHandle ?: JSONObject.NULL)
         }.toString()
     }
+
+    private val hiddifyTestCore by lazy { GoatHiddifyTestCore(this) }
+    @Volatile private var reserveHiddifySession: GoatHiddifyTestCore.Session? = null
 
     private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "GoatVPN-HealthProbe").apply { isDaemon = true }
@@ -669,265 +673,86 @@ class XrayHealthService : Service() {
     private fun ensureReserveCore(configId: String, shareLink: String) {
         require(shareLink.isNotBlank()) { "Reserve config link is empty" }
         val direct = getDirectNetwork()
+        val network = direct.network
+            ?: throw IllegalStateException(direct.reason ?: "Validated physical Network unavailable")
         val dns = direct.dnsServer
             ?: throw IllegalStateException(direct.reason ?: "Direct DNS unavailable")
-        val networkHandle = direct.network?.networkHandle
+        val networkHandle = network.networkHandle
         val shareLinkHash = shareLink.hashCode()
         val fingerprint = EngineCompatibilityStore.fingerprint(shareLink)
-        val savedEngine = EngineCompatibilityStore.get(applicationContext, fingerprint)?.engine
-        val routePlan = runCatching { EngineRoutePlanner.plan(shareLink) }.getOrNull()
-        val plannedEngine = routePlan?.engine?.name ?: "XRAY"
-        var desiredEngine = savedEngine ?: plannedEngine
-        when (routePlan?.format) {
-            EngineRoutePlanner.InputFormat.XRAY_JSON -> desiredEngine = "XRAY"
-            EngineRoutePlanner.InputFormat.SING_BOX_JSON -> desiredEngine = "SING_BOX"
-            else -> Unit
-        }
-        if (desiredEngine !in setOf("XRAY", "SING_BOX")) desiredEngine = "XRAY"
+
         DiagnosticLogger.record(
             category = "ENGINE",
-            event = "ENGINE_ROUTE_DECISION",
-            module = "XrayHealthService",
-            message = routePlan?.reason.orEmpty(),
-            fields = mapOf(
-                "configId" to configId,
-                "configFingerprint" to fingerprint,
-                "inputFormat" to routePlan?.format?.name,
-                "protocol" to routePlan?.protocol,
-                "plannedEngine" to plannedEngine,
-                "selectedEngine" to desiredEngine,
-                "routeReason" to routePlan?.reason,
-                "adapterRejections" to routePlan?.adapterRejections?.map { rejection ->
-                    mapOf(
-                        "protocol" to rejection.protocol,
-                        "stage" to rejection.stage,
-                        "exceptionType" to rejection.exceptionType,
-                        "code" to rejection.code,
-                        "field" to rejection.field
-                    )
-                }.orEmpty()
-            )
-        )
-        DiagnosticLogger.record(
-            category = "ENGINE",
-            event = "RESERVE_ENGINE_SELECTED",
-            module = "XrayHealthService",
-            message = routePlan?.reason.orEmpty(),
-            fields = mapOf(
-                "configId" to configId,
-                "configFingerprint" to fingerprint,
-                "savedEngine" to savedEngine,
-                "plannedEngine" to plannedEngine,
-                "selectedEngine" to desiredEngine,
-                "inputFormat" to routePlan?.format?.name,
-                "protocol" to routePlan?.protocol,
-                "routeReason" to routePlan?.reason,
-                "adapterRejectionCount" to routePlan?.adapterRejections?.size,
-                "adapterRejections" to routePlan?.adapterRejections?.map { rejection ->
-                    mapOf(
-                        "protocol" to rejection.protocol,
-                        "stage" to rejection.stage,
-                        "exceptionType" to rejection.exceptionType,
-                        "code" to rejection.code,
-                        "field" to rejection.field
-                    )
-                }.orEmpty(),
-                "selectionSource" to when (routePlan?.format) {
-                    EngineRoutePlanner.InputFormat.XRAY_JSON,
-                    EngineRoutePlanner.InputFormat.SING_BOX_JSON -> "INPUT_FORMAT_REQUIRED"
-                    else -> if (savedEngine != null) "PERSISTED_VERIFIED_COMPATIBILITY" else "ROUTE_PLANNER"
-                },
-                "directNetworkHandle" to networkHandle,
-                "directDnsServer" to dns
-            )
-        )
-        DiagnosticLogger.record(
-            category = "HEALTH",
-            event = "RESERVE_CORE_START_ATTEMPT",
+            event = "HIDDIFY_RESERVE_ENGINE_SELECTED",
             module = "XrayHealthService",
             fields = mapOf(
                 "configId" to configId,
                 "configFingerprint" to fingerprint,
-                "engine" to desiredEngine,
+                "engine" to "HIDDIFY",
                 "networkHandle" to networkHandle,
-                "dnsServer" to dns,
-                "reusingExistingCore" to (reserveCoreRunning && reserveConfigId == configId)
+                "directDnsServer" to dns,
+                "parserAuthority" to "PINNED_HIDDIFY_CORE"
             )
         )
 
         if (reserveCoreRunning &&
             reserveConfigId == configId &&
-            reserveEngine == desiredEngine &&
+            reserveEngine == "HIDDIFY" &&
             reserveDnsServer == dns &&
             reserveNetworkHandle == networkHandle &&
             reserveShareLinkHash == shareLinkHash
         ) {
             val existingPort = reserveSocksPort
-            if (existingPort != null && isReserveSocksListenerAlive(existingPort)) {
-                return
-            }
-            Log.w(TAG, "RESERVE_CORE_STALE configId=$configId port=$existingPort; restarting=true")
-        } else if (reserveCoreRunning) {
-            Log.i(
-                TAG,
-                "RESERVE_CORE_CONTEXT_CHANGED configId=$configId dnsChanged=${reserveDnsServer != dns} " +
-                    "networkChanged=${reserveNetworkHandle != networkHandle} " +
-                    "shareLinkChanged=${reserveShareLinkHash != shareLinkHash}"
+            if (existingPort != null && isReserveSocksListenerAlive(existingPort)) return
+            Log.w(TAG, "HIDDIFY_RESERVE_CORE_STALE configId=$configId port=$existingPort; restarting=true")
+        }
+
+        if (!stopReserveCore()) {
+            throw IllegalStateException(
+                "Previous Hiddify Reserve Core shutdown is unconfirmed; refusing to start another Core"
             )
         }
-        if (!stopReserveCore()) {
-            throw IllegalStateException("Previous Reserve Xray Core shutdown is unconfirmed; refusing to start another Core")
-        }
-
-        ensureBridgeReady()
-
-        if (desiredEngine == "SING_BOX") {
-            try {
-                startSingBoxReserveCore(
-                    configId = configId,
-                    shareLink = shareLink,
-                    dnsEndpoint = dns,
-                    networkHandle = networkHandle,
-                    shareLinkHash = shareLinkHash
-                )
-                return
-            } catch (error: Exception) {
-                val classification = EngineFailureClassifier.classify(error)
-                val routePlan = runCatching { EngineRoutePlanner.plan(shareLink) }.getOrNull()
-                val fallbackProtocols = setOf("vless", "vmess", "trojan", "shadowsocks", "ss", "socks")
-                val protocols = routePlan?.protocol.orEmpty().split(",").map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-                val canFallback = classification.fallbackEligible &&
-                    routePlan?.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
-                    protocols.isNotEmpty() && protocols.all { it in fallbackProtocols }
-                DiagnosticLogger.record(
-                    category = "ENGINE",
-                    event = if (canFallback) "RESERVE_SINGBOX_XRAY_FALLBACK_REQUESTED" else "RESERVE_SINGBOX_START_REJECTED",
-                    level = if (canFallback) "WARN" else "ERROR",
-                    module = "XrayHealthService",
-                    message = classification.evidence,
-                    fields = mapOf(
-                        "configId" to configId,
-                        "configFingerprint" to fingerprint,
-                        "selectedEngine" to "SING_BOX",
-                        "failureKind" to classification.kind.name,
-                        "fallbackEligible" to classification.fallbackEligible,
-                        "fallbackAllowedForProtocol" to (routePlan?.format == EngineRoutePlanner.InputFormat.SHARE_LINK &&
-                            protocols.isNotEmpty() && protocols.all { it in fallbackProtocols }),
-                        "protocol" to routePlan?.protocol
-                    ),
-                    error = error
-                )
-                if (!stopReserveCore()) {
-                    throw IllegalStateException(
-                        "Reserve sing-box shutdown is unconfirmed; refusing to start another engine",
-                        error
-                    )
-                }
-                if (!canFallback) throw error
-                desiredEngine = "XRAY"
-            }
-        }
-
-        ensureLibXrayInitialized()
 
         try {
-            reserveDnsConfigured = true
-            NativeXrayBridge.setDns(dns)
-
-            val outbounds = convertShareLink(shareLink)
-            val port = getFreePort()
-            val inbound = JSONObject()
-                .put("tag", "health-socks-in")
-                .put("listen", "127.0.0.1")
-                .put("port", port)
-                .put("protocol", "socks")
-                .put(
-                    "settings",
-                    JSONObject()
-                        .put("auth", "noauth")
-                        .put("udp", false)
-                        .put("ip", "127.0.0.1")
-                )
-
-            val errorLogFile = File(filesDir, "xray-health-error.log")
-            val accessLogFile = File(filesDir, "xray-health-access.log")
-            runCatching {
-                errorLogFile.writeText("")
-                accessLogFile.writeText("")
-            }.onFailure { error -> Log.w(TAG, "HEALTH_CORE_LOG_RESET_FAILED", error) }
-            val errorLog = errorLogFile.absolutePath
-            val accessLog = accessLogFile.absolutePath
-            val xrayJson = JSONObject()
-                .put(
-                    "log",
-                    JSONObject()
-                        .put("loglevel", "warning")
-                        .put("error", errorLog)
-                        .put("access", accessLog)
-                        .put("dnsLog", true)
-                )
-                .put("inbounds", JSONArray().put(inbound))
-                .put("outbounds", outbounds)
-
-            // Persist the shutdown-verification context before invoking native
-            // code: runXray may partially start and then throw.
+            val session = hiddifyTestCore.start(shareLink, network)
+            reserveHiddifySession = session
             reserveCoreRunning = true
-            reserveEngine = "XRAY"
+            reserveEngine = "HIDDIFY"
             reserveConfigId = configId
-            reserveSocksPort = port
+            reserveSocksPort = session.port
             reserveDnsServer = dns
             reserveNetworkHandle = networkHandle
             reserveShareLinkHash = shareLinkHash
-            DiagnosticLogger.record("ENGINE", "XRAY_RESERVE_START_REQUESTED", module = "XrayHealthService",
-                fields = mapOf("configId" to configId, "socksPort" to port,
-                    "outboundCount" to (xrayJson.optJSONArray("outbounds")?.length() ?: 0),
-                    "inboundCount" to (xrayJson.optJSONArray("inbounds")?.length() ?: 0),
-                    "dnsConfigured" to xrayJson.has("dns"), "networkHandle" to networkHandle))
-            val nativeStartAt = android.os.SystemClock.elapsedRealtime()
-            invokeLibXray("runXray", JSONObject().put("xrayJson", xrayJson.toString()))
-            DiagnosticLogger.record("ENGINE", "XRAY_RESERVE_START_NATIVE_RETURNED", module = "XrayHealthService",
-                fields = mapOf("configId" to configId, "socksPort" to port,
-                    "elapsedMs" to (android.os.SystemClock.elapsedRealtime() - nativeStartAt)))
-
-            val readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            var socksReady = false
-            while (!socksReady && System.nanoTime() < readyDeadline) {
-                socksReady = isReserveSocksListenerAlive(port)
-                if (!socksReady) Thread.sleep(100L)
-            }
-            if (!socksReady) {
-                throw IllegalStateException("Reserve Xray SOCKS listener did not become ready")
-            }
-
-            Log.i(TAG, "RESERVE_CORE_STARTED configId=$configId socksPort=$port persistent=true")
             DiagnosticLogger.record(
                 category = "HEALTH",
-                event = "RESERVE_HEALTH_CORE_STARTED",
+                event = "HIDDIFY_RESERVE_CORE_STARTED",
                 module = "XrayHealthService",
                 fields = mapOf(
                     "configId" to configId,
-                    "engine" to "XRAY",
-                    "socksPort" to port,
-                    "networkHandle" to networkHandle
+                    "configFingerprint" to fingerprint,
+                    "engine" to "HIDDIFY",
+                    "socksPort" to session.port,
+                    "networkHandle" to networkHandle,
+                    "tunEnabled" to false
                 )
             )
         } catch (error: Exception) {
             DiagnosticLogger.error(
                 category = "HEALTH",
-                event = "RESERVE_CORE_START_FAILED",
+                event = "HIDDIFY_RESERVE_CORE_START_FAILED",
                 module = "XrayHealthService",
                 error = error,
                 fields = mapOf(
                     "configId" to configId,
                     "configFingerprint" to fingerprint,
-                    "attemptedEngine" to desiredEngine,
-                    "networkHandle" to networkHandle,
-                    "dnsServer" to dns
+                    "networkHandle" to networkHandle
                 )
             )
-            val stopped = stopReserveCore()
-            if (!stopped) {
-                Log.e(TAG, "RESERVE_CORE_START_FAILURE_CLEANUP_UNCONFIRMED; future starts must remain blocked")
+            if (!hiddifyTestCore.canRun()) {
+                reserveCoreRunning = true
+                reserveEngine = "HIDDIFY"
+                reserveConfigId = configId
+                reserveSocksPort = 12334
             }
             throw error
         }
@@ -1068,84 +893,29 @@ class XrayHealthService : Service() {
     }
 
     private fun stopReserveCore(): Boolean {
-        if (reserveCoreRunning && reserveEngine == "SING_BOX") {
-            val port = reserveSocksPort
-            val client = reserveSingBoxClient
-            if (port == null || client == null) {
-                Log.e(TAG, "RESERVE_SINGBOX_STOP_UNCONFIRMED reason=CLIENT_OR_SOCKS_PORT_UNKNOWN")
-                return false
-            }
-            if (!client.stop()) {
-                Log.e(TAG, "RESERVE_SINGBOX_STOP_UNCONFIRMED reason=REMOTE_STOP_FAILED port=$port")
-                return false
-            }
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
-            while (System.nanoTime() < deadline && isReserveSocksListenerAlive(port)) {
-                try {
-                    Thread.sleep(100L)
-                } catch (interrupted: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    Log.e(TAG, "RESERVE_SINGBOX_STOP_UNCONFIRMED reason=INTERRUPTED")
+        if (reserveCoreRunning || reserveHiddifySession != null) {
+            val session = reserveHiddifySession
+                ?: run {
+                    Log.e(TAG, "HIDDIFY_RESERVE_STOP_UNCONFIRMED reason=SESSION_HANDLE_MISSING")
                     return false
                 }
-            }
-            if (isReserveSocksListenerAlive(port)) {
-                Log.e(TAG, "RESERVE_SINGBOX_STOP_UNCONFIRMED reason=SOCKS_LISTENER_STILL_ALIVE port=$port")
+            if (!hiddifyTestCore.stop(session)) {
+                Log.e(TAG, "HIDDIFY_RESERVE_STOP_UNCONFIRMED configId=$reserveConfigId port=${session.port}")
                 return false
             }
-            client.shutdown()
-            reserveSingBoxClient = null
-            Log.i(TAG, "RESERVE_SINGBOX_STOP_CONFIRMED configId=$reserveConfigId")
-        }
-        if (reserveCoreRunning && reserveEngine != "SING_BOX") {
-            val port = reserveSocksPort
-            if (port == null) {
-                Log.e(TAG, "RESERVE_CORE_STOP_UNCONFIRMED reason=SOCKS_PORT_UNKNOWN")
-                return false
-            }
-            try {
-                invokeLibXray("stopXray")
-            } catch (error: Exception) {
-                // An absent SOCKS listener does not prove that a partially
-                // started native Core has stopped.
-                Log.e(TAG, "RESERVE_CORE_STOP_UNCONFIRMED reason=STOP_CALL_FAILED; retainingRuntimeState=true", error)
-                return false
-            }
-
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
-            while (System.nanoTime() < deadline) {
-                if (!isReserveSocksListenerAlive(port)) break
-                try {
-                    Thread.sleep(100L)
-                } catch (interrupted: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    Log.e(TAG, "RESERVE_CORE_STOP_UNCONFIRMED reason=INTERRUPTED; retainingRuntimeState=true")
-                    return false
-                }
-            }
-            if (isReserveSocksListenerAlive(port)) {
-                Log.e(TAG, "RESERVE_CORE_STOP_UNCONFIRMED socksPort=$port; retainingRuntimeState=true")
-                return false
-            }
+            Log.i(TAG, "HIDDIFY_RESERVE_STOP_CONFIRMED configId=$reserveConfigId")
         }
 
         reserveCoreRunning = false
         reserveEngine = null
         reserveSingBoxClient = null
+        reserveHiddifySession = null
         reserveConfigId = null
         reserveSocksPort = null
         reserveDnsServer = null
         reserveNetworkHandle = null
         reserveShareLinkHash = null
-        if (reserveDnsConfigured) {
-            try {
-                NativeXrayBridge.resetDns()
-                reserveDnsConfigured = false
-            } catch (error: Exception) {
-                Log.e(TAG, "RESERVE_DNS_RESET_FAILED; keepingDnsConfiguredFlag=true", error)
-                return false
-            }
-        }
+        reserveDnsConfigured = false
         return true
     }
 
