@@ -57,7 +57,7 @@ internal object EngineCompatibilityStore {
                 if (version != POLICY_VERSION || status !in acceptedStatuses) null
                 else Record(fingerprint, json.optString("engine"), status, json.optString("protocol"),
                     json.optString("reason"), json.optLong("verifiedAt"), version)
-                    .takeIf { it.engine == "SING_BOX" || it.engine == "XRAY" }
+                    .takeIf { it.engine == "HIDDIFY" || it.engine == "SING_BOX" || it.engine == "XRAY" }
             }
         }
     } catch (error: Exception) {
@@ -96,7 +96,7 @@ internal object EngineCompatibilityStore {
         reason: String,
         status: String
     ) {
-        if (engine != "SING_BOX" && engine != "XRAY") return
+        if (engine != "HIDDIFY" && engine != "SING_BOX" && engine != "XRAY") return
         withLock(context) {
             val all = readAll(context)
             all.put(
