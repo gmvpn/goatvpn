@@ -69,6 +69,7 @@ internal class GoatHiddifyTestCore(context: Context) {
     }
 
     fun canRun(): Boolean = !poisoned
+    fun cancelStart() { runCatching { coreCancelStart() } }
     fun isBoundTo(network: Network): Boolean =
         connectivityManager.boundNetworkForProcess == network
 
@@ -186,6 +187,7 @@ internal class GoatHiddifyTestCore(context: Context) {
     }
 
     fun stop(session: Session): Boolean = synchronized(processLock) {
+        runCatching { coreCancelStart() }
         var stopOk = false
         try {
             coreStop()
