@@ -428,9 +428,9 @@ class GoatVpnService : VpnService() {
 
         activeInstance = this
         startPhysicalNetworkMonitor()
-        // Create the service-owned platform adapter now, but keep the legacy
-        // engine selected until Hiddify setup/start and DNS transport are wired.
-        // This makes physical-network state available as soon as Core is enabled.
+        // Hiddify is the production engine. Attach its Android platform adapter
+        // before startup so physical-network and DNS state are ready before Core
+        // asks Android to establish the VPN TUN.
         attachHiddifyPlatformInterface(
             GoatHiddifyPlatformInterface(this, { preferredPhysicalNetwork }) {
                 updateVpnUnderlyingNetwork(preferredPhysicalNetwork)
@@ -442,7 +442,8 @@ class GoatVpnService : VpnService() {
             module = "GoatVpnService",
             fields = mapOf(
                 "coreStarted" to false,
-                "legacyEngineUnchanged" to true,
+                "productionEngine" to "HIDDIFY",
+                "legacyEnginesReachableFromActivation" to false,
                 "physicalNetworkAvailable" to (preferredPhysicalNetwork != null)
             )
         )
@@ -3026,7 +3027,7 @@ class GoatVpnService : VpnService() {
     // ---------------------------------------------------------
 
     /**
-     * تعویض کانفیگ Active بدون بستن TUN.
+     * تعویض کانفیگ Active با مالکیت انحصاری TUN توسط Hiddify Core.
      *
      * حالت عادی:
      * 1. وضعیت آخرین تست باید PASS یا SLOW باشد.
@@ -3297,9 +3298,9 @@ class GoatVpnService : VpnService() {
     }
 
     /**
-     * Stops a failed Active core while keeping the established TUN alive.
-     * Bootstrap can then try the next candidate without routing traffic through
-     * a config that failed post-switch verification.
+     * Stops a failed Hiddify Active core and releases its TUN before Bootstrap
+     * tries another candidate. A candidate is never retained as Active until
+     * its VPN Network data path has passed verification.
      */
     suspend fun clearActiveForRecovery(reason: String): Boolean =
         configSwitchMutex.withLock {
