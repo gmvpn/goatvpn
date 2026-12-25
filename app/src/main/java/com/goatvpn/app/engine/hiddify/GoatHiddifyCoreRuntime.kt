@@ -1,6 +1,7 @@
 package com.goatvpn.app.engine.hiddify
 
 import android.util.Log
+import com.hiddify.core.redirectStderr as coreRedirectStderr
 import com.goatvpn.app.DiagnosticLogger
 import com.hiddify.core.CoreStoppedListener
 import com.hiddify.core.SetupOptions
@@ -60,6 +61,8 @@ internal class GoatHiddifyCoreRuntime(
                 // Match Hiddify Next: process-wide Go runtime properties must be set before
                 // the first call into the native Core library.
                 GoatHiddifyCoreEnvironment.initialize()
+                runCatching { coreRedirectStderr(java.io.File(options.workingDir, "stderr.log").absolutePath) }
+                    .onFailure { Log.w(TAG, "Unable to redirect Hiddify Core stderr", it) }
                 // Production VPN owns the TUN; no loopback mixed proxy is exposed.
                 coreSetRuntimeOptions(true, 0, 16756)
                 setupWithPlatform(options, platform)
