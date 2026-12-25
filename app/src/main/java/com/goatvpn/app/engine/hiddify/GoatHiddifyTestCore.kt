@@ -65,6 +65,9 @@ internal class GoatHiddifyTestCore(context: Context) {
     }
 
     fun canRun(): Boolean = !poisoned
+    fun isBoundTo(network: Network): Boolean =
+        connectivityManager.boundNetworkForProcess == network
+
 
     private fun setupLocked() {
         if (setupComplete) return
@@ -129,6 +132,7 @@ internal class GoatHiddifyTestCore(context: Context) {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
             while (System.nanoTime() < deadline) {
                 check(!coreStopped.get()) { "Hiddify test Core stopped during startup" }
+                check(isBoundTo(network)) { "Selected physical Network binding changed during Hiddify startup" }
                 if (isSocksReady(MIXED_PORT)) {
                     activeSession = true
                     DiagnosticLogger.record(
