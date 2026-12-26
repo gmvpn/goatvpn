@@ -6,6 +6,10 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.util.Log
 import com.goatvpn.app.DiagnosticLogger
+import com.goatvpn.app.BuildConfig
+import com.gmvpn.engine.hiddify.HiddifyCoreSettingsRpc
+import com.gmvpn.engine.hiddify.HiddifyGrpcEndpoint
+import com.gmvpn.engine.hiddify.HiddifySettingsPayload
 import com.hiddify.core.CoreStoppedListener
 import com.hiddify.core.cancelStart as coreCancelStart
 import com.hiddify.core.clearCoreStoppedListener
@@ -51,7 +55,7 @@ internal class GoatHiddifyTestCore(
 
     companion object {
         private const val TAG = "GoatHiddifyTestCore"
-        private const val MODE_OLD = 0
+        private const val MODE_GRPC_BACKGROUND_INSECURE = 4
         private val processLock = Any()
         @Volatile private var setupComplete = false
         @Volatile private var activeSession = false
@@ -84,7 +88,13 @@ internal class GoatHiddifyTestCore(
         // This service runs in its own Android process; initialize Go there too,
         // before any Hiddify FFI entry point is called.
         GoatHiddifyCoreEnvironment.initialize()
-        val options = GoatHiddifySetupOptions.create(app, storageNamespace)
+        val grpcPort = HiddifyGrpcEndpoint.reserveLoopbackPort()
+        val options = GoatHiddifySetupOptions.create(
+            context = app,
+            storageNamespace = storageNamespace,
+            mode = MODE_GRPC_BACKGROUND_INSECURE,
+            listen = HiddifyGrpcEndpoint.listenAddress(grpcPort),
+        )
         tempDirectory = File(options.tempDir)
         runCatching { coreRedirectStderr(java.io.File(options.workingDir, "stderr.log").absolutePath) }
             .onFailure { Log.w(TAG, "Unable to redirect Hiddify test Core stderr", it) }
@@ -97,11 +107,20 @@ internal class GoatHiddifyTestCore(
         platform = adapter
         try {
             coreSetupWithPlatform(options, adapter)
+            val settings = HiddifySettingsPayload.proxy(
+                mixedPort = mixedPort,
+                clashApiPort = clashApiPort,
+                debug = BuildConfig.DEBUG,
+            )
+            val reply = HiddifyCoreSettingsRpc.apply(options.listen, settings)
+            check(reply.messageType.name == "EMPTY") {
+                "Hiddify rejected test settings: ${reply.messageType} ${reply.message}"
+            }
             setCoreStoppedListener(stoppedListener)
             setupComplete = true
         } catch (error: Throwable) {
             runCatching { clearCoreStoppedListener() }
-            runCatching { coreClose(MODE_OLD) }
+            runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }
             runCatching { platform?.close() }
             platform = null
             setupComplete = false
@@ -214,7 +233,7 @@ internal class GoatHiddifyTestCore(
             )
             runCatching { coreCancelStart() }
             val stopOk = runCatching { coreStop() }.isSuccess
-            val closeOk = runCatching { coreClose(MODE_OLD) }.isSuccess
+            val closeOk = runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }.isSuccess
             runCatching { clearCoreStoppedListener() }
             runCatching { platform?.close() }
             platform = null
@@ -242,7 +261,7 @@ internal class GoatHiddifyTestCore(
         } catch (error: Throwable) {
             DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_STOP_FAILED", module = TAG, error = error)
         }
-        val closeOk = runCatching { coreClose(MODE_OLD) }
+        val closeOk = runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }
             .onFailure { DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_CLOSE_FAILED", module = TAG, error = it) }
             .isSuccess
         runCatching { clearCoreStoppedListener() }

@@ -16,8 +16,14 @@ import java.io.File
  */
 internal object GoatHiddifySetupOptions {
     const val MODE_OLD = 0
+    const val MODE_GRPC_BACKGROUND_INSECURE = 4
 
-    fun create(context: Context, storageNamespace: String? = null): SetupOptions {
+    fun create(
+        context: Context,
+        storageNamespace: String? = null,
+        mode: Int = MODE_OLD,
+        listen: String = "",
+    ): SetupOptions {
         val appContext = context.applicationContext
         val baseRoot = appContext.filesDir
         val workingRoot = appContext.getExternalFilesDir(null) ?: appContext.filesDir
@@ -44,16 +50,6 @@ internal object GoatHiddifySetupOptions {
         val lowMemory = activityManager?.isLowRamDevice == true ||
             (totalMemory in 1 until LOW_MEMORY_TOTAL_BYTES)
 
-        val versionCode = runCatching {
-            val packageInfo = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                packageInfo.longVersionCode.toString()
-            } else {
-                @Suppress("DEPRECATION")
-                packageInfo.versionCode.toString()
-            }
-        }.getOrDefault(BuildConfig.VERSION_CODE.toString())
-
         val fixAndroidStack = BuildConfig.DEBUG ||
             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N &&
                 Build.VERSION.SDK_INT <= Build.VERSION_CODES.N_MR1) ||
@@ -63,15 +59,15 @@ internal object GoatHiddifySetupOptions {
             basePath = baseDir.absolutePath,
             workingDir = workingDir.absolutePath,
             tempDir = tempDir.absolutePath,
-            listen = "",
+            listen = listen,
             secret = "",
             debug = BuildConfig.DEBUG,
-            mode = MODE_OLD,
+            mode = mode,
             fixAndroidStack = fixAndroidStack,
             memoryLimit = if (totalMemory > 0L) totalMemory / 4L else 0L,
             lowMemory = lowMemory,
-            appVersion = versionCode,
-            appMarketingVersion = BuildConfig.VERSION_NAME.orEmpty(),
+            appVersion = "",
+            appMarketingVersion = "",
         )
     }
 

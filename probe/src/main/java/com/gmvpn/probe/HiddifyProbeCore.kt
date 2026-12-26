@@ -7,6 +7,9 @@ import android.os.Build
 import android.util.Log
 import com.hiddify.core.CoreStoppedListener
 import com.hiddify.core.SetupOptions
+import com.gmvpn.engine.hiddify.HiddifyCoreSettingsRpc
+import com.gmvpn.engine.hiddify.HiddifyGrpcEndpoint
+import com.gmvpn.engine.hiddify.HiddifySettingsPayload
 import com.hiddify.core.cancelStart as coreCancelStart
 import com.hiddify.core.clearCoreStoppedListener
 import com.hiddify.core.close as coreClose
@@ -48,7 +51,7 @@ internal class HiddifyProbeCore(
         private const val TAG = "GMVPNProbeHiddify"
         private const val MIXED_PORT = 12336
         private const val CLASH_API_PORT = 16759
-        private const val MODE_OLD = 0
+        private const val MODE_GRPC_BACKGROUND_INSECURE = 4
         private val processLock = Any()
         @Volatile private var setupComplete = false
         @Volatile private var activeSession = false
@@ -78,14 +81,15 @@ internal class HiddifyProbeCore(
         val memory = ActivityManager.MemoryInfo().also {
             (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
         }
+        val grpcPort = HiddifyGrpcEndpoint.reserveLoopbackPort()
         val options = SetupOptions(
             basePath = base.absolutePath,
             workingDir = working.absolutePath,
             tempDir = temp.absolutePath,
-            listen = "",
+            listen = HiddifyGrpcEndpoint.listenAddress(grpcPort),
             secret = "",
             debug = false,
-            mode = MODE_OLD,
+            mode = MODE_GRPC_BACKGROUND_INSECURE,
             fixAndroidStack = Build.VERSION.SDK_INT <= 25 || Build.VERSION.SDK_INT >= 28,
             memoryLimit = memory.totalMem / 4L,
             lowMemory = (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice ||
@@ -102,11 +106,20 @@ internal class HiddifyProbeCore(
         platform = adapter
         try {
             coreSetupWithPlatform(options, adapter.platform)
+            val settings = HiddifySettingsPayload.proxy(
+                mixedPort = MIXED_PORT,
+                clashApiPort = CLASH_API_PORT,
+                debug = false,
+            )
+            val reply = HiddifyCoreSettingsRpc.apply(options.listen, settings)
+            check(reply.messageType.name == "EMPTY") {
+                "Hiddify rejected Probe settings: ${reply.messageType} ${reply.message}"
+            }
             setCoreStoppedListener(stoppedListener)
             setupComplete = true
         } catch (error: Throwable) {
             runCatching { clearCoreStoppedListener() }
-            runCatching { coreClose(MODE_OLD) }
+            runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }
             runCatching { platform?.close() }
             platform = null
             setupComplete = false
@@ -187,7 +200,7 @@ internal class HiddifyProbeCore(
             ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_START_FAILED profileSha256=$digest", error)
             runCatching { coreCancelStart() }
             val stopOk = runCatching { coreStop() }.isSuccess
-            val closeOk = runCatching { coreClose(MODE_OLD) }.isSuccess
+            val closeOk = runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }.isSuccess
             runCatching { clearCoreStoppedListener() }
             runCatching { platform?.close() }
             platform = null
@@ -221,7 +234,7 @@ internal class HiddifyProbeCore(
             ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_STOP_CALL_FAILED", error)
         }
 
-        val closeCallSucceeded = runCatching { coreClose(MODE_OLD) }
+        val closeCallSucceeded = runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }
             .onFailure { ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_CLOSE_CALL_FAILED", it) }
             .isSuccess
         runCatching { clearCoreStoppedListener() }

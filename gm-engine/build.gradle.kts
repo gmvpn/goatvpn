@@ -1,6 +1,16 @@
 plugins {
     id("com.android.library")
     id("org.jetbrains.kotlin.android")
+    id("com.squareup.wire") version "6.4.7"
+}
+
+wire {
+    kotlin { android = true }
+    protoPath { srcDir("src/main/protos") }
+    sourcePath {
+        srcDir("src/main/protos")
+        include("**")
+    }
 }
 android {
     namespace = "com.gmvpn.engine"
@@ -23,6 +33,7 @@ android {
 }
 
 dependencies {
+    implementation("com.squareup.wire:wire-grpc-client:6.4.7")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.yaml:snakeyaml:2.4")
     testImplementation("junit:junit:4.13.2")

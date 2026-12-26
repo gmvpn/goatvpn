@@ -83,3 +83,21 @@ Source implementation committed on `update-test`:
 - The production Core remains in `MODE_OLD` and is controlled through the pinned Core's in-process FFI lifecycle functions. The optional `GRPC_BACKGROUND` server/mTLS client control plane has not been introduced in this stage; Hiddify Next's gRPC settings/status client parity remains a separate integration decision.
 - No Gradle build, AAR build, APK build, or runtime test was run for this stage, by request. These are source-level changes and static review only.
 - On-device verification is still required for: TUN establishment and release, DNS resolution, full-tunnel and per-app routing, Wi-Fi↔cellular handover, Active restart/rollback, unexpected Core exit recovery, and Android VPN permission revocation.
+
+
+## Stage 3 — Hiddify Settings and final config construction
+
+Source changes on `update-test`:
+- Added the pinned Core's `hcore.Core/ChangeHiddifySettings` gRPC contract to the shared `:gm-engine` module using Wire 6.4.7. The proto contains the exact service path and wire field numbers/types needed by this RPC.
+- Added a loopback-only HTTP/2 client matching Hiddify Next's insecure background-client path. The endpoint is explicitly `127.0.0.1`; no LAN-facing gRPC listener is configured. The Core uses `GRPC_BACKGROUND_INSECURE (4)`, and its matching close mode is retained.
+- Added one settings payload builder for production VPN and non-TUN proxy/test sessions. The VPN payload explicitly enables TUN, disables the unused mixed listener and system proxy, and sets the Clash API port; test/Probe payloads explicitly disable TUN and enable only their local mixed listener and Clash API.
+- Settings are sent after Core setup and before the official profile Parse call. The Core's `ChangeHiddifySettings` applies JSON to `static.HiddifyOptions`; the subsequent official Parse validates/normalizes the profile, and `Start` uses Core's `BuildConfig` path to build the final sing-box configuration from those settings. GoatVPN does not render the final sing-box config itself.
+- Applied the same settings/config pipeline to production VPN, isolated GoatVPN test Core, and GMVPN Probe Core. All three now use the same generated gRPC contract and shared settings payload builder.
+- Diagnostics record settings application begin/success and a SHA-256 of the settings payload; the raw settings JSON is not logged.
+- SetupOptions app version fields now match Hiddify Next's `coreSetupOptions` behavior (empty strings). Memory, low-memory and Android-stack flags continue to follow the same upstream formulas.
+
+### Stage 3 boundaries and verification
+
+- The gRPC endpoint is loopback-only and currently uses the Core's insecure-background mode because GoatVPN does not provision Hiddify Next's mTLS client identity files. This is not equivalent to Hiddify Next's mTLS path when that app has a client certificate; the RPC contract and settings semantics are shared, but transport security is intentionally limited to local loopback in this stage.
+- The selected port is obtained from an OS-assigned free loopback port and then handed to Core. Since the Core FFI does not expose its final gRPC listen address, the code cannot use port 0 directly; the brief close/rebind interval has a small local port-race risk.
+- No Gradle build, AAR build, APK build, or runtime test was run. Wire code generation, generated API names, Kotlin compilation, gRPC reachability, and final Core config behavior still require verification in stage 8.

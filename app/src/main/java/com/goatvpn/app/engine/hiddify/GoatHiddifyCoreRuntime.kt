@@ -14,6 +14,7 @@ import com.hiddify.core.parseConfig as coreParseConfig
 import com.hiddify.core.start as coreStart
 import com.hiddify.core.stop as coreStop
 import com.hiddify.core.setRuntimeOptions as coreSetRuntimeOptions
+import com.gmvpn.engine.hiddify.HiddifyCoreSettingsRpc
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.sync.Mutex
@@ -40,6 +41,9 @@ internal class GoatHiddifyCoreRuntime(
     @Volatile
     private var coreGeneration: Long = 0L
 
+    @Volatile
+    private var activeCloseMode: Int = closeMode
+
     private var tempDirectory: File? = null
     private var activeConfigFile: File? = null
 
@@ -61,7 +65,7 @@ internal class GoatHiddifyCoreRuntime(
      * Setup and listener registration are one critical section. Hiddify Core
      * is process-global, so the lock is shared by every wrapper instance.
      */
-    suspend fun setup(options: SetupOptions) {
+    suspend fun setup(options: SetupOptions, hiddifySettingsJson: String? = null) {
         processMutex.withLock {
             check(state == State.NEW || state == State.CLOSED) {
                 "Hiddify runtime cannot setup from state=$state"
@@ -70,6 +74,7 @@ internal class GoatHiddifyCoreRuntime(
                 "Another Hiddify Core runtime already owns this process"
             }
             processOwner = this
+            activeCloseMode = options.mode
             state = State.FAILED
             try {
                 tempDirectory = File(options.tempDir).apply {
@@ -83,12 +88,41 @@ internal class GoatHiddifyCoreRuntime(
                 // Production VPN owns the TUN; no loopback mixed proxy is exposed.
                 coreSetRuntimeOptions(true, 0, 16756)
                 setupWithPlatform(options, platform)
+                if (options.mode == GoatHiddifySetupOptions.MODE_GRPC_BACKGROUND_INSECURE) {
+                    val settings = hiddifySettingsJson
+                        ?: error("Hiddify settings JSON is required for GRPC_BACKGROUND setup")
+                    require(options.listen.startsWith("127.0.0.1:")) {
+                        "Hiddify settings gRPC must listen on IPv4 loopback"
+                    }
+                    val settingsSha256 = MessageDigest.getInstance("SHA-256")
+                        .digest(settings.toByteArray(Charsets.UTF_8))
+                        .joinToString("") { "%02x".format(it) }
+                    DiagnosticLogger.record(
+                        category = "ENGINE",
+                        event = "HIDDIFY_SETTINGS_APPLY_BEGIN",
+                        module = TAG,
+                        fields = mapOf("setupMode" to options.mode, "listen" to options.listen,
+                            "settingsSha256" to settingsSha256)
+                    )
+                    val reply = HiddifyCoreSettingsRpc.apply(options.listen, settings)
+                    DiagnosticLogger.record(
+                        category = "ENGINE",
+                        event = "HIDDIFY_SETTINGS_APPLY_SUCCEEDED",
+                        module = TAG,
+                        fields = mapOf("setupMode" to options.mode,
+                            "messageType" to reply.messageType.name, "settingsSha256" to settingsSha256)
+                    )
+                } else {
+                    check(hiddifySettingsJson == null) {
+                        "Hiddify settings must use the official gRPC API, not be silently ignored in OLD mode"
+                    }
+                }
                 state = State.SET_UP
-                Log.i(TAG, "Hiddify Core setup completed")
+                Log.i(TAG, "Hiddify Core setup and settings completed")
             } catch (error: Throwable) {
                 runCatching { clearCoreStoppedListener() }
                 val coreClosed = runCatching {
-                    coreClose(closeMode)
+                    coreClose(options.mode)
                     platform.close()
                 }.isSuccess
                 if (coreClosed) {
@@ -211,7 +245,7 @@ internal class GoatHiddifyCoreRuntime(
 
             runCatching { clearCoreStoppedListener() }
                 .onFailure { Log.w(TAG, "Unable to clear Hiddify stopped listener", it) }
-            val coreCloseResult = runCatching { coreClose(closeMode) }
+            val coreCloseResult = runCatching { coreClose(activeCloseMode) }
             if (coreCloseResult.isFailure) {
                 Log.e(TAG, "Hiddify Core close invocation failed; retaining platform/TUN resources",
                     coreCloseResult.exceptionOrNull())

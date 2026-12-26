@@ -3,6 +3,9 @@ package com.goatvpn.app.engine.hiddify
 import android.content.Context
 import android.util.Log
 import com.goatvpn.app.data.ConfigEntity
+import com.goatvpn.app.BuildConfig
+import com.gmvpn.engine.hiddify.HiddifyGrpcEndpoint
+import com.gmvpn.engine.hiddify.HiddifySettingsPayload
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -53,7 +56,16 @@ internal class GoatHiddifyEngineSession(
             Log.i(TAG, "Hiddify session setup requested for profile id=${profile.configId}")
 
             try {
-                runtime.setup(GoatHiddifySetupOptions.create(appContext))
+                val grpcPort = HiddifyGrpcEndpoint.reserveLoopbackPort()
+                val setupOptions = GoatHiddifySetupOptions.create(
+                    context = appContext,
+                    mode = GoatHiddifySetupOptions.MODE_GRPC_BACKGROUND_INSECURE,
+                    listen = HiddifyGrpcEndpoint.listenAddress(grpcPort),
+                )
+                runtime.setup(
+                    setupOptions,
+                    HiddifySettingsPayload.vpn(clashApiPort = 16756, debug = BuildConfig.DEBUG),
+                )
                 runtime.start(profile)
                 selectedConfigId = profile.configId
                 // This records only the synchronous FFI return, not data-plane health.
