@@ -302,7 +302,9 @@ class ProbeForegroundService : Service() {
                         val deadlineNs = started + TimeUnit.SECONDS.toNanos(120)
                         val networkSnapshot = controller.networkMetadataJson()
                         ProbeCrashLog.mark(this, "PROBE_CONFIG_NETWORK_SNAPSHOT batch=${job.batchId} jobId=${config.jobId} network=$networkSnapshot")
+                        var health: ProbeTestRunner.Result? = null
                         var speed: ProbeTestRunner.Result? = null
+                        var healthDurationMs: Long? = null
                         var speedDurationMs: Long? = null
                         var failure: String? = null
                         try {
@@ -310,12 +312,18 @@ class ProbeForegroundService : Service() {
                             val remaining = TimeUnit.NANOSECONDS.toMillis(
                                 (deadlineNs - System.nanoTime()).coerceAtLeast(1L)
                             )
-                            val speedStarted = System.nanoTime()
-                            speed = runner?.run("SPEED", config.configLink, remaining)
+                            val combined = runner?.runHealthAndSpeed(config.configLink, remaining)
                                 ?: throw IllegalStateException("Probe runner is unavailable")
-                            speedDurationMs = ((System.nanoTime() - speedStarted) / 1_000_000L).coerceAtLeast(0L)
+                            health = combined.health
+                            speed = combined.speed
+                            healthDurationMs = combined.healthDurationMs
+                            speedDurationMs = combined.speedDurationMs
                             if (!controller.isSameNetwork(networkSnapshot)) {
-                                val networkFailure = "Direct network changed during Speed test; measurement discarded"
+                                val networkFailure = "Direct network changed during combined Health+Speed test; measurements discarded"
+                                health = health?.copy(
+                                    status = "INCONCLUSIVE",
+                                    reason = listOfNotNull(health?.reason, networkFailure).joinToString("; ")
+                                )
                                 speed = speed?.copy(
                                     status = "INCONCLUSIVE",
                                     reason = listOfNotNull(speed?.reason, networkFailure).joinToString("; ")
@@ -326,28 +334,31 @@ class ProbeForegroundService : Service() {
                             failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
                         }
                         if (isServiceStopping || Thread.currentThread().isInterrupted) {
-                            throw InterruptedException("Probe stopped during config test; current config retained for retry")
+                            throw InterruptedException("Probe stopped during combined config test; current config retained for retry")
                         }
-                        val speedStatus = ProbeVerdict.speed("SKIPPED", speed?.status)
-                        val overall = ProbeVerdict.overall("SKIPPED", speedStatus)
+                        val healthStatus = health?.status ?: "INCONCLUSIVE"
+                        val speedStatus = ProbeVerdict.speed(healthStatus, speed?.status)
+                        val overall = ProbeVerdict.overall(healthStatus, speedStatus)
                         val duration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
-                        val failureReason = listOfNotNull(failure, speed?.reason).distinct().joinToString(" | ")
-                        ProbeCrashLog.mark(this, "PROBE_CONFIG_STAGES batch=${job.batchId} jobId=${config.jobId} health=SKIPPED speed=${speed?.status ?: "MISSING"} healthMs=-1 speedMs=${speedDurationMs ?: -1L} healthBytes=0 speedProxyBytes=${speed?.bytesRead ?: 0L} speedKbps=${speed?.speedKbps} directSpeedKbps=${speed?.directSpeedKbps} reason=${failureReason.take(500)}")
+                        val failureReason = listOfNotNull(failure, health?.reason, speed?.reason)
+                            .filter { it.isNotBlank() }.distinct().joinToString(" | ")
+                        ProbeCrashLog.mark(this, "PROBE_CONFIG_STAGES batch=${job.batchId} jobId=${config.jobId} health=$healthStatus speed=$speedStatus healthMs=${healthDurationMs ?: -1L} speedMs=${speedDurationMs ?: -1L} healthBytes=${health?.bytesRead ?: 0L} speedProxyBytes=${speed?.bytesRead ?: 0L} speedKbps=${speed?.speedKbps} directSpeedKbps=${speed?.directSpeedKbps} reason=${failureReason.take(500)}")
                         val result = JSONObject()
                             .put("schema_version", 1)
                             .put("job_id", config.jobId)
                             .put("link_hash", config.linkHash)
                             .put("probe_id", store.probeId())
                             .put("status", overall)
-                            .put("health_status", "SKIPPED")
+                            .put("health_status", healthStatus)
                             .put("speed_status", speedStatus)
+                            .put("health_bytes", health?.bytesRead ?: 0L)
                             .put("speed_kbps", speed?.speedKbps ?: JSONObject.NULL)
                             .put("speed_bytes", speed?.bytesRead ?: 0L)
                             .put("direct_speed_kbps", speed?.directSpeedKbps ?: JSONObject.NULL)
-                            .put("health_ttfb_ms", JSONObject.NULL)
+                            .put("health_ttfb_ms", health?.ttfbMs ?: JSONObject.NULL)
                             .put("speed_ttfb_ms", speed?.ttfbMs ?: JSONObject.NULL)
                             .put("queue_wait_ms", queueWaitMs)
-                            .put("health_duration_ms", JSONObject.NULL)
+                            .put("health_duration_ms", healthDurationMs ?: JSONObject.NULL)
                             .put("speed_duration_ms", speedDurationMs ?: JSONObject.NULL)
                             .put("duration_ms", duration)
                             .put("failure_reason", if (failureReason.isBlank()) JSONObject.NULL else failureReason)
@@ -482,6 +493,25 @@ class ProbeForegroundService : Service() {
                 if (activeRunner == null) {
                     ProbeTestRunner.Result(request.type, "INCONCLUSIVE", null, null, null, null,
                         null, null, 0, null, "Probe runner is unavailable")
+                } else if (request.combined) {
+                    val combined = activeRunner.runHealthAndSpeed(request.shareLink)
+                    val speedResult = combined.speed ?: ProbeTestRunner.Result(
+                        "SPEED", "INCONCLUSIVE", null, null, null, null,
+                        null, null, 0, null, "Combined test did not produce a Speed result"
+                    )
+                    val speedStatus = ProbeVerdict.speed(combined.health.status, speedResult.status)
+                    speedResult.copy(
+                        type = "SPEED",
+                        status = ProbeVerdict.overall(combined.health.status, speedStatus),
+                        healthStatus = combined.health.status,
+                        speedStatus = speedStatus,
+                        healthDurationMs = combined.healthDurationMs,
+                        speedDurationMs = combined.speedDurationMs,
+                        reason = listOfNotNull(
+                            "Health=${combined.health.status}: ${combined.health.reason}",
+                            "Speed=$speedStatus: ${speedResult.reason}"
+                        ).joinToString(" | ")
+                    )
                 } else {
                     val speedResult = activeRunner.run("SPEED", request.shareLink)
                     speedResult.copy(
@@ -515,6 +545,15 @@ class ProbeForegroundService : Service() {
     }
 
     @Volatile private var isServiceStopping = false
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Removing the app from Recents is not a request to stop this foreground service.
+        ProbeCrashLog.mark(
+            this,
+            "SERVICE_TASK_REMOVED testRunning=${testRunning.get()} queueEnabled=$queuePollingEnabled manualQueueDepth=${pendingManualTests.size}"
+        )
+        super.onTaskRemoved(rootIntent)
+    }
 
     override fun onDestroy() {
         ProbeCrashLog.mark(this, "SERVICE_ON_DESTROY")
