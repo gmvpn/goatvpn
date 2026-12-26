@@ -42,7 +42,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: hiddify/hiddify-core
-          ref: 0a0d403af1491d57cfbeb03fce04c2a6f22d4728
+          ref: aabc19ac44a7137f9f809ca781a1a086116dd999
           path: hiddify-core
           fetch-depth: 0
           submodules: recursive
@@ -82,7 +82,7 @@ jobs:
           GOTOOLCHAIN: local
         run: |
           set -euo pipefail
-          test "$(git -C hiddify-core rev-parse HEAD)" = "0a0d403af1491d57cfbeb03fce04c2a6f22d4728"
+          test "$(git -C hiddify-core rev-parse HEAD)" = "aabc19ac44a7137f9f809ca781a1a086116dd999"
           test -f hiddify-core/platform/ffi/ffi.json
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           test -d "$ANDROID_NDK_HOME"

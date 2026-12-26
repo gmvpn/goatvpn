@@ -2,7 +2,7 @@
 
 Audit baseline (matched to the Hiddify Next Android submodule pin):
 - Hiddify Next Android: `hiddify/hiddify-app`, source tree `999b5c0ead589219855d4f84a463058a929f00a1`
-- Hiddify Core: `hiddify/hiddify-core`, exact Hiddify Next submodule commit `0a0d403af1491d57cfbeb03fce04c2a6f22d4728`
+- Hiddify Core: `hiddify/hiddify-core`, exact Hiddify Next submodule commit `aabc19ac44a7137f9f809ca781a1a086116dd999`
 - GoatVPN: `update-test`; audit work is kept off `main`.
 
 This is a source comparison, not a claim that the resulting APK has been compiled or runtime-verified.
@@ -134,7 +134,7 @@ Source changes on `update-test`:
 ## Stage 6 — PlatformInterface and DNS parity
 
 Source changes on `update-test`:
-- Compared the Android host adapter with Hiddify Next Android at `999b5c0ead589219855d4f84a463058a929f00a1`, including `PlatformInterfaceWrapper.kt`, `DefaultNetworkListener.kt`, `DefaultNetworkMonitor.kt` and `LocalResolver.kt`; the Core ABI remains pinned at `0a0d403af1491d57cfbeb03fce04c2a6f22d4728`.
+- Compared the Android host adapter with Hiddify Next Android at `999b5c0ead589219855d4f84a463058a929f00a1`, including `PlatformInterfaceWrapper.kt`, `DefaultNetworkListener.kt`, `DefaultNetworkMonitor.kt` and `LocalResolver.kt`; the Core ABI remains pinned at `aabc19ac44a7137f9f809ca781a1a086116dd999`.
 - Aligned the app adapter's auto-detect contract with Hiddify's actual VPN host: enabled the platform hook and call `VpnService.protect(fd)` from `autoDetectInterfaceControl(fd)`. Hiddify's generic `PlatformInterfaceWrapper` is no-op, but its Android `VPNService` overrides this callback to protect the socket; GoatVPN now matches the VPN-specific implementation.
 - Aligned interface discovery with Hiddify Android by enumerating `ConnectivityManager.allNetworks` in both VPN and non-TUN modes, removing the custom registered-interface filter, and returning empty DNS search-domain and gateway arrays as upstream does. Existing Android network type, address, flags, DNS server and metered reporting remain.
 - Aligned connection-owner lookup failure semantics: Android Q+ uses `getConnectionOwnerUid`; Android 7–9 uses the Core's `findConnectionOwnerUid`; failures are logged and rethrown instead of silently becoming UID -1.
@@ -167,7 +167,7 @@ Reference: Hiddify Android `VPNService.kt` and `BoxService.kt` at pinned app com
 
 This correction block supersedes earlier historical notes above where they describe incomplete settings mapping or an empty-request `UrlTest` substitute.
 
-- **Stage 1:** both the main Android Build workflow and standalone Hiddify AAR workflow pin Core to `0a0d403af1491d57cfbeb03fce04c2a6f22d4728`, the exact Core submodule commit in Hiddify Android `999b5c0ead589219855d4f84a463058a929f00a1`. The manual adapter-compile workflow was stale and has been corrected to the same pin and parser signature.
+- **Stage 1:** both the main Android Build workflow and standalone Hiddify AAR workflow pin Core to `aabc19ac44a7137f9f809ca781a1a086116dd999`, the exact Core submodule commit in Hiddify Android `999b5c0ead589219855d4f84a463058a929f00a1`. The manual adapter-compile workflow was stale and has been corrected to the same pin and parser signature.
 - **Stage 2:** production VPN, isolated full-test/health Core and standalone Probe all call the patched FFI wrapper around Hiddify's official `hcore.Parse`, then Start from the parser-written config path. Legacy parser classes remain for non-Hiddify/legacy utilities and are not the Hiddify profile handoff.
 - **Stage 3:** the shared settings payload now explicitly maps the Hiddify Android defaults listed above. The per-process runtime patch only isolates TUN and loopback ports; it no longer forces LAN bypass.
 - **Stage 4:** production uses native FFI Setup/Start/Stop/Close plus CoreInfoListener and CoreStoppedListener, as Hiddify's Android BoxService does. Isolated non-TUN test/Probe processes use the official gRPC Start/Stop path and verify SOCKS listener readiness/closure.

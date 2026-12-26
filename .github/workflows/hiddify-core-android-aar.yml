@@ -25,7 +25,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: hiddify/hiddify-core
-          ref: 0a0d403af1491d57cfbeb03fce04c2a6f22d4728
+          ref: aabc19ac44a7137f9f809ca781a1a086116dd999
           path: hiddify-core
           fetch-depth: 0
           submodules: recursive
@@ -53,7 +53,7 @@ jobs:
         working-directory: hiddify-core
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "0a0d403af1491d57cfbeb03fce04c2a6f22d4728"
+          test "$(git rev-parse HEAD)" = "aabc19ac44a7137f9f809ca781a1a086116dd999"
           git submodule status --recursive
           test -f platform/ffi/ffi.json
           grep -q '"java_package": "com.hiddify.core"' platform/ffi/ffi.json
@@ -94,7 +94,7 @@ jobs:
           sha256sum hiddify-core/bin/hiddify-core.aar | tee hiddify-core/bin/hiddify-core.aar.sha256
           {
             echo "GoatVPN commit: ${{ github.sha }}"
-            echo "Hiddify Core commit: 0a0d403af1491d57cfbeb03fce04c2a6f22d4728"
+            echo "Hiddify Core commit: aabc19ac44a7137f9f809ca781a1a086116dd999"
             echo "Go version: $(go version)"
             echo "NDK: 28.2.13676358"
             echo
@@ -108,7 +108,7 @@ jobs:
       - name: Upload Hiddify Next-matched Hiddify Core AAR
         uses: actions/upload-artifact@v4
         with:
-          name: hiddify-core-android-aar-0a0d403a
+          name: hiddify-core-android-aar-aabc19ac
           path: |
             hiddify-core/bin/hiddify-core.aar
             hiddify-core/bin/hiddify-core.aar.sha256

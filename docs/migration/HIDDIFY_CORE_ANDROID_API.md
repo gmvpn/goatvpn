@@ -4,7 +4,7 @@
 
 - GoatVPN branch: `update-test`
 - Hiddify Next Android: `hiddify/hiddify-app` commit `999b5c0ead589219855d4f84a463058a929f00a1`
-- Hiddify Core: `hiddify/hiddify-core` commit `0a0d403af1491d57cfbeb03fce04c2a6f22d4728` (the exact Core submodule pin in that Hiddify Android commit)
+- Hiddify Core: `hiddify/hiddify-core` commit `aabc19ac44a7137f9f809ca781a1a086116dd999` (the exact Core submodule pin in that Hiddify Android commit)
 - Native ABI validation is performed by `.github/workflows/android-build.yml` and `.github/workflows/hiddify-core-android-aar.yml`; an AAR from an older Core commit is not evidence for this pin.
 
 ## FFI extensions applied at build time

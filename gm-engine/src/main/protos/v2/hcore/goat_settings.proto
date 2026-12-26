@@ -6,7 +6,7 @@ option java_package = "com.hiddify.core.api.v2.hcore";
 
 // Wire-compatible subset of the pinned Hiddify Core hcore.proto and
 // hcore_service.proto. Field numbers, enum values, package and RPC paths match
-// hiddify-core 0a0d403af1491d57cfbeb03fce04c2a6f22d4728.
+// hiddify-core aabc19ac44a7137f9f809ca781a1a086116dd999.
 enum CoreStates {
   STOPPED = 0;
   STARTING = 1;
