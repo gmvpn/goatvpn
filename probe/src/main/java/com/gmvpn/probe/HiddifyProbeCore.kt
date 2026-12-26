@@ -137,16 +137,16 @@ internal class HiddifyProbeCore(
             "HIDDIFY_PROBE_START_BEGIN profileSha256=$digest chars=${rawProfile.length} mixedPort=$MIXED_PORT"
         )
 
+        val profileDirectory = File(tempDirectory ?: error("Hiddify Probe temp directory is unavailable"), "parsed-profiles")
+            .apply { check(isDirectory || mkdirs()) }
+        val configFile = File(profileDirectory, "$digest.conf")
         try {
-            // The pinned FFI Start() accepts normalized sing-box JSON only.
-            // Use the same Hiddify-native parser path as production and test cores.
+            // Use Hiddify Next's official protected-profile Parse path. Start reads
+            // the validated representation that Parse writes to configFile.
             ProbeCrashLog.mark(
                 app,
                 "HIDDIFY_PROBE_PROFILE_PARSE_BEGIN profileSha256=$digest inputChars=${rawProfile.length}"
             )
-            val profileDirectory = File(tempDirectory ?: error("Hiddify Probe temp directory is unavailable"), "parsed-profiles")
-                .apply { check(isDirectory || mkdirs()) }
-            val configFile = File(profileDirectory, "$digest.conf")
             val normalizedConfig = try {
                 coreParseConfig(rawProfile, configFile.absolutePath, "", "", false)
             } catch (error: Throwable) {
@@ -238,7 +238,10 @@ internal class HiddifyProbeCore(
             }
         }
         val stopped = stopCallSucceeded && closeCallSucceeded && !isSocksReady(session.port)
-        if (stopped) runCatching { File(session.configPath).delete() }
+        if (stopped) {
+            runCatching { File(session.configPath).delete() }
+            tempDirectory = null
+        }
         poisoned = !stopped
         ProbeCrashLog.mark(
             app,

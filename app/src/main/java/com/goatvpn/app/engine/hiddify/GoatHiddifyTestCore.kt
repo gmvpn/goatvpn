@@ -41,6 +41,7 @@ internal class GoatHiddifyTestCore(
     private val connectivityManager =
         app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     @Volatile private var platform: GoatHiddifyPlatformInterface? = null
+    @Volatile private var tempDirectory: File? = null
 
     data class Session internal constructor(
         val port: Int,
@@ -84,6 +85,7 @@ internal class GoatHiddifyTestCore(
         // before any Hiddify FFI entry point is called.
         GoatHiddifyCoreEnvironment.initialize()
         val options = GoatHiddifySetupOptions.create(app, storageNamespace)
+        tempDirectory = File(options.tempDir)
         runCatching { coreRedirectStderr(java.io.File(options.workingDir, "stderr.log").absolutePath) }
             .onFailure { Log.w(TAG, "Unable to redirect Hiddify test Core stderr", it) }
         coreSetRuntimeOptions(false, mixedPort, clashApiPort)
@@ -139,18 +141,18 @@ internal class GoatHiddifyTestCore(
             )
         )
 
+        val profileDirectory = File(tempDirectory ?: error("Hiddify test Core temp directory is unavailable"), "parsed-profiles")
+            .apply { check(isDirectory || mkdirs()) }
+        val configFile = File(profileDirectory, "$digest.conf")
         try {
-            // Start() on the pinned FFI only accepts normalized sing-box JSON.
-            // Convert links / Xray JSON / Clash YAML / sing-box JSON through the
-            // exact Hiddify parser used by the production Core.
+            // Use Hiddify Next's official protected-profile Parse path. It writes
+            // the validated representation to configFile, which Start then reads.
             DiagnosticLogger.record(
                 category = "ENGINE",
                 event = "HIDDIFY_PROFILE_PARSE_BEGIN",
                 module = TAG,
                 fields = mapOf("profileSha256" to digest, "inputChars" to rawProfile.length)
             )
-            val profileDirectory = File(options.tempDir, "parsed-profiles").apply { check(isDirectory || mkdirs()) }
-            val configFile = File(profileDirectory, "$digest.conf")
             val normalizedConfig = try {
                 coreParseConfig(rawProfile, configFile.absolutePath, "", "", false)
             } catch (error: Throwable) {
@@ -250,7 +252,10 @@ internal class GoatHiddifyTestCore(
         while (System.nanoTime() < deadline && isSocksReady(session.port)) Thread.sleep(100L)
         val listenerClosed = !isSocksReady(session.port)
         val stopped = stopOk && closeOk && listenerClosed
-        if (stopped) runCatching { File(session.configPath).delete() }
+        if (stopped) {
+            runCatching { File(session.configPath).delete() }
+            tempDirectory = null
+        }
         poisoned = !stopped
         connectivityManager.bindProcessToNetwork(null)
         DiagnosticLogger.record(

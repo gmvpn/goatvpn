@@ -97,9 +97,9 @@ ffi_source = replace_once(
 )
 ffi_path.write_text(ffi_source)
 
-# Export Hiddify's own profile parser through gomobile. Start() accepts only
-# normalized sing-box JSON on this pinned Core revision; it does not parse
-# share links, Clash YAML, or Xray JSON itself.
+# Export Hiddify's official protected-profile parser through gomobile. Parse
+# validates the profile and stores the normalized/protected representation at
+# configPath; Start then receives that same path, as in Hiddify Next.
 ffi_source = ffi_path.read_text()
 if "func ParseConfig(" in ffi_source:
     raise SystemExit("Hiddify FFI profile parser is already applied")
