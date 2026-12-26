@@ -60,6 +60,7 @@ class ProbeForegroundService : Service() {
             NOTIFICATION_ID,
             buildNotification("Waiting for direct Wi-Fi or mobile Internet")
         )
+        ProbeCrashLog.mark(this, "SERVICE_FOREGROUND_STARTED notificationId=$NOTIFICATION_ID sticky=true")
         networkController = ProbeNetworkController(this)
         ProbeCrashLog.mark(this, "SERVICE_NETWORK_OWNER_CLAIMED token=${ProbeProcessOwnership.currentToken()}")
         runner = ProbeTestRunner(
@@ -75,6 +76,9 @@ class ProbeForegroundService : Service() {
         if (action != ACTION_STOP && isServiceStopping) {
             isServiceStopping = false
             ProbeCrashLog.mark(this, "SERVICE_STOP_SUPERSEDED_BY_NEW_START startId=$startId action=${action ?: "null"}")
+        }
+        if (intent == null) {
+            ProbeCrashLog.mark(this, "SERVICE_STICKY_RESTART_NULL_INTENT queueEnabled=$queuePollingEnabled")
         }
         ProbeCrashLog.mark(this, "SERVICE_ON_START_COMMAND action=${action ?: "null"} startId=$startId")
         when (action) {
