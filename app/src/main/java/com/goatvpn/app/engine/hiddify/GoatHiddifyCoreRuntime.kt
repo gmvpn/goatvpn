@@ -323,6 +323,7 @@ internal class GoatHiddifyCoreRuntime(
                     fields = mapOf("configId" to profile.configId, "runtimeState" to state.name)
                 )
                 throw error
+            }
         }
     }
 
