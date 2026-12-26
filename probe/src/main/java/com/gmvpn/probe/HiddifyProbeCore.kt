@@ -330,15 +330,22 @@ internal class HiddifyProbeCore(
                         // Empty tag means the proxy the Core selection uses. Match that selected
                         // leaf only; unrelated completed outbounds must never satisfy this test.
                         val selectedTags = groups.mapNotNull { it.selected?.takeIf(String::isNotBlank) }.toSet()
-                        val selectedInfos = outboundInfos.filter { info ->
-                            !info.is_group && (
-                                info.is_selected ||
+                        // Prefer the selector group's explicit selected tag. Only use
+                        // is_selected as a fallback when the stream exposes no group selection.
+                        val selectionSource = if (selectedTags.isNotEmpty()) "group.selected" else "is_selected_fallback"
+                        val selectedInfos = if (selectedTags.isNotEmpty()) {
+                            outboundInfos.filter { info ->
+                                !info.is_group && (
                                     info.tag in selectedTags ||
-                                    (info.group_selected_tag?.isNotBlank() == true && info.group_selected_tag == info.tag)
-                                )
+                                        (info.group_selected_tag?.isNotBlank() == true && info.group_selected_tag == info.tag)
+                                    )
+                            }
+                        } else {
+                            outboundInfos.filter { info -> !info.is_group && info.is_selected }
                         }.distinctBy { it.tag }
                         val snapshot = buildString {
-                            append("groups=")
+                            append("selectionSource=$selectionSource selectedTags=${selectedTags.joinToString(",")}")
+                            append(" groups=")
                             append(groups.joinToString(";") {
                                 "${it.tag}[${it.type}] selected=${it.selected}"
                             }.take(700))
