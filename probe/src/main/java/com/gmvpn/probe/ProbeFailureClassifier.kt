@@ -16,6 +16,10 @@ internal object ProbeFailureClassifier {
                 ("tls" in value && ("certificate" in value || "alert" in value)) -> "TLS_HANDSHAKE"
             "unknownhostexception" in value || "no address associated with hostname" in value ||
                 "dns resolution" in value || "name or service not known" in value -> "DNS_FAILURE"
+            ("dial tcp" in value && ("i/o timeout" in value || "timeout" in value)) ||
+                "context deadline exceeded" in value -> "OUTBOUND_DIAL_TIMEOUT"
+            "no route to host" in value || "network is unreachable" in value -> "NETWORK_UNREACHABLE"
+            "connection reset" in value || "econnreset" in value -> "CONNECTION_RESET"
             "connect timed out" in value || "connection timeout" in value -> "CONNECT_TIMEOUT"
             "read timed out" in value || "response timeout" in value -> "READ_TIMEOUT"
             "socks" in value && ("proxy" in value || "connection" in value || "failed" in value) -> "LOCAL_SOCKS_FAILURE"
