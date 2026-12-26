@@ -17,6 +17,7 @@
         android:allowBackup="false"
         android:label="GMVPN Probe"
         android:supportsRtl="true"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
             android:name=".ManualTestActivity"
@@ -38,7 +39,6 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
-
 
         <service
             android:name=".ProbeForegroundService"
