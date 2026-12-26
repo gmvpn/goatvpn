@@ -5,3 +5,14 @@ option java_package = "com.hiddify.core.api.v2.hcommon";
 
 // Wire-compatible empty request used by the pinned Core lifecycle RPCs.
 message Empty {}
+
+enum ResponseCode {
+  OK = 0;
+  FAILED = 1;
+  AUTH_NEED = 2;
+}
+
+message Response {
+  ResponseCode code = 1;
+  string message = 2;
+}

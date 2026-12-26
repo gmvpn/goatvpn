@@ -3412,6 +3412,44 @@ class XrayTestService : VpnService() {
             Log.i(TAG, "TEST[$testId] HIDDIFY_CORE_STARTED=true socksPort=$port")
             stageSuccess("HIDDIFY_CORE_START", stepStart)
 
+            // General, Active and Reserve config checks now request the Core's
+            // official UrlTest and consume its OutboundsInfo result. Keep the
+            // existing Cloudflare/CacheFly throughput and direct-control policy.
+            if (!testType.equals("NETWORK_PATH_DIAGNOSTICS_GENERAL", ignoreCase = true)) {
+                stage("HIDDIFY_CORE_OFFICIAL_OUTBOUND_TEST")
+                stepStart = System.nanoTime()
+                val officialOutboundResult = try {
+                    hiddifyTestCore.testActiveOutbound(hiddifySession)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw TestCancelledException()
+                } catch (error: Exception) {
+                    DiagnosticLogger.error(
+                        category = "TEST",
+                        event = "HIDDIFY_CORE_OFFICIAL_OUTBOUND_TEST_FAILED",
+                        module = "XrayTestService",
+                        error = error,
+                        fields = mapOf("testId" to testId, "testType" to testType)
+                    )
+                    null
+                }
+                DiagnosticLogger.record(
+                    category = "TEST",
+                    event = "HIDDIFY_CORE_OFFICIAL_OUTBOUND_TEST",
+                    module = "XrayTestService",
+                    fields = mapOf(
+                        "testId" to testId,
+                        "testType" to testType,
+                        "requestAccepted" to (officialOutboundResult?.requestAccepted == true),
+                        "outboundTag" to officialOutboundResult?.outboundTag.orEmpty(),
+                        "urlTestDelayMs" to (officialOutboundResult?.delayMs ?: -1),
+                        "coreError" to officialOutboundResult?.error.orEmpty(),
+                        "updatedAfterRequest" to (officialOutboundResult?.updatedAfterRequest == true)
+                    )
+                )
+                stageSuccess("HIDDIFY_CORE_OFFICIAL_OUTBOUND_TEST", stepStart)
+                ensureTestNotCancelled()
+            }
+
             // 6. Create SOCKS proxy. No preflight or ping stages.
 
             stage("CREATE_SOCKS_PROXY")

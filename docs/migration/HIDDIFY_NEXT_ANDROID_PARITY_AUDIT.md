@@ -117,3 +117,19 @@ Source changes on `update-test`:
 - The transport remains `GRPC_BACKGROUND_INSECURE` bound to `127.0.0.1`; the mTLS identity and trust lifecycle from Hiddify Next is not implemented yet.
 - Hiddify Next's native Android service owns foreground-service and Android VPN-service orchestration. GoatVPN retains its own `GoatVpnService` orchestration and aligns the native Core lifecycle and CoreInfoListener status semantics; it does not copy Flutter's UI/service architecture.
 - No Gradle task, unit test, AAR/APK build, or runtime test was run. Wire-generated method signatures, Kotlin compilation, Start/Stop status ordering, gRPC stream reconnect behavior, and real-device TUN teardown remain to be verified in stage 8.
+
+
+## Stage 5 — Official Core API for outbound tests
+
+Source changes on `update-test`:
+- Added the pinned Core's `UrlTest` RPC and `OutboundsInfo` server stream to the Wire-compatible subset used by GoatVPN. The empty `UrlTestRequest` follows the pinned Core's `UrlTestActive` behavior: it resolves the currently selected outbound and tests the actual proxy carrying traffic.
+- Added only the exact protobuf fields GoatVPN consumes from `OutboundGroupList` / `OutboundInfo` (tag, URL-test delay, group marker, error). The shared `hcommon.Response` and `ResponseCode` definitions now match the pinned Core.
+- Added `HiddifyCoreLifecycleRpc.urlTestActiveBlocking()` and an `OutboundsInfo` stream wrapper. The isolated test Core subscribes before requesting UrlTest, then records the reported outbound tag, delay, Core error and whether a post-request update arrived.
+- Integrated this into the shared `XrayTestService.testConfig` path, so General, Active and Reserve config tests all use the same official Core outbound-latency test through the same Hiddify test Core. The network-path-only diagnostic path is intentionally excluded.
+- Preserved the existing two-target Cloudflare/CacheFly throughput measurement, direct-network control, 40 KB/s threshold, test scheduling and Active/Reserve/Triple policies. Core UrlTest is a reachability/latency measurement, not a replacement for the existing throughput verdict.
+
+### Stage 5 boundaries and verification
+
+- The official Core `DownloadTest` speed-test RPC is not yet used for the app's throughput verdict; the existing dual-target speed policy remains authoritative so CacheFly fallback and direct-control classification are not lost.
+- The production VPN runtime is not used as a test host; the isolated non-TUN test Core remains the owner of these outbound tests.
+- No Gradle task, unit test, AAR/APK build or device runtime test was run. Wire generation, Kotlin API names, stream behavior and real outbound results remain to be verified in stage 8.

@@ -43,6 +43,34 @@ message CoreInfoResponse {
   string message = 3;
 }
 
+message UrlTestRequest {
+  string tag = 1;
+  repeated string tags = 2;
+}
+
+// Wire-compatible subset of the pinned Core OutboundsInfo stream.
+// Only the fields consumed by GoatVPN's outbound-test adapter are declared.
+message OutboundInfo {
+  string tag = 1;
+  string type = 2;
+  int32 url_test_delay = 4;
+  bool is_group = 7;
+  int64 download_speed = 21;
+  bool download_testing = 22;
+  bool download_speed_cached = 24;
+  string error = 25;
+  bool download_queued = 33;
+}
+
+message OutboundGroup {
+  string tag = 1;
+  repeated OutboundInfo items = 6;
+}
+
+message OutboundGroupList {
+  repeated OutboundGroup items = 1;
+}
+
 message StartRequest {
   string config_path = 1;
   string config_content = 2;
@@ -60,6 +88,8 @@ message ChangeHiddifySettingsRequest {
 service Core {
   rpc Start(StartRequest) returns (CoreInfoResponse);
   rpc CoreInfoListener(hcommon.Empty) returns (stream CoreInfoResponse);
+  rpc OutboundsInfo(hcommon.Empty) returns (stream OutboundGroupList);
+  rpc UrlTest(UrlTestRequest) returns (hcommon.Response);
   rpc ChangeHiddifySettings(ChangeHiddifySettingsRequest) returns (CoreInfoResponse);
   rpc Stop(hcommon.Empty) returns (CoreInfoResponse);
   rpc Restart(StartRequest) returns (CoreInfoResponse);

@@ -1,9 +1,13 @@
 package com.gmvpn.engine.hiddify
 
 import com.hiddify.core.api.v2.hcommon.Empty
+import com.hiddify.core.api.v2.hcommon.Response
+import com.hiddify.core.api.v2.hcommon.ResponseCode
 import com.hiddify.core.api.v2.hcore.CoreInfoResponse
 import com.hiddify.core.api.v2.hcore.GrpcCoreClient
 import com.hiddify.core.api.v2.hcore.StartRequest
+import com.hiddify.core.api.v2.hcore.OutboundGroupList
+import com.hiddify.core.api.v2.hcore.UrlTestRequest
 import com.squareup.wire.GrpcClient
 import com.squareup.wire.GrpcStreamingCall
 import kotlinx.coroutines.CoroutineScope
@@ -65,6 +69,17 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
             )
         )
 
+    /** Ask the pinned Core to test the currently selected outbound. An empty
+     * UrlTestRequest follows the Core's UrlTestActive path. */
+    fun urlTestActiveBlocking(): Response =
+        core.UrlTest().executeBlocking(UrlTestRequest())
+
+    fun openOutboundInfoStream(scope: CoroutineScope): HiddifyOutboundInfoStream {
+        val call: GrpcStreamingCall<Empty, OutboundGroupList> = core.OutboundsInfo()
+        val (requests, responses) = call.executeIn(scope)
+        return HiddifyOutboundInfoStream(call, requests, responses)
+    }
+
     fun openStatusStream(scope: CoroutineScope): HiddifyCoreStatusStream {
         val call: GrpcStreamingCall<Empty, CoreInfoResponse> = core.CoreInfoListener()
         val (requests, responses) = call.executeIn(scope)
@@ -76,6 +91,22 @@ class HiddifyCoreStatusStream internal constructor(
     private val call: GrpcStreamingCall<Empty, CoreInfoResponse>,
     private val requests: SendChannel<Empty>,
     val responses: ReceiveChannel<CoreInfoResponse>,
+) {
+    suspend fun begin() {
+        requests.send(Empty())
+        requests.close()
+    }
+
+    fun cancel() {
+        call.cancel()
+    }
+}
+
+
+class HiddifyOutboundInfoStream internal constructor(
+    private val call: GrpcStreamingCall<Empty, OutboundGroupList>,
+    private val requests: SendChannel<Empty>,
+    val responses: ReceiveChannel<OutboundGroupList>,
 ) {
     suspend fun begin() {
         requests.send(Empty())

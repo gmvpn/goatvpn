@@ -12,6 +12,7 @@ import com.gmvpn.engine.hiddify.HiddifyCoreLifecycleRpc
 import com.gmvpn.engine.hiddify.HiddifyGrpcEndpoint
 import com.hiddify.core.api.v2.hcore.CoreStates
 import com.hiddify.core.api.v2.hcore.MessageType
+import com.hiddify.core.api.v2.hcommon.ResponseCode
 import com.gmvpn.engine.hiddify.HiddifySettingsPayload
 import com.hiddify.core.CoreStoppedListener
 import com.hiddify.core.cancelStart as coreCancelStart
@@ -27,6 +28,13 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Hiddify Core test runtime for isolated full-test and Active/Reserve health processes.
@@ -53,6 +61,14 @@ internal class GoatHiddifyTestCore(
         val port: Int,
         val profileSha256: String,
         val configPath: String
+    )
+
+    data class OfficialOutboundUrlTestResult(
+        val requestAccepted: Boolean,
+        val outboundTag: String?,
+        val delayMs: Int?,
+        val error: String?,
+        val updatedAfterRequest: Boolean
     )
 
     companion object {
@@ -269,6 +285,57 @@ internal class GoatHiddifyTestCore(
                 Log.e(TAG, "HIDDIFY_TEST_START_CLEANUP_UNCONFIRMED stop=$stopOk close=$closeOk listenerClosed=$listenerClosed")
             }
             throw error
+        }
+    }
+
+    /**
+     * Runs the pinned Hiddify Core's official UrlTest against the currently
+     * selected outbound and reads its result from the official OutboundsInfo
+     * stream. Throughput verdicts remain with the existing dual-target policy;
+     * this API supplies Core-native outbound reachability/latency.
+     */
+    fun testActiveOutbound(session: Session): OfficialOutboundUrlTestResult = synchronized(processLock) {
+        check(activeSession) { "Hiddify test session is not active" }
+        check(session.profileSha256.isNotBlank()) { "Hiddify test session identity is empty" }
+        val rpc = lifecycleRpc ?: error("Hiddify outbound-test RPC client is unavailable")
+
+        runBlocking(Dispatchers.IO) {
+            val streamScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val stream = rpc.openOutboundInfoStream(streamScope)
+            try {
+                stream.begin()
+                val initial = withTimeout(5_000L) { stream.responses.receive() }
+                val initialInfo = initial.items.flatMap { it.items }
+                    .filter { it.urlTestDelay > 0 || it.error.isNotBlank() }
+                    .minByOrNull { if (it.urlTestDelay > 0) it.urlTestDelay else Int.MAX_VALUE }
+
+                val response = rpc.urlTestActiveBlocking()
+                check(response.code == ResponseCode.OK) {
+                    "Hiddify Core UrlTest rejected: ${response.code} ${response.message}"
+                }
+
+                val updatedInfo = withTimeoutOrNull(12_000L) {
+                    while (true) {
+                        val snapshot = stream.responses.receive()
+                        val candidate = snapshot.items.flatMap { it.items }
+                            .filter { it.urlTestDelay > 0 || it.error.isNotBlank() }
+                            .minByOrNull { if (it.urlTestDelay > 0) it.urlTestDelay else Int.MAX_VALUE }
+                        if (candidate != null) return@withTimeoutOrNull candidate
+                    }
+                    null
+                }
+                val selected = updatedInfo ?: initialInfo
+                OfficialOutboundUrlTestResult(
+                    requestAccepted = true,
+                    outboundTag = selected?.tag,
+                    delayMs = selected?.urlTestDelay?.takeIf { it > 0 },
+                    error = selected?.error?.takeIf { it.isNotBlank() },
+                    updatedAfterRequest = updatedInfo != null
+                )
+            } finally {
+                stream.cancel()
+                streamScope.cancel()
+            }
         }
     }
 
