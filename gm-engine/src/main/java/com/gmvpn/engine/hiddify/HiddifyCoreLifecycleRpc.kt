@@ -2,10 +2,10 @@ package com.gmvpn.engine.hiddify
 
 import com.hiddify.core.api.v2.hcommon.Empty
 import com.hiddify.core.api.v2.hcommon.Response
-import com.hiddify.core.api.v2.hcommon.ResponseCode
 import com.hiddify.core.api.v2.hcore.CoreInfoResponse
 import com.hiddify.core.api.v2.hcore.GrpcCoreClient
 import com.hiddify.core.api.v2.hcore.StartRequest
+import com.hiddify.core.api.v2.hcore.SpeedTestRequest
 import com.hiddify.core.api.v2.hcore.OutboundGroupList
 import com.squareup.wire.GrpcClient
 import com.squareup.wire.GrpcStreamingCall
@@ -68,10 +68,19 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
             )
         )
 
-    /** Ask the pinned Core to test the currently selected outbound. An empty
-     * UrlTestRequest follows the Core's UrlTestActive path. */
+    /** Test the currently selected outbound through the pinned Core's dedicated RPC. */
     fun urlTestActiveBlocking(): Response =
-        core.UrlTest().executeBlocking(UrlTestRequest())
+        core.UrlTestActive().executeBlocking(Empty())
+
+    /** Official Core throughput APIs; GoatVPN's dual-target verdict remains separate. */
+    fun downloadTestBlocking(tag: String = "", size: Long = 0L, parallel: Int = 0): Response =
+        core.DownloadTest().executeBlocking(SpeedTestRequest(tag, size, parallel))
+
+    fun uploadTestBlocking(tag: String = "", size: Long = 0L, parallel: Int = 0): Response =
+        core.UploadTest().executeBlocking(SpeedTestRequest(tag, size, parallel))
+
+    fun clearSpeedTestsBlocking(): Response =
+        core.ClearSpeedTests().executeBlocking(Empty())
 
     fun openOutboundInfoStream(scope: CoroutineScope): HiddifyOutboundInfoStream {
         val call: GrpcStreamingCall<Empty, OutboundGroupList> = core.OutboundsInfo()
