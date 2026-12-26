@@ -14,6 +14,7 @@ class HiddifySettingsPayloadTest {
         assertEquals("udp://1.1.1.1", json.getString("direct-dns-address"))
         assertEquals("ipv4_only", json.getString("ipv6-mode"))
         assertTrue(json.getBoolean("block-quic"))
+        assertEquals("", json.getString("unowned-tun"))
         assertTrue(json.getBoolean("independent-dns-cache"))
         assertEquals(600, json.getInt("url-test-interval"))
         assertEquals("http://captive.apple.com/hotspot-detect.html", json.getString("connection-test-url"))

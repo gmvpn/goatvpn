@@ -14,7 +14,7 @@ object HiddifySettingsPayload {
             .put("region", "other")
             .put("default-proxy", "lowest")
             .put("block-quic", true)
-            .put("unowned-tun", "off")
+            .put("unowned-tun", "")
             .put("default-outbound", "proxy")
             .put("network-bonding", false)
             .put("ipv6-mode", "ipv4_only")
