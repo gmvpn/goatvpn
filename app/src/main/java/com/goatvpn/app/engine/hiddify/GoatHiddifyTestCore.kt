@@ -142,9 +142,11 @@ internal class GoatHiddifyTestCore(
         )
 
         val profileDirectory = File(tempDirectory ?: error("Hiddify test Core temp directory is unavailable"), "parsed-profiles")
-            .apply { check(isDirectory || mkdirs()) }
         val configFile = File(profileDirectory, "$digest.conf")
         try {
+            check(profileDirectory.isDirectory || profileDirectory.mkdirs()) {
+                "Unable to create Hiddify test parsed-profile directory"
+            }
             // Use Hiddify Next's official protected-profile Parse path. It writes
             // the validated representation to configFile, which Start then reads.
             DiagnosticLogger.record(

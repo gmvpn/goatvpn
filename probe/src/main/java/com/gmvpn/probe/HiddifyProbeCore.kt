@@ -138,9 +138,11 @@ internal class HiddifyProbeCore(
         )
 
         val profileDirectory = File(tempDirectory ?: error("Hiddify Probe temp directory is unavailable"), "parsed-profiles")
-            .apply { check(isDirectory || mkdirs()) }
         val configFile = File(profileDirectory, "$digest.conf")
         try {
+            check(profileDirectory.isDirectory || profileDirectory.mkdirs()) {
+                "Unable to create Hiddify Probe parsed-profile directory"
+            }
             // Use Hiddify Next's official protected-profile Parse path. Start reads
             // the validated representation that Parse writes to configFile.
             ProbeCrashLog.mark(

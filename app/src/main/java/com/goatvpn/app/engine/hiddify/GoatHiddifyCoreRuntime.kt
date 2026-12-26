@@ -61,11 +61,11 @@ internal class GoatHiddifyCoreRuntime(
                 "Another Hiddify Core runtime already owns this process"
             }
             processOwner = this
-            tempDirectory = File(options.tempDir).apply {
-                check(isDirectory || mkdirs()) { "Unable to create Hiddify profile temp directory" }
-            }
             state = State.FAILED
             try {
+                tempDirectory = File(options.tempDir).apply {
+                    check(isDirectory || mkdirs()) { "Unable to create Hiddify profile temp directory" }
+                }
                 // Match Hiddify Next: process-wide Go runtime properties must be set before
                 // the first call into the native Core library.
                 GoatHiddifyCoreEnvironment.initialize()
