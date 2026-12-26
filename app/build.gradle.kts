@@ -34,6 +34,8 @@ android {
 }
 
 dependencies {
+    // Shared protocol parsers, routing policy and physical DNS resolver used by GoatVPN and Probe.
+    implementation(project(":gm-engine"))
     // Pinned Hiddify Core runtime; CI stages the AAR built from hiddify-core commit f36157bd.
     implementation(files("libs/hiddify-core.aar"))
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
