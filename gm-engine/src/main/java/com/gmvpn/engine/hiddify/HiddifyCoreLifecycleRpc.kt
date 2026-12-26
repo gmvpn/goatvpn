@@ -24,19 +24,25 @@ import java.util.concurrent.TimeUnit
  * The endpoint is restricted to IPv4 loopback by HiddifyGrpcEndpoint.
  */
 class HiddifyCoreLifecycleRpc(listenAddress: String) {
-    private val core = GrpcCoreClient(
-        GrpcClient.Builder()
-            .client(
-                OkHttpClient.Builder()
-                    .protocols(listOf(Protocol.H2_PRIOR_KNOWLEDGE))
-                    .connectTimeout(10, TimeUnit.SECONDS)
-                    .readTimeout(20, TimeUnit.SECONDS)
-                    .writeTimeout(10, TimeUnit.SECONDS)
-                    .build()
-            )
-            .baseUrl(HiddifyGrpcEndpoint.baseUrl(listenAddress))
-            .build()
-    )
+    private fun createClient(readTimeoutMillis: Long): GrpcCoreClient =
+        GrpcCoreClient(
+            GrpcClient.Builder()
+                .client(
+                    OkHttpClient.Builder()
+                        .protocols(listOf(Protocol.H2_PRIOR_KNOWLEDGE))
+                        .connectTimeout(10, TimeUnit.SECONDS)
+                        // Server-streaming RPCs must not inherit the unary 20s read timeout.
+                        // An idle LogListener/OutboundsInfo stream is expected and must stay open.
+                        .readTimeout(readTimeoutMillis, TimeUnit.MILLISECONDS)
+                        .writeTimeout(10, TimeUnit.SECONDS)
+                        .build()
+                )
+                .baseUrl(HiddifyGrpcEndpoint.baseUrl(listenAddress))
+                .build()
+        )
+
+    private val core = createClient(readTimeoutMillis = 20_000L)
+    private val streamingCore = createClient(readTimeoutMillis = 0L)
 
     fun startBlocking(
         configPath: String,
@@ -86,13 +92,13 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
         core.ClearSpeedTests().executeBlocking(Empty())
 
     fun openOutboundInfoStream(scope: CoroutineScope): HiddifyOutboundInfoStream {
-        val call: GrpcStreamingCall<Empty, OutboundGroupList> = core.OutboundsInfo()
+        val call: GrpcStreamingCall<Empty, OutboundGroupList> = streamingCore.OutboundsInfo()
         val (requests, responses) = call.executeIn(scope)
         return HiddifyOutboundInfoStream(call, requests, responses)
     }
 
     fun openLogStream(scope: CoroutineScope, level: LogLevel = LogLevel.INFO): HiddifyCoreLogStream {
-        val call: GrpcStreamingCall<LogRequest, LogMessage> = core.LogListener()
+        val call: GrpcStreamingCall<LogRequest, LogMessage> = streamingCore.LogListener()
         val (requests, responses) = call.executeIn(scope)
         return HiddifyCoreLogStream(call, requests, responses, level)
     }
