@@ -176,7 +176,7 @@ internal class GoatHiddifyTestCore(
                 fields = mapOf(
                     "profileSha256" to digest,
                     "inputChars" to rawProfile.length,
-                    "normalizedChars" to normalizedConfig.length
+                    "parserResponseChars" to normalizedConfig.length
                 )
             )
             coreStart(configFile.absolutePath, "")

@@ -65,6 +65,7 @@ jobs:
           python3 tools/hiddify-core/apply-runtime-options.py
           grep -q 'func SetRuntimeOptions' hiddify-core/platform/ffi/core.go
           grep -q 'func ParseConfig(configContent string, configPath string, hwid string, password string, unlock bool) (string, error)' hiddify-core/platform/ffi/core.go
+          grep -q 'hcore.Parse(libbox.BaseContext(nil)' hiddify-core/platform/ffi/core.go
 
       - name: Build Hiddify Core Android AAR
         env:

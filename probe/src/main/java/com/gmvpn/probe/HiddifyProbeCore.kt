@@ -163,7 +163,7 @@ internal class HiddifyProbeCore(
             }
             ProbeCrashLog.mark(
                 app,
-                "HIDDIFY_PROBE_PROFILE_PARSE_SUCCEEDED profileSha256=$digest normalizedChars=${normalizedConfig.length}"
+                HIDDIFY_PROBE_PROFILE_PARSE_SUCCEEDED profileSha256=$digest parserResponseChars=${normalizedConfig.length}
             )
             coreStart(configFile.absolutePath, "")
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)

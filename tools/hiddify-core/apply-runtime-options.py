@@ -128,7 +128,11 @@ ffi_source = replace_once(
          return "", fmt.Errorf("Hiddify profile parser returned no response")
      }
      if response.ResponseCode != hcommon.ResponseCode_OK {
-         return "", fmt.Errorf("Hiddify profile parser rejected profile: %s", response.Message)
+         return "", fmt.Errorf("Hiddify profile parser rejected profile (needPassword=%t): %s", response.NeedPassword, response.Message)
+     }
+     if response.SkippedLinks > 0 {
+         hcore.Log(hcore.LogLevel_WARNING, hcore.LogType_CONFIG,
+             fmt.Sprintf("Profile parser skipped %d links; first reason: %s", response.SkippedLinks, response.SkippedReason))
      }
      // Content is empty for full-protection profiles by design. In that case
      // Parse has stored the protected source at configPath and Start reads it there.
@@ -138,6 +142,8 @@ ffi_source = replace_once(
  func Start(configPath string, configContent string) error {''',
     "FFI profile parser insertion",
 )
+if "hcore.Parse(libbox.BaseContext(nil)" not in ffi_source:
+    raise SystemExit("Hiddify official protected-profile parser call was not applied")
 ffi_path.write_text(ffi_source)
 
-print("Applied Hiddify runtime options and exported Hiddify's native profile parser through Android FFI.")
+print("Applied Hiddify runtime options and exported Hiddify's official protected-profile parser through Android FFI.")

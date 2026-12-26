@@ -145,7 +145,7 @@ internal class GoatHiddifyCoreRuntime(
                     fields = mapOf(
                         "configId" to profile.configId,
                         "inputBytes" to profile.contentBytes,
-                        "normalizedBytes" to normalizedConfig.toByteArray(Charsets.UTF_8).size
+                        "parserResponseBytes" to normalizedConfig.toByteArray(Charsets.UTF_8).size
                     )
                 )
                 coreStart(activeConfigFile!!.absolutePath, "")
