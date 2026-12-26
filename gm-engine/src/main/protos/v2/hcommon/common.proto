@@ -1,0 +1,7 @@
+syntax = "proto3";
+
+package hcommon;
+option java_package = "com.hiddify.core.api.v2.hcommon";
+
+// Wire-compatible empty request used by the pinned Core lifecycle RPCs.
+message Empty {}

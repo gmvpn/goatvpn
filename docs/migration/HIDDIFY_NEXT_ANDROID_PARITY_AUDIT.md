@@ -24,16 +24,14 @@ This is a source comparison, not a claim that the resulting APK has been compile
 
 ### Hiddify settings handoff
 
-Hiddify Next sends the full `SingboxConfigOption` JSON through `ChangeHiddifySettings` to the front and background cores before starting. GoatVPN currently uses the pinned Core's direct FFI in `MODE_OLD`, sets only process-local runtime options (TUN, mixed port, Clash API port, LAN bypass), and otherwise relies on Core defaults loaded during setup.
-
-That means the following Hiddify options are not yet explicitly mapped from GoatVPN settings:
+Hiddify Next sends the `SingboxConfigOption` JSON through `ChangeHiddifySettings` to the front and background cores before starting. Stage 3 added GoatVPN's shared settings payload and the official RPC, using `GRPC_BACKGROUND_INSECURE` on loopback. The app still has explicit mapping work outstanding for:
 - DNS options and DNS routing
 - route options (region, resolve destination, IPv6 mode, LAN bypass)
 - URL-test settings
 - TLS tricks
-- inbound options beyond the runtime TUN/port values
+- inbound options beyond the current TUN/port values
 
-Do not change these defaults blindly. First map the existing GoatVPN user-facing settings and the intended DNS/IP-family policy to the pinned Core's `HiddifyOptions`, then apply one complete settings JSON before each Core start.
+Do not change these defaults blindly. Map the existing GoatVPN user-facing settings and intended DNS/IP-family policy to the pinned Core's `HiddifyOptions` before expanding the payload. mTLS identity provisioning remains a separate parity gap.
 
 ### Test measurement path
 
@@ -80,7 +78,7 @@ Source implementation committed on `update-test`:
 
 ### Stage 3 boundaries and verification
 
-- The production Core remains in `MODE_OLD` and is controlled through the pinned Core's in-process FFI lifecycle functions. The optional `GRPC_BACKGROUND` server/mTLS client control plane has not been introduced in this stage; Hiddify Next's gRPC settings/status client parity remains a separate integration decision.
+- At the Stage 3 commit, production Start/Stop still used direct FFI in `MODE_OLD`. Stage 4 below supersedes that lifecycle path with official background gRPC Start/Stop and CoreInfoListener. The mTLS client identity path remains outstanding.
 - No Gradle build, AAR build, APK build, or runtime test was run for this stage, by request. These are source-level changes and static review only.
 - On-device verification is still required for: TUN establishment and release, DNS resolution, full-tunnel and per-app routing, Wi-Fi↔cellular handover, Active restart/rollback, unexpected Core exit recovery, and Android VPN permission revocation.
 
@@ -101,3 +99,21 @@ Source changes on `update-test`:
 - The gRPC endpoint is loopback-only and currently uses the Core's insecure-background mode because GoatVPN does not provision Hiddify Next's mTLS client identity files. This is not equivalent to Hiddify Next's mTLS path when that app has a client certificate; the RPC contract and settings semantics are shared, but transport security is intentionally limited to local loopback in this stage.
 - The selected port is obtained from an OS-assigned free loopback port and then handed to Core. Since the Core FFI does not expose its final gRPC listen address, the code cannot use port 0 directly; the brief close/rebind interval has a small local port-race risk.
 - No Gradle build, AAR build, APK build, or runtime test was run. Wire code generation, generated API names, Kotlin compilation, gRPC reachability, and final Core config behavior still require verification in stage 8.
+
+
+## Stage 4 — Setup / Start / Stop lifecycle and status parity
+
+Source changes on `update-test`:
+- Kept native FFI `setupWithPlatform` and `close(mode)` for Android PlatformInterface ownership and service teardown.
+- Replaced production VPN's direct FFI `start` / `stop` with the pinned Core's official background gRPC `Start` and `Stop` methods. The same migration was applied to the isolated GoatVPN test Core and GMVPN Probe Core.
+- Added the exact pinned `CoreInfoListener` server-stream contract and state/message enums. Production now attaches the status stream before sending Start, waits for the Core's real `STARTED`, `WAITING`, or `NO_AVAILABLE_PROXIES` state, and treats a post-start `STOPPED` as an unexpected Core exit.
+- Status stream interruptions are diagnosed and retried; they are not falsely reported as a Core stop. The existing Android service still performs its separate TUN and HTTPS data-plane verification before publishing the app-level connected state.
+- Stop now sends the official gRPC Stop request, waits for the Core's `STOPPED` state (bounded to 15 seconds), then closes the native Core and only afterward releases PlatformInterface/TUN resources. An unconfirmed stop preserves ownership and TUN resources.
+- Start/Stop responses and Core state transitions are recorded in diagnostics. The test and Probe processes additionally retain their existing SOCKS readiness/closure checks as data-plane confirmation.
+- The previous direct FFI stopped-listener is no longer the production source of lifecycle truth; CoreInfoListener is authoritative for state transitions. Test/Probe keep their FFI stopped callback as a secondary failure signal.
+
+### Stage 4 boundaries and verification
+
+- The transport remains `GRPC_BACKGROUND_INSECURE` bound to `127.0.0.1`; the mTLS identity and trust lifecycle from Hiddify Next is not implemented yet.
+- Hiddify Next's native Android service still owns foreground-service and Android VPN-service orchestration. GoatVPN retains its own `GoatVpnService` orchestration and only aligns Core lifecycle RPCs/status semantics; it does not copy Flutter's UI/service architecture.
+- No Gradle task, unit test, AAR/APK build, or runtime test was run. Wire-generated method signatures, Kotlin compilation, Start/Stop status ordering, gRPC stream reconnect behavior, and real-device TUN teardown remain to be verified in stage 8.

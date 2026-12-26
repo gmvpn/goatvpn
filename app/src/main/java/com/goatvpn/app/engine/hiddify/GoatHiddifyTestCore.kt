@@ -8,7 +8,10 @@ import android.util.Log
 import com.goatvpn.app.DiagnosticLogger
 import com.goatvpn.app.BuildConfig
 import com.gmvpn.engine.hiddify.HiddifyCoreSettingsRpc
+import com.gmvpn.engine.hiddify.HiddifyCoreLifecycleRpc
 import com.gmvpn.engine.hiddify.HiddifyGrpcEndpoint
+import com.hiddify.core.api.v2.hcore.CoreStates
+import com.hiddify.core.api.v2.hcore.MessageType
 import com.gmvpn.engine.hiddify.HiddifySettingsPayload
 import com.hiddify.core.CoreStoppedListener
 import com.hiddify.core.cancelStart as coreCancelStart
@@ -16,9 +19,7 @@ import com.hiddify.core.clearCoreStoppedListener
 import com.hiddify.core.close as coreClose
 import com.hiddify.core.setCoreStoppedListener
 import com.hiddify.core.setupWithPlatform as coreSetupWithPlatform
-import com.hiddify.core.start as coreStart
 import com.hiddify.core.parseConfig as coreParseConfig
-import com.hiddify.core.stop as coreStop
 import com.hiddify.core.setRuntimeOptions as coreSetRuntimeOptions
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -46,6 +47,7 @@ internal class GoatHiddifyTestCore(
         app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     @Volatile private var platform: GoatHiddifyPlatformInterface? = null
     @Volatile private var tempDirectory: File? = null
+    @Volatile private var lifecycleRpc: HiddifyCoreLifecycleRpc? = null
 
     data class Session internal constructor(
         val port: Int,
@@ -113,6 +115,7 @@ internal class GoatHiddifyTestCore(
                 debug = BuildConfig.DEBUG,
             )
             HiddifyCoreSettingsRpc.apply(options.listen, settings)
+            lifecycleRpc = HiddifyCoreLifecycleRpc(options.listen)
             setCoreStoppedListener(stoppedListener)
             setupComplete = true
         } catch (error: Throwable) {
@@ -120,6 +123,7 @@ internal class GoatHiddifyTestCore(
             runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }
             runCatching { platform?.close() }
             platform = null
+            lifecycleRpc = null
             setupComplete = false
             throw error
         }
@@ -197,7 +201,15 @@ internal class GoatHiddifyTestCore(
                     "parserResponseChars" to normalizedConfig.length
                 )
             )
-            coreStart(configFile.absolutePath, "")
+            val startResponse = lifecycleRpc?.startBlocking(configFile.absolutePath, digest)
+                ?: error("Hiddify test lifecycle gRPC client is unavailable")
+            check(
+                startResponse.messageType == MessageType.EMPTY ||
+                    (startResponse.messageType == MessageType.ALREADY_STARTED &&
+                        startResponse.coreState in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))
+            ) {
+                "Hiddify test Start rejected: ${startResponse.messageType} ${startResponse.message}"
+            }
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
             while (System.nanoTime() < deadline) {
                 check(!coreStopped.get()) { "Hiddify test Core stopped during startup" }
@@ -229,19 +241,30 @@ internal class GoatHiddifyTestCore(
                 fields = mapOf("profileSha256" to digest, "networkHandle" to network.networkHandle)
             )
             runCatching { coreCancelStart() }
-            val stopOk = runCatching { coreStop() }.isSuccess
-            val closeOk = runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }.isSuccess
-            runCatching { clearCoreStoppedListener() }
-            runCatching { platform?.close() }
-            platform = null
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-            while (System.nanoTime() < deadline && isSocksReady(mixedPort)) Thread.sleep(100L)
-            val listenerClosed = !isSocksReady(mixedPort)
-            if (stopOk && closeOk && listenerClosed) runCatching { configFile.delete() }
-            poisoned = !(stopOk && closeOk && listenerClosed)
+            val stopOk = runCatching {
+                val response = lifecycleRpc?.stopBlocking()
+                    ?: error("Hiddify test lifecycle gRPC client is unavailable")
+                check(response.messageType == MessageType.EMPTY ||
+                    response.messageType == MessageType.ALREADY_STOPPED) {
+                    "Hiddify test Stop rejected: ${response.messageType} ${response.message}"
+                }
+            }.isSuccess
+            val listenerClosed = awaitSocksClosed(mixedPort, 5L)
+            val coreCloseOk = listenerClosed &&
+                runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }.isSuccess
+            val platformCloseOk = coreCloseOk && runCatching { platform?.close() }.isSuccess
+            val resourcesReleased = coreCloseOk && platformCloseOk
+            if (resourcesReleased) {
+                runCatching { clearCoreStoppedListener() }
+                platform = null
+                lifecycleRpc = null
+                setupComplete = false
+                tempDirectory = null
+                connectivityManager.bindProcessToNetwork(null)
+                runCatching { configFile.delete() }
+            }
+            poisoned = !resourcesReleased
             activeSession = false
-            setupComplete = false
-            connectivityManager.bindProcessToNetwork(null)
             if (poisoned) {
                 Log.e(TAG, "HIDDIFY_TEST_START_CLEANUP_UNCONFIRMED stop=$stopOk close=$closeOk listenerClosed=$listenerClosed")
             }
@@ -253,29 +276,35 @@ internal class GoatHiddifyTestCore(
         runCatching { coreCancelStart() }
         var stopOk = false
         try {
-            coreStop()
+            val response = lifecycleRpc?.stopBlocking()
+                ?: error("Hiddify test lifecycle gRPC client is unavailable")
+            check(response.messageType == MessageType.EMPTY ||
+                response.messageType == MessageType.ALREADY_STOPPED) {
+                "Hiddify test Stop rejected: ${response.messageType} ${response.message}"
+            }
             stopOk = true
         } catch (error: Throwable) {
             DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_STOP_FAILED", module = TAG, error = error)
         }
-        val closeOk = runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }
+        val listenerClosed = awaitSocksClosed(session.port, 15L)
+        val coreCloseOk = listenerClosed && runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }
             .onFailure { DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_CLOSE_FAILED", module = TAG, error = it) }
             .isSuccess
-        runCatching { clearCoreStoppedListener() }
-        runCatching { platform?.close() }
-        platform = null
-        activeSession = false
-        setupComplete = false
-        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
-        while (System.nanoTime() < deadline && isSocksReady(session.port)) Thread.sleep(100L)
-        val listenerClosed = !isSocksReady(session.port)
-        val stopped = stopOk && closeOk && listenerClosed
+        val platformCloseOk = coreCloseOk && runCatching { platform?.close() }
+            .onFailure { DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_PLATFORM_CLOSE_FAILED", module = TAG, error = it) }
+            .isSuccess
+        val stopped = listenerClosed && coreCloseOk && platformCloseOk
         if (stopped) {
+            runCatching { clearCoreStoppedListener() }
+            platform = null
+            lifecycleRpc = null
+            activeSession = false
+            setupComplete = false
             runCatching { File(session.configPath).delete() }
             tempDirectory = null
+            connectivityManager.bindProcessToNetwork(null)
         }
         poisoned = !stopped
-        connectivityManager.bindProcessToNetwork(null)
         DiagnosticLogger.record(
             category = "ENGINE",
             event = "HIDDIFY_TEST_CORE_STOP_VERIFIED",
@@ -290,6 +319,19 @@ internal class GoatHiddifyTestCore(
             )
         )
         stopped
+    }
+
+    private fun awaitSocksClosed(port: Int, timeoutSeconds: Long): Boolean {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+        while (System.nanoTime() < deadline && isSocksReady(port)) {
+            try {
+                Thread.sleep(100L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return false
+            }
+        }
+        return !isSocksReady(port)
     }
 
     private fun isSocksReady(port: Int): Boolean = try {

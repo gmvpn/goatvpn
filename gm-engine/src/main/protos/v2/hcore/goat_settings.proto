@@ -1,10 +1,12 @@
 syntax = "proto3";
 
 package hcore;
+import "v2/hcommon/common.proto";
 option java_package = "com.hiddify.core.api.v2.hcore";
 
-// Narrow Wire schema for the exact ChangeHiddifySettings RPC exposed by the
-// pinned hiddify-core commit. Field numbers and enum values match hcore.proto.
+// Wire-compatible subset of the pinned Hiddify Core hcore.proto and
+// hcore_service.proto. Field numbers, enum values, package and RPC paths match
+// hiddify-core 0a0d403af1491d57cfbeb03fce04c2a6f22d4728.
 enum CoreStates {
   STOPPED = 0;
   STARTING = 1;
@@ -32,6 +34,7 @@ enum MessageType {
   ERROR_READING_CONFIG = 13;
   ERROR_EXTENSION = 14;
   HOT_RELOAD_FAILED = 15;
+  EGRESS_FORWARDING_ON = 16;
 }
 
 message CoreInfoResponse {
@@ -40,10 +43,24 @@ message CoreInfoResponse {
   string message = 3;
 }
 
+message StartRequest {
+  string config_path = 1;
+  string config_content = 2;
+  bool disable_memory_limit = 3;
+  bool delay_start = 4;
+  bool enable_old_command_server = 5;
+  bool enable_raw_config = 6;
+  string config_name = 7;
+}
+
 message ChangeHiddifySettingsRequest {
   string hiddify_settings_json = 1;
 }
 
 service Core {
+  rpc Start(StartRequest) returns (CoreInfoResponse);
+  rpc CoreInfoListener(hcommon.Empty) returns (stream CoreInfoResponse);
   rpc ChangeHiddifySettings(ChangeHiddifySettingsRequest) returns (CoreInfoResponse);
+  rpc Stop(hcommon.Empty) returns (CoreInfoResponse);
+  rpc Restart(StartRequest) returns (CoreInfoResponse);
 }
