@@ -283,7 +283,7 @@ internal class GoatHiddifyTestCore(
             poisoned = !resourcesReleased
             activeSession = false
             if (poisoned) {
-                Log.e(TAG, "HIDDIFY_TEST_START_CLEANUP_UNCONFIRMED stop=$stopOk close=$closeOk listenerClosed=$listenerClosed")
+                Log.e(TAG, "HIDDIFY_TEST_START_CLEANUP_UNCONFIRMED stop=$stopOk close=$coreCloseOk listenerClosed=$listenerClosed")
             }
             throw error
         }
@@ -383,7 +383,7 @@ internal class GoatHiddifyTestCore(
             fields = mapOf(
                 "profileSha256" to session.profileSha256,
                 "stopCall" to stopOk,
-                "closeCall" to closeOk,
+                "closeCall" to coreCloseOk,
                 "listenerClosed" to listenerClosed,
                 "stopped" to stopped
             )
