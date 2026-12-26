@@ -48,7 +48,7 @@ This separation is intentional for candidate, Active, and Reserve testing, but i
 
 ### Platform-interface review
 
-Hiddify's Android `getInterfaces()` enumerates all Android networks and labels VPN transports as `InterfaceTypeOther`. GoatVPN currently filters VPN networks out of the list. This may be a deliberate loop-prevention choice; verify it against the pinned Core's interface-selection behavior before changing it.
+Hiddify's Android `getInterfaces()` enumerates all Android networks and labels VPN transports as `InterfaceTypeOther`. GoatVPN also enumerates `ConnectivityManager.allNetworks` in production mode and labels VPN transports as `InterfaceTypeOther`; it additionally excludes interface names explicitly registered through `registerMyInterface()`.
 
 Hiddify's Android implementation also keeps optional neighbor monitoring, bridge, auto-redirect, and shell helpers disabled. GoatVPN's disabled optional helpers are therefore not, by themselves, a parity defect.
 
@@ -64,3 +64,22 @@ Hiddify's Android implementation also keeps optional neighbor monitoring, bridge
 8. Verify graceful stop, failed-start cleanup, process recreation, and no duplicate TUN/Core ownership.
 
 A source change is not considered verified until it compiles and the relevant behavior is observed on-device.
+
+
+## Stage 3 — VPN connection lifecycle transfer
+
+Source implementation committed on `update-test`:
+- The production `GoatVpnService` continues to delegate TUN creation, DNS servers, route prefixes, route exclusions, per-app routing and optional system-proxy settings to the Hiddify Core `PlatformInterface.openTun()`; the legacy TUN descriptor remains unused by the production activation path.
+- The physical-network monitor seeds the non-VPN network before Core setup, forwards Wi-Fi/cellular handovers and same-network link/capability changes, and updates the VPN underlying network after TUN establishment.
+- The Core local-DNS transport remains bound to the selected physical Android `Network`, and waits cancellably through short network handover gaps.
+- Active profile replacement is serialized as Core stop/close → TUN release → Core setup/start → TUN and HTTPS data-plane verification; the existing rollback path remains in place.
+- The platform adapter's default-interface HandlerThread is now recreated for every Core monitor registration. This fixes a lifecycle defect where stopping one Active profile permanently quit the handler thread that a later Active profile reused.
+- Core stop callbacks are generation-scoped so callbacks from a prior Start/Stop cycle do not masquerade as failures of a later profile. An unsolicited current-generation Core stop clears the failed Active role through the serialized recovery path and requests a new bootstrap.
+- Core close and Android TUN descriptor close are now ordered strictly. If either close is unconfirmed, the runtime retains ownership rather than reporting a clean shutdown.
+- Android VPN permission revocation now enters the same controlled shutdown path.
+
+### Stage 3 boundaries and verification
+
+- The production Core remains in `MODE_OLD` and is controlled through the pinned Core's in-process FFI lifecycle functions. The optional `GRPC_BACKGROUND` server/mTLS client control plane has not been introduced in this stage; Hiddify Next's gRPC settings/status client parity remains a separate integration decision.
+- No Gradle build, AAR build, APK build, or runtime test was run for this stage, by request. These are source-level changes and static review only.
+- On-device verification is still required for: TUN establishment and release, DNS resolution, full-tunnel and per-app routing, Wi-Fi↔cellular handover, Active restart/rollback, unexpected Core exit recovery, and Android VPN permission revocation.
