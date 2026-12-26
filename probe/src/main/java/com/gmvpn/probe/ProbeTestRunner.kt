@@ -515,6 +515,9 @@ class ProbeTestRunner(
                 sizeBytes = PROXY_SPEED_BYTES,
                 timeoutMillis = ProbeSpeedPolicy.hiddifyResultTimeoutMillis(PROXY_SPEED_BYTES)
             )
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw error
         } catch (error: Exception) {
             ProbeCrashLog.recordException(appContext, "CORE_DOWNLOAD_TEST_FAILED", error)
             null
