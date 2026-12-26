@@ -152,3 +152,16 @@ Source changes on `update-test`:
 - No Gradle build, unit test, AAR/APK build or device test was run.
 - Verify at stage 8 that the pinned AAR's generated `PlatformInterface` method signatures match both adapters, Core sockets remain on the intended physical network, DNS A/AAAA and raw exchange work on API 29+, API 24–28 lookup works, and Wi-Fi/cellular handovers do not strand DNS calls.
 - Verify on-device that changing the auto-detect hook to the upstream no-op behavior does not introduce VPN socket loops on supported Android versions. The Core's default-interface monitor is the authority for interface selection; this callback must not be conflated with `VpnService.protect`.
+
+## Stage 7 — TUN, routes and per-app routing
+
+Reference: Hiddify Android `VPNService.kt` and `BoxService.kt` at pinned app commit `999b5c0ead589219855d4f84a463058a929f00a1`.
+
+- Production activation remains Core-owned: `PlatformInterface.openTun()` is the only production TUN establishment path; the legacy `GoatVpnService.tunInterface` remains unused during Hiddify activation.
+- TUN setup forwards Core MTU, IPv4/IPv6 interface addresses, DNS servers (unless Core DNS mode is disabled), IPv4/IPv6 route prefixes, API 33+ route exclusions, and pre-33 route ranges to Android's `VpnService.Builder`, matching the pinned Hiddify implementation.
+- The physical-network monitor continues to publish the selected non-VPN network through `setUnderlyingNetworks()` after the TUN exists and forwards network changes to the Core adapter.
+- Per-app selection remains authoritative over profile package include/exclude rules when a non-empty app selection exists. EXCLUDE mode bypasses selected apps; INCLUDE mode allows only selected apps. GoatVPN itself is excluded from user selection.
+- Corrected the Core auto-detect socket callback to call Android `VpnService.protect(fd)` in VPN mode, matching Hiddify's `VPNService`; non-VPN test runtimes without a `VpnService` remain no-op.
+- Corrected profile `includePackage` handling to omit GoatVPN itself and fail closed if no valid non-GoatVPN application can be added. This prevents Android's empty allowed-app list semantics from unintentionally routing every application.
+- Shutdown still follows Core stop/close before releasing the TUN descriptor; an unconfirmed Core stop or descriptor close retains ownership and does not report a clean disconnect.
+- Static source review only. No Gradle task, unit test, AAR/APK build, or device test was run. Stage 8 must verify socket protection, full-tunnel and split-tunnel behavior, IPv4/IPv6 routing, DNS, handovers, and teardown on Android devices.
