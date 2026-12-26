@@ -24,29 +24,25 @@ This is a source comparison, not a claim that the resulting APK has been compile
 
 ### Hiddify settings handoff
 
-Hiddify Next sends the `SingboxConfigOption` JSON through `ChangeHiddifySettings` to the front and background cores before starting. Stage 3 added GoatVPN's shared settings payload and the official RPC, using `GRPC_BACKGROUND_INSECURE` on loopback. The app still has explicit mapping work outstanding for:
-- DNS options and DNS routing
-- route options (region, resolve destination, IPv6 mode, LAN bypass)
-- URL-test settings
-- TLS tricks
-- inbound options beyond the current TUN/port values
+Hiddify Next sends its `SingboxConfigOption` JSON through `ChangeHiddifySettings` to the front and background cores before starting. GoatVPN has no separate DNS/routing settings UI, so the shared payload now explicitly maps the pinned Hiddify Android defaults rather than inheriting different raw Core defaults:
 
-Do not change these defaults blindly. Map the existing GoatVPN user-facing settings and intended DNS/IP-family policy to the pinned Core's `HiddifyOptions` before expanding the payload. mTLS identity provisioning remains a separate parity gap.
+- DNS: remote `tcp://8.8.8.8`, direct `udp://1.1.1.1`, remote-DNS-only off, independent DNS cache on, fake DNS off.
+- Routing: region `other`, default proxy `lowest`, default outbound `proxy`, QUIC blocking on, IPv6 mode `ipv4_only`, destination resolution on, network bonding off, unowned TUN `off`.
+- URL testing: `http://captive.apple.com/hotspot-detect.html`, 600-second interval.
+- VPN: TUN on, strict route, `sing15`, MTU 9000, system proxy off, mixed listener disabled.
+- Isolated test/Probe processes use the same DNS/routing defaults but TUN off and a process-specific mixed/Clash API port.
+
+The runtime-options patch no longer forces `BypassLAN=true`; the pinned Hiddify Android default is false. Settings not represented in GoatVPN's UI (TLS tricks, WARP, custom route rules, LAN sharing and profile-specific UI overrides) are not presented as user-configurable GoatVPN settings. mTLS identity provisioning remains a separate parity gap: the control channel is still insecure HTTP/2 on IPv4 loopback only.
 
 ### Test measurement path
 
-Hiddify Next's normal proxy testing uses the background Core RPCs: `UrlTest`, `DownloadTest`, `UploadTest`, and `TestRoute`. GoatVPN currently starts an isolated Hiddify test Core with TUN disabled, then measures through its local SOCKS listener using GoatVPN's own downloader and acceptance thresholds.
+Hiddify Next exposes `UrlTestActive`, `DownloadTest`, `UploadTest`, `OutboundsInfo` and `TestRoute` on its background Core. GoatVPN now calls the dedicated `UrlTestActive` RPC and reads the selected outbound's result from `OutboundsInfo`; it does not infer the result from the fastest unrelated member of a group.
 
-This separation is intentional for candidate, Active, and Reserve testing, but it is not identical to Hiddify Next's native measurement path. Before replacing it, compare:
-- URL-test latency and failure semantics
-- download/upload byte accounting and speed calculation
-- cancellation and timeout behavior
-- whether a test result proves the same outbound was used
-- preserving GoatVPN's existing thresholds, target fallback, and Active/Reserve scheduling
+GoatVPN deliberately retains its two-target Cloudflare/CacheFly throughput policy, direct-network control and 40 KB/s acceptance threshold. The official Core DownloadTest/UploadTest RPCs are exposed in the client but are not substituted for that verdict because the Core's built-in speed test does not provide GoatVPN's CacheFly fallback and direct-control classification.
 
 ### Platform-interface review
 
-Hiddify's Android `getInterfaces()` enumerates all Android networks and labels VPN transports as `InterfaceTypeOther`. GoatVPN also enumerates `ConnectivityManager.allNetworks` in production mode and labels VPN transports as `InterfaceTypeOther`; it additionally excludes interface names explicitly registered through `registerMyInterface()`.
+Hiddify's Android `getInterfaces()` enumerates all Android networks and labels VPN transports as `InterfaceTypeOther`. GoatVPN does the same and no longer filters interfaces registered through `registerMyInterface()` (the callback is a no-op, matching upstream). In VPN mode, GoatVPN's `autoDetectInterfaceControl(fd)` calls `VpnService.protect(fd)`, matching Hiddify's `VPNService` override; the non-VPN Probe implementation remains a no-op.
 
 Hiddify's Android implementation also keeps optional neighbor monitoring, bridge, auto-redirect, and shell helpers disabled. GoatVPN's disabled optional helpers are therefore not, by themselves, a parity defect.
 
@@ -122,8 +118,8 @@ Source changes on `update-test`:
 ## Stage 5 — Official Core API for outbound tests
 
 Source changes on `update-test`:
-- Added the pinned Core's `UrlTest` RPC and `OutboundsInfo` server stream to the Wire-compatible subset used by GoatVPN. The empty `UrlTestRequest` follows the pinned Core's `UrlTestActive` behavior: it resolves the currently selected outbound and tests the actual proxy carrying traffic.
-- Added only the exact protobuf fields GoatVPN consumes from `OutboundGroupList` / `OutboundInfo` (tag, URL-test delay, group marker, error). The shared `hcommon.Response` and `ResponseCode` definitions now match the pinned Core.
+- Added the pinned Core's dedicated `UrlTestActive` RPC and `OutboundsInfo` server stream to the Wire-compatible subset used by GoatVPN. The client now calls `UrlTestActive(Empty)` directly and reads the selected outbound, rather than calling `UrlTest` with an empty request.
+- Added the exact pinned `OutboundGroup.selected`, `OutboundInfo.is_selected`, group-selected tag, upload/download fields and queue field numbers. A protobuf contract test checks that `upload_queued` is field 33 and `download_queued` is field 34.
 - Added `HiddifyCoreLifecycleRpc.urlTestActiveBlocking()` and an `OutboundsInfo` stream wrapper. The isolated test Core subscribes before requesting UrlTest, then records the reported outbound tag, delay, Core error and whether a post-request update arrived.
 - Integrated this into the shared `XrayTestService.testConfig` path, so General and Active/Reserve candidate-config tests routed through `MSG_TEST_CONFIG` use the same official Core outbound-latency test through the same Hiddify test Core. The network-path-only diagnostic path is intentionally excluded. The separate periodic in-tunnel Active Health check remains a live-VPN data-plane probe and does not start a second Core instance.
 - Preserved the existing two-target Cloudflare/CacheFly throughput measurement, direct-network control, 40 KB/s threshold, test scheduling and Active/Reserve/Triple policies. Core UrlTest is a reachability/latency measurement, not a replacement for the existing throughput verdict.
@@ -139,7 +135,7 @@ Source changes on `update-test`:
 
 Source changes on `update-test`:
 - Compared the Android host adapter with Hiddify Next Android at `999b5c0ead589219855d4f84a463058a929f00a1`, including `PlatformInterfaceWrapper.kt`, `DefaultNetworkListener.kt`, `DefaultNetworkMonitor.kt` and `LocalResolver.kt`; the Core ABI remains pinned at `0a0d403af1491d57cfbeb03fce04c2a6f22d4728`.
-- Aligned the app adapter's auto-detect contract: enabled the platform auto-detect hook and made `autoDetectInterfaceControl(fd)` a no-op, as in Hiddify Android. The selected physical default interface is delivered through the monitor instead; this callback is not `VpnService.protect`.
+- Aligned the app adapter's auto-detect contract with Hiddify's actual VPN host: enabled the platform hook and call `VpnService.protect(fd)` from `autoDetectInterfaceControl(fd)`. Hiddify's generic `PlatformInterfaceWrapper` is no-op, but its Android `VPNService` overrides this callback to protect the socket; GoatVPN now matches the VPN-specific implementation.
 - Aligned interface discovery with Hiddify Android by enumerating `ConnectivityManager.allNetworks` in both VPN and non-TUN modes, removing the custom registered-interface filter, and returning empty DNS search-domain and gateway arrays as upstream does. Existing Android network type, address, flags, DNS server and metered reporting remain.
 - Aligned connection-owner lookup failure semantics: Android Q+ uses `getConnectionOwnerUid`; Android 7–9 uses the Core's `findConnectionOwnerUid`; failures are logged and rethrown instead of silently becoming UID -1.
 - Normalized IPv6 interface addresses without Android interface scope suffixes, matching the upstream host adapter.
@@ -151,7 +147,7 @@ Source changes on `update-test`:
 
 - No Gradle build, unit test, AAR/APK build or device test was run.
 - Verify at stage 8 that the pinned AAR's generated `PlatformInterface` method signatures match both adapters, Core sockets remain on the intended physical network, DNS A/AAAA and raw exchange work on API 29+, API 24–28 lookup works, and Wi-Fi/cellular handovers do not strand DNS calls.
-- Verify on-device that changing the auto-detect hook to the upstream no-op behavior does not introduce VPN socket loops on supported Android versions. The Core's default-interface monitor is the authority for interface selection; this callback must not be conflated with `VpnService.protect`.
+- Verify on-device that protected Core sockets use the physical network and do not loop into the VPN TUN. The default-interface monitor remains the authority for interface selection; socket protection is a separate VPNService responsibility.
 
 ## Stage 7 — TUN, routes and per-app routing
 
@@ -165,3 +161,18 @@ Reference: Hiddify Android `VPNService.kt` and `BoxService.kt` at pinned app com
 - Corrected profile `includePackage` handling to omit GoatVPN itself and fail closed if no valid non-GoatVPN application can be added. This prevents Android's empty allowed-app list semantics from unintentionally routing every application.
 - Shutdown still follows Core stop/close before releasing the TUN descriptor; an unconfirmed Core stop or descriptor close retains ownership and does not report a clean disconnect.
 - Static source review only. No Gradle task, unit test, AAR/APK build, or device test was run. Stage 8 must verify socket protection, full-tunnel and split-tunnel behavior, IPv4/IPv6 routing, DNS, handovers, and teardown on Android devices.
+
+
+## Cross-stage source re-audit (before Stage 8 build)
+
+This correction block supersedes earlier historical notes above where they describe incomplete settings mapping or an empty-request `UrlTest` substitute.
+
+- **Stage 1:** both the main Android Build workflow and standalone Hiddify AAR workflow pin Core to `0a0d403af1491d57cfbeb03fce04c2a6f22d4728`, the exact Core submodule commit in Hiddify Android `999b5c0ead589219855d4f84a463058a929f00a1`. The manual adapter-compile workflow was stale and has been corrected to the same pin and parser signature.
+- **Stage 2:** production VPN, isolated full-test/health Core and standalone Probe all call the patched FFI wrapper around Hiddify's official `hcore.Parse`, then Start from the parser-written config path. Legacy parser classes remain for non-Hiddify/legacy utilities and are not the Hiddify profile handoff.
+- **Stage 3:** the shared settings payload now explicitly maps the Hiddify Android defaults listed above. The per-process runtime patch only isolates TUN and loopback ports; it no longer forces LAN bypass.
+- **Stage 4:** production uses native FFI Setup/Start/Stop/Close plus CoreInfoListener and CoreStoppedListener, as Hiddify's Android BoxService does. Isolated non-TUN test/Probe processes use the official gRPC Start/Stop path and verify SOCKS listener readiness/closure.
+- **Stage 5:** the test path calls the dedicated `UrlTestActive` RPC. The Wire schema now matches the selected-outbound and queue field numbers used by the pinned Core. Throughput remains the intentional Cloudflare/CacheFly dual-target policy.
+- **Stage 6:** the production VPN callback protects Core sockets; Probe keeps it no-op because it has no VPN service. Probe's dynamic PlatformInterface proxy now throws for an unimplemented method instead of returning a fabricated primitive default.
+- **Stage 7:** TUN, IPv4/IPv6 route translation, DNS, underlying network publication, per-app include/exclude behavior, GoatVPN self-exclusion and Core-before-FD-close ordering were rechecked against the pinned Android VPNService.
+
+The changes above are source-level corrections only. The current branch must still pass Stage 8's native AAR build, Wire generation, unit tests and both APK builds. Device verification (DNS, handover, IPv4/IPv6, split routing and socket protection) is not implied by CI success.

@@ -70,7 +70,6 @@ runtime_tail = """\t\tUseXrayCoreWhenPossible: false,
 \t\toptions.InboundOptions.LanSharingPort = 0
 \t\toptions.EnableClashApi = runtimeClashApiPort > 0
 \t\toptions.ClashApiPort = runtimeClashApiPort
-\t\toptions.RouteOptions.BypassLAN = true
 \t}
 \truntimeOptionsMu.RUnlock()
 \treturn options

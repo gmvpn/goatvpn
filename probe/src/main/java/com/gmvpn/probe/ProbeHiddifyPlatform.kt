@@ -89,11 +89,16 @@ internal class ProbeHiddifyPlatform(context: Context) : AutoCloseable {
                 closeListener(args?.firstOrNull())
                 null
             }
-            "findConnectionOwner" -> ConnectionOwner(-1, "", "", emptyList(), emptyList())
+            "createAutoRedirect", "createBridge" -> null
+            "checkPlatformShell", "lookupUser", "openShellSession",
+            "lookupSFTPServer", "readSystemSSHHostKey" ->
+                throw UnsupportedOperationException("Probe does not support platform shell methods")
             "toString" -> "ProbeHiddifyPlatform"
             "hashCode" -> System.identityHashCode(proxy)
             "equals" -> proxy === args?.firstOrNull()
-            else -> defaultValue(method.returnType)
+            else -> throw UnsupportedOperationException(
+                "Unimplemented Hiddify PlatformInterface method in Probe: ${method.name}"
+            )
         }
     }
 
@@ -209,18 +214,6 @@ internal class ProbeHiddifyPlatform(context: Context) : AutoCloseable {
             }
         }
     }.getOrDefault(emptyList())
-
-    private fun defaultValue(type: Class<*>): Any? = when (type) {
-        java.lang.Boolean.TYPE -> false
-        java.lang.Integer.TYPE -> 0
-        java.lang.Long.TYPE -> 0L
-        java.lang.Float.TYPE -> 0f
-        java.lang.Double.TYPE -> 0.0
-        java.lang.Short.TYPE -> 0.toShort()
-        java.lang.Byte.TYPE -> 0.toByte()
-        java.lang.Character.TYPE -> 0.toChar()
-        else -> null
-    }
 
     override fun close() {
         closeListener(defaultListener)

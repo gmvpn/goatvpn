@@ -7,7 +7,6 @@ import com.hiddify.core.api.v2.hcore.CoreInfoResponse
 import com.hiddify.core.api.v2.hcore.GrpcCoreClient
 import com.hiddify.core.api.v2.hcore.StartRequest
 import com.hiddify.core.api.v2.hcore.OutboundGroupList
-import com.hiddify.core.api.v2.hcore.UrlTestRequest
 import com.squareup.wire.GrpcClient
 import com.squareup.wire.GrpcStreamingCall
 import kotlinx.coroutines.CoroutineScope

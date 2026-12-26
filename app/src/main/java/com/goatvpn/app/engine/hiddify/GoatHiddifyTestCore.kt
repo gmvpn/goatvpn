@@ -11,6 +11,8 @@ import com.gmvpn.engine.hiddify.HiddifyCoreSettingsRpc
 import com.gmvpn.engine.hiddify.HiddifyCoreLifecycleRpc
 import com.gmvpn.engine.hiddify.HiddifyGrpcEndpoint
 import com.hiddify.core.api.v2.hcore.CoreStates
+import com.hiddify.core.api.v2.hcore.OutboundInfo
+import com.hiddify.core.api.v2.hcore.OutboundGroupList
 import com.hiddify.core.api.v2.hcore.MessageType
 import com.hiddify.core.api.v2.hcommon.ResponseCode
 import com.gmvpn.engine.hiddify.HiddifySettingsPayload
@@ -305,22 +307,21 @@ internal class GoatHiddifyTestCore(
             try {
                 stream.begin()
                 val initial = withTimeout(5_000L) { stream.responses.receive() }
-                val initialInfo = initial.items.flatMap { it.items }
-                    .filter { it.urlTestDelay > 0 || it.error.isNotBlank() }
-                    .minByOrNull { if (it.urlTestDelay > 0) it.urlTestDelay else Int.MAX_VALUE }
+                val initialInfo = selectedOutbound(initial)
 
                 val response = rpc.urlTestActiveBlocking()
                 check(response.code == ResponseCode.OK) {
-                    "Hiddify Core UrlTest rejected: ${response.code} ${response.message}"
+                    "Hiddify Core UrlTestActive rejected: ${response.code} ${response.message}"
                 }
 
                 val updatedInfo = withTimeoutOrNull(12_000L) {
                     while (true) {
-                        val snapshot = stream.responses.receive()
-                        val candidate = snapshot.items.flatMap { it.items }
-                            .filter { it.urlTestDelay > 0 || it.error.isNotBlank() }
-                            .minByOrNull { if (it.urlTestDelay > 0) it.urlTestDelay else Int.MAX_VALUE }
-                        if (candidate != null) return@withTimeoutOrNull candidate
+                        val candidate = selectedOutbound(stream.responses.receive())
+                        if (candidate != null &&
+                            (initialInfo == null ||
+                                candidate.urlTestDelay != initialInfo.urlTestDelay ||
+                                candidate.error != initialInfo.error)
+                        ) return@withTimeoutOrNull candidate
                     }
                     null
                 }
@@ -337,6 +338,22 @@ internal class GoatHiddifyTestCore(
                 streamScope.cancel()
             }
         }
+    }
+
+    /**
+     * OutboundsInfo reports every member of every group. UrlTestActive tests
+     * only the selected outbound, so never substitute the fastest unrelated
+     * member when reporting its result.
+     */
+    private fun selectedOutbound(snapshot: OutboundGroupList): OutboundInfo? {
+        val all = snapshot.items.flatMap { it.items }
+        val selectedTags = buildSet {
+            snapshot.items.mapNotNull { it.selected.takeIf(String::isNotBlank) }.forEach(::add)
+            all.filter { it.isGroup && it.groupSelectedTag.isNotBlank() }
+                .forEach { add(it.groupSelectedTag) }
+        }
+        return all.firstOrNull { it.tag.isNotBlank() && it.tag in selectedTags }
+            ?: all.firstOrNull { it.isSelected }
     }
 
     fun stop(session: Session): Boolean = synchronized(processLock) {
