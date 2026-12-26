@@ -238,9 +238,23 @@ class GoatHiddifyPlatformInterface(
                 }
                 Log.i(TAG, "Per-app routing applied mode=$perAppMode selected=${selectedPackages.size}")
             } else if (options.includePackage.isNotEmpty()) {
-                options.includePackage.forEach { packageName ->
-                    runCatching { builder.addAllowedApplication(packageName) }
-                        .onFailure { Log.w(TAG, "Ignoring unavailable profile include package: $packageName", it) }
+                // Match Hiddify Android: the VPN app itself must never be added
+                // to the allowed list, otherwise its Core sockets can loop into TUN.
+                var allowedApplicationCount = 0
+                options.includePackage
+                    .filterNot { it == context.packageName }
+                    .forEach { packageName ->
+                        runCatching { builder.addAllowedApplication(packageName) }
+                            .onSuccess { allowedApplicationCount++ }
+                            .onFailure {
+                                Log.w(TAG, "Ignoring unavailable profile include package: $packageName", it)
+                            }
+                    }
+                // Android interprets an empty allowed-app list as "all apps".
+                // Fail closed rather than silently converting an invalid/empty
+                // profile allow-list into full-device VPN routing.
+                check(allowedApplicationCount > 0) {
+                    "Profile includePackage has no installed non-GoatVPN applications; refusing unrestricted VPN routing"
                 }
             } else {
                 (options.excludePackage.toSet() + context.packageName).forEach { packageName ->
@@ -308,10 +322,16 @@ class GoatHiddifyPlatformInterface(
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
-    // Match Hiddify Next Android: the Core's auto-detect hook is enabled, while
-    // Android's default-network controller supplies the actual interface updates.
-    // This callback is intentionally a no-op (it is not VpnService.protect()).
-    override fun autoDetectInterfaceControl(fd: Int) = Unit
+    // Hiddify's VPNService protects Core-created sockets so they use the
+    // underlying Android network instead of being captured by this VPN TUN.
+    // Non-VPN test runtimes have no VpnService and do not own a TUN.
+    override fun autoDetectInterfaceControl(fd: Int) {
+        val service = vpnService ?: return
+        val protected = service.protect(fd)
+        if (!protected) {
+            Log.e(TAG, "Unable to protect Hiddify Core socket fd=$fd")
+        }
+    }
 
     override fun getInterfaces(): List<CoreNetworkInterface> {
         val manager = context.getSystemService(ConnectivityManager::class.java)
