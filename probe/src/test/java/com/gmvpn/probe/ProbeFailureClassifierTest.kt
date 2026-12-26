@@ -9,6 +9,8 @@ class ProbeFailureClassifierTest {
     @Test fun unsupportedTransportIsDistinct() = assertEquals("UNSUPPORTED_TRANSPORT", ProbeFailureClassifier.classify("unsupported transport feature"))
     @Test fun genericTimeoutRemainsCompatible() = assertEquals("NETWORK_TIMEOUT", ProbeFailureClassifier.classify("SocketTimeoutException"))
     @Test fun connectTimeoutIsDistinct() = assertEquals("CONNECT_TIMEOUT", ProbeFailureClassifier.classify("Connect timed out"))
+    @Test fun outboundDialTimeoutIsDistinct() = assertEquals("OUTBOUND_DIAL_TIMEOUT", ProbeFailureClassifier.classify("dial tcp 185.242.5.218:1270: i/o timeout"))
+    @Test fun unreachableNetworkIsDistinct() = assertEquals("NETWORK_UNREACHABLE", ProbeFailureClassifier.classify("network is unreachable"))
     @Test fun readTimeoutIsDistinct() = assertEquals("READ_TIMEOUT", ProbeFailureClassifier.classify("Read timed out"))
     @Test fun dnsFailureIsDistinct() = assertEquals("DNS_FAILURE", ProbeFailureClassifier.classify("UnknownHostException"))
     @Test fun androidNetworkBindingEpermIsNotProtocolIncompatibility() = assertEquals("NETWORK_BINDING_PERMISSION", ProbeFailureClassifier.classify("Binding socket to network failed: EPERM (Operation not permitted)"))
