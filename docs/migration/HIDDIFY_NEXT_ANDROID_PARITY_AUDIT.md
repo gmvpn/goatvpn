@@ -36,7 +36,7 @@ The runtime-options patch no longer forces `BypassLAN=true`; the pinned Hiddify 
 
 ### Test measurement path
 
-Hiddify Next exposes `UrlTestActive`, `DownloadTest`, `UploadTest`, `OutboundsInfo` and `TestRoute` on its background Core. GoatVPN now calls the dedicated `UrlTestActive` RPC and reads the selected outbound's result from `OutboundsInfo`; it does not infer the result from the fastest unrelated member of a group.
+Hiddify Next exposes `UrlTestActive`, `DownloadTest`, `UploadTest`, `OutboundsInfo` and `TestRoute` on its background Core. GoatVPN now calls the dedicated `UrlTestActive` RPC and resolves the root `select` group through nested `group_selected_tag` values before reading the result from `OutboundsInfo`. It uses the Core's timestamp to distinguish a fresh result even when latency is unchanged, and does not infer the result from the fastest unrelated member of a group.
 
 GoatVPN deliberately retains its two-target Cloudflare/CacheFly throughput policy, direct-network control and 40 KB/s acceptance threshold. The official Core DownloadTest/UploadTest RPCs are exposed in the client but are not substituted for that verdict because the Core's built-in speed test does not provide GoatVPN's CacheFly fallback and direct-control classification.
 

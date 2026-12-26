@@ -48,10 +48,17 @@ message UrlTestRequest {
   repeated string tags = 2;
 }
 
+// Timestamp is wire-compatible with google.protobuf.Timestamp used by the pinned Core.
+message HiddifyTimestamp {
+  int64 seconds = 1;
+  int32 nanos = 2;
+}
+
 // Field numbers below are copied from hiddify-core v2/hcore/hcore.proto.
 message OutboundInfo {
   string tag = 1;
   string type = 2;
+  HiddifyTimestamp url_test_time = 3;
   int32 url_test_delay = 4;
   bool is_selected = 6;
   bool is_group = 7;

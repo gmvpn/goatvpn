@@ -316,10 +316,14 @@ internal class GoatHiddifyTestCore(
                 val updatedInfo = withTimeoutOrNull(12_000L) {
                     while (true) {
                         val candidate = HiddifyOutboundSelection.selected(stream.responses.receive())
-                        // The stream emits a new snapshot when Core's URL-test state
-                        // changes. Accept the first selected-outbound update even when its
-                        // measured delay equals the cached delay from the previous test.
-                        if (candidate != null) return@withTimeoutOrNull candidate
+                        // URL-test timestamps distinguish a fresh result even when the
+                        // measured delay is identical to the cached result.
+                        if (candidate != null &&
+                            (initialInfo == null ||
+                                candidate.urlTestTime != initialInfo.urlTestTime ||
+                                candidate.urlTestDelay != initialInfo.urlTestDelay ||
+                                candidate.error != initialInfo.error)
+                        ) return@withTimeoutOrNull candidate
                     }
                     null
                 }
