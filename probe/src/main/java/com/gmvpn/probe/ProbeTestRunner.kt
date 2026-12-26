@@ -550,8 +550,17 @@ class ProbeTestRunner(
 
         val coreFailure = when {
             coreResult == null -> "Hiddify Core DownloadTest did not return a completed result"
-            coreResult.bytesPerSecond < 0L -> "Hiddify Core DownloadTest reported a failed Cloudflare transfer for ${coreResult.outboundTag}" +
-                coreResult.outboundError?.let { "; Core outbound error: $it" }.orEmpty()
+            coreResult.bytesPerSecond < 0L -> {
+                val detail = coreResult.outboundError
+                    ?: "Core returned download_speed=${coreResult.bytesPerSecond} without an outbound error detail"
+                val category = ProbeFailureClassifier.classify(detail)
+                ProbeCrashLog.mark(
+                    appContext,
+                    "CORE_OUTBOUND_TEST_FAILED tag=${coreResult.outboundTag} category=$category detail=${detail.take(350)}"
+                )
+                "Hiddify Core DownloadTest failed for selected outbound ${coreResult.outboundTag} " +
+                    ProbeFailureClassifier.explain(detail)
+            }
             else -> "Hiddify Core DownloadTest returned no measurable throughput"
         }
         requireNetworkReady()
