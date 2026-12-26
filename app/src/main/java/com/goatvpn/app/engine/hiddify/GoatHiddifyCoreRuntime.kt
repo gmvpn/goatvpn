@@ -104,13 +104,13 @@ internal class GoatHiddifyCoreRuntime(
                         fields = mapOf("setupMode" to options.mode, "listen" to options.listen,
                             "settingsSha256" to settingsSha256)
                     )
-                    val reply = HiddifyCoreSettingsRpc.apply(options.listen, settings)
+                    HiddifyCoreSettingsRpc.apply(options.listen, settings)
                     DiagnosticLogger.record(
                         category = "ENGINE",
                         event = "HIDDIFY_SETTINGS_APPLY_SUCCEEDED",
                         module = TAG,
                         fields = mapOf("setupMode" to options.mode,
-                            "messageType" to reply.messageType.name, "settingsSha256" to settingsSha256)
+                            "settingsSha256" to settingsSha256)
                     )
                 } else {
                     check(hiddifySettingsJson == null) {

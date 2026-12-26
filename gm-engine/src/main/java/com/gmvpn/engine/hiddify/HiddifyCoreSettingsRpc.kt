@@ -14,8 +14,8 @@ import java.util.concurrent.TimeUnit
  * network interface can reach this control endpoint.
  */
 object HiddifyCoreSettingsRpc {
-    fun apply(listenAddress: String, settingsJson: String) =
-        GrpcCoreClient(
+    fun apply(listenAddress: String, settingsJson: String) {
+        val response = GrpcCoreClient(
             GrpcClient.Builder()
                 .client(
                     OkHttpClient.Builder()
@@ -31,9 +31,8 @@ object HiddifyCoreSettingsRpc {
             .executeBlocking(
                 ChangeHiddifySettingsRequest(hiddifySettingsJson = settingsJson)
             )
-            .also { response ->
-                check(response.messageType == MessageType.EMPTY) {
-                    "Hiddify ChangeHiddifySettings failed: ${response.messageType} ${response.message}"
-                }
-            }
+        check(response.messageType == MessageType.EMPTY) {
+            "Hiddify ChangeHiddifySettings failed: ${response.messageType} ${response.message}"
+        }
+    }
 }

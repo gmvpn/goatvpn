@@ -94,8 +94,8 @@ internal class HiddifyProbeCore(
             memoryLimit = memory.totalMem / 4L,
             lowMemory = (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice ||
                 memory.totalMem in 1 until (2560L shl 20),
-            appVersion = "1",
-            appMarketingVersion = "0.1.0"
+            appVersion = "",
+            appMarketingVersion = ""
         )
         // Hiddify sets these process properties before its first native Core call.
         HiddifyProbeCoreEnvironment.initialize()
@@ -111,10 +111,7 @@ internal class HiddifyProbeCore(
                 clashApiPort = CLASH_API_PORT,
                 debug = false,
             )
-            val reply = HiddifyCoreSettingsRpc.apply(options.listen, settings)
-            check(reply.messageType.name == "EMPTY") {
-                "Hiddify rejected Probe settings: ${reply.messageType} ${reply.message}"
-            }
+            HiddifyCoreSettingsRpc.apply(options.listen, settings)
             setCoreStoppedListener(stoppedListener)
             setupComplete = true
         } catch (error: Throwable) {
@@ -127,7 +124,7 @@ internal class HiddifyProbeCore(
         }
         ProbeCrashLog.mark(
             app,
-            "HIDDIFY_PROBE_SETUP_OK mode=$MODE_OLD tunEnabled=false mixedPort=$MIXED_PORT processBoundToPhysicalNetwork=true"
+            "HIDDIFY_PROBE_SETUP_OK mode=$MODE_GRPC_BACKGROUND_INSECURE tunEnabled=false mixedPort=$MIXED_PORT processBoundToPhysicalNetwork=true"
         )
     }
 

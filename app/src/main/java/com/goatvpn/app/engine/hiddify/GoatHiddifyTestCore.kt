@@ -112,10 +112,7 @@ internal class GoatHiddifyTestCore(
                 clashApiPort = clashApiPort,
                 debug = BuildConfig.DEBUG,
             )
-            val reply = HiddifyCoreSettingsRpc.apply(options.listen, settings)
-            check(reply.messageType.name == "EMPTY") {
-                "Hiddify rejected test settings: ${reply.messageType} ${reply.message}"
-            }
+            HiddifyCoreSettingsRpc.apply(options.listen, settings)
             setCoreStoppedListener(stoppedListener)
             setupComplete = true
         } catch (error: Throwable) {

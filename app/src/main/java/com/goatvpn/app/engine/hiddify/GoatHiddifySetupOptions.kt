@@ -8,11 +8,9 @@ import com.hiddify.core.SetupOptions
 import java.io.File
 
 /**
- * Builds the exact SetupOptions contract used by the pinned Hiddify Android host.
- *
- * Mode OLD (0) deliberately disables the optional gRPC server: GoatVPN talks
- * to the core through the in-process FFI and does not need a localhost RPC port.
- * The three directories mirror Hiddify Android's storage separation.
+ * Builds SetupOptions using the pinned Hiddify Android host's directory,
+ * memory and Android-stack conventions. Production and isolated test sessions
+ * select GRPC_BACKGROUND_INSECURE and a loopback listener for settings RPC.
  */
 internal object GoatHiddifySetupOptions {
     const val MODE_OLD = 0
