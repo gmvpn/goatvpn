@@ -133,3 +133,22 @@ Source changes on `update-test`:
 - The official Core `DownloadTest` speed-test RPC is not yet used for the app's throughput verdict; the existing dual-target speed policy remains authoritative so CacheFly fallback and direct-control classification are not lost.
 - The production VPN runtime is not used as a test host; the isolated non-TUN test Core remains the owner of these outbound tests.
 - No Gradle task, unit test, AAR/APK build or device runtime test was run. Wire generation, Kotlin API names, stream behavior and real outbound results remain to be verified in stage 8.
+
+
+## Stage 6 — PlatformInterface and DNS parity
+
+Source changes on `update-test`:
+- Compared the Android host adapter with Hiddify Next Android at `999b5c0ead589219855d4f84a463058a929f00a1`, including `PlatformInterfaceWrapper.kt`, `DefaultNetworkListener.kt`, `DefaultNetworkMonitor.kt` and `LocalResolver.kt`; the Core ABI remains pinned at `0a0d403af1491d57cfbeb03fce04c2a6f22d4728`.
+- Aligned the app adapter's auto-detect contract: enabled the platform auto-detect hook and made `autoDetectInterfaceControl(fd)` a no-op, as in Hiddify Android. The selected physical default interface is delivered through the monitor instead; this callback is not `VpnService.protect`.
+- Aligned interface discovery with Hiddify Android by enumerating `ConnectivityManager.allNetworks` in both VPN and non-TUN modes, removing the custom registered-interface filter, and returning empty DNS search-domain and gateway arrays as upstream does. Existing Android network type, address, flags, DNS server and metered reporting remain.
+- Aligned connection-owner lookup failure semantics: Android Q+ uses `getConnectionOwnerUid`; Android 7–9 uses the Core's `findConnectionOwnerUid`; failures are logged and rethrown instead of silently becoming UID -1.
+- Normalized IPv6 interface addresses without Android interface scope suffixes, matching the upstream host adapter.
+- Updated the standalone Probe PlatformInterface to use the same all-network inventory, auto-detect contract, connection-owner lookup and hostname reporting. Its process remains bound to the selected physical Network and still refuses TUN creation.
+- Kept the Android DNS contract: raw DNS exchange on API 29+, typed A/AAAA lookup where requested, `FLAG_NO_RETRY`, errno propagation and cancellation through `CancellationSignal`. Probe DNS now waits cancellably for its process-bound physical Network during short handover gaps, matching the app's local DNS transport and Hiddify's pending-network behavior.
+- Kept unsupported optional Android helpers disabled (neighbor monitor, shell, bridge and auto-redirect) and retained safe no-op Wi-Fi state / DNS cache hooks.
+
+### Stage 6 verification boundary
+
+- No Gradle build, unit test, AAR/APK build or device test was run.
+- Verify at stage 8 that the pinned AAR's generated `PlatformInterface` method signatures match both adapters, Core sockets remain on the intended physical network, DNS A/AAAA and raw exchange work on API 29+, API 24–28 lookup works, and Wi-Fi/cellular handovers do not strand DNS calls.
+- Verify on-device that changing the auto-detect hook to the upstream no-op behavior does not introduce VPN socket loops on supported Android versions. The Core's default-interface monitor is the authority for interface selection; this callback must not be conflated with `VpnService.protect`.

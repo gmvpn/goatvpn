@@ -6,6 +6,7 @@ import android.net.DnsResolver
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.Process
 import android.os.CancellationSignal
 import android.system.ErrnoException
 import android.system.OsConstants
@@ -21,8 +22,19 @@ import com.hiddify.core.LocalDNSExchangeResult
 import com.hiddify.core.LocalDNSLookupResult
 import com.hiddify.core.LocalDNSTransport
 import com.hiddify.core.PlatformInterface
+import com.hiddify.core.PlatformUser
+import com.hiddify.core.ShellSession
+import com.hiddify.core.AutoRedirectHandlerRef
+import com.hiddify.core.AutoRedirectSession
+import com.hiddify.core.BridgeOptions
+import com.hiddify.core.BridgeSession
+import com.hiddify.core.NeighborUpdateListenerRef
+import com.hiddify.core.InterfaceUpdateListenerRef
+import com.hiddify.core.Notification
+import com.hiddify.core.findConnectionOwnerUid
 import com.hiddify.core.WIFIState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.lang.reflect.InvocationHandler
@@ -58,10 +70,16 @@ internal class ProbeHiddifyPlatform(context: Context) : AutoCloseable {
         return when (method.name) {
             "openTun" -> throw UnsupportedOperationException("Probe Hiddify runtime is non-TUN; openTun is forbidden")
             "localDNSTransport" -> dnsTransport
-            "usePlatformAutoDetectInterfaceControl" -> false
+            "usePlatformAutoDetectInterfaceControl" -> true
+            // Same as Hiddify Next Android: default-network monitoring drives
+            // interface selection; this optional callback itself is a no-op.
             "autoDetectInterfaceControl", "clearDNSCache", "registerMyInterface",
             "sendNotification", "cancelNotification" -> null
-            "getInterfaces" -> getBoundNetworkInterfaces()
+            "getInterfaces" -> getNetworkInterfaces()
+            "findConnectionOwner" -> findConnectionOwner(args)
+            "tailscaleHostname" -> android.provider.Settings.Global.getString(
+                app.contentResolver, android.provider.Settings.Global.DEVICE_NAME
+            )?.takeIf { it.isNotBlank() } ?: "${Build.MANUFACTURER} ${Build.MODEL}"
             "includeAllNetworks", "underNetworkExtension", "underAppStore",
             "usePlatformAutoRedirect", "usePlatformBridge", "usePlatformShell" -> false
             "readWIFIState" -> WIFIState("", "")
@@ -88,32 +106,36 @@ internal class ProbeHiddifyPlatform(context: Context) : AutoCloseable {
         }
     }
 
-    private fun getBoundNetworkInterfaces(): List<CoreNetworkInterface> {
-        val network = connectivity.boundNetworkForProcess ?: return emptyList()
-        val links = runCatching { connectivity.getLinkProperties(network) }.getOrNull() ?: return emptyList()
-        val caps = runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull() ?: return emptyList()
-        val name = links.interfaceName ?: return emptyList()
-        val iface = runCatching { NetworkInterface.getByName(name) }.getOrNull() ?: return emptyList()
-        val type = when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> InterfaceTypeWIFI
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> InterfaceTypeCellular
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> InterfaceTypeEthernet
-            else -> InterfaceTypeOther
-        }
-        var flags = 0
-        if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-            flags = flags or OsConstants.IFF_UP or OsConstants.IFF_RUNNING
-        }
-        if (iface.isLoopback) flags = flags or OsConstants.IFF_LOOPBACK
-        if (iface.isPointToPoint) flags = flags or OsConstants.IFF_POINTOPOINT
-        if (runCatching { iface.supportsMulticast() }.getOrDefault(false)) flags = flags or OsConstants.IFF_MULTICAST
-        return listOf(
+    private fun getNetworkInterfaces(): List<CoreNetworkInterface> {
+        val javaInterfaces = runCatching { NetworkInterface.getNetworkInterfaces().toList() }
+            .getOrDefault(emptyList())
+        return connectivity.allNetworks.mapNotNull { network ->
+            val links = runCatching { connectivity.getLinkProperties(network) }.getOrNull() ?: return@mapNotNull null
+            val caps = runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull() ?: return@mapNotNull null
+            val name = links.interfaceName ?: return@mapNotNull null
+            val iface = javaInterfaces.firstOrNull { it.name == name } ?: return@mapNotNull null
+            val type = when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> InterfaceTypeOther
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> InterfaceTypeWIFI
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> InterfaceTypeCellular
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> InterfaceTypeEthernet
+                else -> InterfaceTypeOther
+            }
+            var flags = 0
+            if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                flags = flags or OsConstants.IFF_UP or OsConstants.IFF_RUNNING
+            }
+            if (iface.isLoopback) flags = flags or OsConstants.IFF_LOOPBACK
+            if (iface.isPointToPoint) flags = flags or OsConstants.IFF_POINTOPOINT
+            if (runCatching { iface.supportsMulticast() }.getOrDefault(false)) flags = flags or OsConstants.IFF_MULTICAST
             CoreNetworkInterface(
                 index = iface.index,
                 mtu = runCatching { iface.mtu }.getOrDefault(0),
                 name = name,
                 addresses = iface.interfaceAddresses.map {
-                    val address = it.address.hostAddress
+                    val address = if (it.address is Inet6Address) {
+                        Inet6Address.getByAddress(it.address.address).hostAddress
+                    } else it.address.hostAddress
                     "$address/${it.networkPrefixLength}"
                 },
                 flags = flags,
@@ -123,21 +145,56 @@ internal class ProbeHiddifyPlatform(context: Context) : AutoCloseable {
                 gateway = emptyList(),
                 metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
             )
-        )
+        }
+    }
+
+    private fun findConnectionOwner(args: Array<out Any?>?): ConnectionOwner {
+        val ipProtocol = args?.getOrNull(0) as? Int ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
+        val sourceAddress = args.getOrNull(1) as? String ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
+        val sourcePort = args.getOrNull(2) as? Int ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
+        val destinationAddress = args.getOrNull(3) as? String ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
+        val destinationPort = args.getOrNull(4) as? Int ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
+        val uid = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                connectivity.getConnectionOwnerUid(
+                    ipProtocol,
+                    java.net.InetSocketAddress(sourceAddress, sourcePort),
+                    java.net.InetSocketAddress(destinationAddress, destinationPort)
+                )
+            } else {
+                findConnectionOwnerUid(ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort)
+            }
+        } catch (error: Exception) {
+            Log.e(TAG, "findConnectionOwner failed", error)
+            throw error
+        }
+        val packages = if (uid != Process.INVALID_UID) app.packageManager.getPackagesForUid(uid)?.toList().orEmpty()
+            else emptyList()
+        return ConnectionOwner(uid, packages.firstOrNull() ?: "", "", emptyList(), packages)
     }
 
     private fun publishDefaultInterface(listener: Any?) {
-        val network = connectivity.boundNetworkForProcess ?: return
-        val links = runCatching { connectivity.getLinkProperties(network) }.getOrNull() ?: return
-        val caps = runCatching { connectivity.getNetworkCapabilities(network) }.getOrNull() ?: return
-        val name = links.interfaceName ?: return
-        val index = runCatching { NetworkInterface.getByName(name)?.index ?: 0 }.getOrDefault(0)
-        if (index <= 0) return
+        repeat(10) { attempt ->
+            val network = connectivity.boundNetworkForProcess
+            val links = network?.let { runCatching { connectivity.getLinkProperties(it) }.getOrNull() }
+            val caps = network?.let { runCatching { connectivity.getNetworkCapabilities(it) }.getOrNull() }
+            val name = links?.interfaceName
+            val index = name?.let { runCatching { NetworkInterface.getByName(it)?.index ?: 0 }.getOrDefault(0) } ?: 0
+            if (!name.isNullOrBlank() && index > 0) {
+                runCatching {
+                    listener?.javaClass?.methods
+                        ?.firstOrNull { it.name == "updateDefaultInterface" && it.parameterTypes.size == 4 }
+                        ?.invoke(listener, name, index, caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false, false)
+                }.onFailure { Log.w(TAG, "PROBE_HIDDIFY_DEFAULT_INTERFACE_UPDATE_FAILED", it) }
+                return
+            }
+            if (attempt < 9) Thread.sleep(100L)
+        }
         runCatching {
             listener?.javaClass?.methods
                 ?.firstOrNull { it.name == "updateDefaultInterface" && it.parameterTypes.size == 4 }
-                ?.invoke(listener, name, index, !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED), false)
-        }.onFailure { Log.w(TAG, "PROBE_HIDDIFY_DEFAULT_INTERFACE_UPDATE_FAILED", it) }
+                ?.invoke(listener, "", -1, false, false)
+        }.onFailure { Log.w(TAG, "PROBE_HIDDIFY_DEFAULT_INTERFACE_CLEAR_FAILED", it) }
     }
 
     private fun closeListener(listener: Any?) {
@@ -236,8 +293,14 @@ private class ProbeHiddifyLocalDnsTransport(
         }
     }
 
-    private fun requireNetwork(): Network =
-        physicalNetwork() ?: error("Probe has no bound physical Network for Hiddify DNS")
+    private suspend fun requireNetwork(): Network {
+        while (true) {
+            physicalNetwork()?.let { return it }
+            // Match Hiddify's pending default-network wait; DNS cancellation
+            // cancels this delay instead of turning a handover into a failure.
+            delay(100L)
+        }
+    }
 
     @Suppress("UNCHECKED_CAST")
     private suspend fun <T : Any, R> query(

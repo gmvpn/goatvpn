@@ -40,7 +40,6 @@ import java.io.File
 import java.net.InterfaceAddress
 import java.net.NetworkInterface as JavaNetworkInterface
 import java.security.KeyStore
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Android host adapter for the pinned Hiddify Core ABI.
@@ -79,7 +78,6 @@ class GoatHiddifyPlatformInterface(
         }
     }
     private val localDnsTransport = GoatHiddifyLocalDnsTransport(preferredPhysicalNetwork)
-    private val myInterfaceNames = ConcurrentHashMap.newKeySet<String>()
 
     /**
      * Called by GoatVpnService's existing physical-network monitor after a
@@ -303,7 +301,6 @@ class GoatHiddifyPlatformInterface(
             ) {
                 coreTun = null
             }
-            myInterfaceNames.clear()
             resources.second?.quitSafely()
         }
         closeFailure?.let { throw IllegalStateException("Unable to release Hiddify TUN descriptor", it) }
@@ -311,26 +308,23 @@ class GoatHiddifyPlatformInterface(
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = vpnService != null
 
-    // The pinned Hiddify Android host delegates this to its default-network controller.
-    // GoatVPN's equivalent controller is wired in the service integration step.
-    override fun autoDetectInterfaceControl(fd: Int) {
-        vpnService?.let { service -> check(service.protect(fd)) { "Android failed to protect Hiddify Core socket fd=$fd" } }
-    }
+    // Match Hiddify Next Android: the Core's auto-detect hook is enabled, while
+    // Android's default-network controller supplies the actual interface updates.
+    // This callback is intentionally a no-op (it is not VpnService.protect()).
+    override fun autoDetectInterfaceControl(fd: Int) = Unit
 
     override fun getInterfaces(): List<CoreNetworkInterface> {
         val manager = context.getSystemService(ConnectivityManager::class.java)
         val javaInterfaces = runCatching { JavaNetworkInterface.getNetworkInterfaces().toList() }
             .getOrDefault(emptyList())
-        val networks = if (allowTun) {
-            manager.allNetworks.toList()
-        } else {
-            listOfNotNull(preferredPhysicalNetwork())
-        }
+        // Hiddify Next exposes ConnectivityManager.allNetworks in both VPN and
+        // proxy modes. The test/Probe process is separately bound to its chosen
+        // physical Network; hiding the rest here changes Core interface discovery.
+        val networks = manager.allNetworks.toList()
         return networks.mapNotNull { network ->
             val links = manager.getLinkProperties(network) ?: return@mapNotNull null
             val caps = manager.getNetworkCapabilities(network) ?: return@mapNotNull null
             val name = links.interfaceName ?: return@mapNotNull null
-            if (myInterfaceNames.contains(name)) return@mapNotNull null
             val iface = javaInterfaces.firstOrNull { it.name == name } ?: return@mapNotNull null
             val type = when {
                 caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> InterfaceTypeOther
@@ -348,13 +342,6 @@ class GoatHiddifyPlatformInterface(
             if (runCatching { iface.supportsMulticast() }.getOrDefault(false)) {
                 flags = flags or OsConstants.IFF_MULTICAST
             }
-            val gateways = links.routes
-                .filter { it.isDefaultRoute }
-                .mapNotNull { it.gateway?.hostAddress }
-            val dnsSearchDomains = links.domains
-                ?.split(' ')
-                ?.filter { it.isNotBlank() }
-                .orEmpty()
             CoreNetworkInterface(
                 index = iface.index,
                 mtu = runCatching { iface.mtu }.getOrDefault(0),
@@ -363,8 +350,8 @@ class GoatHiddifyPlatformInterface(
                 flags = flags,
                 type = type,
                 dnsServer = links.dnsServers.mapNotNull { it.hostAddress },
-                dnsSearchDomain = dnsSearchDomains,
-                gateway = gateways,
+                dnsSearchDomain = emptyList(),
+                gateway = emptyList(),
                 metered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED),
             )
         }
@@ -373,9 +360,9 @@ class GoatHiddifyPlatformInterface(
     override fun includeAllNetworks(): Boolean = false
     override fun localDNSTransport(): LocalDNSTransport = localDnsTransport
     override fun readWIFIState(): WIFIState = WIFIState("", "")
-    override fun registerMyInterface(name: String) {
-        if (name.isNotBlank()) myInterfaceNames.add(name)
-    }
+    // Hiddify Next Android leaves this hook empty; the Core handles its own
+    // interface registration and Android's allNetworks inventory is unchanged.
+    override fun registerMyInterface(name: String) = Unit
     override fun clearDNSCache() = Unit
 
     override fun systemCertificates(): List<String> = runCatching {
@@ -429,7 +416,7 @@ class GoatHiddifyPlatformInterface(
         destinationPort: Int,
     ): ConnectionOwner {
         val manager = context.getSystemService(ConnectivityManager::class.java)
-        val uid = runCatching {
+        val uid = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 manager.getConnectionOwnerUid(
                     ipProtocol,
@@ -441,7 +428,10 @@ class GoatHiddifyPlatformInterface(
                     ipProtocol, sourceAddress, sourcePort, destinationAddress, destinationPort,
                 )
             }
-        }.getOrDefault(-1)
+        } catch (error: Exception) {
+            Log.e(TAG, "findConnectionOwner failed", error)
+            throw error
+        }
         val packages = if (uid >= 0) {
             context.packageManager.getPackagesForUid(uid)?.toList().orEmpty()
         } else emptyList()
@@ -553,8 +543,12 @@ class GoatHiddifyPlatformInterface(
     override fun underNetworkExtension(): Boolean = false
 
     private fun InterfaceAddress.toPrefix(): String {
-        val address = if (address is Inet6Address) address.hostAddress else address.hostAddress
-        return "${address}/$networkPrefixLength"
+        val normalized = if (address is Inet6Address) {
+            Inet6Address.getByAddress(address.address).hostAddress
+        } else {
+            address.hostAddress
+        }
+        return "${normalized}/$networkPrefixLength"
     }
 
     private fun RoutePrefix.toAndroidPrefix(): android.net.IpPrefix =
