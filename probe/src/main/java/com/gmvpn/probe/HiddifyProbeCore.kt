@@ -232,7 +232,7 @@ internal class HiddifyProbeCore(
             poisoned = !resourcesReleased
             activeSession = false
             if (poisoned) {
-                Log.e(TAG, "HIDDIFY_PROBE_START_CLEANUP_UNCONFIRMED stop=$stopOk close=$closeOk listenerClosed=$listenerClosed")
+                Log.e(TAG, "HIDDIFY_PROBE_START_CLEANUP_UNCONFIRMED stop=$stopOk close=$coreCloseOk listenerClosed=$listenerClosed")
             }
             throw error
         }
