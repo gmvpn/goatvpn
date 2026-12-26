@@ -70,11 +70,13 @@ class GoatHiddifyPlatformInterface(
     private val defaultInterfaceGeneration = AtomicLong(0L)
 
     private fun ensureDefaultInterfaceHandler(): Handler = synchronized(monitorThreadLock) {
-        defaultInterfaceHandler ?: HandlerThread("GoatHiddifyDefaultNetwork").apply {
-            start()
-            defaultInterfaceThread = this
-            Handler(looper).also { defaultInterfaceHandler = it }
-        }.let { requireNotNull(defaultInterfaceHandler) }
+        defaultInterfaceHandler ?: run {
+            val thread = HandlerThread("GoatHiddifyDefaultNetwork").apply { start() }
+            val handler = Handler(thread.looper)
+            defaultInterfaceThread = thread
+            defaultInterfaceHandler = handler
+            handler
+        }
     }
     private val localDnsTransport = GoatHiddifyLocalDnsTransport(preferredPhysicalNetwork)
     private val myInterfaceNames = ConcurrentHashMap.newKeySet<String>()
