@@ -413,16 +413,47 @@ class GoatVpnService : VpnService() {
                 platform = adapter,
                 legacyTunIsOpen = { tunInterface?.fileDescriptor?.valid() == true },
                 onCoreStopped = { messageType, message ->
-                    DiagnosticLogger.record(
-                        category = "ENGINE", event = "HIDDIFY_CORE_STOPPED_ASYNCHRONOUSLY",
-                        level = "ERROR", module = "GoatVpnService",
-                        message = message.take(1200),
-                        fields = mapOf("messageType" to messageType, "activeId" to activeConfigId)
-                    )
-                    hiddifyCoreStoppedByCallback = true
-                    if (hiddifyEngineSession?.currentProfileId() != null) broadcastStatus(STATUS_FAILED)
+                    handleUnexpectedHiddifyCoreStop(messageType, message)
                 }
             )
+        }
+    }
+
+    /**
+     * An unsolicited Core stop must not leave Android's VPN TUN installed with
+     * no engine behind it. Clear the failed Active role through the same
+     * serialized recovery path; the scheduler then bootstraps a replacement.
+     */
+    private fun handleUnexpectedHiddifyCoreStop(messageType: Int, message: String) {
+        if (shutdownRequested || shutdownCompleted || hiddifyCoreStoppedByCallback) return
+        hiddifyCoreStoppedByCallback = true
+        DiagnosticLogger.record(
+            category = "ENGINE",
+            event = "HIDDIFY_CORE_STOPPED_ASYNCHRONOUSLY",
+            level = "ERROR",
+            module = "GoatVpnService",
+            message = message.take(1200),
+            fields = mapOf("messageType" to messageType, "activeId" to activeConfigId)
+        )
+        broadcastStatus(STATUS_STOPPING)
+        shutdownScope.launch {
+            if (shutdownRequested || !hiddifyCoreStoppedByCallback) return@launch
+            val reason = "HIDDIFY_CORE_STOPPED_ASYNCHRONOUSLY:" + messageType + ":" + message.take(300)
+            val recovered = runCatching { clearActiveForRecovery(reason) }
+                .onFailure { error ->
+                    DiagnosticLogger.error(
+                        category = "ENGINE",
+                        event = "HIDDIFY_CORE_STOP_RECOVERY_FAILED",
+                        module = "GoatVpnService",
+                        error = error,
+                        fields = mapOf("messageType" to messageType, "activeId" to activeConfigId)
+                    )
+                }.getOrDefault(false)
+            if (recovered) {
+                configTestScheduler?.startBootstrapWithoutActive("HIDDIFY_CORE_STOPPED")
+            } else if (!shutdownRequested && hiddifyCoreStoppedByCallback) {
+                broadcastStatus(STATUS_STOP_FAILED)
+            }
         }
     }
 
@@ -1425,14 +1456,16 @@ class GoatVpnService : VpnService() {
     suspend fun clearActiveForRecovery(reason: String): Boolean =
         configSwitchMutex.withLock {
             val session = hiddifyEngineSession
-            if (!connectionStarted || session?.currentProfileId() == null) {
+            if (!connectionStarted ||
+                (session?.currentProfileId() == null && hiddifyPlatformInterface?.isTunEstablished != false)
+            ) {
                 Log.e("GoatVPN", "CLEAR_ACTIVE_REJECTED reason=HIDDIFY_SESSION_NOT_READY detail=$reason")
                 return@withLock false
             }
             val oldId = activeConfigId
             try {
                 stopHiddifyTrafficMonitor()
-                session.stopAndClose()
+                if (session?.currentProfileId() != null) session.stopAndClose()
                 check(hiddifyPlatformInterface?.isTunEstablished != true) {
                     "Hiddify TUN remained open after stop; recovery is unsafe"
                 }
@@ -1861,6 +1894,17 @@ class GoatVpnService : VpnService() {
         // recreate the service so the TUN/Core can be rebuilt from persisted roles.
         // Explicit user disconnect still returns START_NOT_STICKY above.
         return START_STICKY
+    }
+
+    override fun onRevoke() {
+        Log.w("GoatVPN", "ANDROID_VPN_PERMISSION_REVOKED")
+        DiagnosticLogger.record(
+            category = "VPN",
+            event = "ANDROID_VPN_PERMISSION_REVOKED",
+            level = "WARN",
+            module = "GoatVpnService"
+        )
+        requestGracefulShutdown(-1)
     }
 
     // ---------------------------------------------------------

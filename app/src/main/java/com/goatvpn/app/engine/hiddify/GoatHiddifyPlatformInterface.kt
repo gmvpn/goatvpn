@@ -61,9 +61,21 @@ class GoatHiddifyPlatformInterface(
     @Volatile
     private var defaultInterfaceListener: InterfaceUpdateListenerRef? = null
 
-    private val defaultInterfaceThread = HandlerThread("GoatHiddifyDefaultNetwork").apply { start() }
-    private val defaultInterfaceHandler = Handler(defaultInterfaceThread.looper)
+    // The adapter outlives individual Core sessions: Active switches stop/close
+    // and set up the same process-global Core again. Recreate this handler thread
+    // whenever the Core registers its default-interface monitor.
+    private val monitorThreadLock = Any()
+    @Volatile private var defaultInterfaceThread: HandlerThread? = null
+    @Volatile private var defaultInterfaceHandler: Handler? = null
     private val defaultInterfaceGeneration = AtomicLong(0L)
+
+    private fun ensureDefaultInterfaceHandler(): Handler = synchronized(monitorThreadLock) {
+        defaultInterfaceHandler ?: HandlerThread("GoatHiddifyDefaultNetwork").apply {
+            start()
+            defaultInterfaceThread = this
+            Handler(looper).also { defaultInterfaceHandler = it }
+        }.let { requireNotNull(defaultInterfaceHandler) }
+    }
     private val localDnsTransport = GoatHiddifyLocalDnsTransport(preferredPhysicalNetwork)
     private val myInterfaceNames = ConcurrentHashMap.newKeySet<String>()
 
@@ -74,8 +86,9 @@ class GoatHiddifyPlatformInterface(
      */
     fun publishPhysicalNetworkChanged(network: Network? = preferredPhysicalNetwork()) {
         val listener = defaultInterfaceListener ?: return
+        val handler = defaultInterfaceHandler ?: return
         val generation = defaultInterfaceGeneration.incrementAndGet()
-        defaultInterfaceHandler.removeCallbacksAndMessages(null)
+        handler.removeCallbacksAndMessages(null)
         if (network == null) {
             runCatching { listener.updateDefaultInterface("", -1, false, false) }
                 .onFailure { Log.w(TAG, "Unable to clear Hiddify default interface", it) }
@@ -106,7 +119,7 @@ class GoatHiddifyPlatformInterface(
 
         if (capabilities == null || linkProperties == null || interfaceName.isNullOrBlank() || interfaceIndex <= 0) {
             if (attempt < DEFAULT_INTERFACE_RETRY_ATTEMPTS - 1) {
-                defaultInterfaceHandler.postDelayed(
+                (defaultInterfaceHandler ?: return).postDelayed(
                     { publishPhysicalNetworkChangedAttempt(network, listener, generation, attempt + 1) },
                     DEFAULT_INTERFACE_RETRY_DELAY_MS,
                 )
@@ -262,17 +275,36 @@ class GoatHiddifyPlatformInterface(
 
     /** The descriptor is retained here until Core has stopped and the service closes this adapter. */
     override fun close() {
-        val listener = defaultInterfaceListener
-        defaultInterfaceListener = null
-        defaultInterfaceGeneration.incrementAndGet()
-        defaultInterfaceHandler.removeCallbacksAndMessages(null)
-        runCatching { listener?.close() }
-        val descriptor = coreTun
-        coreTun = null
-        runCatching { descriptor?.close() }
-            .onFailure { Log.w(TAG, "Failed to close Hiddify TUN descriptor", it) }
-        myInterfaceNames.clear()
-        defaultInterfaceThread.quitSafely()
+        val resources = synchronized(monitorThreadLock) {
+            val listener = defaultInterfaceListener
+            defaultInterfaceListener = null
+            defaultInterfaceGeneration.incrementAndGet()
+            defaultInterfaceHandler?.removeCallbacksAndMessages(null)
+            val thread = defaultInterfaceThread
+            defaultInterfaceHandler = null
+            defaultInterfaceThread = null
+            Triple(listener, thread, coreTun)
+        }
+        runCatching { resources.first?.close() }
+            .onFailure { Log.w(TAG, "Failed to close Hiddify default-interface listener", it) }
+
+        val descriptor = resources.third
+        var closeFailure: Throwable? = null
+        try {
+            descriptor?.close()
+        } catch (error: Throwable) {
+            closeFailure = error
+            Log.e(TAG, "Failed to close Hiddify TUN descriptor; retaining ownership", error)
+        } finally {
+            if (descriptor == null ||
+                runCatching { !descriptor.fileDescriptor.valid() }.getOrDefault(false)
+            ) {
+                coreTun = null
+            }
+            myInterfaceNames.clear()
+            resources.second?.quitSafely()
+        }
+        closeFailure?.let { throw IllegalStateException("Unable to release Hiddify TUN descriptor", it) }
     }
 
     override fun usePlatformAutoDetectInterfaceControl(): Boolean = vpnService != null
@@ -362,8 +394,9 @@ class GoatHiddifyPlatformInterface(
         .getOrDefault(emptyList())
 
     override fun startDefaultInterfaceMonitor(listener: InterfaceUpdateListenerRef?) {
+        val handler = ensureDefaultInterfaceHandler()
         defaultInterfaceGeneration.incrementAndGet()
-        defaultInterfaceHandler.removeCallbacksAndMessages(null)
+        handler.removeCallbacksAndMessages(null)
         defaultInterfaceListener?.takeIf { it !== listener }?.close()
         defaultInterfaceListener = listener
         publishPhysicalNetworkChanged()
@@ -373,7 +406,7 @@ class GoatHiddifyPlatformInterface(
         if (defaultInterfaceListener === listener) {
             defaultInterfaceListener = null
             defaultInterfaceGeneration.incrementAndGet()
-            defaultInterfaceHandler.removeCallbacksAndMessages(null)
+            defaultInterfaceHandler?.removeCallbacksAndMessages(null)
         }
         listener?.close()
     }

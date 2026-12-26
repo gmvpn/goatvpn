@@ -32,16 +32,25 @@ internal class GoatHiddifyCoreRuntime(
     private val closeMode: Int = GoatHiddifySetupOptions.MODE_OLD,
     private val onCoreStopped: (messageType: Int, message: String) -> Unit = { _, _ -> },
 ) {
-    private enum class State { NEW, SET_UP, STARTED, FAILED, CLOSED }
+    private enum class State { NEW, SET_UP, STARTING, STARTED, FAILED, STOPPING, CLOSED }
 
     @Volatile
     private var state: State = State.NEW
 
+    @Volatile
+    private var coreGeneration: Long = 0L
+
     private var tempDirectory: File? = null
     private var activeConfigFile: File? = null
 
-    private val stoppedListener = object : CoreStoppedListener {
+    private fun stoppedListenerFor(generation: Long) = object : CoreStoppedListener {
         override fun onCoreStopped(messageType: Int, message: String) {
+            // Ignore late callbacks from a previous Start/Stop cycle. Core and its
+            // listener are process-global, while GoatVPN may reuse this runtime for
+            // several Active-profile switches.
+            if (generation != coreGeneration ||
+                (state != State.STARTING && state != State.STARTED)
+            ) return
             Log.w(TAG, "Hiddify Core stopped: type=$messageType message=$message")
             runCatching { onCoreStopped(messageType, message) }
                 .onFailure { Log.e(TAG, "Core-stopped callback failed", it) }
@@ -74,14 +83,18 @@ internal class GoatHiddifyCoreRuntime(
                 // Production VPN owns the TUN; no loopback mixed proxy is exposed.
                 coreSetRuntimeOptions(true, 0, 16756)
                 setupWithPlatform(options, platform)
-                setCoreStoppedListener(stoppedListener)
                 state = State.SET_UP
                 Log.i(TAG, "Hiddify Core setup completed")
             } catch (error: Throwable) {
                 runCatching { clearCoreStoppedListener() }
-                val coreClosed = runCatching { coreClose(closeMode) }.isSuccess
+                val coreClosed = runCatching {
+                    coreClose(closeMode)
+                    platform.close()
+                }.isSuccess
                 if (coreClosed) {
-                    runCatching { platform.close() }
+                    runCatching { activeConfigFile?.delete() }
+                    activeConfigFile = null
+                    tempDirectory = null
                     processOwner = null
                     state = State.NEW
                 } else {
@@ -94,15 +107,16 @@ internal class GoatHiddifyCoreRuntime(
     }
 
     /**
-     * Start is serialized with setup/stop. Normalize the profile with
-     * Hiddify's parser first; pinned Start() itself only reads sing-box JSON.
-     * stop() calls cancelStart() before waiting for this lock.
+     * Start is serialized with setup/stop. The generation-bound stopped listener
+     * distinguishes an unexpected Core exit from a late callback belonging to
+     * the previous profile during an Active switch.
      */
     suspend fun start(profile: GoatHiddifyProfileInput) {
         processMutex.withLock {
             check(processOwner === this && state == State.SET_UP) {
                 "Hiddify runtime cannot start from state=$state"
             }
+            val generation = ++coreGeneration
             try {
                 Log.i(
                     TAG,
@@ -148,11 +162,16 @@ internal class GoatHiddifyCoreRuntime(
                         "parserResponseBytes" to normalizedConfig.toByteArray(Charsets.UTF_8).size
                     )
                 )
+                setCoreStoppedListener(stoppedListenerFor(generation))
+                state = State.STARTING
                 coreStart(activeConfigFile!!.absolutePath, "")
+                check(generation == coreGeneration) {
+                    "Hiddify Core start was superseded by a stop request"
+                }
                 state = State.STARTED
                 Log.i(TAG, "Hiddify Core start call returned")
             } catch (error: Throwable) {
-                state = State.FAILED
+                if (generation == coreGeneration) state = State.FAILED
                 Log.e(
                     TAG,
                     "Hiddify Core start failed for profile id=${profile.configId}; " +
@@ -169,7 +188,14 @@ internal class GoatHiddifyCoreRuntime(
      * may be blocked inside the native call and needs cancelStart to release it.
      */
     suspend fun stopAndClose() {
-        if (state == State.SET_UP || state == State.STARTED || state == State.FAILED) {
+        val previousState = state
+        if (previousState == State.NEW || previousState == State.CLOSED) return
+
+        // Invalidate this Start's listener before asking the native Core to cancel.
+        // This prevents a normal Stop/Restart from being reported as a Core crash.
+        ++coreGeneration
+        state = State.STOPPING
+        if (previousState in setOf(State.SET_UP, State.STARTING, State.STARTED, State.FAILED)) {
             runCatching { coreCancelStart() }
                 .onFailure { Log.w(TAG, "Hiddify cancelStart returned an error", it) }
         }
@@ -178,7 +204,7 @@ internal class GoatHiddifyCoreRuntime(
             if (state == State.NEW || state == State.CLOSED) return
             check(processOwner === this) { "Hiddify process ownership changed unexpectedly" }
 
-            if (state == State.STARTED || state == State.FAILED) {
+            if (previousState in setOf(State.STARTING, State.STARTED, State.FAILED)) {
                 runCatching { coreStop() }
                     .onFailure { Log.w(TAG, "Hiddify stop returned an error; close will still be attempted", it) }
             }
@@ -192,9 +218,9 @@ internal class GoatHiddifyCoreRuntime(
                 throw coreCloseResult.exceptionOrNull()!!
             }
 
-            // Only release the TUN after the process-global Core close returned successfully.
-            runCatching { platform.close() }
-                .onFailure { Log.e(TAG, "Unable to release Hiddify platform/TUN resources", it) }
+            // Release Android TUN only after Core close has returned. A platform
+            // close failure is fatal: keep process ownership and report Stop unconfirmed.
+            platform.close()
             processOwner = null
             runCatching { activeConfigFile?.delete() }
             activeConfigFile = null
