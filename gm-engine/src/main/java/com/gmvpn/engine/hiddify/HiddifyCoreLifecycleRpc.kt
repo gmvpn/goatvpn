@@ -72,7 +72,7 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
     fun urlTestActiveBlocking(): Response =
         core.UrlTestActive().executeBlocking(Empty())
 
-    /** Official Core throughput APIs; GoatVPN's dual-target verdict remains separate. */
+    /** Official Core throughput APIs; completed measurements are published through OutboundsInfo. */
     fun downloadTestBlocking(tag: String = "", size: Long = 0L, parallel: Int = 0): Response =
         core.DownloadTest().executeBlocking(SpeedTestRequest(tag, size, parallel))
 
