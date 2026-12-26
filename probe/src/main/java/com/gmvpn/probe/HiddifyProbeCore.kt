@@ -179,7 +179,7 @@ internal class HiddifyProbeCore(
             }
             ProbeCrashLog.mark(
                 app,
-                HIDDIFY_PROBE_PROFILE_PARSE_SUCCEEDED profileSha256=$digest parserResponseChars=${normalizedConfig.length}
+                "HIDDIFY_PROBE_PROFILE_PARSE_SUCCEEDED profileSha256=$digest parserResponseChars=${normalizedConfig.length}"
             )
             val startResponse = lifecycleRpc?.startBlocking(configFile.absolutePath, digest)
                 ?: error("Hiddify Probe lifecycle gRPC client is unavailable")
