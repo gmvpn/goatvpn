@@ -14,6 +14,8 @@ import com.hiddify.core.api.v2.hcore.CoreStates
 import com.hiddify.core.api.v2.hcore.LogLevel
 import com.hiddify.core.api.v2.hcore.MessageType
 import com.hiddify.core.api.v2.hcommon.ResponseCode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -273,16 +275,28 @@ internal class HiddifyProbeCore(
             check(activeSession && !poisoned) { "Hiddify Probe Core session is not active" }
             check(isNetworkReady()) { "Probe physical network is not ready before Core DownloadTest" }
             val rpc = lifecycleRpc ?: error("Hiddify Probe lifecycle RPC is unavailable")
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val scope = CoroutineScope(
+                SupervisorJob() + Dispatchers.IO + CoroutineExceptionHandler { _, error ->
+                    // A failed diagnostic stream must never terminate the Probe process.
+                    ProbeCrashLog.recordException(app, "HIDDIFY_CORE_STREAM_UNCAUGHT", error)
+                }
+            )
             val stream = rpc.openOutboundInfoStream(scope)
             val logStream = rpc.openLogStream(scope, LogLevel.INFO)
             val logCollector = scope.launch(Dispatchers.IO) {
-                logStream.begin()
-                for (entry in logStream.responses) {
-                    val message = entry.message
-                    if (Regex("(?i)(download|speed|cloudflare|dial|connect|tls|dns|proxy|error|timeout)").containsMatchIn(message)) {
-                        ProbeCrashLog.recordHiddifyCoreLog(app, entry.level.toString(), entry.type.toString(), message)
+                try {
+                    logStream.begin()
+                    for (entry in logStream.responses) {
+                        val message = entry.message
+                        if (Regex("(?i)(download|speed|cloudflare|dial|connect|tls|dns|proxy|error|timeout)").containsMatchIn(message)) {
+                            ProbeCrashLog.recordHiddifyCoreLog(app, entry.level.toString(), entry.type.toString(), message)
+                        }
                     }
+                    ProbeCrashLog.mark(app, "HIDDIFY_CORE_LOG_STREAM_CLOSED")
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    ProbeCrashLog.recordException(app, "HIDDIFY_CORE_LOG_STREAM_FAILED", error)
                 }
             }
             try {
@@ -351,11 +365,23 @@ internal class HiddifyProbeCore(
                                     "bytesPerSecond=${completed.download_speed} sizeBytes=$sizeBytes " +
                                     "outboundError=${completed.error.take(350)}"
                             )
-                            if (completed.download_speed <= 0L) captureNativeStderr("download-test-failed tag=${completed.tag}")
+                            if (completed.download_speed <= 0L) {
+                                val detail = completed.error.takeIf { it.isNotBlank() }
+                                    ?: "Core reported download_speed=${completed.download_speed} without an outbound error detail"
+                                ProbeCrashLog.mark(
+                                    app,
+                                    "HIDDIFY_CORE_OUTBOUND_FAILURE tag=${completed.tag} " +
+                                        "category=${ProbeFailureClassifier.classify(detail)} detail=${detail.take(350)}"
+                                )
+                                captureNativeStderr("download-test-failed tag=${completed.tag}")
+                            }
                             return@runBlocking DownloadSpeedResult(
                                 outboundTag = completed.tag,
                                 bytesPerSecond = completed.download_speed,
                                 outboundError = completed.error.takeIf { it.isNotBlank() }
+                                    ?: if (completed.download_speed <= 0L) {
+                                        "Core reported download_speed=${completed.download_speed} without an outbound error detail"
+                                    } else null
                             )
                         }
                     }
