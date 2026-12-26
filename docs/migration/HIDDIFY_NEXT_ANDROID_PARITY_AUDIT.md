@@ -105,15 +105,15 @@ Source changes on `update-test`:
 
 Source changes on `update-test`:
 - Kept native FFI `setupWithPlatform` and `close(mode)` for Android PlatformInterface ownership and service teardown.
-- Replaced production VPN's direct FFI `start` / `stop` with the pinned Core's official background gRPC `Start` and `Stop` methods. The same migration was applied to the isolated GoatVPN test Core and GMVPN Probe Core.
-- Added the exact pinned `CoreInfoListener` server-stream contract and state/message enums. Production now attaches the status stream before sending Start, waits for the Core's real `STARTED`, `WAITING`, or `NO_AVAILABLE_PROXIES` state, and treats a post-start `STOPPED` as an unexpected Core exit.
-- Status stream interruptions are diagnosed and retried; they are not falsely reported as a Core stop. The existing Android service still performs its separate TUN and HTTPS data-plane verification before publishing the app-level connected state.
-- Stop now sends the official gRPC Stop request, waits for the Core's `STOPPED` state (bounded to 15 seconds), then closes the native Core and only afterward releases PlatformInterface/TUN resources. An unconfirmed stop preserves ownership and TUN resources.
-- Start/Stop responses and Core state transitions are recorded in diagnostics. The test and Probe processes additionally retain their existing SOCKS readiness/closure checks as data-plane confirmation.
-- The previous direct FFI stopped-listener is no longer the production source of lifecycle truth; CoreInfoListener is authoritative for state transitions. Test/Probe keep their FFI stopped callback as a secondary failure signal.
+- Kept the production VPN's native FFI lifecycle (`setupWithPlatform`, `coreStart`, `coreStop`, `coreClose`) to match Hiddify Next Android's managed `BoxService`. The isolated GoatVPN test Core and GMVPN Probe use the official background gRPC `Start` / `Stop` methods because they are separately controlled non-TUN proxy cores.
+- Added the exact pinned `CoreInfoListener` server-stream contract and state/message enums. Production attaches the status stream before native Start, records the Core's `STARTING`, `WAITING`, `STARTED` and `NO_AVAILABLE_PROXIES` transitions, and treats a post-start `STOPPED` as an unexpected Core exit.
+- Production registers the pinned Core's native `CoreStoppedListener` before Start as Hiddify's Android service does. Native callbacks and CoreInfoListener STOPPED events are generation-scoped and deduplicated.
+- Status stream interruptions are diagnosed and retried; they are not falsely reported as a Core stop. The Android service still performs separate TUN and HTTPS data-plane verification before publishing the app-level connected state.
+- Native Stop is invoked before Core Close; PlatformInterface/TUN resources are released only after Core Close returns. For the isolated test/Probe processes, gRPC Stop is followed by a bounded SOCKS-listener closure check before Core Close. An unconfirmed stop preserves platform ownership.
+- Core status transitions and lifecycle outcomes are recorded in diagnostics. Test and Probe retain SOCKS readiness/closure checks as data-plane confirmation.
 
 ### Stage 4 boundaries and verification
 
 - The transport remains `GRPC_BACKGROUND_INSECURE` bound to `127.0.0.1`; the mTLS identity and trust lifecycle from Hiddify Next is not implemented yet.
-- Hiddify Next's native Android service still owns foreground-service and Android VPN-service orchestration. GoatVPN retains its own `GoatVpnService` orchestration and only aligns Core lifecycle RPCs/status semantics; it does not copy Flutter's UI/service architecture.
+- Hiddify Next's native Android service owns foreground-service and Android VPN-service orchestration. GoatVPN retains its own `GoatVpnService` orchestration and aligns the native Core lifecycle and CoreInfoListener status semantics; it does not copy Flutter's UI/service architecture.
 - No Gradle task, unit test, AAR/APK build, or runtime test was run. Wire-generated method signatures, Kotlin compilation, Start/Stop status ordering, gRPC stream reconnect behavior, and real-device TUN teardown remain to be verified in stage 8.

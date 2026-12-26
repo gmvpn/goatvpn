@@ -2,19 +2,23 @@ package com.goatvpn.app.engine.hiddify
 
 import android.util.Log
 import com.goatvpn.app.DiagnosticLogger
+import com.hiddify.core.CoreStoppedListener
 import com.hiddify.core.SetupOptions
 import com.hiddify.core.cancelStart as coreCancelStart
+import com.hiddify.core.clearCoreStoppedListener
 import com.hiddify.core.close as coreClose
 import com.hiddify.core.parseConfig as coreParseConfig
 import com.hiddify.core.redirectStderr as coreRedirectStderr
+import com.hiddify.core.setCoreStoppedListener
 import com.hiddify.core.setRuntimeOptions as coreSetRuntimeOptions
 import com.hiddify.core.setupWithPlatform
+import com.hiddify.core.start as coreStart
+import com.hiddify.core.stop as coreStop
 import com.gmvpn.engine.hiddify.HiddifyCoreLifecycleRpc
 import com.gmvpn.engine.hiddify.HiddifyCoreStatusStream
 import com.gmvpn.engine.hiddify.HiddifyCoreSettingsRpc
 import com.hiddify.core.api.v2.hcore.CoreInfoResponse
 import com.hiddify.core.api.v2.hcore.CoreStates
-import com.hiddify.core.api.v2.hcore.MessageType
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
@@ -35,9 +39,9 @@ import kotlinx.coroutines.withTimeout
 /**
  * Serialized lifecycle boundary for the process-global pinned Hiddify Core.
  *
- * Setup/Close remain native FFI operations because they own the Android
- * PlatformInterface. Start, Stop and live state now use the same official
- * background gRPC API as Hiddify Next.
+ * The production Android VPN follows Hiddify Next's managed BoxService:
+ * Setup/Start/Stop/Close use native FFI, while CoreInfoListener reports the
+ * Core's internal state over the background gRPC control channel.
  */
 internal class GoatHiddifyCoreRuntime(
     private val platform: GoatHiddifyPlatformInterface,
@@ -50,6 +54,7 @@ internal class GoatHiddifyCoreRuntime(
     @Volatile private var coreGeneration: Long = 0L
     @Volatile private var activeCloseMode: Int = closeMode
     @Volatile private var startSawStarting: Boolean = false
+    @Volatile private var unexpectedStopGeneration: Long = -1L
 
     private var tempDirectory: File? = null
     private var activeConfigFile: File? = null
@@ -58,17 +63,28 @@ internal class GoatHiddifyCoreRuntime(
     private var statusJob: Job? = null
     private val statusScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var firstStatus = CompletableDeferred<CoreInfoResponse>()
-    private var startOutcome: CompletableDeferred<CoreInfoResponse>? = null
-    private var stopOutcome: CompletableDeferred<CoreInfoResponse>? = null
 
     @Volatile private var lastCoreInfo: CoreInfoResponse? = null
 
     fun currentCoreState(): String? = lastCoreInfo?.coreState?.name
 
-    private fun isRunningState(value: CoreStates): Boolean =
-        value == CoreStates.STARTED ||
-            value == CoreStates.WAITING ||
-            value == CoreStates.NO_AVAILABLE_PROXIES
+    private fun reportUnexpectedStop(generation: Long, messageType: Int, message: String) {
+        if (generation != coreGeneration ||
+            (state != State.STARTING && state != State.STARTED) ||
+            unexpectedStopGeneration == generation
+        ) return
+        unexpectedStopGeneration = generation
+        state = State.FAILED
+        Log.e(TAG, "Hiddify Core stopped unexpectedly: type=$messageType message=$message")
+        runCatching { onCoreStopped(messageType, message) }
+            .onFailure { Log.e(TAG, "Core-stopped observer failed", it) }
+    }
+
+    private fun stoppedListenerFor(generation: Long) = object : CoreStoppedListener {
+        override fun onCoreStopped(messageType: Int, message: String) {
+            reportUnexpectedStop(generation, messageType, message)
+        }
+    }
 
     private fun handleCoreInfo(info: CoreInfoResponse) {
         firstStatus.complete(info)
@@ -88,34 +104,14 @@ internal class GoatHiddifyCoreRuntime(
         when (state) {
             State.STARTING -> {
                 if (info.coreState == CoreStates.STARTING) startSawStarting = true
-                if (isRunningState(info.coreState)) {
-                    // Promote state as soon as the authoritative stream reports readiness.
-                    // If STOPPED follows before start() resumes, it is then handled as an
-                    // unexpected post-start exit instead of being overwritten by STARTED.
-                    state = State.STARTED
-                    startOutcome?.complete(info)
-                }
-                if (info.coreState == CoreStates.STOPPED &&
-                    (startSawStarting || info.messageType != MessageType.EMPTY)
-                ) {
-                    state = State.FAILED
-                    startOutcome?.completeExceptionally(
-                        IllegalStateException(
-                            "Hiddify Core stopped while starting: ${info.messageType} ${info.message}"
-                        )
-                    )
+                if (info.coreState == CoreStates.STOPPED && startSawStarting) {
+                    reportUnexpectedStop(coreGeneration, info.messageType.ordinal, info.message)
                 }
             }
             State.STARTED -> {
                 if (info.coreState == CoreStates.STOPPED) {
-                    state = State.FAILED
-                    Log.e(TAG, "Hiddify Core reported an unexpected STOPPED state: ${info.message}")
-                    runCatching { onCoreStopped(info.messageType.ordinal, info.message) }
-                        .onFailure { Log.e(TAG, "Core-stopped observer failed", it) }
+                    reportUnexpectedStop(coreGeneration, info.messageType.ordinal, info.message)
                 }
-            }
-            State.STOPPING -> {
-                if (info.coreState == CoreStates.STOPPED) stopOutcome?.complete(info)
             }
             else -> Unit
         }
@@ -249,9 +245,8 @@ internal class GoatHiddifyCoreRuntime(
                 "Hiddify runtime cannot start from state=$state"
             }
             val generation = ++coreGeneration
-            val outcome = CompletableDeferred<CoreInfoResponse>()
-            startOutcome = outcome
             startSawStarting = false
+            unexpectedStopGeneration = -1L
             state = State.STARTING
             try {
                 Log.i(TAG, "Starting Hiddify Core profile id=${profile.configId} protocol=${profile.protocol}")
@@ -297,33 +292,26 @@ internal class GoatHiddifyCoreRuntime(
                     )
                 )
 
-                val response = withContext(Dispatchers.IO) {
-                    lifecycleRpc?.startBlocking(configFile.absolutePath, profile.configId)
-                        ?: error("Hiddify lifecycle gRPC client is unavailable")
+                setCoreStoppedListener(stoppedListenerFor(generation))
+                withContext(Dispatchers.IO) {
+                    coreStart(configFile.absolutePath, "")
                 }
-                if (response.messageType != MessageType.EMPTY &&
-                    !(response.messageType == MessageType.ALREADY_STARTED && isRunningState(response.coreState))
-                ) {
-                    throw IllegalStateException(
-                        "Hiddify Start rejected: ${response.messageType} ${response.message}"
-                    )
-                }
-                handleCoreInfo(response)
-                if (isRunningState(response.coreState)) outcome.complete(response)
-                val confirmed = withTimeout(30_000L) { outcome.await() }
                 check(generation == coreGeneration) { "Hiddify Core start was superseded by a stop request" }
-                check(state == State.STARTED) { "Hiddify Core stopped before Start confirmation completed" }
+                check(state == State.STARTING) {
+                    "Hiddify Core stopped while its native Start call was in progress"
+                }
+                state = State.STARTED
                 DiagnosticLogger.record(
                     category = "ENGINE",
                     event = "HIDDIFY_CORE_START_CONFIRMED",
                     module = TAG,
                     fields = mapOf(
                         "configId" to profile.configId,
-                        "coreState" to confirmed.coreState.name,
-                        "messageType" to confirmed.messageType.name,
+                        "coreState" to (lastCoreInfo?.coreState?.name ?: "UNKNOWN"),
+                        "startApi" to "NATIVE_FFI",
                     )
                 )
-                Log.i(TAG, "Hiddify Core start confirmed state=${confirmed.coreState}")
+                Log.i(TAG, "Hiddify Core native Start call returned")
             } catch (error: Throwable) {
                 if (generation == coreGeneration) state = State.FAILED
                 Log.e(TAG, "Hiddify Core start failed for profile id=${profile.configId}", error)
@@ -335,16 +323,13 @@ internal class GoatHiddifyCoreRuntime(
                     fields = mapOf("configId" to profile.configId, "runtimeState" to state.name)
                 )
                 throw error
-            } finally {
-                if (startOutcome === outcome) startOutcome = null
-            }
         }
     }
 
     /**
-     * Core Start/Stop/Restart are background gRPC calls. FFI cancelStart is
-     * retained only as a cancellation signal; resources are not released until
-     * the Core reports STOPPED and the native Close call has returned.
+     * The Android service owns native Start/Stop, as Hiddify BoxService does.
+     * cancelStart interrupts an in-flight native Start; Close is the final
+     * teardown barrier before Android TUN resources may be released.
      */
     suspend fun stopAndClose() {
         val previousState = state
@@ -352,7 +337,6 @@ internal class GoatHiddifyCoreRuntime(
 
         ++coreGeneration
         state = State.STOPPING
-        startOutcome?.completeExceptionally(CancellationException("Hiddify stop requested"))
         runCatching { coreCancelStart() }
             .onFailure { Log.w(TAG, "Hiddify cancelStart returned an error", it) }
 
@@ -360,29 +344,23 @@ internal class GoatHiddifyCoreRuntime(
             if (state == State.NEW || state == State.CLOSED) return
             check(processOwner === this) { "Hiddify process ownership changed unexpectedly" }
 
-            if (previousState != State.SET_UP) {
-                val stopped = CompletableDeferred<CoreInfoResponse>()
-                stopOutcome = stopped
-                val response = withContext(Dispatchers.IO) {
-                    lifecycleRpc?.stopBlocking()
-                        ?: error("Hiddify lifecycle gRPC client is unavailable")
+            if (previousState == State.STARTING || previousState == State.STARTED) {
+                runCatching {
+                    withContext(Dispatchers.IO) { coreStop() }
+                }.onFailure {
+                    // Close remains the final native teardown barrier, as in Hiddify BoxService.
+                    Log.w(TAG, "Hiddify native Stop returned an error; attempting Core Close", it)
                 }
-                val accepted = response.messageType == MessageType.EMPTY ||
-                    response.messageType == MessageType.ALREADY_STOPPED
-                check(accepted) {
-                    "Hiddify Stop rejected: ${response.messageType} ${response.message}"
-                }
-                if (response.coreState == CoreStates.STOPPED) stopped.complete(response)
-                withTimeout(15_000L) { stopped.await() }
-                stopOutcome = null
             }
+            runCatching { clearCoreStoppedListener() }
+                .onFailure { Log.w(TAG, "Unable to clear Hiddify stopped listener", it) }
 
             statusStream?.cancel()
             statusJob?.cancelAndJoin()
             statusJob = null
             statusStream = null
 
-            coreClose(activeCloseMode)
+            withContext(Dispatchers.IO) { coreClose(activeCloseMode) }
             platform.close()
             processOwner = null
             runCatching { activeConfigFile?.delete() }
@@ -394,7 +372,12 @@ internal class GoatHiddifyCoreRuntime(
                 category = "ENGINE",
                 event = "HIDDIFY_CORE_STOP_AND_CLOSE_CONFIRMED",
                 module = TAG,
-                fields = mapOf("previousState" to previousState.name, "tunReleased" to !platform.isTunEstablished)
+                fields = mapOf(
+                    "previousState" to previousState.name,
+                    "stopApi" to if (previousState == State.STARTING || previousState == State.STARTED) "NATIVE_FFI" else "NOT_REQUIRED",
+                    "statusStreamState" to (lastCoreInfo?.coreState?.name ?: "UNKNOWN"),
+                    "tunReleased" to !platform.isTunEstablished
+                )
             )
             Log.i(TAG, "Hiddify Core reported STOPPED, closed and released platform resources")
         }
