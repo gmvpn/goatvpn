@@ -612,6 +612,7 @@ object DiagnosticLogger {
             val exportedLines = ArrayList<String>()
             exportedLines.addAll(readLines(context, maxLines.coerceIn(1, 50_000)))
             appendXrayCoreLogEvents(context, exportedLines)
+            appendHiddifyCoreStderrEvents(context, exportedLines)
             exportedLines.joinToString("\n")
                 .let { if (it.isEmpty()) "" else "$it\n" }
         }.getOrDefault("")
@@ -671,6 +672,63 @@ object DiagnosticLogger {
                             put("level", if (stream.contains("error")) "WARN" else "INFO")
                             put("module", "XrayCore")
                             put("stream", stream)
+                            put("sourceFile", file.name)
+                            put("tailLine", index + 1)
+                            put("message", safeLine.take(2000))
+                        }.toString()
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Hiddify Core redirects its Go runtime stderr to data/stderr<mode>.log.
+     * Capture the isolated test Core's log as well as the production process
+     * log; native tombstones identify libhiddifycore.so but do not include the
+     * Go fatal message that explains why the process aborted.
+     */
+    private fun appendHiddifyCoreStderrEvents(context: Context, output: MutableList<String>) {
+        val workingRoot = context.getExternalFilesDir(null) ?: context.filesDir
+        val candidates = listOf(
+            "production" to File(workingRoot, "data/stderr0.log"),
+            "full_test" to File(workingRoot, "hiddify-full-test/data/stderr0.log"),
+            "production_internal" to File(context.filesDir, "data/stderr0.log"),
+            "full_test_internal" to File(context.filesDir, "hiddify-full-test/data/stderr0.log")
+        ).distinctBy { it.second.absolutePath }
+
+        candidates.forEach { (source, file) ->
+            val exists = file.isFile
+            val bytes = if (exists) file.length() else 0L
+            val tail = if (exists) readXrayLogTail(file) else emptyList()
+            output.add(
+                JSONObject().apply {
+                    put("timestamp", System.currentTimeMillis())
+                    put("time", formatTime(System.currentTimeMillis()))
+                    put("category", "HIDDIFY_CORE")
+                    put("event", "HIDDIFY_CORE_STDERR_FILE")
+                    put("level", "INFO")
+                    put("module", "HiddifyCore")
+                    put("source", source)
+                    put("sourceFile", file.name)
+                    put("exists", exists)
+                    put("sizeBytes", bytes)
+                    put("lastModified", if (exists) file.lastModified() else 0L)
+                    put("tailTruncated", exists && bytes > XRAY_LOG_MAX_BYTES)
+                    put("includedLines", tail.size)
+                }.toString()
+            )
+            tail.forEachIndexed { index, line ->
+                val safeLine = sanitizeXrayLogLine(line)
+                if (safeLine.isNotBlank()) {
+                    output.add(
+                        JSONObject().apply {
+                            put("timestamp", System.currentTimeMillis())
+                            put("category", "HIDDIFY_CORE")
+                            put("event", "HIDDIFY_CORE_STDERR_LINE")
+                            put("level", "ERROR")
+                            put("module", "HiddifyCore")
+                            put("source", source)
                             put("sourceFile", file.name)
                             put("tailLine", index + 1)
                             put("message", safeLine.take(2000))
