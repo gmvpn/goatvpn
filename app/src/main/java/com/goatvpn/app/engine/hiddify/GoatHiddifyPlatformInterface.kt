@@ -306,7 +306,7 @@ class GoatHiddifyPlatformInterface(
         closeFailure?.let { throw IllegalStateException("Unable to release Hiddify TUN descriptor", it) }
     }
 
-    override fun usePlatformAutoDetectInterfaceControl(): Boolean = vpnService != null
+    override fun usePlatformAutoDetectInterfaceControl(): Boolean = true
 
     // Match Hiddify Next Android: the Core's auto-detect hook is enabled, while
     // Android's default-network controller supplies the actual interface updates.
