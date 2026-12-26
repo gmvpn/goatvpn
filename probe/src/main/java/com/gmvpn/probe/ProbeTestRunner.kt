@@ -511,7 +511,7 @@ class ProbeTestRunner(
         val coreResult = try {
             val runtime = core.hiddifyRuntime
                 ?: error("Hiddify Core runtime session is unavailable for official DownloadTest")
-            runtime.downloadSpeedTest(
+            hiddifyProbeCore.downloadSpeedTest(
                 sizeBytes = PROXY_SPEED_BYTES,
                 timeoutMillis = ProbeSpeedPolicy.hiddifyResultTimeoutMillis(PROXY_SPEED_BYTES)
             )
