@@ -132,7 +132,7 @@ class MainActivity : Activity() {
             setOnClickListener { startTest(ProbeForegroundService.ACTION_TEST_HEALTH) }
         }
         val speed = Button(this).apply {
-            text = "Run Speed Test (256 KiB)"
+            text = "Run combined Health + Speed Test (512 KiB)"
             setOnClickListener { startTest(ProbeForegroundService.ACTION_TEST_SPEED) }
         }
         val stop = Button(this).apply {
@@ -182,6 +182,9 @@ class MainActivity : Activity() {
             .setAction(action)
         if (shareLink != null) {
             intent.putExtra(ProbeForegroundService.EXTRA_CONFIG, shareLink)
+        }
+        if (action == ProbeForegroundService.ACTION_TEST_SPEED) {
+            intent.putExtra(ProbeForegroundService.EXTRA_COMBINED_TEST, true)
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
