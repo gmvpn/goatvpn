@@ -24,6 +24,8 @@ import java.util.concurrent.TimeUnit
  * The endpoint is restricted to IPv4 loopback by HiddifyGrpcEndpoint.
  */
 class HiddifyCoreLifecycleRpc(listenAddress: String) {
+    private val baseUrl = HiddifyGrpcEndpoint.baseUrl(listenAddress)
+
     private fun createClient(readTimeoutMillis: Long): GrpcCoreClient =
         GrpcCoreClient(
             GrpcClient.Builder()
@@ -37,7 +39,7 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
                         .writeTimeout(10, TimeUnit.SECONDS)
                         .build()
                 )
-                .baseUrl(HiddifyGrpcEndpoint.baseUrl(listenAddress))
+                .baseUrl(baseUrl)
                 .build()
         )
 
