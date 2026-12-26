@@ -22,15 +22,6 @@ import com.hiddify.core.LocalDNSExchangeResult
 import com.hiddify.core.LocalDNSLookupResult
 import com.hiddify.core.LocalDNSTransport
 import com.hiddify.core.PlatformInterface
-import com.hiddify.core.PlatformUser
-import com.hiddify.core.ShellSession
-import com.hiddify.core.AutoRedirectHandlerRef
-import com.hiddify.core.AutoRedirectSession
-import com.hiddify.core.BridgeOptions
-import com.hiddify.core.BridgeSession
-import com.hiddify.core.NeighborUpdateListenerRef
-import com.hiddify.core.InterfaceUpdateListenerRef
-import com.hiddify.core.Notification
 import com.hiddify.core.findConnectionOwnerUid
 import com.hiddify.core.WIFIState
 import kotlinx.coroutines.Dispatchers
@@ -149,11 +140,12 @@ internal class ProbeHiddifyPlatform(context: Context) : AutoCloseable {
     }
 
     private fun findConnectionOwner(args: Array<out Any?>?): ConnectionOwner {
-        val ipProtocol = args?.getOrNull(0) as? Int ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
-        val sourceAddress = args.getOrNull(1) as? String ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
-        val sourcePort = args.getOrNull(2) as? Int ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
-        val destinationAddress = args.getOrNull(3) as? String ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
-        val destinationPort = args.getOrNull(4) as? Int ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
+        val values = args ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
+        val ipProtocol = values.getOrNull(0) as? Int ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
+        val sourceAddress = values.getOrNull(1) as? String ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
+        val sourcePort = values.getOrNull(2) as? Int ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
+        val destinationAddress = values.getOrNull(3) as? String ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
+        val destinationPort = values.getOrNull(4) as? Int ?: return ConnectionOwner(-1, "", "", emptyList(), emptyList())
         val uid = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 connectivity.getConnectionOwnerUid(
