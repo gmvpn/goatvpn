@@ -508,6 +508,7 @@ class ProbeTestRunner(
             "LOCAL_SOCKS_HANDSHAKE_FAILED: Hiddify Core local listener is not ready"
         )
 
+        var coreRpcFailure: String? = null
         val coreResult = try {
             check(core.hiddifyRuntime != null) {
                 "Hiddify Core runtime session is unavailable for official DownloadTest"
@@ -520,7 +521,8 @@ class ProbeTestRunner(
             Thread.currentThread().interrupt()
             throw error
         } catch (error: Exception) {
-            ProbeCrashLog.recordException(appContext, "CORE_DOWNLOAD_TEST_FAILED", error)
+            coreRpcFailure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
+            ProbeCrashLog.recordException(appContext, "CORE_DOWNLOAD_TEST_FAILED category=${ProbeFailureClassifier.classify(coreRpcFailure)}", error)
             null
         }
 
@@ -549,7 +551,8 @@ class ProbeTestRunner(
         }
 
         val coreFailure = when {
-            coreResult == null -> "Hiddify Core DownloadTest did not return a completed result"
+            coreResult == null -> "Hiddify Core DownloadTest did not return a completed result: " +
+                ProbeFailureClassifier.explain(coreRpcFailure ?: "No RPC exception detail was captured")
             coreResult.bytesPerSecond < 0L -> {
                 val detail = coreResult.outboundError
                     ?: "Core returned download_speed=${coreResult.bytesPerSecond} without an outbound error detail"
