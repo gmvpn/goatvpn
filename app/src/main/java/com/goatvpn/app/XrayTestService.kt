@@ -424,7 +424,6 @@ class XrayTestService : VpnService() {
             "PROCESS_CHECK pid=${android.os.Process.myPid()}"
         )
 
-        Log.d(TAG, "Bridge lease requested: $bound")
         messenger = Messenger(IncomingHandler())
 
         Log.i(
@@ -3408,7 +3407,6 @@ class XrayTestService : VpnService() {
             val hiddifySession = hiddifyTestCore.start(shareLink, physicalNetwork)
             activeHiddifyTestSession.set(hiddifySession)
             val port = hiddifySession.port
-            xrayPort = port
 
             ensureTestNotCancelled()
             Log.i(TAG, "TEST[$testId] HIDDIFY_CORE_STARTED=true socksPort=$port")
@@ -3440,7 +3438,7 @@ class XrayTestService : VpnService() {
                     path = "GENERAL",
                     testRunId = runId,
                     proxy = proxy,
-                    engine = "XRAY"
+                    engine = "HIDDIFY"
                 )
                 return TestOutcome(
                     status = "PASS",
