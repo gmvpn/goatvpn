@@ -12,6 +12,13 @@ import com.gmvpn.engine.hiddify.HiddifyCoreLifecycleRpc
 import com.gmvpn.engine.hiddify.HiddifyGrpcEndpoint
 import com.hiddify.core.api.v2.hcore.CoreStates
 import com.hiddify.core.api.v2.hcore.MessageType
+import com.hiddify.core.api.v2.hcommon.ResponseCode
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import com.gmvpn.engine.hiddify.HiddifySettingsPayload
 import com.hiddify.core.cancelStart as coreCancelStart
 import com.hiddify.core.clearCoreStoppedListener
@@ -237,6 +244,80 @@ internal class HiddifyProbeCore(
             throw error
         }
     }
+
+    data class DownloadSpeedResult internal constructor(
+        val outboundTag: String,
+        val bytesPerSecond: Long
+    )
+
+    /**
+     * Runs the pinned Core's official Cloudflare DownloadTest for the currently
+     * selected outbound and waits for its OutboundsInfo result. DownloadTest
+     * returns immediately; the measured bytes/second arrive on the info stream.
+     */
+    fun downloadSpeedTest(sizeBytes: Long, timeoutMillis: Long): DownloadSpeedResult =
+        synchronized(processLock) {
+            require(sizeBytes > 0L) { "Hiddify Core speed-test size must be positive" }
+            require(timeoutMillis > 0L) { "Hiddify Core speed-test timeout must be positive" }
+            check(activeSession && !poisoned) { "Hiddify Probe Core session is not active" }
+            check(isNetworkReady()) { "Probe physical network is not ready before Core DownloadTest" }
+            val rpc = lifecycleRpc ?: error("Hiddify Probe lifecycle RPC is unavailable")
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val stream = rpc.openOutboundInfoStream(scope)
+            try {
+                runBlocking {
+                    stream.begin()
+                    withTimeoutOrNull(5_000L) { stream.responses.receive() }
+                        ?: error("Hiddify Core OutboundsInfo stream did not produce its initial snapshot")
+
+                    val clearResponse = rpc.clearSpeedTestsBlocking()
+                    check(clearResponse.code == ResponseCode.OK) {
+                        "Hiddify Core ClearSpeedTests failed: ${clearResponse.message}"
+                    }
+                    val startResponse = rpc.downloadTestBlocking(
+                        tag = "",
+                        size = sizeBytes,
+                        parallel = 1
+                    )
+                    check(startResponse.code == ResponseCode.OK) {
+                        "Hiddify Core DownloadTest rejected: ${startResponse.message}"
+                    }
+                    ProbeCrashLog.mark(
+                        app,
+                        "HIDDIFY_CORE_DOWNLOAD_TEST_STARTED tag=active-selected sizeBytes=$sizeBytes parallel=1"
+                    )
+
+                    val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+                    while (System.nanoTime() < deadlineNs) {
+                        check(isNetworkReady()) { "Probe physical network binding was lost during Core DownloadTest" }
+                        check(!coreStopped.get()) { "Hiddify Core stopped during DownloadTest" }
+                        val update = withTimeoutOrNull(1_000L) { stream.responses.receive() } ?: continue
+                        val outboundInfos = update.items.flatMap { it.items } + listOfNotNull(update.chain_hop)
+                        val pending = outboundInfos.any { it.download_testing || it.download_queued }
+                        val completed = outboundInfos.firstOrNull {
+                            it.download_speed != 0L && !it.download_testing && !it.download_queued
+                        }
+                        if (completed != null && !pending) {
+                            ProbeCrashLog.mark(
+                                app,
+                                "HIDDIFY_CORE_DOWNLOAD_TEST_FINISHED tag=${completed.tag} " +
+                                    "bytesPerSecond=${completed.download_speed} sizeBytes=$sizeBytes"
+                            )
+                            return@runBlocking DownloadSpeedResult(
+                                outboundTag = completed.tag,
+                                bytesPerSecond = completed.download_speed
+                            )
+                        }
+                    }
+                    throw java.util.concurrent.TimeoutException(
+                        "Hiddify Core DownloadTest result was not published within ${timeoutMillis} ms"
+                    )
+                }
+            } finally {
+                stream.cancel()
+                scope.cancel()
+            }
+        }
 
     fun stop(session: Session): Boolean = synchronized(processLock) {
         runCatching { coreCancelStart() }
