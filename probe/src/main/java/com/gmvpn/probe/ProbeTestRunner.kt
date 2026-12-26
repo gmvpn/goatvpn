@@ -111,7 +111,7 @@ class ProbeTestRunner(
         private const val MAX_TARGET_TRANSFER_MS = 35_000L
         private const val HARD_CONFIG_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_CLOUDFLARE =
-            "https://speed.cloudflare.com/__down?bytes=262144"
+            "https://speed.cloudflare.com/__down?bytes=524288"
         private const val HEALTH_DOWNLOAD_CLOUDFLARE =
             "https://speed.cloudflare.com/__down?bytes=8192"
         private const val HEALTH_URL_PRIMARY = "https://www.gstatic.com/generate_204"
@@ -494,109 +494,99 @@ class ProbeTestRunner(
     }
 
 
-    /** Every Probe measurement is executed through the pinned Hiddify Core SOCKS listener. */
+    /**
+     * Probe keeps its combined Health + Speed verdict, but throughput is measured
+     * by the pinned Hiddify Core DownloadTest RPC, not a second OkHttp proxy client.
+     */
     private fun runSpeed(core: CoreSession): Result {
         requireNetworkReady()
         requireNetworkBindingReady()
-        return runSpeedViaSocks(core.port)
-    }
-
-    private fun runSpeedViaSocks(port: Int): Result {
-        val socksHandshakeReady = isSocksReady(port)
-        ProbeCrashLog.mark(appContext, "SOCKS_LOCAL_HANDSHAKE stage=speed port=$port passed=$socksHandshakeReady")
+        val socksHandshakeReady = isSocksReady(core.port)
+        ProbeCrashLog.mark(appContext, "SOCKS_LOCAL_HANDSHAKE stage=speed port=${core.port} passed=$socksHandshakeReady")
         if (!socksHandshakeReady) return Result(
             "SPEED", "INCONCLUSIVE", null, null, null, null, null, null, 0, null,
-            "LOCAL_SOCKS_HANDSHAKE_FAILED: local SOCKS5 greeting failed; remote download was not tested"
+            "LOCAL_SOCKS_HANDSHAKE_FAILED: Hiddify Core local listener is not ready"
         )
-        val primary = download(DOWNLOAD_CLOUDFLARE, PROXY_SPEED_BYTES, port)
-        Log.i(TAG, "PROBE_SPEED_TARGET_RESULT target=CLOUDFLARE complete=${primary.complete} bytes=${primary.bytes} speedKbps=${primary.speedKbps} ttfbMs=${primary.ttfbMs} reason=${primary.reason}")
-        ProbeCrashLog.mark(appContext, "SPEED_TARGET_RESULT target=CLOUDFLARE complete=${primary.complete} bytes=${primary.bytes}/$PROXY_SPEED_BYTES speedKbps=${primary.speedKbps} ttfbMs=${primary.ttfbMs} transferMs=${primary.transferMs} reason=${primary.reason?.take(350)}")
-        if (primary.complete) {
+
+        val coreResult = try {
+            val runtime = core.hiddifyRuntime
+                ?: error("Hiddify Core runtime session is unavailable for official DownloadTest")
+            runtime.downloadSpeedTest(
+                sizeBytes = PROXY_SPEED_BYTES,
+                timeoutMillis = ProbeSpeedPolicy.hiddifyResultTimeoutMillis(PROXY_SPEED_BYTES)
+            )
+        } catch (error: Exception) {
+            ProbeCrashLog.recordException(appContext, "CORE_DOWNLOAD_TEST_FAILED", error)
+            null
+        }
+
+        if (coreResult != null && coreResult.bytesPerSecond > 0L) {
+            val speedKbps = coreResult.bytesPerSecond / 1000.0
+            ProbeCrashLog.mark(
+                appContext,
+                "SPEED_CORE_API_RESULT api=DownloadTest tag=${coreResult.outboundTag} " +
+                    "target=Cloudflare targetBytes=$PROXY_SPEED_BYTES bytesPerSecond=${coreResult.bytesPerSecond} " +
+                    "speedKbps=$speedKbps parallel=1"
+            )
             return Result(
-                "SPEED", "PASS", null, "CLOUDFLARE", primary.speedKbps, null,
-                primary.speedKbps, null, primary.bytes, primary.ttfbMs, null
+                type = "SPEED",
+                status = "PASS",
+                directHealthy = null,
+                selectedTarget = "HIDDIFY_CORE_CLOUDFLARE",
+                speedKbps = speedKbps,
+                directSpeedKbps = null,
+                target1SpeedKbps = speedKbps,
+                target2SpeedKbps = null,
+                bytesRead = PROXY_SPEED_BYTES,
+                ttfbMs = null,
+                reason = "Official pinned Hiddify Core DownloadTest completed: tag=${coreResult.outboundTag}, " +
+                    "size=$PROXY_SPEED_BYTES bytes, parallel=1"
             )
         }
 
+        val coreFailure = when {
+            coreResult == null -> "Hiddify Core DownloadTest did not return a completed result"
+            coreResult.bytesPerSecond < 0L -> "Hiddify Core DownloadTest reported a failed Cloudflare transfer for ${coreResult.outboundTag}"
+            else -> "Hiddify Core DownloadTest returned no measurable throughput"
+        }
         requireNetworkReady()
-        val secondary = download(DOWNLOAD_CACHEFLY, PROXY_SPEED_BYTES, port, useRange = true)
-        Log.i(TAG, "PROBE_SPEED_TARGET_RESULT target=CACHEFLY complete=${secondary.complete} bytes=${secondary.bytes} speedKbps=${secondary.speedKbps} ttfbMs=${secondary.ttfbMs} reason=${secondary.reason}")
-        ProbeCrashLog.mark(appContext, "SPEED_TARGET_RESULT target=CACHEFLY complete=${secondary.complete} bytes=${secondary.bytes}/$PROXY_SPEED_BYTES speedKbps=${secondary.speedKbps} ttfbMs=${secondary.ttfbMs} transferMs=${secondary.transferMs} reason=${secondary.reason?.take(350)}")
-        if (secondary.complete) {
-            return Result(
-                "SPEED", "PASS", null, "CACHEFLY", secondary.speedKbps, null,
-                primary.speedKbps, secondary.speedKbps,
-                secondary.bytes, secondary.ttfbMs,
-                if (secondary.bytes < PROXY_SPEED_BYTES) "CacheFly accepted partial transfer: ${secondary.bytes}/$PROXY_SPEED_BYTES bytes (>50%)"
-                else "Cloudflare did not complete; CacheFly completed the speed test"
-            )
-        }
-
-        // Both proxy speed targets failed, so always attempt an independent
-        // direct-network speed measurement. The direct result is diagnostic
-        // only and must never turn a failed proxy speed test into PASS.
-        ProbeCrashLog.mark(appContext, "DIRECT_CONTROL_START bytes=$DIRECT_SPEED_BYTES policy=more-than-50-percent")
-        // Direct control uses the same URL and exact byte target as the best
-        // observed proxy target; the alternate endpoint is also measured at 256 KiB.
-        val directTargetUrl = if ((primary.speedKbps ?: 0.0) >= (secondary.speedKbps ?: 0.0)) {
-            DOWNLOAD_CLOUDFLARE
-        } else {
-            DOWNLOAD_CACHEFLY
-        }
-        val directPrimary = download(
-            directTargetUrl, DIRECT_SPEED_BYTES, null,
-            useRange = directTargetUrl == DOWNLOAD_CACHEFLY
+        ProbeCrashLog.mark(
+            appContext,
+            "DIRECT_CONTROL_START bytes=$DIRECT_SPEED_BYTES policy=more-than-50-percent reason=core-speedtest-failed"
         )
-        val alternateDirectUrl = if (directTargetUrl == DOWNLOAD_CLOUDFLARE) DOWNLOAD_CACHEFLY else DOWNLOAD_CLOUDFLARE
+        val directPrimary = download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
         val direct = if (directPrimary.complete) {
             directPrimary
         } else {
-            val alternate = download(
-                alternateDirectUrl, DIRECT_SPEED_BYTES, null,
-                useRange = alternateDirectUrl == DOWNLOAD_CACHEFLY
-            )
-            if (alternate.complete ||
-                (alternate.speedKbps ?: 0.0) > (directPrimary.speedKbps ?: 0.0)
-            ) alternate else directPrimary
+            val alternate = download(DOWNLOAD_CACHEFLY, DIRECT_SPEED_BYTES, null, useRange = true)
+            if (alternate.complete || (alternate.speedKbps ?: 0.0) > (directPrimary.speedKbps ?: 0.0)) {
+                alternate
+            } else {
+                directPrimary
+            }
         }
         val directHealthy = direct.complete
-        ProbeCrashLog.mark(appContext, "DIRECT_CONTROL_RESULT passed=$directHealthy speedKbps=${direct.speedKbps} bytes=${direct.bytes} ttfbMs=${direct.ttfbMs} reason=${direct.reason?.take(350)}")
-        val partialSpeed = listOfNotNull(primary.speedKbps, secondary.speedKbps).maxOrNull()
-        val selected = if (directHealthy) "FAIL" else "INCONCLUSIVE"
+        ProbeCrashLog.mark(
+            appContext,
+            "DIRECT_CONTROL_RESULT passed=$directHealthy speedKbps=${direct.speedKbps} " +
+                "bytes=${direct.bytes} ttfbMs=${direct.ttfbMs} reason=${direct.reason?.take(350)}"
+        )
+        val status = if (directHealthy) "FAIL" else "INCONCLUSIVE"
         return Result(
             type = "SPEED",
-            status = selected,
+            status = status,
             directHealthy = directHealthy,
-            selectedTarget = when {
-                partialSpeed == null -> null
-                primary.speedKbps != null && primary.speedKbps == partialSpeed -> "CLOUDFLARE"
-                else -> "CACHEFLY"
-            },
-            speedKbps = partialSpeed,
+            selectedTarget = null,
+            speedKbps = null,
             directSpeedKbps = direct.speedKbps,
-            target1SpeedKbps = primary.speedKbps,
-            target2SpeedKbps = secondary.speedKbps,
-            bytesRead = if ((primary.speedKbps ?: 0.0) >= (secondary.speedKbps ?: 0.0)) primary.bytes else secondary.bytes,
-            ttfbMs = when {
-                partialSpeed == null -> direct.ttfbMs
-                primary.speedKbps != null && primary.speedKbps == partialSpeed -> primary.ttfbMs
-                else -> secondary.ttfbMs
-            },
-            reason = when {
-                partialSpeed != null && listOfNotNull(primary.reason, secondary.reason)
-                    .any { it.contains("5-second download window elapsed") } ->
-                    "5-second download window elapsed; partial throughput retained: ${partialSpeed} KB/s; " +
-                        if (selected == "INCONCLUSIVE") {
-                            "direct download control did not exceed 50%"
-                        } else {
-                            "direct download control passed (>50%)"
-                        }
-                selected == "INCONCLUSIVE" ->
-                    "Proxy targets did not exceed 50% and direct download control did not pass: ${direct.reason}"
-                else ->
-                    "Neither proxy target exceeded 50% while direct download control passed; " +
-                        "Cloudflare=${primary.bytes}/${PROXY_SPEED_BYTES} bytes, ${primary.speedKbps} KB/s (${primary.reason}); " +
-                        "CacheFly=${secondary.bytes}/${PROXY_SPEED_BYTES} bytes, ${secondary.speedKbps} KB/s (${secondary.reason})"
+            target1SpeedKbps = null,
+            target2SpeedKbps = null,
+            bytesRead = 0L,
+            ttfbMs = null,
+            reason = if (directHealthy) {
+                "$coreFailure; direct-network download control succeeded, so the proxy speed test is FAIL"
+            } else {
+                "$coreFailure; direct-network download control also failed, so the result is INCONCLUSIVE"
             }
         )
     }
