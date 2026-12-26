@@ -9,10 +9,9 @@ import com.goatvpn.app.DiagnosticLogger
 import com.goatvpn.app.BuildConfig
 import com.gmvpn.engine.hiddify.HiddifyCoreSettingsRpc
 import com.gmvpn.engine.hiddify.HiddifyCoreLifecycleRpc
+import com.gmvpn.engine.hiddify.HiddifyOutboundSelection
 import com.gmvpn.engine.hiddify.HiddifyGrpcEndpoint
 import com.hiddify.core.api.v2.hcore.CoreStates
-import com.hiddify.core.api.v2.hcore.OutboundInfo
-import com.hiddify.core.api.v2.hcore.OutboundGroupList
 import com.hiddify.core.api.v2.hcore.MessageType
 import com.hiddify.core.api.v2.hcommon.ResponseCode
 import com.gmvpn.engine.hiddify.HiddifySettingsPayload
@@ -307,7 +306,7 @@ internal class GoatHiddifyTestCore(
             try {
                 stream.begin()
                 val initial = withTimeout(5_000L) { stream.responses.receive() }
-                val initialInfo = selectedOutbound(initial)
+                val initialInfo = HiddifyOutboundSelection.selected(initial)
 
                 val response = rpc.urlTestActiveBlocking()
                 check(response.code == ResponseCode.OK) {
@@ -316,7 +315,7 @@ internal class GoatHiddifyTestCore(
 
                 val updatedInfo = withTimeoutOrNull(12_000L) {
                     while (true) {
-                        val candidate = selectedOutbound(stream.responses.receive())
+                        val candidate = HiddifyOutboundSelection.selected(stream.responses.receive())
                         // The stream emits a new snapshot when Core's URL-test state
                         // changes. Accept the first selected-outbound update even when its
                         // measured delay equals the cached delay from the previous test.
