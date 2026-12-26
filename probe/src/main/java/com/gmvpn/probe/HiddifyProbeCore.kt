@@ -326,7 +326,7 @@ internal class HiddifyProbeCore(
                         val snapshot = buildString {
                             append("groups=")
                             append(groups.joinToString(";") {
-                                "${it.tag}[${it.type}] selected=${it.selected} selectable=${it.selectable}"
+                                "${it.tag}[${it.type}] selected=${it.selected}"
                             }.take(700))
                             append(" selectedOutbounds=")
                             append(selectedInfos.joinToString(";") {
