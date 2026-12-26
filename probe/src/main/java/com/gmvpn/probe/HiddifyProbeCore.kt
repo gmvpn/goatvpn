@@ -11,12 +11,14 @@ import com.gmvpn.engine.hiddify.HiddifyCoreSettingsRpc
 import com.gmvpn.engine.hiddify.HiddifyCoreLifecycleRpc
 import com.gmvpn.engine.hiddify.HiddifyGrpcEndpoint
 import com.hiddify.core.api.v2.hcore.CoreStates
+import com.hiddify.core.api.v2.hcore.LogLevel
 import com.hiddify.core.api.v2.hcore.MessageType
 import com.hiddify.core.api.v2.hcommon.ResponseCode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 import com.gmvpn.engine.hiddify.HiddifySettingsPayload
@@ -30,6 +32,7 @@ import com.hiddify.core.setRuntimeOptions as coreSetRuntimeOptions
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.io.File
+import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -49,6 +52,7 @@ internal class HiddifyProbeCore(
     @Volatile private var platform: ProbeHiddifyPlatform? = null
     @Volatile private var tempDirectory: File? = null
     @Volatile private var lifecycleRpc: HiddifyCoreLifecycleRpc? = null
+    @Volatile private var nativeStderrFile: File? = null
 
     data class Session internal constructor(
         val port: Int,
@@ -108,8 +112,14 @@ internal class HiddifyProbeCore(
         )
         // Hiddify sets these process properties before its first native Core call.
         HiddifyProbeCoreEnvironment.initialize()
-        runCatching { coreRedirectStderr(File(working.absolutePath, "stderr.log").absolutePath) }
-            .onFailure { Log.w(TAG, "Unable to redirect Hiddify Probe Core stderr", it) }
+        val stderrFile = File(working, "stderr.log")
+        nativeStderrFile = stderrFile
+        runCatching { coreRedirectStderr(stderrFile.absolutePath) }
+            .onSuccess { ProbeCrashLog.mark(app, "HIDDIFY_NATIVE_STDERR_REDIRECTED file=stderr.log") }
+            .onFailure {
+                ProbeCrashLog.recordException(app, "HIDDIFY_NATIVE_STDERR_REDIRECT_FAILED", it)
+                Log.w(TAG, "Unable to redirect Hiddify Probe Core stderr", it)
+            }
         coreSetRuntimeOptions(false, MIXED_PORT, CLASH_API_PORT)
         val adapter = ProbeHiddifyPlatform(app)
         platform = adapter
@@ -247,7 +257,8 @@ internal class HiddifyProbeCore(
 
     data class DownloadSpeedResult internal constructor(
         val outboundTag: String,
-        val bytesPerSecond: Long
+        val bytesPerSecond: Long,
+        val outboundError: String?
     )
 
     /**
@@ -264,6 +275,16 @@ internal class HiddifyProbeCore(
             val rpc = lifecycleRpc ?: error("Hiddify Probe lifecycle RPC is unavailable")
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
             val stream = rpc.openOutboundInfoStream(scope)
+            val logStream = rpc.openLogStream(scope, LogLevel.INFO)
+            val logCollector = scope.launch(Dispatchers.IO) {
+                logStream.begin()
+                for (entry in logStream.responses) {
+                    val message = entry.message
+                    if (Regex("(?i)(download|speed|cloudflare|dial|connect|tls|dns|proxy|error|timeout)").containsMatchIn(message)) {
+                        ProbeCrashLog.recordHiddifyCoreLog(app, entry.level.toString(), entry.type.toString(), message)
+                    }
+                }
+            }
             try {
                 runBlocking {
                     stream.begin()
@@ -274,50 +295,108 @@ internal class HiddifyProbeCore(
                     check(clearResponse.code == ResponseCode.OK) {
                         "Hiddify Core ClearSpeedTests failed: ${clearResponse.message}"
                     }
-                    val startResponse = rpc.downloadTestBlocking(
-                        tag = "",
-                        size = sizeBytes,
-                        parallel = 1
-                    )
+                    val startResponse = rpc.downloadTestBlocking(tag = "", size = sizeBytes, parallel = 1)
                     check(startResponse.code == ResponseCode.OK) {
                         "Hiddify Core DownloadTest rejected: ${startResponse.message}"
                     }
                     ProbeCrashLog.mark(
                         app,
-                        "HIDDIFY_CORE_DOWNLOAD_TEST_STARTED tag=active-selected sizeBytes=$sizeBytes parallel=1"
+                        "HIDDIFY_CORE_DOWNLOAD_TEST_STARTED tag=selected-proxy sizeBytes=$sizeBytes parallel=1 " +
+                            "rpcCode=${startResponse.code} rpcMessage=${startResponse.message.take(300)}"
                     )
 
                     val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+                    var lastSnapshot = ""
                     while (System.nanoTime() < deadlineNs) {
                         check(isNetworkReady()) { "Probe physical network binding was lost during Core DownloadTest" }
                         check(!coreStopped.get()) { "Hiddify Core stopped during DownloadTest" }
                         val update = withTimeoutOrNull(1_000L) { stream.responses.receive() } ?: continue
-                        val outboundInfos = update.items.flatMap { it.items }
-                        val pending = outboundInfos.any { it.download_testing || it.download_queued }
-                        val completed = outboundInfos.firstOrNull {
+                        val groups = update.items
+                        val outboundInfos = groups.flatMap { it.items }
+                        // Empty tag means the proxy the Core selection uses. Match that selected
+                        // leaf only; unrelated completed outbounds must never satisfy this test.
+                        val selectedTags = groups.mapNotNull { it.selected?.takeIf(String::isNotBlank) }.toSet()
+                        val selectedInfos = outboundInfos.filter { info ->
+                            !info.is_group && (
+                                info.is_selected ||
+                                    info.tag in selectedTags ||
+                                    (info.group_selected_tag?.isNotBlank() == true && info.group_selected_tag == info.tag)
+                                )
+                        }.distinctBy { it.tag }
+                        val snapshot = buildString {
+                            append("groups=")
+                            append(groups.joinToString(";") {
+                                "${it.tag}[${it.type}] selected=${it.selected} selectable=${it.selectable}"
+                            }.take(700))
+                            append(" selectedOutbounds=")
+                            append(selectedInfos.joinToString(";") {
+                                "${it.tag}:selected=${it.is_selected}:groupSelected=${it.group_selected_tag}:" +
+                                    "speed=${it.download_speed}:testing=${it.download_testing}:" +
+                                    "queued=${it.download_queued}:error=${it.error.take(180)}"
+                            }.take(1600))
+                        }
+                        if (snapshot != lastSnapshot) {
+                            ProbeCrashLog.mark(app, "HIDDIFY_CORE_OUTBOUND_SNAPSHOT $snapshot")
+                            lastSnapshot = snapshot
+                        }
+                        if (selectedInfos.isEmpty()) continue
+                        val pending = selectedInfos.any { it.download_testing || it.download_queued }
+                        val completed = selectedInfos.firstOrNull {
                             it.download_speed != 0L && !it.download_testing && !it.download_queued
                         }
                         if (completed != null && !pending) {
                             ProbeCrashLog.mark(
                                 app,
-                                "HIDDIFY_CORE_DOWNLOAD_TEST_FINISHED tag=${completed.tag} " +
-                                    "bytesPerSecond=${completed.download_speed} sizeBytes=$sizeBytes"
+                                "HIDDIFY_CORE_DOWNLOAD_TEST_FINISHED tag=${completed.tag} selected=true " +
+                                    "bytesPerSecond=${completed.download_speed} sizeBytes=$sizeBytes " +
+                                    "outboundError=${completed.error.take(350)}"
                             )
+                            if (completed.download_speed <= 0L) captureNativeStderr("download-test-failed tag=${completed.tag}")
                             return@runBlocking DownloadSpeedResult(
                                 outboundTag = completed.tag,
-                                bytesPerSecond = completed.download_speed
+                                bytesPerSecond = completed.download_speed,
+                                outboundError = completed.error.takeIf { it.isNotBlank() }
                             )
                         }
                     }
+                    captureNativeStderr("download-test-timeout")
                     throw java.util.concurrent.TimeoutException(
-                        "Hiddify Core DownloadTest result was not published within ${timeoutMillis} ms"
+                        "Hiddify Core DownloadTest selected outbound result was not published within " +
+                            "${timeoutMillis} ms; lastSnapshot=${lastSnapshot.take(1200)}"
                     )
                 }
+            } catch (error: Throwable) {
+                captureNativeStderr("download-test-exception type=${error.javaClass.simpleName}")
+                throw error
             } finally {
+                logCollector.cancel()
+                logStream.cancel()
                 stream.cancel()
                 scope.cancel()
             }
         }
+
+    /** Read a bounded tail of redirected native Core stderr, with secrets redacted. */
+    private fun captureNativeStderr(reason: String) {
+        val file = nativeStderrFile
+        if (file == null || !file.isFile || file.length() == 0L) {
+            ProbeCrashLog.mark(app, "HIDDIFY_NATIVE_STDERR_SNAPSHOT reason=$reason available=false")
+            return
+        }
+        runCatching {
+            val text = RandomAccessFile(file, "r").use { input ->
+                val length = input.length()
+                val count = minOf(length, 24L * 1024L).toInt()
+                input.seek(length - count)
+                val bytes = ByteArray(count)
+                input.readFully(bytes)
+                String(bytes, Charsets.UTF_8)
+            }
+            val lines = text.lineSequence().filter { it.isNotBlank() }.toList().takeLast(40)
+            ProbeCrashLog.mark(app, "HIDDIFY_NATIVE_STDERR_SNAPSHOT reason=$reason file=stderr.log totalBytes=${file.length()} capturedLines=${lines.size}")
+            lines.forEach { ProbeCrashLog.recordHiddifyNativeLog(app, it) }
+        }.onFailure { ProbeCrashLog.recordException(app, "HIDDIFY_NATIVE_STDERR_READ_FAILED reason=$reason", it) }
+    }
 
     fun stop(session: Session): Boolean = synchronized(processLock) {
         runCatching { coreCancelStart() }

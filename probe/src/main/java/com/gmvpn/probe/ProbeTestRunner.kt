@@ -509,8 +509,9 @@ class ProbeTestRunner(
         )
 
         val coreResult = try {
-            val runtime = core.hiddifyRuntime
-                ?: error("Hiddify Core runtime session is unavailable for official DownloadTest")
+            check(core.hiddifyRuntime != null) {
+                "Hiddify Core runtime session is unavailable for official DownloadTest"
+            }
             hiddifyProbeCore.downloadSpeedTest(
                 sizeBytes = PROXY_SPEED_BYTES,
                 timeoutMillis = ProbeSpeedPolicy.hiddifyResultTimeoutMillis(PROXY_SPEED_BYTES)
@@ -549,7 +550,8 @@ class ProbeTestRunner(
 
         val coreFailure = when {
             coreResult == null -> "Hiddify Core DownloadTest did not return a completed result"
-            coreResult.bytesPerSecond < 0L -> "Hiddify Core DownloadTest reported a failed Cloudflare transfer for ${coreResult.outboundTag}"
+            coreResult.bytesPerSecond < 0L -> "Hiddify Core DownloadTest reported a failed Cloudflare transfer for ${coreResult.outboundTag}" +
+                coreResult.outboundError?.let { "; Core outbound error: $it" }.orEmpty()
             else -> "Hiddify Core DownloadTest returned no measurable throughput"
         }
         requireNetworkReady()

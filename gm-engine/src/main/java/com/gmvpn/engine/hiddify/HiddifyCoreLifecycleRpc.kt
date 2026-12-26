@@ -7,6 +7,9 @@ import com.hiddify.core.api.v2.hcore.GrpcCoreClient
 import com.hiddify.core.api.v2.hcore.StartRequest
 import com.hiddify.core.api.v2.hcore.SpeedTestRequest
 import com.hiddify.core.api.v2.hcore.OutboundGroupList
+import com.hiddify.core.api.v2.hcore.LogLevel
+import com.hiddify.core.api.v2.hcore.LogMessage
+import com.hiddify.core.api.v2.hcore.LogRequest
 import com.squareup.wire.GrpcClient
 import com.squareup.wire.GrpcStreamingCall
 import kotlinx.coroutines.CoroutineScope
@@ -88,11 +91,31 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
         return HiddifyOutboundInfoStream(call, requests, responses)
     }
 
+    fun openLogStream(scope: CoroutineScope, level: LogLevel = LogLevel.INFO): HiddifyCoreLogStream {
+        val call: GrpcStreamingCall<LogRequest, LogMessage> = core.LogListener()
+        val (requests, responses) = call.executeIn(scope)
+        return HiddifyCoreLogStream(call, requests, responses, level)
+    }
+
     fun openStatusStream(scope: CoroutineScope): HiddifyCoreStatusStream {
         val call: GrpcStreamingCall<Empty, CoreInfoResponse> = core.CoreInfoListener()
         val (requests, responses) = call.executeIn(scope)
         return HiddifyCoreStatusStream(call, requests, responses)
     }
+}
+
+class HiddifyCoreLogStream internal constructor(
+    private val call: GrpcStreamingCall<LogRequest, LogMessage>,
+    private val requests: SendChannel<LogRequest>,
+    val responses: ReceiveChannel<LogMessage>,
+    private val level: LogLevel,
+) {
+    suspend fun begin() {
+        requests.send(LogRequest(level))
+        requests.close()
+    }
+
+    fun cancel() { call.cancel() }
 }
 
 class HiddifyCoreStatusStream internal constructor(

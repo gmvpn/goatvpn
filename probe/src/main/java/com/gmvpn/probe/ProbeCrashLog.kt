@@ -187,6 +187,16 @@ object ProbeCrashLog {
         if (rawMessage.isNotBlank()) append(context, "SINGBOX_NATIVE " + redactSensitiveText(rawMessage).take(16_000))
     }
 
+    fun recordHiddifyNativeLog(context: Context?, rawMessage: String) {
+        if (rawMessage.isNotBlank()) append(context, "HIDDIFY_NATIVE " + redactSensitiveText(rawMessage).take(2_000))
+    }
+
+    fun recordHiddifyCoreLog(context: Context?, level: String, type: String, rawMessage: String) {
+        if (rawMessage.isNotBlank()) {
+            append(context, "HIDDIFY_CORE_LOG level=$level type=$type message=${redactSensitiveText(rawMessage).take(2_000)}")
+        }
+    }
+
     fun redactSensitiveText(value: String): String {
         var safe = value
         safe = safe.replace(Regex("""(?i)(vless|vmess|trojan|ss|hysteria2?)://[^\s"']+"""), "$1://[REDACTED_LINK]")
