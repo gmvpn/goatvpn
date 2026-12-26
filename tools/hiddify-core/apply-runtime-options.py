@@ -86,7 +86,7 @@ if "func SetRuntimeOptions(" in ffi_source:
 ffi_source = replace_once(
     ffi_source,
     'import (\n\thcore "github.com/hiddify/hiddify-core/v2/hcore"',
-    'import (\n\t"github.com/hiddify/hiddify-core/v2/config"\n\thcore "github.com/hiddify/hiddify-core/v2/hcore"',
+    'import (\n\t"fmt"\n\thcommon "github.com/hiddify/hiddify-core/v2/hcommon"\n\t"github.com/hiddify/hiddify-core/v2/config"\n\thcore "github.com/hiddify/hiddify-core/v2/hcore"',
     "FFI config import",
 )
 ffi_source = replace_once(
@@ -106,20 +106,33 @@ if "func ParseConfig(" in ffi_source:
 ffi_source = replace_once(
     ffi_source,
     'func Start(configPath string, configContent string) error {',
-    '''// ParseConfig converts a user profile (share links, sing-box/Hiddify JSON,
- // Clash YAML, Xray JSON, or protected profile text) into normalized sing-box
- // JSON using Hiddify's pinned parser. The returned JSON is then passed to Start.
- func ParseConfig(configContent string) (string, error) {
-     ctx := libbox.BaseContext(nil)
-     options, err := config.ParseConfig(ctx, &config.ReadOptions{Content: configContent}, false, nil, false)
+    '''// ParseConfig follows the same protected-profile parser used by Hiddify Next's
+ // CoreService.Parse. It validates and normalizes the profile, preserves protected
+ // content, and writes the parsed/stored representation to configPath for Start.
+ func ParseConfig(configContent string, configPath string, hwid string, password string, unlock bool) (string, error) {
+     if configPath == "" {
+         return "", fmt.Errorf("Hiddify profile config path is empty")
+     }
+     response, err := hcore.Parse(libbox.BaseContext(nil), &hcore.ParseRequest{
+         Content: configContent,
+         ConfigPath: configPath,
+         TempPath: configPath,
+         Hwid: hwid,
+         Password: password,
+         Unlock: unlock,
+     })
      if err != nil {
          return "", err
      }
-     normalized, err := options.MarshalJSONContext(ctx)
-     if err != nil {
-         return "", err
+     if response == nil {
+         return "", fmt.Errorf("Hiddify profile parser returned no response")
      }
-     return string(normalized), nil
+     if response.ResponseCode != hcommon.ResponseCode_OK {
+         return "", fmt.Errorf("Hiddify profile parser rejected profile: %s", response.Message)
+     }
+     // Content is empty for full-protection profiles by design. In that case
+     // Parse has stored the protected source at configPath and Start reads it there.
+     return response.Content, nil
  }
 
  func Start(configPath string, configContent string) error {''',

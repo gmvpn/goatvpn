@@ -64,7 +64,7 @@ jobs:
           set -euo pipefail
           python3 tools/hiddify-core/apply-runtime-options.py
           grep -q 'func SetRuntimeOptions' hiddify-core/platform/ffi/core.go
-          grep -q 'func ParseConfig(configContent string) (string, error)' hiddify-core/platform/ffi/core.go
+          grep -q 'func ParseConfig(configContent string, configPath string, hwid string, password string, unlock bool) (string, error)' hiddify-core/platform/ffi/core.go
 
       - name: Build Hiddify Core Android AAR
         env:
@@ -86,7 +86,7 @@ jobs:
           grep -Fxq 'com/hiddify/core/HiddifyCoreKt.class' /tmp/hiddify-core-classes.txt
           grep -Fxq 'com/hiddify/core/PlatformInterface.class' /tmp/hiddify-core-classes.txt
           javap -classpath /tmp/hiddify-core-aar/classes.jar com.hiddify.core.HiddifyCoreKt > /tmp/hiddify-core-api.txt
-          grep -q 'parseConfig(java.lang.String)' /tmp/hiddify-core-api.txt
+          grep -q 'parseConfig(java.lang.String, java.lang.String, java.lang.String, java.lang.String, boolean)' /tmp/hiddify-core-api.txt
           grep -q 'setRuntimeOptions(boolean, int, int)' /tmp/hiddify-core-api.txt
           find /tmp/hiddify-core-aar -type f -name '*.so' | tee /tmp/hiddify-core-native-libs.txt
           grep -Eq '/(jni|lib)/arm64-v8a/.*\.so$' /tmp/hiddify-core-native-libs.txt

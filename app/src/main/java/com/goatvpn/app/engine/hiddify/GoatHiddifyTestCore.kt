@@ -18,6 +18,7 @@ import com.hiddify.core.stop as coreStop
 import com.hiddify.core.setRuntimeOptions as coreSetRuntimeOptions
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -43,7 +44,8 @@ internal class GoatHiddifyTestCore(
 
     data class Session internal constructor(
         val port: Int,
-        val profileSha256: String
+        val profileSha256: String,
+        val configPath: String
     )
 
     companion object {
@@ -147,9 +149,12 @@ internal class GoatHiddifyTestCore(
                 module = TAG,
                 fields = mapOf("profileSha256" to digest, "inputChars" to rawProfile.length)
             )
+            val profileDirectory = File(options.tempDir, "parsed-profiles").apply { check(isDirectory || mkdirs()) }
+            val configFile = File(profileDirectory, "$digest.conf")
             val normalizedConfig = try {
-                coreParseConfig(rawProfile)
+                coreParseConfig(rawProfile, configFile.absolutePath, "", "", false)
             } catch (error: Throwable) {
+                runCatching { configFile.delete() }
                 DiagnosticLogger.error(
                     category = "ENGINE",
                     event = "HIDDIFY_PROFILE_PARSE_FAILED",
@@ -159,8 +164,8 @@ internal class GoatHiddifyTestCore(
                 )
                 throw error
             }
-            check(normalizedConfig.isNotBlank()) {
-                "Hiddify profile parser returned an empty sing-box configuration"
+            check(configFile.isFile && configFile.length() > 0L) {
+                "Hiddify profile parser did not persist the validated profile"
             }
             DiagnosticLogger.record(
                 category = "ENGINE",
@@ -172,7 +177,7 @@ internal class GoatHiddifyTestCore(
                     "normalizedChars" to normalizedConfig.length
                 )
             )
-            coreStart("", normalizedConfig)
+            coreStart(configFile.absolutePath, "")
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
             while (System.nanoTime() < deadline) {
                 check(!coreStopped.get()) { "Hiddify test Core stopped during startup" }
@@ -190,7 +195,7 @@ internal class GoatHiddifyTestCore(
                             "tunEnabled" to false
                         )
                     )
-                    return Session(mixedPort, digest)
+                    return Session(mixedPort, digest, configFile.absolutePath)
                 }
                 Thread.sleep(100L)
             }
@@ -212,6 +217,7 @@ internal class GoatHiddifyTestCore(
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
             while (System.nanoTime() < deadline && isSocksReady(mixedPort)) Thread.sleep(100L)
             val listenerClosed = !isSocksReady(mixedPort)
+            if (stopOk && closeOk && listenerClosed) runCatching { configFile.delete() }
             poisoned = !(stopOk && closeOk && listenerClosed)
             activeSession = false
             setupComplete = false
@@ -244,6 +250,7 @@ internal class GoatHiddifyTestCore(
         while (System.nanoTime() < deadline && isSocksReady(session.port)) Thread.sleep(100L)
         val listenerClosed = !isSocksReady(session.port)
         val stopped = stopOk && closeOk && listenerClosed
+        if (stopped) runCatching { File(session.configPath).delete() }
         poisoned = !stopped
         connectivityManager.bindProcessToNetwork(null)
         DiagnosticLogger.record(

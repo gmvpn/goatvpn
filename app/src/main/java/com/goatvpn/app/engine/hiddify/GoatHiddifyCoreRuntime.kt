@@ -14,6 +14,8 @@ import com.hiddify.core.parseConfig as coreParseConfig
 import com.hiddify.core.start as coreStart
 import com.hiddify.core.stop as coreStop
 import com.hiddify.core.setRuntimeOptions as coreSetRuntimeOptions
+import java.io.File
+import java.security.MessageDigest
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -34,6 +36,9 @@ internal class GoatHiddifyCoreRuntime(
 
     @Volatile
     private var state: State = State.NEW
+
+    private var tempDirectory: File? = null
+    private var activeConfigFile: File? = null
 
     private val stoppedListener = object : CoreStoppedListener {
         override fun onCoreStopped(messageType: Int, message: String) {
@@ -56,6 +61,9 @@ internal class GoatHiddifyCoreRuntime(
                 "Another Hiddify Core runtime already owns this process"
             }
             processOwner = this
+            tempDirectory = File(options.tempDir).apply {
+                check(isDirectory || mkdirs()) { "Unable to create Hiddify profile temp directory" }
+            }
             state = State.FAILED
             try {
                 // Match Hiddify Next: process-wide Go runtime properties must be set before
@@ -107,9 +115,16 @@ internal class GoatHiddifyCoreRuntime(
                     module = TAG,
                     fields = mapOf("configId" to profile.configId, "inputBytes" to profile.contentBytes)
                 )
+                val digest = MessageDigest.getInstance("SHA-256")
+                    .digest(profile.content.toByteArray(Charsets.UTF_8))
+                    .joinToString("") { "%02x".format(it) }
+                val profileDirectory = File(tempDirectory ?: error("Hiddify temp directory is unavailable"), "parsed-profiles")
+                    .apply { check(isDirectory || mkdirs()) }
+                val configFile = File(profileDirectory, "$digest.conf")
                 val normalizedConfig = try {
-                    coreParseConfig(profile.content)
+                    coreParseConfig(profile.content, configFile.absolutePath, "", "", false)
                 } catch (error: Throwable) {
+                    runCatching { configFile.delete() }
                     DiagnosticLogger.error(
                         category = "ENGINE",
                         event = "HIDDIFY_PROFILE_PARSE_FAILED",
@@ -119,9 +134,10 @@ internal class GoatHiddifyCoreRuntime(
                     )
                     throw error
                 }
-                check(normalizedConfig.isNotBlank()) {
-                    "Hiddify profile parser returned an empty sing-box configuration"
+                check(configFile.isFile && configFile.length() > 0L) {
+                    "Hiddify profile parser did not persist the validated profile"
                 }
+                activeConfigFile = configFile
                 DiagnosticLogger.record(
                     category = "ENGINE",
                     event = "HIDDIFY_PROFILE_PARSE_SUCCEEDED",
@@ -132,7 +148,7 @@ internal class GoatHiddifyCoreRuntime(
                         "normalizedBytes" to normalizedConfig.toByteArray(Charsets.UTF_8).size
                     )
                 )
-                coreStart("", normalizedConfig)
+                coreStart(activeConfigFile!!.absolutePath, "")
                 state = State.STARTED
                 Log.i(TAG, "Hiddify Core start call returned")
             } catch (error: Throwable) {
@@ -180,6 +196,9 @@ internal class GoatHiddifyCoreRuntime(
             runCatching { platform.close() }
                 .onFailure { Log.e(TAG, "Unable to release Hiddify platform/TUN resources", it) }
             processOwner = null
+            runCatching { activeConfigFile?.delete() }
+            activeConfigFile = null
+            tempDirectory = null
             state = State.CLOSED
             Log.i(TAG, "Hiddify Core close call returned; platform resources released")
         }

@@ -88,7 +88,7 @@ jobs:
           test -d "$ANDROID_NDK_HOME"
           python3 tools/hiddify-core/apply-runtime-options.py
           grep -q 'func SetRuntimeOptions' hiddify-core/platform/ffi/core.go
-          grep -q 'func ParseConfig(configContent string) (string, error)' hiddify-core/platform/ffi/core.go
+          grep -q 'func ParseConfig(configContent string, configPath string, hwid string, password string, unlock bool) (string, error)' hiddify-core/platform/ffi/core.go
           grep -q 'options.InboundOptions.EnableTun = runtimeEnableTun' hiddify-core/v2/config/hiddify_option.go
           make -C hiddify-core android
           test -s hiddify-core/bin/hiddify-core.aar

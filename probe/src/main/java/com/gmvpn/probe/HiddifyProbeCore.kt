@@ -36,10 +36,12 @@ internal class HiddifyProbeCore(
 ) {
     private val app = context.applicationContext
     @Volatile private var platform: ProbeHiddifyPlatform? = null
+    @Volatile private var tempDirectory: File? = null
 
     data class Session internal constructor(
         val port: Int,
-        val profileSha256: String
+        val profileSha256: String,
+        val configPath: String
     )
 
     companion object {
@@ -72,6 +74,7 @@ internal class HiddifyProbeCore(
         val base = File(app.filesDir, "hiddify-probe").apply { mkdirs() }
         val working = File(app.getExternalFilesDir(null) ?: app.filesDir, "hiddify-probe").apply { mkdirs() }
         val temp = File(app.cacheDir, "hiddify-probe").apply { mkdirs() }
+        tempDirectory = temp
         val memory = ActivityManager.MemoryInfo().also {
             (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
         }
@@ -141,9 +144,13 @@ internal class HiddifyProbeCore(
                 app,
                 "HIDDIFY_PROBE_PROFILE_PARSE_BEGIN profileSha256=$digest inputChars=${rawProfile.length}"
             )
+            val profileDirectory = File(tempDirectory ?: error("Hiddify Probe temp directory is unavailable"), "parsed-profiles")
+                .apply { check(isDirectory || mkdirs()) }
+            val configFile = File(profileDirectory, "$digest.conf")
             val normalizedConfig = try {
-                coreParseConfig(rawProfile)
+                coreParseConfig(rawProfile, configFile.absolutePath, "", "", false)
             } catch (error: Throwable) {
+                runCatching { configFile.delete() }
                 ProbeCrashLog.recordException(
                     app,
                     "HIDDIFY_PROBE_PROFILE_PARSE_FAILED profileSha256=$digest",
@@ -151,14 +158,14 @@ internal class HiddifyProbeCore(
                 )
                 throw error
             }
-            check(normalizedConfig.isNotBlank()) {
-                "Hiddify profile parser returned an empty sing-box configuration"
+            check(configFile.isFile && configFile.length() > 0L) {
+                "Hiddify profile parser did not persist the validated profile"
             }
             ProbeCrashLog.mark(
                 app,
                 "HIDDIFY_PROBE_PROFILE_PARSE_SUCCEEDED profileSha256=$digest normalizedChars=${normalizedConfig.length}"
             )
-            coreStart("", normalizedConfig)
+            coreStart(configFile.absolutePath, "")
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
             while (System.nanoTime() < deadline) {
                 check(isNetworkReady()) { "Probe physical network binding was lost during Hiddify start" }
@@ -169,7 +176,7 @@ internal class HiddifyProbeCore(
                         app,
                         "HIDDIFY_PROBE_READY profileSha256=$digest mixedPort=$MIXED_PORT tunEnabled=false"
                     )
-                    return Session(MIXED_PORT, digest)
+                    return Session(MIXED_PORT, digest, configFile.absolutePath)
                 }
                 Thread.sleep(100L)
             }
@@ -187,6 +194,7 @@ internal class HiddifyProbeCore(
                 Thread.sleep(100L)
             }
             val listenerClosed = !isSocksReady(MIXED_PORT)
+            if (stopOk && closeOk && listenerClosed) runCatching { configFile.delete() }
             poisoned = !(stopOk && closeOk && listenerClosed)
             setupComplete = false
             activeSession = false
@@ -230,6 +238,7 @@ internal class HiddifyProbeCore(
             }
         }
         val stopped = stopCallSucceeded && closeCallSucceeded && !isSocksReady(session.port)
+        if (stopped) runCatching { File(session.configPath).delete() }
         poisoned = !stopped
         ProbeCrashLog.mark(
             app,
