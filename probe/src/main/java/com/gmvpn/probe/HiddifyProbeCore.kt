@@ -292,7 +292,7 @@ internal class HiddifyProbeCore(
                         check(isNetworkReady()) { "Probe physical network binding was lost during Core DownloadTest" }
                         check(!coreStopped.get()) { "Hiddify Core stopped during DownloadTest" }
                         val update = withTimeoutOrNull(1_000L) { stream.responses.receive() } ?: continue
-                        val outboundInfos = update.items.flatMap { it.items } + listOfNotNull(update.chain_hop)
+                        val outboundInfos = update.items.flatMap { it.items }
                         val pending = outboundInfos.any { it.download_testing || it.download_queued }
                         val completed = outboundInfos.firstOrNull {
                             it.download_speed != 0L && !it.download_testing && !it.download_queued
