@@ -221,11 +221,11 @@ internal class GoatHiddifyTestCore(
             val startResponse = lifecycleRpc?.startBlocking(configFile.absolutePath, digest)
                 ?: error("Hiddify test lifecycle gRPC client is unavailable")
             check(
-                startResponse.messageType == MessageType.EMPTY ||
-                    (startResponse.messageType == MessageType.ALREADY_STARTED &&
-                        startResponse.coreState in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))
+                startResponse.message_type == MessageType.EMPTY ||
+                    (startResponse.message_type == MessageType.ALREADY_STARTED &&
+                        startResponse.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))
             ) {
-                "Hiddify test Start rejected: ${startResponse.messageType} ${startResponse.message}"
+                "Hiddify test Start rejected: ${startResponse.message_type} ${startResponse.message}"
             }
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
             while (System.nanoTime() < deadline) {
@@ -261,9 +261,9 @@ internal class GoatHiddifyTestCore(
             val stopOk = runCatching {
                 val response = lifecycleRpc?.stopBlocking()
                     ?: error("Hiddify test lifecycle gRPC client is unavailable")
-                check(response.messageType == MessageType.EMPTY ||
-                    response.messageType == MessageType.ALREADY_STOPPED) {
-                    "Hiddify test Stop rejected: ${response.messageType} ${response.message}"
+                check(response.message_type == MessageType.EMPTY ||
+                    response.message_type == MessageType.ALREADY_STOPPED) {
+                    "Hiddify test Stop rejected: ${response.message_type} ${response.message}"
                 }
             }.isSuccess
             val listenerClosed = awaitSocksClosed(mixedPort, 5L)
@@ -320,8 +320,8 @@ internal class GoatHiddifyTestCore(
                         // measured delay is identical to the cached result.
                         if (candidate != null &&
                             (initialInfo == null ||
-                                candidate.urlTestTime != initialInfo.urlTestTime ||
-                                candidate.urlTestDelay != initialInfo.urlTestDelay ||
+                                candidate.url_test_time != initialInfo.url_test_time ||
+                                candidate.url_test_delay != initialInfo.url_test_delay ||
                                 candidate.error != initialInfo.error)
                         ) return@withTimeoutOrNull candidate
                     }
@@ -331,7 +331,7 @@ internal class GoatHiddifyTestCore(
                 OfficialOutboundUrlTestResult(
                     requestAccepted = true,
                     outboundTag = selected?.tag,
-                    delayMs = selected?.urlTestDelay?.takeIf { it > 0 },
+                    delayMs = selected?.url_test_delay?.takeIf { it > 0 },
                     error = selected?.error?.takeIf { it.isNotBlank() },
                     updatedAfterRequest = updatedInfo != null
                 )
@@ -342,31 +342,15 @@ internal class GoatHiddifyTestCore(
         }
     }
 
-    /**
-     * OutboundsInfo reports every member of every group. UrlTestActive tests
-     * only the selected outbound, so never substitute the fastest unrelated
-     * member when reporting its result.
-     */
-    private fun selectedOutbound(snapshot: OutboundGroupList): OutboundInfo? {
-        val all = snapshot.items.flatMap { it.items }
-        val selectedTags = buildSet {
-            snapshot.items.mapNotNull { it.selected.takeIf(String::isNotBlank) }.forEach(::add)
-            all.filter { it.isGroup && it.groupSelectedTag.isNotBlank() }
-                .forEach { add(it.groupSelectedTag) }
-        }
-        return all.firstOrNull { it.tag.isNotBlank() && it.tag in selectedTags }
-            ?: all.firstOrNull { it.isSelected }
-    }
-
     fun stop(session: Session): Boolean = synchronized(processLock) {
         runCatching { coreCancelStart() }
         var stopOk = false
         try {
             val response = lifecycleRpc?.stopBlocking()
                 ?: error("Hiddify test lifecycle gRPC client is unavailable")
-            check(response.messageType == MessageType.EMPTY ||
-                response.messageType == MessageType.ALREADY_STOPPED) {
-                "Hiddify test Stop rejected: ${response.messageType} ${response.message}"
+            check(response.message_type == MessageType.EMPTY ||
+                response.message_type == MessageType.ALREADY_STOPPED) {
+                "Hiddify test Stop rejected: ${response.message_type} ${response.message}"
             }
             stopOk = true
         } catch (error: Throwable) {

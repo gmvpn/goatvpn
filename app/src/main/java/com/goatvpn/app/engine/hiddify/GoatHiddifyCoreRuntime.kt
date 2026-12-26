@@ -66,7 +66,7 @@ internal class GoatHiddifyCoreRuntime(
 
     @Volatile private var lastCoreInfo: CoreInfoResponse? = null
 
-    fun currentCoreState(): String? = lastCoreInfo?.coreState?.name
+    fun currentCoreState(): String? = lastCoreInfo?.core_state?.name
 
     private fun reportUnexpectedStop(generation: Long, messageType: Int, message: String) {
         if (generation != coreGeneration ||
@@ -94,8 +94,8 @@ internal class GoatHiddifyCoreRuntime(
             event = "HIDDIFY_CORE_STATUS",
             module = TAG,
             fields = mapOf(
-                "coreState" to info.coreState.name,
-                "messageType" to info.messageType.name,
+                "coreState" to info.core_state.name,
+                "messageType" to info.message_type.name,
                 "message" to info.message.take(800),
                 "runtimeState" to state.name,
             )
@@ -103,14 +103,14 @@ internal class GoatHiddifyCoreRuntime(
 
         when (state) {
             State.STARTING -> {
-                if (info.coreState == CoreStates.STARTING) startSawStarting = true
-                if (info.coreState == CoreStates.STOPPED && startSawStarting) {
-                    reportUnexpectedStop(coreGeneration, info.messageType.ordinal, info.message)
+                if (info.core_state == CoreStates.STARTING) startSawStarting = true
+                if (info.core_state == CoreStates.STOPPED && startSawStarting) {
+                    reportUnexpectedStop(coreGeneration, info.message_type.ordinal, info.message)
                 }
             }
             State.STARTED -> {
-                if (info.coreState == CoreStates.STOPPED) {
-                    reportUnexpectedStop(coreGeneration, info.messageType.ordinal, info.message)
+                if (info.core_state == CoreStates.STOPPED) {
+                    reportUnexpectedStop(coreGeneration, info.message_type.ordinal, info.message)
                 }
             }
             else -> Unit
@@ -213,7 +213,7 @@ internal class GoatHiddifyCoreRuntime(
                     category = "ENGINE",
                     event = "HIDDIFY_CORE_SETUP_COMPLETED",
                     module = TAG,
-                    fields = mapOf("setupMode" to options.mode, "initialCoreState" to lastCoreInfo?.coreState?.name)
+                    fields = mapOf("setupMode" to options.mode, "initialCoreState" to lastCoreInfo?.core_state?.name)
                 )
             } catch (error: Throwable) {
                 statusStream?.cancel()
@@ -307,7 +307,7 @@ internal class GoatHiddifyCoreRuntime(
                     module = TAG,
                     fields = mapOf(
                         "configId" to profile.configId,
-                        "coreState" to (lastCoreInfo?.coreState?.name ?: "UNKNOWN"),
+                        "coreState" to (lastCoreInfo?.core_state?.name ?: "UNKNOWN"),
                         "startApi" to "NATIVE_FFI",
                     )
                 )
@@ -375,7 +375,7 @@ internal class GoatHiddifyCoreRuntime(
                 fields = mapOf(
                     "previousState" to previousState.name,
                     "stopApi" to if (previousState == State.STARTING || previousState == State.STARTED) "NATIVE_FFI" else "NOT_REQUIRED",
-                    "statusStreamState" to (lastCoreInfo?.coreState?.name ?: "UNKNOWN"),
+                    "statusStreamState" to (lastCoreInfo?.core_state?.name ?: "UNKNOWN"),
                     "tunReleased" to !platform.isTunEstablished
                 )
             )

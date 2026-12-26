@@ -15,20 +15,20 @@ class HiddifyOutboundSelectionTest {
                 OutboundGroup(
                     tag = "select",
                     selected = "auto",
-                    items = listOf(OutboundInfo(tag = "auto", isGroup = true, groupSelectedTag = "proxy-b")),
+                    items = listOf(OutboundInfo(tag = "auto", is_group = true, group_selected_tag = "proxy-b")),
                 ),
                 OutboundGroup(
                     tag = "auto",
                     selected = "proxy-b",
                     items = listOf(
-                        OutboundInfo(tag = "proxy-a", urlTestDelay = 20, isSelected = false),
-                        OutboundInfo(tag = "proxy-b", urlTestDelay = 80, isSelected = true),
+                        OutboundInfo(tag = "proxy-a", url_test_delay = 20, is_selected = false),
+                        OutboundInfo(tag = "proxy-b", url_test_delay = 80, is_selected = true),
                     ),
                 ),
                 OutboundGroup(
                     tag = "unrelated",
                     selected = "fast",
-                    items = listOf(OutboundInfo(tag = "fast", urlTestDelay = 1, isSelected = true)),
+                    items = listOf(OutboundInfo(tag = "fast", url_test_delay = 1, is_selected = true)),
                 ),
             ),
         )
@@ -52,7 +52,7 @@ class HiddifyOutboundSelectionTest {
                 OutboundGroup(
                     tag = "unrelated",
                     selected = "fast",
-                    items = listOf(OutboundInfo(tag = "fast", urlTestDelay = 1, isSelected = true)),
+                    items = listOf(OutboundInfo(tag = "fast", url_test_delay = 1, is_selected = true)),
                 ),
             ),
         )

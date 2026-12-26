@@ -26,16 +26,16 @@ object HiddifyOutboundSelection {
         val visited = mutableSetOf<String>()
         while (!currentTag.isNullOrBlank() && visited.add(currentTag)) {
             val current = byTag[currentTag] ?: break
-            if (!current.isGroup) return current
+            if (!current.is_group) return current
 
-            val nestedTag = current.groupSelectedTag
+            val nestedTag = current.group_selected_tag
             if (nestedTag.isBlank() || nestedTag == currentTag) return current
             currentTag = nestedTag
         }
 
         // If the selector's selected tag is temporarily absent, fall back only
         // to a member selected by that same root group, never another selector.
-        return rootGroup.items.firstOrNull { it.isSelected && !it.isGroup }
-            ?: rootGroup.items.firstOrNull { it.isSelected }
+        return rootGroup.items.firstOrNull { it.is_selected && !it.is_group }
+            ?: rootGroup.items.firstOrNull { it.is_selected }
     }
 }

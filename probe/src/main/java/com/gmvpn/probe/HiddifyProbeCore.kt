@@ -184,11 +184,11 @@ internal class HiddifyProbeCore(
             val startResponse = lifecycleRpc?.startBlocking(configFile.absolutePath, digest)
                 ?: error("Hiddify Probe lifecycle gRPC client is unavailable")
             check(
-                startResponse.messageType == MessageType.EMPTY ||
-                    (startResponse.messageType == MessageType.ALREADY_STARTED &&
-                        startResponse.coreState in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))
+                startResponse.message_type == MessageType.EMPTY ||
+                    (startResponse.message_type == MessageType.ALREADY_STARTED &&
+                        startResponse.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))
             ) {
-                "Hiddify Probe Start rejected: ${startResponse.messageType} ${startResponse.message}"
+                "Hiddify Probe Start rejected: ${startResponse.message_type} ${startResponse.message}"
             }
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
             while (System.nanoTime() < deadline) {
@@ -211,9 +211,9 @@ internal class HiddifyProbeCore(
             val stopOk = runCatching {
                 val response = lifecycleRpc?.stopBlocking()
                     ?: error("Hiddify Probe lifecycle gRPC client is unavailable")
-                check(response.messageType == MessageType.EMPTY ||
-                    response.messageType == MessageType.ALREADY_STOPPED) {
-                    "Hiddify Probe Stop rejected: ${response.messageType} ${response.message}"
+                check(response.message_type == MessageType.EMPTY ||
+                    response.message_type == MessageType.ALREADY_STOPPED) {
+                    "Hiddify Probe Stop rejected: ${response.message_type} ${response.message}"
                 }
             }.isSuccess
             val listenerClosed = awaitSocksClosed(MIXED_PORT, 5L)
@@ -248,9 +248,9 @@ internal class HiddifyProbeCore(
         try {
             val response = lifecycleRpc?.stopBlocking()
                 ?: error("Hiddify Probe lifecycle gRPC client is unavailable")
-            check(response.messageType == MessageType.EMPTY ||
-                response.messageType == MessageType.ALREADY_STOPPED) {
-                "Hiddify Probe Stop rejected: ${response.messageType} ${response.message}"
+            check(response.message_type == MessageType.EMPTY ||
+                response.message_type == MessageType.ALREADY_STOPPED) {
+                "Hiddify Probe Stop rejected: ${response.message_type} ${response.message}"
             }
             stopCallSucceeded = true
         } catch (error: Throwable) {

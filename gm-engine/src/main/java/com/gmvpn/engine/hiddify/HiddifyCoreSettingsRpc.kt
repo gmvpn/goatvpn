@@ -29,10 +29,10 @@ object HiddifyCoreSettingsRpc {
                 .build()
         ).ChangeHiddifySettings()
             .executeBlocking(
-                ChangeHiddifySettingsRequest(hiddifySettingsJson = settingsJson)
+                ChangeHiddifySettingsRequest(hiddify_settings_json = settingsJson)
             )
-        check(response.messageType == MessageType.EMPTY) {
-            "Hiddify ChangeHiddifySettings failed: ${response.messageType} ${response.message}"
+        check(response.message_type == MessageType.EMPTY) {
+            "Hiddify ChangeHiddifySettings failed: ${response.message_type} ${response.message}"
         }
     }
 }

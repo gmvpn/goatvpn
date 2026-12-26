@@ -10,15 +10,15 @@ class HiddifyCoreProtoContractTest {
     @Test
     fun uploadQueuedUsesPinnedCoreField33() {
         val decoded = OutboundInfo.ADAPTER.decode(byteArrayOf(0x88.toByte(), 0x02, 0x01))
-        assertTrue(decoded.uploadQueued)
-        assertFalse(decoded.downloadQueued)
+        assertTrue(decoded.upload_queued)
+        assertFalse(decoded.download_queued)
     }
 
     @Test
     fun downloadQueuedUsesPinnedCoreField34() {
         val decoded = OutboundInfo.ADAPTER.decode(byteArrayOf(0x90.toByte(), 0x02, 0x01))
-        assertTrue(decoded.downloadQueued)
-        assertFalse(decoded.uploadQueued)
+        assertTrue(decoded.download_queued)
+        assertFalse(decoded.upload_queued)
     }
     @Test
     fun urlTestTimestampUsesGoogleTimestampWireEncoding() {
@@ -26,8 +26,8 @@ class HiddifyCoreProtoContractTest {
         val decoded = OutboundInfo.ADAPTER.decode(
             byteArrayOf(0x1A, 0x04, 0x08, 0x01, 0x10, 0x00),
         )
-        assertEquals(1L, decoded.urlTestTime?.seconds)
-        assertEquals(0, decoded.urlTestTime?.nanos)
+        assertEquals(1L, decoded.url_test_time?.seconds)
+        assertEquals(0, decoded.url_test_time?.nanos)
     }
 
 }

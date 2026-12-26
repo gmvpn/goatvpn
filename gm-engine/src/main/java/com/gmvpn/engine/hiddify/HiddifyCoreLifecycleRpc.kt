@@ -43,10 +43,10 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
     ): CoreInfoResponse =
         core.Start().executeBlocking(
             StartRequest(
-                configPath = configPath,
-                configName = configName,
-                disableMemoryLimit = disableMemoryLimit,
-                delayStart = delayStart,
+                config_path = configPath,
+                config_name = configName,
+                disable_memory_limit = disableMemoryLimit,
+                delay_start = delayStart,
             )
         )
 
@@ -61,10 +61,10 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
     ): CoreInfoResponse =
         core.Restart().executeBlocking(
             StartRequest(
-                configPath = configPath,
-                configName = configName,
-                disableMemoryLimit = disableMemoryLimit,
-                delayStart = delayStart,
+                config_path = configPath,
+                config_name = configName,
+                disable_memory_limit = disableMemoryLimit,
+                delay_start = delayStart,
             )
         )
 
