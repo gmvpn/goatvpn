@@ -1,8 +1,8 @@
 # Hiddify Next Android parity audit
 
-Audit baseline:
+Audit baseline (matched to the Hiddify Next Android submodule pin):
 - Hiddify Next Android: `hiddify/hiddify-app`, source tree `999b5c0ead589219855d4f84a463058a929f00a1`
-- Hiddify Core: `hiddify/hiddify-core`, pinned commit `f36157bd3b550f39e591776a34ad260c1330261d`
+- Hiddify Core: `hiddify/hiddify-core`, exact Hiddify Next submodule commit `0a0d403af1491d57cfbeb03fce04c2a6f22d4728`
 - GoatVPN: `update-test`; audit work is kept off `main`.
 
 This is a source comparison, not a claim that the resulting APK has been compiled or runtime-verified.

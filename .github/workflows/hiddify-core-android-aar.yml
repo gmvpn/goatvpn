@@ -1,4 +1,4 @@
-name: Build pinned Hiddify Core Android AAR
+name: Build Hiddify Next-matched Hiddify Core Android AAR
 
 on:
   workflow_dispatch:
@@ -21,16 +21,16 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 1
 
-      - name: Checkout pinned Hiddify Core and all recursive submodules
+      - name: Checkout Hiddify Next-matched Hiddify Core and all recursive submodules
         uses: actions/checkout@v4
         with:
           repository: hiddify/hiddify-core
-          ref: f36157bd3b550f39e591776a34ad260c1330261d
+          ref: 0a0d403af1491d57cfbeb03fce04c2a6f22d4728
           path: hiddify-core
           fetch-depth: 0
           submodules: recursive
 
-      - name: Set up Go required by pinned Hiddify Core
+      - name: Set up Go required by Hiddify Next-matched Hiddify Core
         uses: actions/setup-go@v5
         with:
           go-version: "1.27.5"
@@ -53,7 +53,7 @@ jobs:
         working-directory: hiddify-core
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "f36157bd3b550f39e591776a34ad260c1330261d"
+          test "$(git rev-parse HEAD)" = "0a0d403af1491d57cfbeb03fce04c2a6f22d4728"
           git submodule status --recursive
           test -f platform/ffi/ffi.json
           grep -q '"java_package": "com.hiddify.core"' platform/ffi/ffi.json
@@ -93,7 +93,7 @@ jobs:
           sha256sum hiddify-core/bin/hiddify-core.aar | tee hiddify-core/bin/hiddify-core.aar.sha256
           {
             echo "GoatVPN commit: ${{ github.sha }}"
-            echo "Hiddify Core commit: f36157bd3b550f39e591776a34ad260c1330261d"
+            echo "Hiddify Core commit: 0a0d403af1491d57cfbeb03fce04c2a6f22d4728"
             echo "Go version: $(go version)"
             echo "NDK: 28.2.13676358"
             echo
@@ -104,10 +104,10 @@ jobs:
             cat /tmp/hiddify-core-native-libs.txt
           } > hiddify-core/bin/build-metadata.txt
 
-      - name: Upload pinned Hiddify Core AAR
+      - name: Upload Hiddify Next-matched Hiddify Core AAR
         uses: actions/upload-artifact@v4
         with:
-          name: hiddify-core-android-aar-f36157bd
+          name: hiddify-core-android-aar-0a0d403a
           path: |
             hiddify-core/bin/hiddify-core.aar
             hiddify-core/bin/hiddify-core.aar.sha256

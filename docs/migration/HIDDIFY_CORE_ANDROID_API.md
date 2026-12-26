@@ -2,7 +2,7 @@
 
 - GoatVPN branch: `update-test`
 - GoatVPN source commit used to produce the AAR: `e62c036353dc02789c5ff80b7e9f35f50ccf2aca`
-- Hiddify Core: `f36157bd3b550f39e591776a34ad260c1330261d`
+- Hiddify Core: `0a0d403af1491d57cfbeb03fce04c2a6f22d4728`
 - Artifact: `hiddify-core-android-aar-f36157bd`
 - Artifact ID: `17775307757`
 - AAR SHA-256 (from the AAR build): `f307f320bcab0d4127c761d12b22d181e70b137f74f54452c665ff9ad486d3c2`
@@ -59,7 +59,7 @@ Several callbacks and session types are part of the ABI. They must not be replac
 
 ## Confirmed profile input contract
 
-The pinned Core source at `platform/ffi/core.go` confirms that Android's
+The Hiddify Next-matched Core source at `platform/ffi/core.go` confirms that Android's
 `Start(configPath, configContent)` forwards the content to
 `hcore.StartService`. On this revision, the normal Start path calls
 `config.ReadSingOptions`, which unmarshals the content as sing-box JSON.
@@ -67,7 +67,7 @@ It does **not** call the user-profile parser for raw share links or Clash YAML.
 Passing `ss://...` directly to Start therefore fails JSON decoding with
 `invalid character 's' looking for beginning of value`.
 
-The parser at `v2/config/parser.go` is a separate API. GoatVPN's pinned-source
+The parser at `v2/config/parser.go` is a separate API. GoatVPN's Hiddify Next-matched-source
 build patch now exposes it through `HiddifyCoreKt.parseConfig(String)`. This
 extension calls `config.ParseConfig` and marshals the parsed `option.Options`
 back to JSON without applying Hiddify's final runtime builder a second time.
