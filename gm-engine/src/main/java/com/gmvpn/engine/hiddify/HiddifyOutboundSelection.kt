@@ -18,12 +18,10 @@ object HiddifyOutboundSelection {
         snapshot: OutboundGroupList,
         rootSelectorTag: String = ROOT_SELECTOR_TAG,
     ): OutboundInfo? {
+        val rootGroup = snapshot.items.firstOrNull { it.tag == rootSelectorTag } ?: return null
         val all = snapshot.items.flatMap { it.items }
         val byTag = all.associateBy { it.tag }
-        var currentTag = snapshot.items
-            .firstOrNull { it.tag == rootSelectorTag }
-            ?.selected
-            ?.takeIf { it.isNotBlank() }
+        var currentTag = rootGroup.selected.takeIf { it.isNotBlank() }
 
         val visited = mutableSetOf<String>()
         while (!currentTag.isNullOrBlank() && visited.add(currentTag)) {
@@ -35,7 +33,9 @@ object HiddifyOutboundSelection {
             currentTag = nestedTag
         }
 
-        return all.firstOrNull { it.isSelected && !it.isGroup }
-            ?: all.firstOrNull { it.isSelected }
+        // If the selector's selected tag is temporarily absent, fall back only
+        // to a member selected by that same root group, never another selector.
+        return rootGroup.items.firstOrNull { it.isSelected && !it.isGroup }
+            ?: rootGroup.items.firstOrNull { it.isSelected }
     }
 }

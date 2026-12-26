@@ -44,4 +44,20 @@ class HiddifyOutboundSelectionTest {
 
         assertNull(HiddifyOutboundSelection.selected(snapshot))
     }
+    @Test
+    fun neverFallsBackToASelectedMemberOfAnUnrelatedGroup() {
+        val snapshot = OutboundGroupList(
+            items = listOf(
+                OutboundGroup(tag = "select", selected = "", items = emptyList()),
+                OutboundGroup(
+                    tag = "unrelated",
+                    selected = "fast",
+                    items = listOf(OutboundInfo(tag = "fast", urlTestDelay = 1, isSelected = true)),
+                ),
+            ),
+        )
+
+        assertNull(HiddifyOutboundSelection.selected(snapshot))
+    }
+
 }
