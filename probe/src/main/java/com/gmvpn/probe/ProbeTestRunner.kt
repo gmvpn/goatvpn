@@ -260,7 +260,7 @@ class ProbeTestRunner(
                     ProbeFailureClassifier.explain(error.message ?: error.javaClass.simpleName)
                 )
                 if (healthDurationMs == null) healthDurationMs = elapsedSinceMs(healthStartedNs)
-            } else if (health?.status == "PASS" && speed == null) {
+            } else if (speed == null) {
                 speed = inconclusive(
                     "SPEED",
                     ProbeFailureClassifier.explain(error.message ?: error.javaClass.simpleName)
