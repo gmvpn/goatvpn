@@ -12,14 +12,14 @@ class ProbeSpeedPolicyTest {
         assertEquals(ProbeSpeedPolicy.PROXY_TARGET_BYTES, ProbeSpeedPolicy.DIRECT_CONTROL_TARGET_BYTES)
     }
 
-    @Test fun hiddifyCoreTimeoutFor512KiBIncludesStreamMargin() {
-        assertEquals(32_000L, ProbeSpeedPolicy.hiddifyTimeoutMillis(512L * 1024L))
-        assertEquals(40_000L, ProbeSpeedPolicy.hiddifyResultTimeoutMillis(512L * 1024L))
+    @Test fun hiddifyCoreTimeoutFor512KiBIncludesBothCorePhasesAndStreamMargin() {
+        assertEquals(62_000L, ProbeSpeedPolicy.hiddifyTimeoutMillis(512L * 1024L))
+        assertEquals(70_000L, ProbeSpeedPolicy.hiddifyResultTimeoutMillis(512L * 1024L))
     }
 
-    @Test fun hiddifyTimeoutScalesBy256KiBPerSecond() {
-        assertEquals(50_000L, ProbeSpeedPolicy.hiddifyTimeoutMillis(5L * 1024L * 1024L))
-        assertEquals(230_000L, ProbeSpeedPolicy.hiddifyTimeoutMillis(50L * 1024L * 1024L))
+    @Test fun hiddifyTimeoutScalesBy256KiBPerSecondAfterBothCorePhases() {
+        assertEquals(80_000L, ProbeSpeedPolicy.hiddifyTimeoutMillis(5L * 1024L * 1024L))
+        assertEquals(260_000L, ProbeSpeedPolicy.hiddifyTimeoutMillis(50L * 1024L * 1024L))
     }
 
     @Test fun exactlyHalfDoesNotPassButMoreThanHalfPasses() {
