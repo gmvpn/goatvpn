@@ -230,14 +230,24 @@ class ProbeTestRunner(
             ProbeCrashLog.mark(appContext, "CORE_TEST_READY id=$diagnosticId engine=${core.engine} port=${core.port}")
             requireNetworkReady()
             ProbeCrashLog.mark(appContext, "HEALTH_STAGE_STARTED id=$diagnosticId port=${core.port}")
-            val healthResult = runHealth(core.port, diagnosticId)
+            // An endpoint/HTTP Health failure is diagnostic, not a reason to
+            // skip the independent Core DownloadTest. Continue only while the
+            // Probe remains bound to its verified physical network.
+            val healthResult = try {
+                runHealth(core.port, diagnosticId)
+            } catch (error: Exception) {
+                requireNetworkReady()
+                inconclusive(
+                    "HEALTH",
+                    ProbeFailureClassifier.explain(error.message ?: error.javaClass.simpleName)
+                )
+            }
             health = healthResult
             healthDurationMs = elapsedSinceMs(healthStartedNs)
             ProbeCrashLog.mark(appContext, "HEALTH_STAGE_FINISHED id=$diagnosticId status=${healthResult.status} ttfbMs=${healthResult.ttfbMs} bytes=${healthResult.bytesRead} speedKbps=${healthResult.speedKbps} reason=${healthResult.reason?.take(400)}")
 
-            // Health and Speed are independent measurements. A failed Health
-            // endpoint must not hide whether the proxy can transfer data from
-            // the speed targets; keep the same core session and record both.
+            // Always run Speed independently of Health PASS/FAIL/INCONCLUSIVE.
+            // Network-binding loss remains fail-closed and aborts both stages.
             requireNetworkReady()
             val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
             if (remainingMs > 0L) {
@@ -265,7 +275,7 @@ class ProbeTestRunner(
                     ProbeFailureClassifier.explain(error.message ?: error.javaClass.simpleName)
                 )
                 if (healthDurationMs == null) healthDurationMs = elapsedSinceMs(healthStartedNs)
-            } else if (health?.status == "PASS" && speed == null) {
+            } else if (speed == null) {
                 speed = inconclusive(
                     "SPEED",
                     ProbeFailureClassifier.explain(error.message ?: error.javaClass.simpleName)
