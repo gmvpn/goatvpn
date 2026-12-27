@@ -104,7 +104,7 @@ class ProbeTestRunner(
         private const val MAX_TARGET_TRANSFER_MS = 35_000L
         private const val HARD_CONFIG_TIMEOUT_SECONDS = 120L
         private const val DOWNLOAD_CLOUDFLARE =
-            "https://speed.cloudflare.com/__down?bytes=262144"
+            ProbeSpeedPolicy.CLOUDFLARE_DOWNLOAD_URL
         private const val HEALTH_DOWNLOAD_CLOUDFLARE =
             "https://speed.cloudflare.com/__down?bytes=8192"
         private const val HEALTH_URL_PRIMARY = "https://www.gstatic.com/generate_204"
@@ -218,27 +218,38 @@ class ProbeTestRunner(
             ProbeCrashLog.mark(appContext, "CORE_TEST_READY id=$diagnosticId engine=${core.engine} port=${core.port}")
             requireNetworkReady()
             ProbeCrashLog.mark(appContext, "HEALTH_STAGE_STARTED id=$diagnosticId port=${core.port}")
-            val healthResult = runHealth(core.port, diagnosticId)
+            // Health is retained as an independent diagnostic stage. A failed
+            // Health endpoint must not suppress the separate proxy download test.
+            val healthResult = try {
+                runHealth(core.port, diagnosticId)
+            } catch (error: Exception) {
+                // Continue only if the direct network binding is still verified;
+                // network loss remains fail-closed and aborts both measurements.
+                requireNetworkReady()
+                inconclusive(
+                    "HEALTH",
+                    ProbeFailureClassifier.explain(error.message ?: error.javaClass.simpleName)
+                )
+            }
             health = healthResult
             healthDurationMs = elapsedSinceMs(healthStartedNs)
             ProbeCrashLog.mark(appContext, "HEALTH_STAGE_FINISHED id=$diagnosticId status=${healthResult.status} ttfbMs=${healthResult.ttfbMs} bytes=${healthResult.bytesRead} speedKbps=${healthResult.speedKbps} reason=${healthResult.reason?.take(400)}")
 
-            if (healthResult.status == "PASS") {
-                requireNetworkReady()
-                val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
-                if (remainingMs > 0L) {
-                    val speedStartedNs = System.nanoTime()
-                    try {
-                        ProbeCrashLog.mark(appContext, "SPEED_STAGE_STARTED port=${core.port}")
-                        speed = runSpeed(core.port)
-                        ProbeCrashLog.mark(appContext, "SPEED_STAGE_FINISHED status=${speed?.status} target=${speed?.selectedTarget} bytes=${speed?.bytesRead} speedKbps=${speed?.speedKbps} ttfbMs=${speed?.ttfbMs} reason=${speed?.reason?.take(400)}")
-                    } finally {
-                        speedDurationMs = elapsedSinceMs(speedStartedNs)
-                    }
-                } else {
-                    speed = inconclusive("SPEED", "Per-config 120-second timeout; Speed stage not started")
-                    speedDurationMs = 0L
+            // Always attempt Speed independently of the Health verdict.
+            requireNetworkReady()
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+            if (remainingMs > 0L) {
+                val speedStartedNs = System.nanoTime()
+                try {
+                    ProbeCrashLog.mark(appContext, "SPEED_STAGE_STARTED port=${core.port} healthStatus=${healthResult.status}")
+                    speed = runSpeed(core.port)
+                    ProbeCrashLog.mark(appContext, "SPEED_STAGE_FINISHED status=${speed?.status} target=${speed?.selectedTarget} bytes=${speed?.bytesRead} speedKbps=${speed?.speedKbps} ttfbMs=${speed?.ttfbMs} reason=${speed?.reason?.take(400)}")
+                } finally {
+                    speedDurationMs = elapsedSinceMs(speedStartedNs)
                 }
+            } else {
+                speed = inconclusive("SPEED", "Per-config 120-second timeout; Speed stage not started")
+                speedDurationMs = 0L
             }
         } catch (error: Exception) {
             Log.e(TAG, "PROBE_COMBINED_TEST_ERROR", error)
