@@ -11,6 +11,7 @@ class ProbeSpeedPolicyTest {
         assertEquals(512L * 1024L, ProbeSpeedPolicy.PROXY_TARGET_BYTES)
         assertEquals(ProbeSpeedPolicy.PROXY_TARGET_BYTES, ProbeSpeedPolicy.DIRECT_CONTROL_TARGET_BYTES)
         assertEquals("https://speed.cloudflare.com/__down?bytes=524288", ProbeSpeedPolicy.CLOUDFLARE_DOWNLOAD_URL)
+        assertEquals("https://speed.cloudflare.com/__down?bytes=524288", ProbeSpeedPolicy.CLOUDFLARE_DOWNLOAD_URL)
     }
 
     @Test fun completeTransferPassesEvenWhenItTakesLongerThanFiveSeconds() {
