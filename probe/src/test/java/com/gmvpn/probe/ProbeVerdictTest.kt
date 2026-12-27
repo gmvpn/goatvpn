@@ -21,10 +21,12 @@ class ProbeVerdictTest {
     }
 
     @Test
-    fun speedIsSkippedWhenHealthDoesNotPass() {
-        assertEquals("SKIPPED", ProbeVerdict.speed("FAIL", null))
-        assertEquals("SKIPPED", ProbeVerdict.speed("INCONCLUSIVE", null))
-        assertEquals("SKIPPED", ProbeVerdict.speed("UNKNOWN", "PASS"))
+    fun speedIsIndependentOfHealthVerdict() {
+        assertEquals("PASS", ProbeVerdict.speed("FAIL", "PASS"))
+        assertEquals("PASS", ProbeVerdict.speed("INCONCLUSIVE", "PASS"))
+        assertEquals("PASS", ProbeVerdict.speed("UNKNOWN", "PASS"))
+        assertEquals("FAIL", ProbeVerdict.speed("FAIL", "FAIL"))
+        assertEquals("INCONCLUSIVE", ProbeVerdict.speed("FAIL", null))
     }
 
     @Test

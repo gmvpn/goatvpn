@@ -14,13 +14,12 @@ internal object ProbeVerdict {
             else -> "INCONCLUSIVE"
         }
 
-    fun speed(healthStatus: String?, speedStatus: String?): String {
-        if (healthStatus?.uppercase() != "PASS") return "SKIPPED"
-        return when (speedStatus?.uppercase()) {
+    @Suppress("UNUSED_PARAMETER")
+    fun speed(healthStatus: String?, speedStatus: String?): String =
+        when (speedStatus?.uppercase()) {
             "PASS" -> "PASS"
             "FAIL" -> "FAIL"
             "INCONCLUSIVE" -> "INCONCLUSIVE"
             else -> "INCONCLUSIVE"
         }
-    }
 }

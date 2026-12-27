@@ -327,9 +327,9 @@ class ProbeForegroundService : Service() {
                                 )
                                 failure = networkFailure
                             } else if (health.status != "PASS") {
-                                failure = health.reason ?: "Health stage did not pass; Speed stage skipped"
+                                failure = health.reason ?: "Health stage did not pass; independent Speed result retained"
                             } else if (speed == null) {
-                                failure = "Health passed but Speed did not produce a result"
+                                failure = "Independent Speed stage did not produce a result"
                             }
                         } catch (error: Exception) {
                             failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
@@ -351,8 +351,8 @@ class ProbeForegroundService : Service() {
                             .put("health_status", health?.status ?: "INCONCLUSIVE")
                             .put("speed_status", speedStatus)
                             .put("speed_kbps", speed?.speedKbps ?: JSONObject.NULL)
-                            // PASS means the proxy completed the exact 256 KiB target.
-                            .put("speed_bytes", speed?.let { if (it.status == "PASS") 262144L else 0L } ?: JSONObject.NULL)
+                            // Record the actual proxy body bytes, including partial failed transfers.
+                            .put("speed_bytes", speed?.bytesRead ?: JSONObject.NULL)
                             .put("direct_speed_kbps", speed?.directSpeedKbps ?: health?.directSpeedKbps ?: JSONObject.NULL)
                             .put("health_ttfb_ms", health?.ttfbMs ?: JSONObject.NULL)
                             .put("speed_ttfb_ms", speed?.ttfbMs ?: JSONObject.NULL)
