@@ -303,7 +303,7 @@ class ProbeForegroundService : Service() {
                         val started = System.nanoTime()
                         ProbeCrashLog.mark(this, "PROBE_CONFIG_STARTED batch=${job.batchId} index=${nextIndex + 1}/${job.configs.size} jobId=${config.jobId}")
                         val queueWaitMs = (System.currentTimeMillis() - job.queuedAtEpochMs).coerceAtLeast(0L)
-                        val deadlineNs = started + TimeUnit.SECONDS.toNanos(120)
+                        val deadlineNs = started + TimeUnit.SECONDS.toNanos(210)
                         val networkSnapshot = controller.networkMetadataJson()
                         ProbeCrashLog.mark(this, "PROBE_CONFIG_NETWORK_SNAPSHOT batch=${job.batchId} jobId=${config.jobId} network=$networkSnapshot")
                         var health: ProbeTestRunner.Result? = null
