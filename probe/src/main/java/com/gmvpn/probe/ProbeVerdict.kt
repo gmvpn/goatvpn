@@ -22,5 +22,4 @@ internal object ProbeVerdict {
             "INCONCLUSIVE" -> "INCONCLUSIVE"
             else -> "INCONCLUSIVE"
         }
-    }
 }
