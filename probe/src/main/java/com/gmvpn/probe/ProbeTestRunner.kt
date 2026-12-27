@@ -109,7 +109,7 @@ class ProbeTestRunner(
         // Per-read inactivity timeout is distinct from the total target deadline.
         private const val TRANSFER_TIMEOUT_MS = 15_000
         private const val MAX_TARGET_TRANSFER_MS = 35_000L
-        private const val HARD_CONFIG_TIMEOUT_SECONDS = 120L
+        private const val HARD_CONFIG_TIMEOUT_SECONDS = 210L
         private const val DOWNLOAD_CLOUDFLARE =
             "https://speed.cloudflare.com/__down?bytes=524288"
         private const val HEALTH_DOWNLOAD_CLOUDFLARE =
@@ -257,13 +257,13 @@ class ProbeTestRunner(
                         appContext,
                         "SPEED_STAGE_STARTED port=${core.port} healthStatus=${healthResult.status} independent=true"
                     )
-                    speed = runSpeed(core)
-                    ProbeCrashLog.mark(appContext, "SPEED_STAGE_FINISHED status=${speed?.status} target=${speed?.selectedTarget} bytes=${speed?.bytesRead} speedKbps=${speed?.speedKbps} ttfbMs=${speed?.ttfbMs} reason=${speed?.reason?.take(400)}")
+                    speed = runSpeed(core, diagnosticId, remainingMs)
+                    ProbeCrashLog.mark(appContext, "SPEED_STAGE_FINISHED id=$diagnosticId status=${speed?.status} target=${speed?.selectedTarget} bytes=${speed?.bytesRead} speedKbps=${speed?.speedKbps} ttfbMs=${speed?.ttfbMs} reason=${speed?.reason?.take(400)}")
                 } finally {
                     speedDurationMs = elapsedSinceMs(speedStartedNs)
                 }
             } else {
-                speed = inconclusive("SPEED", "Per-config 120-second timeout; Speed stage not started")
+                speed = inconclusive("SPEED", "Per-config 210-second timeout; Speed stage not started")
                 speedDurationMs = 0L
             }
         } catch (error: Exception) {
@@ -370,7 +370,7 @@ class ProbeTestRunner(
             result = if (normalizedType == "HEALTH") {
                 runHealth(core.port, diagnosticId)
             } else {
-                runSpeed(core)
+                runSpeed(core, diagnosticId)
             }
         } catch (error: Exception) {
             Log.e(TAG, "PROBE_TEST_ERROR type=$normalizedType", error)
@@ -508,7 +508,11 @@ class ProbeTestRunner(
      * Probe keeps its combined Health + Speed verdict, but throughput is measured
      * by the pinned Hiddify Core DownloadTest RPC, not a second OkHttp proxy client.
      */
-    private fun runSpeed(core: CoreSession): Result {
+    private fun runSpeed(
+        core: CoreSession,
+        diagnosticId: String,
+        availableTimeoutMs: Long = TimeUnit.SECONDS.toMillis(HARD_CONFIG_TIMEOUT_SECONDS)
+    ): Result {
         requireNetworkReady()
         requireNetworkBindingReady()
         val socksHandshakeReady = isSocksReady(core.port)
@@ -523,16 +527,20 @@ class ProbeTestRunner(
             check(core.hiddifyRuntime != null) {
                 "Hiddify Core runtime session is unavailable for official DownloadTest"
             }
+            val requiredTimeoutMs = ProbeSpeedPolicy.hiddifyResultTimeoutMillis(PROXY_SPEED_BYTES)
+            val coreWaitTimeoutMs = minOf(requiredTimeoutMs, availableTimeoutMs.coerceAtLeast(1L))
+            ProbeCrashLog.mark(appContext, "SPEED_CORE_WAIT_BUDGET id=$diagnosticId requiredMs=$requiredTimeoutMs availableMs=$availableTimeoutMs selectedMs=$coreWaitTimeoutMs")
             hiddifyProbeCore.downloadSpeedTest(
                 sizeBytes = PROXY_SPEED_BYTES,
-                timeoutMillis = ProbeSpeedPolicy.hiddifyResultTimeoutMillis(PROXY_SPEED_BYTES)
+                timeoutMillis = coreWaitTimeoutMs,
+                diagnosticId = diagnosticId
             )
         } catch (error: InterruptedException) {
             Thread.currentThread().interrupt()
             throw error
         } catch (error: Exception) {
             coreRpcFailure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
-            ProbeCrashLog.recordException(appContext, "CORE_DOWNLOAD_TEST_FAILED category=${ProbeFailureClassifier.classify(coreRpcFailure)}", error)
+            ProbeCrashLog.recordException(appContext, "CORE_DOWNLOAD_TEST_FAILED id=$diagnosticId category=${ProbeFailureClassifier.classify(coreRpcFailure)}", error)
             null
         }
 
@@ -540,7 +548,7 @@ class ProbeTestRunner(
             val speedKbps = coreResult.bytesPerSecond / 1000.0
             ProbeCrashLog.mark(
                 appContext,
-                "SPEED_CORE_API_RESULT api=DownloadTest tag=${coreResult.outboundTag} " +
+                "SPEED_CORE_API_RESULT id=$diagnosticId api=DownloadTest tag=${coreResult.outboundTag} " +
                     "target=Cloudflare targetBytes=$PROXY_SPEED_BYTES bytesPerSecond=${coreResult.bytesPerSecond} " +
                     "speedKbps=$speedKbps parallel=1"
             )
@@ -569,7 +577,7 @@ class ProbeTestRunner(
                 val category = ProbeFailureClassifier.classify(detail)
                 ProbeCrashLog.mark(
                     appContext,
-                    "CORE_OUTBOUND_TEST_FAILED tag=${coreResult.outboundTag} category=$category detail=${detail.take(350)}"
+                    "CORE_OUTBOUND_TEST_FAILED id=$diagnosticId tag=${coreResult.outboundTag} category=$category detail=${detail.take(350)}"
                 )
                 "Hiddify Core DownloadTest failed for selected outbound ${coreResult.outboundTag} " +
                     ProbeFailureClassifier.explain(detail)
