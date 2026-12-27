@@ -1,13 +1,12 @@
 package com.gmvpn.probe
 
 /**
- * Probe acceptance is based exclusively on the proxy download measurement.
- * The legacy health argument remains for source compatibility but is ignored.
+ * Backend result contract: overall_status mirrors Health, while Speed is
+ * an independent measurement used by the publication eligibility policy.
  */
 internal object ProbeVerdict {
-    @Suppress("UNUSED_PARAMETER")
     fun overall(healthStatus: String?, speedStatus: String?): String =
-        when (speedStatus?.uppercase()) {
+        when (healthStatus?.uppercase()) {
             "PASS" -> "PASS"
             "FAIL" -> "FAIL"
             "INCONCLUSIVE" -> "INCONCLUSIVE"
@@ -16,5 +15,10 @@ internal object ProbeVerdict {
 
     @Suppress("UNUSED_PARAMETER")
     fun speed(healthStatus: String?, speedStatus: String?): String =
-        overall(null, speedStatus)
+        when (speedStatus?.uppercase()) {
+            "PASS" -> "PASS"
+            "FAIL" -> "FAIL"
+            "INCONCLUSIVE" -> "INCONCLUSIVE"
+            else -> "INCONCLUSIVE"
+        }
 }
