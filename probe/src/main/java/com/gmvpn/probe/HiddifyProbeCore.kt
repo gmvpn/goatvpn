@@ -268,7 +268,7 @@ internal class HiddifyProbeCore(
      * selected outbound and waits for its OutboundsInfo result. DownloadTest
      * returns immediately; the measured bytes/second arrive on the info stream.
      */
-    fun downloadSpeedTest(sizeBytes: Long, timeoutMillis: Long): DownloadSpeedResult =
+    fun downloadSpeedTest(sizeBytes: Long, timeoutMillis: Long, diagnosticId: String): DownloadSpeedResult =
         synchronized(processLock) {
             require(sizeBytes > 0L) { "Hiddify Core speed-test size must be positive" }
             require(timeoutMillis > 0L) { "Hiddify Core speed-test timeout must be positive" }
@@ -282,14 +282,15 @@ internal class HiddifyProbeCore(
                 }
             )
             val stream = rpc.openOutboundInfoStream(scope)
-            val logStream = rpc.openLogStream(scope, LogLevel.INFO)
+            val logStream = rpc.openLogStream(scope, LogLevel.DEBUG)
+            ProbeCrashLog.mark(app, "HIDDIFY_CORE_LOG_STREAM_STARTED id=$diagnosticId level=DEBUG")
             val logCollector = scope.launch(Dispatchers.IO) {
                 try {
                     logStream.begin()
                     for (entry in logStream.responses) {
                         val message = entry.message
-                        if (Regex("(?i)(download|speed|cloudflare|dial|connect|tls|dns|proxy|error|timeout)").containsMatchIn(message)) {
-                            ProbeCrashLog.recordHiddifyCoreLog(app, entry.level.toString(), entry.type.toString(), message)
+                        if (Regex("(?i)(download|speed|cloudflare|dial|connect|tls|dns|proxy|error|timeout|handshake|test of)").containsMatchIn(message)) {
+                            ProbeCrashLog.recordHiddifyCoreLog(app, entry.level.toString(), entry.type.toString(), "id=$diagnosticId phase=CORE_DOWNLOAD_TEST message=$message")
                         }
                     }
                     ProbeCrashLog.mark(app, "HIDDIFY_CORE_LOG_STREAM_CLOSED")
@@ -315,7 +316,7 @@ internal class HiddifyProbeCore(
                     }
                     ProbeCrashLog.mark(
                         app,
-                        "HIDDIFY_CORE_DOWNLOAD_TEST_STARTED tag=selected-proxy sizeBytes=$sizeBytes parallel=1 " +
+                        "HIDDIFY_CORE_DOWNLOAD_TEST_STARTED id=$diagnosticId tag=selected-proxy sizeBytes=$sizeBytes parallel=1 timeoutMs=$timeoutMillis " +
                             "rpcCode=${startResponse.code} rpcMessage=${startResponse.message.take(300)}"
                     )
 
@@ -357,7 +358,7 @@ internal class HiddifyProbeCore(
                             }.take(1600))
                         }
                         if (snapshot != lastSnapshot) {
-                            ProbeCrashLog.mark(app, "HIDDIFY_CORE_OUTBOUND_SNAPSHOT $snapshot")
+                            ProbeCrashLog.mark(app, "HIDDIFY_CORE_OUTBOUND_SNAPSHOT id=$diagnosticId elapsedMs=${TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - (deadlineNs - TimeUnit.MILLISECONDS.toNanos(timeoutMillis)))} $snapshot")
                             lastSnapshot = snapshot
                         }
                         if (selectedInfos.isEmpty()) continue
@@ -368,7 +369,7 @@ internal class HiddifyProbeCore(
                         if (completed != null && !pending) {
                             ProbeCrashLog.mark(
                                 app,
-                                "HIDDIFY_CORE_DOWNLOAD_TEST_FINISHED tag=${completed.tag} selected=true " +
+                                "HIDDIFY_CORE_DOWNLOAD_TEST_FINISHED id=$diagnosticId tag=${completed.tag} selected=true " +
                                     "bytesPerSecond=${completed.download_speed} sizeBytes=$sizeBytes " +
                                     "outboundError=${completed.error.take(350)}"
                             )
@@ -392,14 +393,16 @@ internal class HiddifyProbeCore(
                             )
                         }
                     }
-                    captureNativeStderr("download-test-timeout")
+                    ProbeCrashLog.mark(app, "HIDDIFY_CORE_DOWNLOAD_TEST_TIMEOUT id=$diagnosticId timeoutMs=$timeoutMillis lastSnapshot=${lastSnapshot.take(1200)}")
+                    captureNativeStderr("download-test-timeout id=$diagnosticId")
                     throw java.util.concurrent.TimeoutException(
-                        "Hiddify Core DownloadTest selected outbound result was not published within " +
+                        "Hiddify Core DownloadTest id=$diagnosticId selected outbound result was not published within " +
                             "${timeoutMillis} ms; lastSnapshot=${lastSnapshot.take(1200)}"
                     )
                 }
             } catch (error: Throwable) {
-                captureNativeStderr("download-test-exception type=${error.javaClass.simpleName}")
+                ProbeCrashLog.recordException(app, "HIDDIFY_CORE_DOWNLOAD_TEST_EXCEPTION id=$diagnosticId", error)
+                captureNativeStderr("download-test-exception id=$diagnosticId type=${error.javaClass.simpleName}")
                 throw error
             } finally {
                 logCollector.cancel()
