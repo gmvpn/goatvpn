@@ -5,7 +5,10 @@ import android.net.ConnectivityManager
 import android.net.DnsResolver
 import android.net.Network
 import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Build
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.Process
 import android.os.CancellationSignal
 import android.system.ErrnoException
@@ -49,7 +52,11 @@ internal class ProbeHiddifyPlatform(context: Context) : AutoCloseable {
     private val app = context.applicationContext
     private val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
     private val dnsTransport = ProbeHiddifyLocalDnsTransport { connectivity.boundNetworkForProcess }
-    private var defaultListener: Any? = null
+    @Volatile private var defaultListener: Any? = null
+    @Volatile private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var physicalNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var defaultMonitorThread: HandlerThread? = null
+    @Volatile private var lastPublishedInterface: String? = null
 
     val platform: PlatformInterface = Proxy.newProxyInstance(
         PlatformInterface::class.java.classLoader,
@@ -77,11 +84,14 @@ internal class ProbeHiddifyPlatform(context: Context) : AutoCloseable {
             "systemCertificates" -> systemCertificates()
             "startDefaultInterfaceMonitor" -> {
                 defaultListener = args?.firstOrNull()
-                publishDefaultInterface(defaultListener)
+                startDefaultInterfaceMonitor()
                 null
             }
             "closeDefaultInterfaceMonitor" -> {
-                if (defaultListener === args?.firstOrNull()) defaultListener = null
+                if (defaultListener === args?.firstOrNull()) {
+                    stopDefaultInterfaceMonitor()
+                    defaultListener = null
+                }
                 closeListener(args?.firstOrNull())
                 null
             }
@@ -170,28 +180,118 @@ internal class ProbeHiddifyPlatform(context: Context) : AutoCloseable {
         return ConnectionOwner(uid, packages.firstOrNull() ?: "", "", emptyList(), packages)
     }
 
-    private fun publishDefaultInterface(listener: Any?) {
+    private fun startDefaultInterfaceMonitor() {
+        if (defaultNetworkCallback != null || physicalNetworkCallback != null) {
+            refreshDefaultInterface("monitor-already-running")
+            return
+        }
+        val thread = HandlerThread("GMVPN-Probe-Hiddify-Network").apply { start() }
+        defaultMonitorThread = thread
+        val handler = Handler(thread.looper)
+        val defaultCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = refreshDefaultInterface("default-onAvailable:$network")
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                refreshDefaultInterface("default-capabilities:$network")
+            override fun onLost(network: Network) = refreshDefaultInterface("default-onLost:$network")
+        }
+        val physicalCallback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = refreshDefaultInterface("physical-onAvailable:$network")
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) =
+                refreshDefaultInterface("physical-capabilities:$network")
+            override fun onLost(network: Network) = refreshDefaultInterface("physical-onLost:$network")
+        }
+        defaultNetworkCallback = defaultCallback
+        physicalNetworkCallback = physicalCallback
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                connectivity.registerDefaultNetworkCallback(defaultCallback, handler)
+            } else {
+                connectivity.registerDefaultNetworkCallback(defaultCallback)
+            }
+            val request = NetworkRequest.Builder()
+                .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                connectivity.registerNetworkCallback(request, physicalCallback, handler)
+            } else {
+                connectivity.registerNetworkCallback(request, physicalCallback)
+            }
+            ProbeCrashLog.mark(app, "HIDDIFY_DEFAULT_INTERFACE_MONITOR_STARTED defaultAndPhysicalCallbacks=true processBoundNetworkOnly=true")
+            publishDefaultInterface(defaultListener, force = true, reason = "monitor-start")
+            scheduleDefaultInterfaceRefresh()
+        } catch (error: Exception) {
+            ProbeCrashLog.recordException(app, "HIDDIFY_DEFAULT_INTERFACE_MONITOR_START_FAILED", error)
+            stopDefaultInterfaceMonitor()
+        }
+    }
+
+    private fun scheduleDefaultInterfaceRefresh() {
+        val handler = defaultMonitorThread?.let { Handler(it.looper) } ?: return
+        handler.postDelayed({
+            if (defaultListener != null && defaultMonitorThread?.isAlive == true) {
+                publishDefaultInterface(defaultListener, force = false, reason = "bound-network-poll")
+                scheduleDefaultInterfaceRefresh()
+            }
+        }, 1_000L)
+    }
+
+    private fun refreshDefaultInterface(reason: String) {
+        val handler = defaultMonitorThread?.let { Handler(it.looper) }
+        val update = Runnable {
+            if (defaultListener != null) publishDefaultInterface(defaultListener, force = false, reason = reason)
+        }
+        if (handler != null) handler.post(update) else update.run()
+    }
+
+    private fun publishDefaultInterface(listener: Any?, force: Boolean, reason: String) {
         repeat(10) { attempt ->
+            // Always publish the physical Network bound to Probe, never a VPN/default route.
             val network = connectivity.boundNetworkForProcess
             val links = network?.let { runCatching { connectivity.getLinkProperties(it) }.getOrNull() }
             val caps = network?.let { runCatching { connectivity.getNetworkCapabilities(it) }.getOrNull() }
             val name = links?.interfaceName
             val index = name?.let { runCatching { NetworkInterface.getByName(it)?.index ?: 0 }.getOrDefault(0) } ?: 0
             if (!name.isNullOrBlank() && index > 0) {
-                runCatching {
-                    listener?.javaClass?.methods
-                        ?.firstOrNull { it.name == "updateDefaultInterface" && it.parameterTypes.size == 4 }
-                        ?.invoke(listener, name, index, caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false, false)
-                }.onFailure { Log.w(TAG, "PROBE_HIDDIFY_DEFAULT_INTERFACE_UPDATE_FAILED", it) }
+                val metered = caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) == false
+                val signature = "$network|$name|$index|$metered"
+                if (force || signature != lastPublishedInterface) {
+                    runCatching {
+                        listener?.javaClass?.methods
+                            ?.firstOrNull { it.name == "updateDefaultInterface" && it.parameterTypes.size == 4 }
+                            ?.invoke(listener, name, index, metered, false)
+                    }.onSuccess {
+                        lastPublishedInterface = signature
+                        ProbeCrashLog.mark(app, "HIDDIFY_DEFAULT_INTERFACE_UPDATED reason=$reason network=$network interface=$name index=$index metered=$metered")
+                    }.onFailure { Log.w(TAG, "PROBE_HIDDIFY_DEFAULT_INTERFACE_UPDATE_FAILED", it) }
+                }
                 return
             }
             if (attempt < 9) Thread.sleep(100L)
         }
-        runCatching {
-            listener?.javaClass?.methods
-                ?.firstOrNull { it.name == "updateDefaultInterface" && it.parameterTypes.size == 4 }
-                ?.invoke(listener, "", -1, false, false)
-        }.onFailure { Log.w(TAG, "PROBE_HIDDIFY_DEFAULT_INTERFACE_CLEAR_FAILED", it) }
+        if (lastPublishedInterface != null || force) {
+            runCatching {
+                listener?.javaClass?.methods
+                    ?.firstOrNull { it.name == "updateDefaultInterface" && it.parameterTypes.size == 4 }
+                    ?.invoke(listener, "", -1, false, false)
+            }.onSuccess {
+                lastPublishedInterface = null
+                ProbeCrashLog.mark(app, "HIDDIFY_DEFAULT_INTERFACE_CLEARED reason=$reason")
+            }.onFailure { Log.w(TAG, "PROBE_HIDDIFY_DEFAULT_INTERFACE_CLEAR_FAILED", it) }
+        }
+    }
+
+    private fun stopDefaultInterfaceMonitor() {
+        defaultNetworkCallback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
+        physicalNetworkCallback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
+        defaultNetworkCallback = null
+        physicalNetworkCallback = null
+        defaultMonitorThread?.quitSafely()
+        defaultMonitorThread = null
+        lastPublishedInterface = null
+        ProbeCrashLog.mark(app, "HIDDIFY_DEFAULT_INTERFACE_MONITOR_STOPPED")
     }
 
     private fun closeListener(listener: Any?) {
@@ -216,6 +316,7 @@ internal class ProbeHiddifyPlatform(context: Context) : AutoCloseable {
     }.getOrDefault(emptyList())
 
     override fun close() {
+        stopDefaultInterfaceMonitor()
         closeListener(defaultListener)
         defaultListener = null
     }
