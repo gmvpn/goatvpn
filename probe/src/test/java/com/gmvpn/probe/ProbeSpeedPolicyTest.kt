@@ -10,6 +10,7 @@ class ProbeSpeedPolicyTest {
     @Test fun directControlUsesTheSameTargetSizeAsProxySpeedTest() {
         assertEquals(512L * 1024L, ProbeSpeedPolicy.PROXY_TARGET_BYTES)
         assertEquals(ProbeSpeedPolicy.PROXY_TARGET_BYTES, ProbeSpeedPolicy.DIRECT_CONTROL_TARGET_BYTES)
+        assertEquals("https://speed.cloudflare.com/__down?bytes=524288", ProbeSpeedPolicy.CLOUDFLARE_DOWNLOAD_URL)
     }
 
     @Test fun completeTransferPassesEvenWhenItTakesLongerThanFiveSeconds() {
@@ -23,7 +24,7 @@ class ProbeSpeedPolicyTest {
     }
 
     @Test fun throughputUsesBodyDurationAndExcludesTtfb() {
-        assertEquals(64.0, ProbeSpeedPolicy.throughputKbps(512_000L, 4_000L)!!, 0.0001)
+        assertEquals(128.0, ProbeSpeedPolicy.throughputKbps(512_000L, 4_000L)!!, 0.0001)
     }
 
     @Test fun timeoutPartialThroughputUsesFullElapsedBodyDuration() {
