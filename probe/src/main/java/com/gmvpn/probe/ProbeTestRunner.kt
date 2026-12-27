@@ -513,7 +513,7 @@ class ProbeTestRunner(
                 "SPEED", "PASS", null, "CACHEFLY", secondary.speedKbps, null,
                 primary.speedKbps, secondary.speedKbps,
                 primary.bytes + secondary.bytes, secondary.ttfbMs,
-                "Cloudflare did not complete; CacheFly completed the 256 KiB speed test"
+                "Cloudflare did not complete; CacheFly completed the 512 KiB speed test"
             )
         }
 
@@ -524,7 +524,7 @@ class ProbeTestRunner(
             health204(HEALTH_URL_SECONDARY, null)
         ProbeCrashLog.mark(appContext, "DIRECT_CONTROL_START healthy204=$directHealthy bytes=$DIRECT_SPEED_BYTES")
         // Direct control uses the same URL and exact byte target as the best
-        // observed proxy target; the alternate endpoint is also measured at 256 KiB.
+        // observed proxy target; the alternate endpoint is also measured at 512 KiB.
         val directTargetUrl = if ((primary.speedKbps ?: 0.0) >= (secondary.speedKbps ?: 0.0)) {
             DOWNLOAD_CLOUDFLARE
         } else {
@@ -578,7 +578,7 @@ class ProbeTestRunner(
                 selected == "INCONCLUSIVE" ->
                     "Proxy targets did not complete and direct network control could not be verified: ${direct.reason}"
                 else ->
-                    "Neither proxy target completed 256 KiB while direct network internet was healthy; " +
+                    "Neither proxy target completed 512 KiB while direct network internet was healthy; " +
                         "Cloudflare=${primary.bytes}/${PROXY_SPEED_BYTES} bytes, ${primary.speedKbps} KB/s (${primary.reason}); " +
                         "CacheFly=${secondary.bytes}/${PROXY_SPEED_BYTES} bytes, ${secondary.speedKbps} KB/s (${secondary.reason})"
             }
