@@ -25,10 +25,10 @@ class HiddifyCoreProtoContractTest {
 
     @Test
     fun urlTestTimestampUsesGoogleTimestampWireEncoding() {
-        // Field 3 is google.protobuf.Timestamp; verify the exact wire round-trip.
-        val encodedTimestamp = byteArrayOf(0x1A, 0x04, 0x08, 0x01, 0x10, 0x00)
-        val decoded = OutboundInfo.ADAPTER.decode(encodedTimestamp)
-        assertArrayEquals(encodedTimestamp, OutboundInfo.ADAPTER.encode(decoded))
+        // Protobuf omits default scalar values: nanos=0 is not serialized.
+        val canonicalTimestamp = byteArrayOf(0x1A, 0x02, 0x08, 0x01)
+        val decoded = OutboundInfo.ADAPTER.decode(canonicalTimestamp)
+        assertArrayEquals(canonicalTimestamp, OutboundInfo.ADAPTER.encode(decoded))
     }
 
     @Test
