@@ -261,10 +261,10 @@ internal class ProbeHiddifyPlatform(context: Context) : AutoCloseable {
                     runCatching {
                         listener?.javaClass?.methods
                             ?.firstOrNull { it.name == "updateDefaultInterface" && it.parameterTypes.size == 4 }
-                            ?.invoke(listener, name, index, metered, false)
+                            ?.invoke(listener, name, index, false, false)
                     }.onSuccess {
                         lastPublishedInterface = signature
-                        ProbeCrashLog.mark(app, "HIDDIFY_DEFAULT_INTERFACE_UPDATED reason=$reason network=$network interface=$name index=$index metered=$metered")
+                        ProbeCrashLog.mark(app, "HIDDIFY_DEFAULT_INTERFACE_UPDATED reason=$reason network=$network interface=$name index=$index metered=$metered coreFlags=false,false")
                     }.onFailure { Log.w(TAG, "PROBE_HIDDIFY_DEFAULT_INTERFACE_UPDATE_FAILED", it) }
                 }
                 return
