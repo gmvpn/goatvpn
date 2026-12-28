@@ -11,6 +11,8 @@ import android.net.TelephonyNetworkSpecifier
 import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import org.json.JSONObject
 
@@ -33,6 +35,7 @@ class ProbeNetworkController(context: Context) {
     @Volatile private var defaultCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var stateListener: ((Boolean, String) -> Unit)? = null
     @Volatile private var selectionGeneration: Long = 0L
+    @Volatile private var usesBestMatchingNetworkCallback: Boolean = false
 
     @Synchronized
     fun requestNetwork(onState: (Boolean, String) -> Unit) {
@@ -72,23 +75,18 @@ class ProbeNetworkController(context: Context) {
 
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                evaluateAndBind(network, onState)
+                evaluateAndBind(network, onState, isBestMatching = usesBestMatchingNetworkCallback)
             }
 
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                evaluateAndBind(network, onState, caps)
+                evaluateAndBind(network, onState, caps, usesBestMatchingNetworkCallback)
             }
 
             override fun onLost(network: Network) {
                 if (!ProbeProcessOwnership.isCurrent(ownershipToken)) return
                 if (selectedNetwork == network || selectedNetwork == null) {
-                    ready = false
-                    selectedNetwork = null
-                    // Do not bind to null here: that could restore the default
-                    // route, including the user's personal VPN.
-                    Log.w(TAG, "DIRECT_NETWORK_LOST_FAIL_CLOSED")
-                    clearCallback()
-                    onState(false, "Direct Internet network lost; waiting to reacquire Wi-Fi or mobile data")
+                    Log.w(TAG, "DIRECT_NETWORK_LOST_FAIL_CLOSED network=$network bestMatching=$usesBestMatchingNetworkCallback")
+                    invalidateForDefaultHandover("Selected direct Internet network was lost: $network")
                 }
             }
 
@@ -103,8 +101,20 @@ class ProbeNetworkController(context: Context) {
 
         callback = networkCallback
         try {
-            connectivity.requestNetwork(request, networkCallback, NETWORK_REQUEST_TIMEOUT_MS)
-            ProbeCrashLog.mark(appContext, "DIRECT_NETWORK_REQUESTED transports=WIFI,CELLULAR vpnExcluded=true selection=android-default-network-followed")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // Android 12+: follow the single best matching non-VPN network, as Hiddify Next does.
+                // A plain requestNetwork callback can report Wi-Fi and cellular concurrently and
+                // leave selection dependent on callback arrival order.
+                usesBestMatchingNetworkCallback = true
+                connectivity.registerBestMatchingNetworkCallback(
+                    request, networkCallback, Handler(Looper.getMainLooper())
+                )
+                ProbeCrashLog.mark(appContext, "DIRECT_NETWORK_BEST_MATCH_CALLBACK_REGISTERED api=31+ transports=WIFI,CELLULAR vpnExcluded=true processBinding=true")
+            } else {
+                usesBestMatchingNetworkCallback = false
+                connectivity.requestNetwork(request, networkCallback, NETWORK_REQUEST_TIMEOUT_MS)
+                ProbeCrashLog.mark(appContext, "DIRECT_NETWORK_REQUESTED transports=WIFI,CELLULAR vpnExcluded=true selection=legacy-requestNetwork")
+            }
         } catch (error: Exception) {
             callback = null
             ready = false
@@ -117,7 +127,8 @@ class ProbeNetworkController(context: Context) {
     private fun evaluateAndBind(
         network: Network,
         onState: (Boolean, String) -> Unit,
-        suppliedCaps: NetworkCapabilities? = null
+        suppliedCaps: NetworkCapabilities? = null,
+        isBestMatching: Boolean = false
     ) {
         if (!ProbeProcessOwnership.isCurrent(ownershipToken)) {
             ProbeCrashLog.mark(appContext, "NETWORK_CALLBACK_IGNORED_STALE token=$ownershipToken")
@@ -156,12 +167,12 @@ class ProbeNetworkController(context: Context) {
         // process to one stable physical network for the entire test; prefer
         // Android's active default when it is an eligible direct network.
         val existing = selectedNetwork
-        if (existing != null && existing != network && isBoundAndVerified()) {
+        if (!isBestMatching && existing != null && existing != network && isBoundAndVerified()) {
             ProbeCrashLog.mark(appContext, "DIRECT_NETWORK_CANDIDATE_IGNORED alreadySelected=$existing candidate=$network")
             return
         }
         val preferred = connectivity.activeNetwork
-        if (selectedNetwork == null && preferred != null && preferred != network) {
+        if (!isBestMatching && selectedNetwork == null && preferred != null && preferred != network) {
             val preferredCaps = connectivity.getNetworkCapabilities(preferred)
             val preferredIsEligible = preferredCaps?.let {
                 (it.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
@@ -223,7 +234,6 @@ class ProbeNetworkController(context: Context) {
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-            (connectivity.activeNetwork == null || connectivity.activeNetwork == network || connectivity.getNetworkCapabilities(connectivity.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) &&
             connectivity.boundNetworkForProcess == network
         if (!valid) ready = false
         return valid && ready
@@ -238,12 +248,17 @@ class ProbeNetworkController(context: Context) {
         val processBound = network != null && connectivity.boundNetworkForProcess == network
         val vpnBypassed = caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) && !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
         val subId = subscriptionId(caps)
+        val active = connectivity.activeNetwork
+        val activeCaps = active?.let { connectivity.getNetworkCapabilities(it) }
         return JSONObject()
             .put("transport", transport)
             .put("process_bound", processBound)
             .put("vpn_bypassed", vpnBypassed)
             .put("internet_validated", caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true)
             .put("network_id", network?.toString() ?: JSONObject.NULL)
+            .put("active_network_id", active?.toString() ?: JSONObject.NULL)
+            .put("active_transport", activeCaps?.let { transportName(it) } ?: if (activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) "VPN" else "UNKNOWN")
+            .put("best_matching_selection", usesBestMatchingNetworkCallback)
             .put("interface_name", link?.interfaceName ?: JSONObject.NULL)
             .put("metered", caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) != true)
             .put("subscription_id", subId ?: JSONObject.NULL)
@@ -319,7 +334,7 @@ class ProbeNetworkController(context: Context) {
     }
     private fun readyMessage(): String {
         val caps = selectedNetwork?.let { connectivity.getNetworkCapabilities(it) }
-        return "Direct ${if (caps == null) "Internet" else transportName(caps)} verified; Probe process bound to non-VPN network"
+        return "Direct ${if (caps == null) "Internet" else transportName(caps)} verified; Probe bound to best matching non-VPN network"
     }
 
     private fun transportName(caps: NetworkCapabilities): String = when {
