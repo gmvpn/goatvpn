@@ -83,12 +83,12 @@ internal class HiddifyProbeCore(
         check(!poisoned) { "Previous Hiddify Probe Core state is unverified" }
         check(isNetworkReady()) { "Probe physical network is not ready before Hiddify setup" }
         setupLocked()
-        ProbeCrashLog.mark(app, "HIDDIFY_PROBE_RUNTIME_INITIALIZED setupPersistent=true activeProfile=§{activeProfileSha256 ?: "none"}")
+        ProbeCrashLog.mark(app, "HIDDIFY_PROBE_RUNTIME_INITIALIZED setupPersistent=true activeProfile=${activeProfileSha256 ?: "none"}")
     }
 
     fun markPoisoned(reason: String) {
         poisoned = true
-        ProbeCrashLog.mark(app, "HIDDIFY_PROBE_RUNTIME_POISONED reason=§{reason.take(400)}")
+        ProbeCrashLog.mark(app, "HIDDIFY_PROBE_RUNTIME_POISONED reason=${reason.take(400)}")
     }
 
     fun cancelStart() { runCatching { coreCancelStart() } }
