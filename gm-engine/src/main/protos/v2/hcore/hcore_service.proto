@@ -1,0 +1,132 @@
+syntax = "proto3";
+import "v2/hcommon/common.proto";
+package hcore;
+
+option go_package = "github.com/hiddify/hiddify-core/v2/hcore";
+option java_package = "com.hiddify.core.api.v2.hcore";
+import "v2/hcore/hcore.proto";
+
+service Core {
+  rpc Start (StartRequest) returns (CoreInfoResponse);
+  rpc CoreInfoListener (hcommon.Empty) returns (stream CoreInfoResponse);
+  rpc OutboundsInfo (hcommon.Empty) returns (stream OutboundGroupList);
+  rpc MainOutboundsInfo (hcommon.Empty) returns (stream OutboundGroupList);
+  rpc GetSystemInfo (hcommon.Empty) returns (SystemInfo);
+  rpc GetSystemInfoStream (hcommon.Empty) returns (stream SystemInfo);
+  rpc Setup (SetupRequest) returns (hcommon.Response);
+  rpc Parse (ParseRequest) returns (ParseResponse);
+  rpc ChangeHiddifySettings (ChangeHiddifySettingsRequest) returns (CoreInfoResponse);
+  //rpc GenerateConfig (GenerateConfigRequest) returns (GenerateConfigResponse);
+  rpc StartService (StartRequest) returns (CoreInfoResponse);
+  rpc Stop (hcommon.Empty) returns (CoreInfoResponse);
+  rpc Restart (StartRequest) returns (CoreInfoResponse);
+  // Apply the config to the running core without restarting it: outbounds, endpoints, inbounds
+  // (not TUN), DNS servers/rules/final and route rules/rule sets/final may change. Anything else,
+  // or a changed TUN inbound, returns HOT_RELOAD_FAILED and leaves the core running unchanged.
+  // When the core is stopped, it is started like Start.
+  rpc HotReload (StartRequest) returns (CoreInfoResponse);
+  rpc SelectOutbound (SelectOutboundRequest) returns (hcommon.Response);
+  rpc UrlTest (UrlTestRequest) returns (hcommon.Response);
+  rpc UrlTestActive (hcommon.Empty) returns (hcommon.Response);
+  // Measure the upload or download speed through a proxy, or each proxy of a group, at
+  // speed.cloudflare.com; the results come with the outbounds info (upload_speed, download_speed).
+  rpc UploadTest (SpeedTestRequest) returns (hcommon.Response);
+  rpc DownloadTest (SpeedTestRequest) returns (hcommon.Response);
+  // Forgets every speed test result, of this run and the earlier ones kept.
+  rpc ClearSpeedTests (hcommon.Empty) returns (hcommon.Response);
+  rpc GenerateWarpConfig (GenerateWarpConfigRequest) returns (WarpGenerationResponse);
+  rpc GetSystemProxyStatus (hcommon.Empty) returns (SystemProxyStatus);
+  rpc SetSystemProxyEnabled (SetSystemProxyEnabledRequest) returns (hcommon.Response);
+  rpc LogListener (LogRequest) returns (stream LogMessage); 
+  rpc Close (CloseRequest) returns (hcommon.Empty);
+  rpc GetLANIP (hcommon.Empty) returns (LANIPResponse);
+  // Whether this core process already has administrator/root rights (same token as the app).
+  rpc IsAdmin (hcommon.Empty) returns (IsAdminResponse);
+  // Windows/Linux: whether elevated admin_bgservice is required for this connect.
+  rpc NeedAdminBgService (NeedAdminBgServiceRequest) returns (NeedAdminBgServiceResponse);
+  // Windows/Linux: install/start admin_bgservice if needed and start the bg core until STARTED.
+  rpc EnsureAdminBgService (EnsureAdminBgServiceRequest) returns (stream EnsureAdminBgServiceEvent);
+  // The crash reports in this core's working directory: the archived ones (crash_reports,
+  // oom_reports) and the live stderr files that hold a crash, newest last.
+  rpc ListCrashReports (hcommon.Empty) returns (CrashReportList);
+  // A zip of this core's diagnostics: the crash, OOM and power reports, the stderr and core log
+  // files, the previous run's goroutines (a snapshot the core writes every minute while connected,
+  // kept aside at the next start), the running config with servers and secrets removed, and the
+  // files the request adds. Text is scrubbed of addresses, links and secrets. Returns the zip's
+  // path, and its bytes when the request asks for them (a core in another process, whose files the
+  // app cannot read).
+  rpc ExportDiagnostics (ExportDiagnosticsRequest) returns (ExportDiagnosticsResponse);
+  // Downloads a URL directly (not through the core's outbounds), with the TLS handshake of Chrome,
+  // so a server or a middlebox that drops other TLS clients still answers. Every download of the
+  // app goes through it. While connected, the app gives the connection's local port (proxy), or
+  // tells that a VPN runs (vpn); that way is tried first, so the download goes the way the user's
+  // other apps go and its name is looked up by the connection. When the direct download gets no answer: for a URL on GitHub (often
+  // blocked), the same file on jsDelivr (cdn.jsdelivr.net/gh/<user>/<repo>@<ref>/<path>) with the
+  // TLS ClientHello fragmented, then github_proxy when it is set; for any other https URL, the same
+  // URL with the ClientHello fragmented. A failed download is a response with its error set, not a
+  // gRPC error.
+  rpc FetchUrl (FetchUrlRequest) returns (FetchUrlResponse);
+  // Downloads a URL to a file, the ways FetchUrl tries, with no size limit, for large files such as
+  // an update of the app. Each way gives up after 30 s without data. Cancelling the call stops it.
+  rpc DownloadFile (DownloadFileRequest) returns (stream DownloadFileProgress);
+  // Starts a deep search on a proxy whose search for a way through gave up after its time
+  // (OutboundInfo.deep_search_available: WARP's endpoint scanner, Psiphon as the unblocker): no
+  // time limit and more workers, for hours maybe, at the cost of battery and CPU. The app asks the
+  // user first.
+  rpc StartDeepSearch (DeepSearchRequest) returns (hcommon.Response);
+  // Checks, through one proxy, whether services such as ChatGPT, Netflix or Google Search work and
+  // in which region they place it. Runs only when asked, for one proxy at a time (a group: the
+  // proxy it uses now). The report comes again as each service answers, the last one with done.
+  rpc CheckServices (ServiceCheckRequest) returns (stream ServiceCheckReport);
+  // encodify: write any text as Persian or English looking text, and back (method detected).
+  rpc EncodifyEncode (EncodifyEncodeRequest) returns (EncodifyEncodeResponse);
+  rpc EncodifyDecode (EncodifyDecodeRequest) returns (EncodifyDecodeResponse);
+  // Config encryption with the app key: encrypt, and inspect (protection, password, public key)
+  // without revealing the content.
+  rpc ConfigEncrypt (ConfigEncryptRequest) returns (ConfigEncryptResponse);
+  rpc ConfigInspect (ConfigInspectRequest) returns (ConfigInspectResponse);
+  // Forgets which proxies the user picked before (OutboundInfo.last_use), of this run and the
+  // earlier ones.
+  rpc ClearUsedMarks (hcommon.Empty) returns (hcommon.Response);
+  // Checks what the network lets through, from the device and without any proxy: plain HTTP (a
+  // login page answers instead), the system's DNS, DNS to public resolvers over UDP, TLS, QUIC and
+  // IPv6, then suggests the kind of protocol that can get out. Runs only when asked: a few
+  // seconds, about a dozen connections. Meant for when the VPN is off: while it is on, the probes
+  // may go through it. The report comes again as each check answers, the last one with done.
+  rpc NetworkCheck (hcommon.Empty) returns (stream NetworkCheckReport);
+  // Runs FilterNet (github.com/v7lthronyx1/filternet, by Aiden Azad) and returns its report: DNS,
+  // QUIC and DoQ, TLS (SNI) and HTTP filtering, Fastly and cloud provider blocks, and a speed test
+  // of domestic against international servers, with a verdict that tells a bad modem or antenna
+  // from the operator's filtering. The device's IP is hidden in the report. Up to a few minutes,
+  // a few dozen connections plus the speed test downloads; runs only when asked. Like NetworkCheck
+  // it uses no proxy and is meant for when the VPN is off. The progress comes as it runs, the last
+  // one with done and the HTML report.
+  rpc FilternetReport (FilternetReportRequest) returns (stream FilternetReportEvent);
+  // The connections the core carries, with the rule and outbounds each took and its traffic, sent
+  // again every interval while the core runs. Needs the Clash API (enable-clash-api), which keeps
+  // the list; the program of each connection needs find-process.
+  rpc ConnectionsListener (ConnectionsRequest) returns (stream ConnectionList);
+  // Closes one connection, or all of them.
+  rpc CloseConnection (CloseConnectionRequest) returns (hcommon.Response);
+  // Tells where a connection to a domain or an address would go, without opening it: what DNS
+  // answers and through which DNS rules and servers, then the route rule, the outbound and what
+  // each group selects now. The sniffer is assumed to find the domain. A failed test is a response
+  // with its error set, not a gRPC error.
+  rpc TestRoute (RouteTestRequest) returns (RouteTestResponse);
+  // Control of the running app from the command line (HiddifyCli app ...). The app listens with
+  // AppControlListener and answers each request with AppControlReply; the command line calls
+  // AppControl, which the core hands to the app and answers with the app's reply. The core only
+  // relays: the app decides, as when its own buttons are used.
+  rpc AppControlListener (hcommon.Empty) returns (stream AppControlRequest);
+  rpc AppControlReply (AppControlResponse) returns (hcommon.Empty);
+  rpc AppControl (AppControlRequest) returns (AppControlResponse);
+  // The version and the commit this core was built from, for the app's About page and reports.
+  rpc GetCoreVersion (hcommon.Empty) returns (CoreVersionResponse);
+  // Turns IPv4 forwarding off on the adapter EGRESS_FORWARDING_ON named, until the core stops, then
+  // tests the proxies again. It ends a mobile hotspot or a shared connection on that adapter, so the
+  // app calls it only when the user asks. Needs the administrator rights a VPN core has. A failure is
+  // a response with code FAILED, not a gRPC error.
+  rpc DisableEgressForwarding (hcommon.Empty) returns (hcommon.Response);
+}
+
+
