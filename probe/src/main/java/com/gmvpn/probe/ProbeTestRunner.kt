@@ -33,14 +33,15 @@ import okhttp3.Request
 class ProbeTestRunner(
     context: Context,
     private val isNetworkReady: () -> Boolean,
-    private val isNetworkBindingReady: () -> Boolean = isNetworkReady
+    private val isNetworkBindingReady: () -> Boolean = isNetworkReady,
+    private val networkMetadata: () -> String = { "{}" }
 ) {
     private val appContext = context.applicationContext
     private val coreExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "GMVPN-Probe-Core").apply { isDaemon = true } }
     private val corePoisoned: Boolean get() = PROCESS_CORE_POISONED.get() || !hiddifyProbeCore.canRun()
     @Volatile private var healthFailureDetails: String = ""
     private val activeDownloadCall = AtomicReference<Call?>(null)
-    private val hiddifyProbeCore = HiddifyProbeCore(appContext) { isNetworkBindingReady() }
+    private val hiddifyProbeCore = HiddifyProbeCore(appContext, { isNetworkBindingReady() }, networkMetadata)
 
     data class Result(
         val type: String,
@@ -543,7 +544,7 @@ class ProbeTestRunner(
             }
             val requiredTimeoutMs = ProbeSpeedPolicy.hiddifyResultTimeoutMillis(PROXY_SPEED_BYTES)
             val coreWaitTimeoutMs = minOf(requiredTimeoutMs, availableTimeoutMs.coerceAtLeast(1L))
-            ProbeCrashLog.mark(appContext, "SPEED_CORE_WAIT_BUDGET id=$diagnosticId requiredMs=$requiredTimeoutMs availableMs=$availableTimeoutMs selectedMs=$coreWaitTimeoutMs")
+            ProbeCrashLog.mark(appContext, "SPEED_CORE_WAIT_BUDGET id=$diagnosticId requiredMs=$requiredTimeoutMs availableMs=$availableTimeoutMs selectedMs=$coreWaitTimeoutMs network=${networkMetadata()}")
             hiddifyProbeCore.downloadSpeedTest(
                 sizeBytes = PROXY_SPEED_BYTES,
                 timeoutMillis = coreWaitTimeoutMs,
@@ -563,7 +564,7 @@ class ProbeTestRunner(
             ProbeCrashLog.mark(
                 appContext,
                 "SPEED_CORE_API_RESULT id=$diagnosticId api=DownloadTest tag=${coreResult.outboundTag} " +
-                    "target=Cloudflare targetBytes=$PROXY_SPEED_BYTES bytesPerSecond=${coreResult.bytesPerSecond} " +
+                    "target=Cloudflare targetBytes=$PROXY_SPEED_BYTES bytesPerSecond=${coreResult.bytesPerSecond} network=${networkMetadata()} " +
                     "speedKbps=$speedKbps parallel=1"
             )
             return Result(
@@ -601,7 +602,7 @@ class ProbeTestRunner(
         requireNetworkReady()
         ProbeCrashLog.mark(
             appContext,
-            "DIRECT_CONTROL_START bytes=$DIRECT_SPEED_BYTES policy=more-than-50-percent reason=core-speedtest-failed"
+            "DIRECT_CONTROL_START bytes=$DIRECT_SPEED_BYTES policy=more-than-50-percent reason=core-speedtest-failed network=${networkMetadata()}"
         )
         val directPrimary = download(DOWNLOAD_CLOUDFLARE, DIRECT_SPEED_BYTES, null)
         val direct = if (directPrimary.complete) {
@@ -618,7 +619,7 @@ class ProbeTestRunner(
         ProbeCrashLog.mark(
             appContext,
             "DIRECT_CONTROL_RESULT passed=$directHealthy speedKbps=${direct.speedKbps} " +
-                "bytes=${direct.bytes} ttfbMs=${direct.ttfbMs} reason=${direct.reason?.take(350)}"
+                "bytes=${direct.bytes} ttfbMs=${direct.ttfbMs} network=${networkMetadata()} reason=${direct.reason?.take(350)}"
         )
         val status = if (directHealthy) "FAIL" else "INCONCLUSIVE"
         return Result(
