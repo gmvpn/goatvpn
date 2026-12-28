@@ -1,0 +1,872 @@
+syntax = "proto3";
+import "v2/hcommon/common.proto";
+import "google/protobuf/timestamp.proto";
+
+package hcore;
+option go_package = "github.com/hiddify/hiddify-core/v2/hcore";
+option java_package = "com.hiddify.core.api.v2.hcore";
+
+
+// The lifecycle is owned by the core: STOPPED -> STARTING -> WAITING -> STARTED, and STOPPING
+// from any running state. A start is accepted only from STOPPED. While the core runs, its
+// monitoring moves it between WAITING, STARTED and NO_AVAILABLE_PROXIES.
+enum CoreStates {
+  STOPPED = 0;
+  // the background core is starting up completely
+  STARTING = 1;
+  // the core is up and at least one proxy has a positive ping; a lost ping moves it back to
+  // WAITING
+  STARTED = 2;
+  // a stop was requested: reported at once, and every queued start is dropped
+  STOPPING = 3;
+  // the running core is applying a new config (HotReload); traffic keeps flowing
+  HOT_RELOADING = 4;
+  // the core is up and no proxy has a ping yet (not tested, or the ping was lost); a positive
+  // ping moves it to STARTED
+  WAITING = 5;
+  // the core is up and every proxy was tested and timed out; not an error, a positive ping
+  // moves it to STARTED
+  NO_AVAILABLE_PROXIES = 6;
+}
+
+enum MessageType {
+  EMPTY=0;
+  EMPTY_CONFIGURATION = 1;
+  START_COMMAND_SERVER = 2;
+  CREATE_SERVICE = 3;
+  START_SERVICE = 4;
+  UNEXPECTED_ERROR = 5;
+  ALREADY_STARTED = 6;
+  ALREADY_STOPPED = 7;
+  INSTANCE_NOT_FOUND = 8;
+  INSTANCE_NOT_STOPPED = 9;
+  INSTANCE_NOT_STARTED = 10;
+  ERROR_BUILDING_CONFIG = 11;
+  ERROR_PARSING_CONFIG = 12;
+  ERROR_READING_CONFIG = 13;
+  ERROR_EXTENSION = 14;
+  // HotReload could not apply the config (e.g. the TUN inbound changed); the running core is
+  // unchanged, restart it to apply the config
+  HOT_RELOAD_FAILED = 15;
+  // With NO_AVAILABLE_PROXIES, on Windows in VPN mode: IPv4 forwarding is on for the network adapter
+  // the core's connections leave by (its name is the message), so Windows sends them back into the
+  // VPN. DisableEgressForwarding turns it off.
+  EGRESS_FORWARDING_ON = 16;
+}
+
+message CoreInfoResponse {
+  CoreStates core_state = 1;
+  MessageType message_type = 2;
+  string message = 3;
+}
+
+message StartRequest {
+  string config_path = 1;
+  string config_content = 2;  // Optional if configPath is not provided.
+  bool disable_memory_limit = 3;
+  bool delay_start = 4;
+  bool enable_old_command_server = 5;
+  bool enable_raw_config = 6;
+  string config_name = 7; 
+}
+
+
+enum SetupMode {
+    OLD = 0;
+    GRPC_NORMAL = 1;
+    GRPC_BACKGROUND = 2;
+    GRPC_NORMAL_INSECURE = 3;
+    GRPC_BACKGROUND_INSECURE = 4;
+}
+
+message CloseRequest {
+  SetupMode mode = 1;
+}
+// Define the message equivalent of SetupParameters
+message SetupRequest {
+    string base_path = 1;
+    string working_dir = 2;
+    string temp_dir = 3;
+    int64 flutter_status_port = 4;
+    string listen = 5;
+    string secret = 6;
+    bool debug = 7;
+    SetupMode mode = 8;
+    bool fix_android_stack = 9;
+}
+
+message SystemInfo {
+  int64 memory = 1;
+  int32 goroutines = 2;
+  int32 connections_in = 3;
+  int32 connections_out = 4;
+  bool traffic_available = 5;
+  int64 uplink = 6;
+  int64 downlink = 7;
+  int64 uplink_total = 8;
+  int64 downlink_total = 9;
+  string current_outbound = 10;
+  string current_profile = 11;
+}
+
+// Connection state of an outbound or endpoint (mirrors adapter.Status).
+enum Status {
+  READY = 0;
+  CONNECTING = 1;
+  RECONNECTING = 2;
+  SEARCHING = 3;
+  FAILED = 4;
+  REGISTERING = 5;
+}
+
+message OutboundInfo {
+  string tag = 1;
+  string type = 2;
+  google.protobuf.Timestamp url_test_time = 3;
+  int32 url_test_delay = 4;
+  optional IpInfo ipinfo = 5;
+  bool is_selected = 6;
+  bool is_group = 7;
+  optional string group_selected_tag=13;
+  optional string group_selected_tag_display=14;
+  bool is_secure = 8; // something encrypts its traffic and checks the server: its own encryption, verified or pinned TLS, or REALITY; a group is secure
+  bool is_visible = 9;
+  uint32 port = 10;
+  string host = 11;
+  string tag_display = 12;
+  int64 upload = 15;
+  int64 download = 16;
+  string detour = 17;
+  Status status = 18; // ready / connecting / registering / … (outbound or endpoint)
+  int64 upload_speed = 19; // bytes a second the last upload test reached; 0 untested, -1 failed
+  bool upload_testing = 20; // an upload test runs through it now
+  int64 download_speed = 21; // bytes a second the last download test reached; 0 untested, -1 failed
+  bool download_testing = 22; // a download test runs through it now
+  bool upload_speed_cached = 23; // upload_speed is from an earlier run, kept until a new test
+  bool download_speed_cached = 24; // download_speed is from an earlier run, kept until a new test
+  string error = 25; // why it failed: the error of its last URL test, or why it is not ready (WARP, MASQUE); empty when it works or does not say
+  int32 sort_delay = 26; // what to sort by: url_test_delay, or the delay cached from the previous run, which is not shown; 0 untested
+  bool resting = 27; // keep top left it at rest: not loaded, not tested and not used, until it is selected, tested by its tag or pinned
+  string insecure_reason = 28; // why is_secure is false: plaintext, no_cipher, weak_cipher or tls_insecure (sing-box C.Insecure*); empty for a secure proxy or a group
+  bool deep_search_available = 29; // its search for a way through (WARP endpoint, Psiphon CDN edge) found nothing in its time; StartDeepSearch searches on, for hours maybe
+  repeated ServerUpgrade needs_upgrade = 30; // the compatibility paths it takes whose warning has started: its server needs an upgrade before they are removed
+  int64 last_use = 31; // when the user last picked it in a selector (SelectOutbound), in this run or an earlier one, in Unix milliseconds; 0 never. Kept by what it connects to, like its speeds, until ClearUsedMarks; a group never has one
+  optional IpInfo server_ipinfo = 32; // where its server is, the address it connects to: its entry; ipinfo is its exit. Unset until looked up, and for a group or a proxy without a single server
+  bool upload_queued = 33; // an upload test of it waits for its turn: for a free slot (a few run at once) or for its download test to end; upload_testing once it runs
+  bool download_queued = 34; // a download test of it waits for its turn, as upload_queued
+}
+
+// ServerUpgrade is a compatibility path (hiddify-sing-box hiddify/sunset) that a proxy takes because
+// its server has not caught up with a client update. The app warns the user from warn_from, and the
+// path is off from remove_at: the server stops working unless it is upgraded.
+message ServerUpgrade {
+  string id = 1; // the change, which the app words: reality_classical_key_share
+  google.protobuf.Timestamp warn_from = 2;
+  google.protobuf.Timestamp remove_at = 3;
+}
+
+message IpInfo {
+    string ip = 1 [json_name = "ip"];                        // The IP address.
+    string country_code = 2 [json_name = "country_code"];    // The country code.
+    string region = 3 [json_name = "region"];                // The region (optional).
+    string city = 4 [json_name = "city"];                    // The city (optional).
+    int32 asn = 5 [json_name = "asn"];                       // The Autonomous System Number (optional).
+    string org = 6 [json_name = "org"];                      // The organization (optional).
+    double latitude = 7 [json_name = "latitude"];            // The latitude (optional).
+    double longitude = 8 [json_name = "longitude"];          // The longitude (optional).
+    string postal_code = 9 [json_name = "postal_code"];      // The postal code (optional).
+    bool from_cache = 10 [json_name = "from_cache"];         // Of a previous run, not looked up in this one yet; it may have changed.
+}
+message OutboundGroup {
+  string tag = 1;
+  string type = 2;
+  string selected=3;
+  bool selectable=4;
+  bool Is_expand=5;
+  repeated OutboundInfo items = 6;
+  bool keep_top_picking = 7; // keep top still goes through the proxies: which of them stay in use is not settled
+}
+message OutboundGroupList{
+  repeated OutboundGroup items = 1;
+  optional OutboundInfo chain_hop = 2; // main list only: the extra security / unblocker hop the traffic goes through now
+}
+
+message WarpAccount {
+  string account_id = 1;
+  string access_token = 2;
+}
+
+message WarpWireguardConfig {
+  string private_key = 1 [json_name = "private-key"];
+  string local_address_ipv4 = 2 [json_name = "local-address-ipv4"];
+  string local_address_ipv6 = 3 [json_name = "local-address-ipv6"];
+  string peer_public_key = 4 [json_name = "peer-public-key"];
+  string client_id=5 [json_name = "client-id"];
+}
+
+message WarpGenerationResponse {
+  WarpAccount account = 1;
+  string log = 2;
+  WarpWireguardConfig config = 3;
+}
+
+message SystemProxyStatus {
+  bool available = 1;
+  bool enabled = 2;
+}
+
+message ParseRequest {
+  string content = 1; 
+  string config_path = 2; 
+  string temp_path = 3; 
+  bool debug = 4;
+  // This device's HWID: an encodify text locked for this device opens with it.
+  string hwid = 5;
+  // A password for an encodify text locked with one; with unlock, the decryption password of an
+  // encrypted config.
+  string password = 6;
+  // Turn an encrypted config into a plain one: it opens only with its decryption password.
+  bool unlock = 7;
+}
+
+// How a profile's content is protected (config encryption with the app key).
+enum Protection {
+  PROTECTION_NONE = 0;
+  // sensitive values are "enc:..." strings; the rest is readable and editable
+  PROTECTION_FIELDS = 1;
+  // the whole content is encrypted: no edit, no share, not written in plain anywhere
+  PROTECTION_FULL = 2;
+}
+
+message ParseResponse {
+  hcommon.ResponseCode response_code = 1;
+  // the stored config; empty for PROTECTION_FULL
+  string content = 2;  
+  string message = 3;
+  Protection protection = 4;
+  // the config has a decryption password, so it can be unlocked
+  bool has_password = 5;
+  // the content is locked (an encodify password, or a wrong decryption password for unlock)
+  bool need_password = 6;
+  // how many links of the content could not be read and are not in the config, and why the first of
+  // them; the reason holds no part of the link
+  int32 skipped_links = 7;
+  string skipped_reason = 8;
+}
+
+message EncodifyEncodeRequest {
+  bytes content = 1;
+  // letters, mini, compact, sentence, stealth or zwc; empty = letters
+  string method = 2;
+  // fa or en; empty = fa
+  string lang = 3;
+  // a light password, or the recipient's HWID; empty = no lock
+  string secret = 4;
+  // cover text for stealth and zwc
+  string carrier = 5;
+}
+
+message EncodifyEncodeResponse {
+  string text = 1;
+  string error = 2;
+}
+
+message EncodifyDecodeRequest {
+  string text = 1;
+  // tried in order on a locked text, for example the HWID, then a password
+  repeated string secrets = 2;
+}
+
+enum EncodifyStatus {
+  ENCODIFY_NOT_ENCODED = 0;
+  ENCODIFY_DECODED = 1;
+  ENCODIFY_NEED_PASSWORD = 2;
+}
+
+message EncodifyDecodeResponse {
+  EncodifyStatus status = 1;
+  bytes content = 2;
+  string method = 3;
+  string lang = 4;
+  bool locked = 5;
+}
+
+message ConfigEncryptRequest {
+  bytes content = 1;
+  // fields (sensitive values of a sing-box JSON config) or full
+  string mode = 2;
+  // optional decryption password
+  string password = 3;
+  // empty = this app's public key
+  string public_key = 4;
+}
+
+message ConfigEncryptResponse {
+  string content = 1;
+  string error = 2;
+}
+
+message ConfigInspectRequest {
+  bytes content = 1;
+}
+
+message ConfigInspectResponse {
+  Protection protection = 1;
+  bool has_password = 2;
+  // this build can run configs encrypted for the app
+  bool can_open = 3;
+  // a fully encrypted content that holds a subscription link
+  bool is_link = 4;
+  // the app public key to encrypt configs with
+  string public_key = 5;
+  string error = 6;
+}
+
+message ChangeHiddifySettingsRequest {
+  string hiddify_settings_json = 1;
+}
+
+message GenerateConfigRequest {
+  string path = 1;
+  string temp_path = 2;
+  bool debug = 3;
+}
+
+message GenerateConfigResponse {
+  string config_content = 1;
+}
+
+
+
+message SelectOutboundRequest {
+  string group_tag = 1;
+  string outbound_tag = 2;
+}
+
+message DeepSearchRequest {
+  string tag = 1; // the proxy whose deep_search_available is set
+}
+
+message UrlTestRequest {
+  string tag = 1;
+  repeated string tags = 2; // instead of tag: these proxies, a few at a time, also the ones keep top left at rest
+}
+
+message SpeedTestRequest {
+  string tag = 1; // a proxy, or a group: each of its proxies; none: the proxy the selection uses
+  int64 size = 2; // bytes to move through each; 1 MB when 0, at most 50 MB
+  int32 parallel = 3; // how many proxies to measure at once; 1 when 0, at most 10. More end sooner, but share the link, so each shows less than it can
+}
+
+message GenerateWarpConfigRequest {
+  string license_key = 1;
+  string account_id = 2;
+  string access_token = 3;
+}
+
+message SetSystemProxyEnabledRequest {
+  bool is_enabled = 1;
+  // Where the system proxy points (host:port), when enabling: the local proxy of a core that runs
+  // as root and cannot set the user's system proxy itself.
+  string address = 2;
+  bool support_socks = 3;
+}
+
+enum LogLevel {
+  TRACE = 0; 
+  DEBUG = 1;
+  INFO = 2;
+  WARNING = 3;
+  ERROR = 4;
+  FATAL = 5;
+}
+enum LogType {
+  CORE = 0;
+  SERVICE = 1;
+  CONFIG = 2;
+  SINGBOX = 3; // a line of sing-box itself (connections, DNS, routing), with its own level
+}
+message LogMessage {
+  LogLevel level = 1;
+  LogType type = 2;
+  string message = 3;
+  google.protobuf.Timestamp time = 4;
+}
+
+message LogRequest {
+  LogLevel level = 1;
+}
+
+message StopRequest{
+}
+
+message CrashReport {
+  string name = 1;        // the report directory or file name
+  string crashed_at = 2;  // RFC 3339
+  string source = 3;      // crash_reports, oom_reports, or the live file name
+  bool is_crash = 4;      // the content is a crash (panic, fatal error, signal), not other stderr output
+}
+
+message CrashReportList {
+  repeated CrashReport reports = 1;
+}
+
+message ExportDiagnosticsRequest {
+  string destination_path = 1;         // where to write the zip; empty is a file in the temp directory
+  map<string, bytes> extra_files = 2;  // more files for the zip's sensitive part, by name (the app's logs, another core's dump)
+  bool inline = 3;                     // also return the zip's bytes
+  // leave the sensitive part (config, logs, crashes, extra files) in the clear: for the user to
+  // look at, or for a zip that goes inside another core's report, which encrypts it
+  bool unencrypted = 4;
+  // more files for the zip that are not sensitive, kept readable outside the encrypted part (the
+  // app's own exceptions with their stack traces)
+  map<string, bytes> generic_files = 5;
+}
+
+message ExportDiagnosticsResponse {
+  string path = 1;
+  bytes content = 2;
+  // the sensitive part is sensitive.encrypted.age, encrypted to the build's diagnostics key; false
+  // when it was asked unencrypted or the build has no key
+  bool encrypted = 3;
+}
+
+message LANIPResponse {
+  string ip = 1;
+}
+
+message IsAdminResponse {
+  // True when the core process runs as Administrator (Windows) or root (Unix).
+  bool is_admin = 1;
+}
+
+message CoreVersionResponse {
+  // The release version set at build time (CODE_VERSION), "unknown" when not set.
+  string version = 1;
+  // The hiddify-core commit, 7 characters; "-dirty" when the tree had uncommitted changes.
+  string commit = 2;
+}
+
+// --- admin_bgservice (Windows/Linux elevated background core) ---
+
+enum AdminPreference {
+  ADMIN_PREFERENCE_UNSET = 0;
+  ADMIN_PREFERENCE_PREFER_ADMIN = 1;
+  ADMIN_PREFERENCE_PREFER_NO_ADMIN = 2;
+}
+
+enum AdminBgServiceDecision {
+  ADMIN_BG_SERVICE_NO = 0;
+  ADMIN_BG_SERVICE_ALREADY_CONNECTED = 1;
+  ADMIN_BG_SERVICE_NEEDS_ADMIN = 2;
+  ADMIN_BG_SERVICE_OPTIONAL_PROXY_NEED_ADMIN = 3;
+}
+
+enum EnsureAdminBgServiceProgress {
+  ENSURE_ADMIN_BG_WAITING_FOR_ELEVATION = 0;
+  ENSURE_ADMIN_BG_SERVICE_STARTING = 1;
+  ENSURE_ADMIN_BG_SERVICE_CONNECTED = 2;
+  ENSURE_ADMIN_BG_FAILED_PERMISSION_DENIED = 3;
+  ENSURE_ADMIN_BG_FAILED_OTHER = 4;
+}
+
+message AdminNeededProxy {
+  string tag = 1;
+  string summary = 2;
+  string detail = 3;
+}
+
+message NeedAdminBgServiceRequest {
+  // proxy | system-proxy | vpn
+  string service_mode = 1;
+  string hiddify_settings_json = 2;
+  AdminPreference admin_preference = 3;
+  // True after an in-process start failed with a privilege error.
+  bool privilege_error_remembered = 4;
+}
+
+message NeedAdminBgServiceResponse {
+  AdminBgServiceDecision decision = 1;
+  repeated AdminNeededProxy admin_needed_proxies = 2;
+}
+
+message EnsureAdminBgServiceRequest {
+  string config_content = 1;
+  string config_name = 2;
+  string settings_json = 3;
+  map<string, bytes> resources = 4;
+  bool disable_memory_limit = 5;
+  int32 owner_pid = 6;
+  // Absolute path to this app's HiddifyCli / HiddifyCli.exe (used for elevate install).
+  string cli_path = 7;
+  string owner_user = 8;
+  // Runs the engine without its TUN: a proxy mode whose profile needs administrator rights.
+  bool proxy_only = 9;
+}
+
+message EnsureAdminBgServiceEvent {
+  EnsureAdminBgServiceProgress progress = 1;
+  string message = 2;
+  uint32 service_port = 3;
+}
+
+message FetchUrlRequest {
+  // http or https
+  string url = 1;
+  // Sent as is: servers pick the format of a subscription by it.
+  string user_agent = 2;
+  // For the whole download, redirects included; 0 for the default (30 s).
+  int32 timeout_ms = 3;
+  // Sent with the request as they are, such as the device id (x-hwid) a panel limits devices by.
+  repeated HttpHeader headers = 4;
+  // A GitHub proxy (a mirror that takes the whole GitHub URL after its own address,
+  // https://mirror.example/https://raw.githubusercontent.com/...); empty for none. The last way for
+  // a URL on GitHub, see FetchUrl.
+  string github_proxy = 5;
+  // The running connection's local SOCKS5 port, socks5://user:password@127.0.0.1:port (the user
+  // info only when the port asks for it); empty when not connected. The first way when given: the
+  // download goes where the user's other apps go, and the name is looked up by the connection, not
+  // by this device. Proxy and system proxy mode; in VPN mode, vpn instead.
+  string proxy = 6;
+  // The running connection is a VPN of this device; false when not connected. The first way then
+  // goes through it without a local port: through its engine when that runs in this process
+  // (Android, which leaves the app out of its own VPN), else directly, the VPN carrying the
+  // connection, with the name looked up by a DNS query sent into the VPN (the connection's DNS,
+  // not the device's).
+  bool vpn = 7;
+  // For a subscription: other clients to ask as when the answer to user_agent has fewer than 3
+  // usable proxies, none, or is refused (4xx, but 401, 407 and 429). The answer with the most usable
+  // proxies is returned, that of user_agent on a tie. Empty to ask as user_agent only.
+  repeated string other_user_agents = 8;
+}
+
+message HttpHeader {
+  // lower case
+  string name = 1;
+  string value = 2;
+}
+
+// Why a download got no answer from the server, for the app to tell the user what to try.
+enum FetchUrlError {
+  FETCH_URL_ERROR_NONE = 0;
+  // no answer in time: the server is down, or the network drops its packets
+  FETCH_URL_ERROR_TIMEOUT = 1;
+  // the server's name was not found
+  FETCH_URL_ERROR_DNS = 2;
+  // nothing listens at the server's address and port
+  FETCH_URL_ERROR_REFUSED = 3;
+  // the connection was cut while it was set up, often by a filter
+  FETCH_URL_ERROR_RESET = 4;
+  // the device has no route to the server: it is offline
+  FETCH_URL_ERROR_UNREACHABLE = 5;
+  // the TLS handshake failed
+  FETCH_URL_ERROR_TLS = 6;
+  // the server's certificate is not valid for it
+  FETCH_URL_ERROR_CERTIFICATE = 7;
+  FETCH_URL_ERROR_OTHER = 8;
+  // the body is over the 16 MiB limit
+  FETCH_URL_ERROR_TOO_LARGE = 9;
+}
+
+message FetchUrlResponse {
+  // 0 when there is an error
+  int32 status_code = 1;
+  // One entry per value: a header sent twice comes twice.
+  repeated HttpHeader headers = 2;
+  bytes body = 3;
+  FetchUrlError error = 4;
+  // the error in technical words, without the URL (it carries the user's token)
+  string error_detail = 5;
+  // How the body came: "direct", "fragment" (directly, with the TLS ClientHello fragmented),
+  // "jsdelivr" or "github-proxy"; empty on an error. After more than one way, the error is that of
+  // the direct download and error_detail tells every way tried.
+  string via = 6;
+}
+
+message ServiceCheckRequest {
+  string tag = 1; // a proxy, or a group: the proxy it uses now; none: the proxy the selection uses
+}
+
+enum ServiceCategory {
+  SERVICE_CATEGORY_AI = 0;
+  SERVICE_CATEGORY_STREAMING = 1;
+  SERVICE_CATEGORY_SOCIAL = 2;
+  // whether sites take the proxy's address for a bot or a proxy
+  SERVICE_CATEGORY_IP_REPUTATION = 3;
+}
+
+enum ServiceStatus {
+  SERVICE_STATUS_CHECKING = 0;
+  SERVICE_STATUS_AVAILABLE = 1;
+  // works in part: Netflix originals only, a datacenter address
+  SERVICE_STATUS_PARTIAL = 2;
+  // the service refuses the proxy's region or address
+  SERVICE_STATUS_BLOCKED = 3;
+  // it answered in a way the check does not know
+  SERVICE_STATUS_UNKNOWN = 4;
+  // no answer through the proxy
+  SERVICE_STATUS_FAILED = 5;
+}
+
+message ServiceCheckResult {
+  string id = 1; // chatgpt, claude, gemini, grok, copilot, antigravity, notebooklm, qwen, meta_ai, netflix, youtube_premium, youtube_music, spotify, prime_video, tiktok, discord, telegram, google_search, wikipedia_editing, steam, playstation, ip_type
+  ServiceCategory category = 2;
+  ServiceStatus status = 3;
+  string region = 4; // the country the service places the proxy in, ISO 3166 alpha-2 upper case; empty when unknown
+  string detail = 5; // in technical English: why it is blocked or unknown, or what partial means
+  string about = 6; // in technical English: what the check asks and what it reads in the answers
+  repeated ServiceCheckStep steps = 7; // the requests the check made, in order, once it answered
+}
+
+// One request a service check made through the proxy, and what came back.
+message ServiceCheckStep {
+  string url = 1;
+  int32 code = 2; // the HTTP status; 0 when nothing came back
+  string location = 3; // where a redirect that was not followed points
+  repeated string redirects = 4; // the addresses the redirects that were followed went through, in order
+  int64 duration_ms = 5;
+  string error = 6; // why nothing came back
+  int64 size = 7; // bytes of the body read
+  string content_type = 8;
+  string server = 9; // the Server header: cloudflare, a CDN, the service's own
+  repeated string found = 10; // the text in the answer the verdict rests on
+  string excerpt = 11; // the start of a short text or JSON answer
+  string method = 12; // GET or POST; empty from an older core, which only showed GET
+}
+
+message ServiceCheckReport {
+  string tag = 1; // the proxy the checks went through
+  repeated ServiceCheckResult results = 2; // every service, in a fixed order, checking until it answers
+  bool done = 3;
+  string ip = 4; // the address the services see, when found
+  ServiceCheckAddress address = 5; // what is known of that address, when found
+}
+
+// The address the services see: the proxy's exit, as a geolocation service knows it. The services
+// that go by the address's country (Gemini, Antigravity) take it from here.
+message ServiceCheckAddress {
+  string ip = 1;
+  string country_code = 2; // ISO 3166 alpha-2 upper case
+  string country = 3;
+  string region = 4; // the state or province
+  string city = 5;
+  string asn = 6; // AS13335
+  string org = 7;
+  string isp = 8;
+  string timezone = 9; // Europe/Paris
+  double latitude = 10;
+  double longitude = 11;
+  bool datacenter = 12;
+  bool vpn = 13;
+  bool proxy = 14;
+  bool tor = 15;
+  bool mobile = 16;
+  int32 risk_score = 17; // 0 to 100
+  string source = 18; // who told: ipquery.io, or cloudflare.com, which tells only the country
+}
+
+// One check of NetworkCheck.
+enum NetworkCheckId {
+  // a plain HTTP request that the server answers with 204; another answer is a login page or a filter
+  NETWORK_CHECK_HTTP = 0;
+  // a name looked up with the device's own DNS servers, the way DNS tunnels reach their server
+  NETWORK_CHECK_SYSTEM_DNS = 1;
+  // a name looked up over UDP port 53 at public resolvers; an answer in 10.10.34.0/24 was injected
+  NETWORK_CHECK_UDP_DNS = 2;
+  // a TLS handshake, with the ClientHello of Chrome, to a few well known sites
+  NETWORK_CHECK_TLS = 3;
+  // a QUIC handshake (UDP) to a few well known sites
+  NETWORK_CHECK_QUIC = 4;
+  // a TCP connection to public IPv6 addresses
+  NETWORK_CHECK_IPV6 = 5;
+}
+
+enum NetworkCheckStatus {
+  NETWORK_CHECK_STATUS_CHECKING = 0;
+  // every target answered as it should
+  NETWORK_CHECK_STATUS_OK = 1;
+  // some targets answered as they should, or some answered in a wrong way (a login page, an
+  // injected DNS answer, a certificate that is not the site's)
+  NETWORK_CHECK_STATUS_PARTIAL = 2;
+  // no target answered
+  NETWORK_CHECK_STATUS_FAILED = 3;
+}
+
+// What NetworkCheck found can get out, from the checks that passed.
+enum NetworkSuggestion {
+  // the checks are still running
+  NETWORK_SUGGESTION_UNKNOWN = 0;
+  // TLS reaches every site: the network does not look filtered, any protocol should work
+  NETWORK_SUGGESTION_OPEN = 1;
+  // TLS reaches some sites: proxies over TLS (REALITY, a CDN, a fragmented ClientHello) should work
+  NETWORK_SUGGESTION_TLS = 2;
+  // no TLS, but QUIC passes: protocols over UDP (Hysteria2, TUIC, WireGuard, WARP) may work
+  NETWORK_SUGGESTION_UDP = 3;
+  // only DNS gets out: a DNS tunnel (DNSTT, MasterDNS, Soar) is what is left
+  NETWORK_SUGGESTION_DNS_TUNNEL = 4;
+  // plain HTTP gets a page of the network instead: sign in to the network (a hotel's Wi-Fi) first
+  NETWORK_SUGGESTION_CAPTIVE = 5;
+  // nothing got through: the device is offline, or the network blocks everything
+  NETWORK_SUGGESTION_OFFLINE = 6;
+  // plain HTTP passes but TLS and QUIC do not: proxies without TLS (VMess or VLESS over WebSocket
+  // or HTTP on port 80, maybe behind a CDN) may work
+  NETWORK_SUGGESTION_PLAIN = 7;
+}
+
+// One server a check tried.
+message NetworkCheckTarget {
+  string name = 1; // www.google.com, 1.1.1.1
+  // OK, PARTIAL (it answered in a wrong way) or FAILED; CHECKING until it answers
+  NetworkCheckStatus status = 2;
+  int64 duration_ms = 3;
+  string detail = 4; // in technical English: the error, or what was wrong with the answer
+}
+
+message NetworkCheckResult {
+  NetworkCheckId id = 1;
+  NetworkCheckStatus status = 2;
+  repeated NetworkCheckTarget targets = 3;
+}
+
+message NetworkCheckReport {
+  repeated NetworkCheckResult results = 1; // every check, in a fixed order, checking until it answers
+  bool done = 2;
+  NetworkSuggestion suggestion = 3; // UNKNOWN until done
+}
+
+// What FilternetReport measures and how it writes the report.
+message FilternetReportRequest {
+  string lang = 1; // the report's first language: fa or en (it has both and a switch)
+  // the probes and speed test servers of a region: ir, cn, ru or global; another is global
+  string region = 2;
+  bool quick = 3; // a shorter speed test and no cloud provider checks
+}
+
+// The progress of FilternetReport; the last one has done and the report.
+message FilternetReportEvent {
+  string stage = 1; // region, probes, speedtest, analyze, done
+  int32 percent = 2; // 0 to 100
+  string detail = 3; // in technical English: what runs now
+  bool done = 4;
+  bytes html = 5; // with done: the whole report, one offline HTML page
+}
+
+// A connection the core carries, as the route sees it. Sizes are in bytes.
+message Connection {
+  string id = 1;
+  string network = 2; // tcp or udp
+  string inbound = 3; // the inbound's tag: tun-in, mixed-in
+  string inbound_type = 4; // tun, mixed
+  string source = 5; // ip:port of the program, as the inbound saw it
+  string destination = 6; // ip:port (or domain:port) the route dialed
+  string host = 7; // the domain: sniffed, mapped back from a fake IP, or the destination's; empty when only an address is known
+  string protocol = 8; // what the sniffer found: tls, http, quic, dns, bittorrent; empty when nothing
+  string process = 9; // the program: its path (Windows, Linux, macOS) or package name (Android); empty unless find-process is on
+  string rule = 10; // the route rule that chose the outbound, "rule => action"; empty when none matched and the final outbound took it
+  repeated string chain = 11; // the outbound the route chose, then what each group in it selected, down to the one that dials
+  int64 upload = 12;
+  int64 download = 13;
+  int64 upload_speed = 14; // bytes per second since the previous list
+  int64 download_speed = 15;
+  int64 started_at = 16; // unix milliseconds
+}
+
+message ConnectionsRequest {
+  int32 interval_ms = 1; // how often the list comes; 1000 when 0, at least 500
+}
+
+// Every connection the core carries now, sent again at each interval.
+message ConnectionList {
+  repeated Connection connections = 1;
+  int64 upload_total = 2; // bytes, since the core started
+  int64 download_total = 3;
+  bool find_process = 4; // whether the core looks for the program of each connection (find-process)
+}
+
+message CloseConnectionRequest {
+  string id = 1; // the connection to close; empty with all
+  bool all = 2; // close every connection
+}
+
+// Where a connection to a domain or an address would go, without opening it.
+message RouteTestRequest {
+  string target = 1; // a domain, an IP address, host:port or a URL
+  uint32 port = 2; // the destination port when the target has none; 443 when 0
+  string network = 3; // tcp or udp; tcp when empty
+  // the program the connection comes from, for the rules by app: a process name or path (chrome,
+  // chrome.exe, /usr/bin/firefox) or an Android package name (com.android.chrome); none when empty
+  string process = 4;
+}
+
+message RouteTestDnsRule {
+  int32 index = 1; // its index in the DNS rules
+  string rule = 2;
+  string action = 3;
+}
+
+message RouteTestDnsServer {
+  string tag = 1;
+  string type = 2; // udp, https, fakeip, hosts...
+}
+
+message RouteTestResponse {
+  string domain = 1; // the domain tested; empty for an address
+  string destination = 2; // host:port the route was asked for
+  string inbound = 3; // the inbound the test came in on, as a program's connection does: the TUN when there is one, else the local proxy
+  repeated string addresses = 4; // what DNS answered for the domain (a fake IP with fake DNS on)
+  string dns_error = 5; // why DNS answered nothing
+  repeated RouteTestDnsRule dns_rules = 6; // the DNS rules that matched, for the query and any resolve rule of the route
+  repeated RouteTestDnsServer dns_servers = 7; // the DNS servers asked
+  int32 rule_index = 8; // the route rule that decided, -1 when none matched (the final outbound)
+  string rule = 9;
+  string action = 10; // route(select), reject, hijack-dns...
+  string outbound = 11; // the outbound the route chose; empty for a reject or a DNS hijack
+  repeated string chain = 12; // the outbound, then what each group in it selects now
+  string error = 13; // why such a connection would fail (rejected, no such outbound), or why the test could not run
+}
+
+// A command for the running app, from the command line (HiddifyCli app <command> [args]).
+message AppControlRequest {
+  string id = 1; // set by the core, to match the reply
+  // status, connect, disconnect, toggle, profiles, profile <name or id>, proxies, proxy <name>,
+  // mode <proxy|system-proxy|vpn>
+  string command = 2;
+  repeated string args = 3;
+}
+
+// The app's answer to an AppControlRequest.
+message AppControlResponse {
+  string id = 1; // the request's id
+  bool ok = 2;
+  string message = 3; // what to print, for a person
+}
+
+message DownloadFileRequest {
+  // http or https
+  string url = 1;
+  // Where the file is written, its folder made if needed; a file there is replaced once the whole
+  // new one came. What came of a download that broke is kept in path + ".part" and continued.
+  string path = 2;
+  string user_agent = 3;
+  // as in FetchUrlRequest
+  string github_proxy = 4;
+  // as in FetchUrlRequest
+  string proxy = 5;
+  // as in FetchUrlRequest
+  bool vpn = 6;
+}
+
+// The progress of a download; the last one has done set.
+message DownloadFileProgress {
+  int64 received = 1;
+  // the size the server announced; -1 when it gave none
+  int64 total = 2;
+  bool done = 3;
+  // with done: why no way gave the file (see FetchUrlResponse.error and error_detail)
+  FetchUrlError error = 4;
+  string error_detail = 5;
+  // with done: the HTTP status of the answer used; the file is written only for a 2xx
+  int32 status_code = 6;
+  // with done: how the file came, as FetchUrlResponse.via
+  string via = 7;
+}
