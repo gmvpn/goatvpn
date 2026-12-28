@@ -65,10 +65,10 @@ class ProbeForegroundService : Service() {
         networkController = ProbeNetworkController(this)
         ProbeCrashLog.mark(this, "SERVICE_NETWORK_OWNER_CLAIMED token=${ProbeProcessOwnership.currentToken()}")
         runner = ProbeTestRunner(
-            this,
-            { networkController?.isReady() == true },
-            { networkController?.isBoundAndVerified() == true },
-            { networkController?.networkMetadataJson()?.toString() ?: "{}" }
+            context = this,
+            isNetworkReady = { networkController?.isReady() == true },
+            networkMetadata = { networkController?.networkMetadataJson()?.toString() ?: "{}" },
+            isNetworkBindingReady = { networkController?.isBoundAndVerified() == true }
         )
         queuePollingEnabled = ProbeSecureStore(this).isQueueEnabled()
     }
