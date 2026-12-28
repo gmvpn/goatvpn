@@ -48,8 +48,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal class HiddifyProbeCore(
     context: Context,
-    private val isNetworkReady: () -> Boolean,
-    private val networkMetadata: () -> String = { "{}" }
+    private val networkMetadata: () -> String = { "{}" },
+    private val isNetworkReady: () -> Boolean
 ) {
     private val app = context.applicationContext
     @Volatile private var platform: ProbeHiddifyPlatform? = null
@@ -425,8 +425,9 @@ internal class HiddifyProbeCore(
                         } else emptyList()
                         val markedSelection = mainItems.filter { info -> !info.is_group && info.is_selected }
                         val selectedInfos = (explicitSelection.ifEmpty { markedSelection }
-                            .ifEmpty { mainItems.filter { !it.is_group }.take(1) })
+                            .ifEmpty { mainItems.filter { !it.is_group } })
                             .distinctBy { it.tag }
+                            .take(1)
                         val selectionSource = when {
                             explicitSelection.isNotEmpty() -> "main-group.selected"
                             markedSelection.isNotEmpty() -> "main-group.is_selected"
