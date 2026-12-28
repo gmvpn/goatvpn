@@ -33,15 +33,15 @@ import okhttp3.Request
 class ProbeTestRunner(
     context: Context,
     private val isNetworkReady: () -> Boolean,
-    private val isNetworkBindingReady: () -> Boolean = isNetworkReady,
-    private val networkMetadata: () -> String = { "{}" }
+    private val networkMetadata: () -> String = { "{}" },
+    private val isNetworkBindingReady: () -> Boolean = isNetworkReady
 ) {
     private val appContext = context.applicationContext
     private val coreExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "GMVPN-Probe-Core").apply { isDaemon = true } }
     private val corePoisoned: Boolean get() = PROCESS_CORE_POISONED.get() || !hiddifyProbeCore.canRun()
     @Volatile private var healthFailureDetails: String = ""
     private val activeDownloadCall = AtomicReference<Call?>(null)
-    private val hiddifyProbeCore = HiddifyProbeCore(appContext, { isNetworkBindingReady() }, networkMetadata)
+    private val hiddifyProbeCore = HiddifyProbeCore(appContext, networkMetadata) { isNetworkBindingReady() }
 
     data class Result(
         val type: String,
