@@ -48,7 +48,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal class HiddifyProbeCore(
     context: Context,
-    private val isNetworkReady: () -> Boolean
+    private val isNetworkReady: () -> Boolean,
+    private val networkMetadata: () -> String = { "{}" }
 ) {
     private val app = context.applicationContext
     @Volatile private var platform: ProbeHiddifyPlatform? = null
@@ -398,7 +399,7 @@ internal class HiddifyProbeCore(
                     ProbeCrashLog.mark(
                         app,
                         "HIDDIFY_CORE_DOWNLOAD_TEST_STARTED id=$diagnosticId tag=selected-proxy sizeBytes=$sizeBytes parallel=1 timeoutMs=$timeoutMillis " +
-                            "rpcCode=${startResponse.code} rpcMessage=${startResponse.message.take(300)}"
+                            "network=${networkMetadata()} rpcCode=${startResponse.code} rpcMessage=${startResponse.message.take(300)}"
                     )
 
                     val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
@@ -408,25 +409,32 @@ internal class HiddifyProbeCore(
                         check(!coreStopped.get()) { "Hiddify Core stopped during DownloadTest" }
                         val update = withTimeoutOrNull(1_000L) { stream.responses.receive() } ?: continue
                         val groups = update.items
-                        val outboundInfos = groups.flatMap { it.items }
-                        // Empty tag means the proxy the Core selection uses. Match that selected
-                        // leaf only; unrelated completed outbounds must never satisfy this test.
-                        val selectedTags = groups.mapNotNull { it.selected?.takeIf(String::isNotBlank) }.toSet()
-                        // Prefer the selector group's explicit selected tag. Only use
-                        // is_selected as a fallback when the stream exposes no group selection.
-                        val selectionSource = if (selectedTags.isNotEmpty()) "group.selected" else "is_selected_fallback"
-                        val selectedInfos = if (selectedTags.isNotEmpty()) {
-                            outboundInfos.filter { info ->
+                        // Hiddify Next's active-proxy notifier reads the first (main) group only.
+                        // Do not let a completed test result from a nested/secondary selector
+                        // satisfy the DownloadTest for the actual traffic path.
+                        val mainGroup = groups.firstOrNull()
+                        val mainItems = mainGroup?.items.orEmpty()
+                        val selectedTag = mainGroup?.selected?.takeIf(String::isNotBlank)
+                        val explicitSelection = if (selectedTag != null) {
+                            mainItems.filter { info ->
                                 !info.is_group && (
-                                    info.tag in selectedTags ||
+                                    info.tag == selectedTag ||
                                         (info.group_selected_tag?.isNotBlank() == true && info.group_selected_tag == info.tag)
                                     )
                             }
-                        } else {
-                            outboundInfos.filter { info -> !info.is_group && info.is_selected }
-                        }.distinctBy { it.tag }
+                        } else emptyList()
+                        val markedSelection = mainItems.filter { info -> !info.is_group && info.is_selected }
+                        val selectedInfos = (explicitSelection.ifEmpty { markedSelection }
+                            .ifEmpty { mainItems.filter { !it.is_group }.take(1) })
+                            .distinctBy { it.tag }
+                        val selectionSource = when {
+                            explicitSelection.isNotEmpty() -> "main-group.selected"
+                            markedSelection.isNotEmpty() -> "main-group.is_selected"
+                            selectedInfos.isNotEmpty() -> "main-group.first-item-fallback"
+                            else -> "main-group-empty"
+                        }
                         val snapshot = buildString {
-                            append("selectionSource=$selectionSource selectedTags=${selectedTags.joinToString(",")}")
+                            append("selectionSource=$selectionSource mainGroup=${mainGroup?.tag}:${mainGroup?.type} mainSelected=$selectedTag network=${networkMetadata()}")
                             append(" groups=")
                             append(groups.joinToString(";") {
                                 "${it.tag}[${it.type}] selected=${it.selected}"
@@ -450,8 +458,8 @@ internal class HiddifyProbeCore(
                         if (completed != null && !pending) {
                             ProbeCrashLog.mark(
                                 app,
-                                "HIDDIFY_CORE_DOWNLOAD_TEST_FINISHED id=$diagnosticId tag=${completed.tag} selected=true " +
-                                    "bytesPerSecond=${completed.download_speed} sizeBytes=$sizeBytes " +
+                                "HIDDIFY_CORE_DOWNLOAD_TEST_FINISHED id=$diagnosticId tag=${completed.tag} selected=true selectionSource=$selectionSource " +
+                                    "network=${networkMetadata()} bytesPerSecond=${completed.download_speed} sizeBytes=$sizeBytes " +
                                     "outboundError=${completed.error.take(350)}"
                             )
                             if (completed.download_speed <= 0L) {
