@@ -67,7 +67,8 @@ class ProbeForegroundService : Service() {
         runner = ProbeTestRunner(
             this,
             { networkController?.isReady() == true },
-            { networkController?.isBoundAndVerified() == true }
+            { networkController?.isBoundAndVerified() == true },
+            { networkController?.networkMetadataJson()?.toString() ?: "{}" }
         )
         queuePollingEnabled = ProbeSecureStore(this).isQueueEnabled()
     }
