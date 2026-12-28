@@ -64,6 +64,22 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
     fun stopBlocking(): CoreInfoResponse =
         core.Stop().executeBlocking(Empty())
 
+    /** Apply a parsed profile using the pinned Core's official in-place reload RPC. */
+    fun hotReloadBlocking(
+        configPath: String,
+        configName: String,
+        disableMemoryLimit: Boolean = false,
+        delayStart: Boolean = false,
+    ): CoreInfoResponse =
+        core.HotReload().executeBlocking(
+            StartRequest(
+                config_path = configPath,
+                config_name = configName,
+                disable_memory_limit = disableMemoryLimit,
+                delay_start = delayStart,
+            )
+        )
+
     fun restartBlocking(
         configPath: String,
         configName: String,

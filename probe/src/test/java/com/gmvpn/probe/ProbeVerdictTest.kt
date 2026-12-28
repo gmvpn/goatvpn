@@ -21,5 +21,7 @@ class ProbeVerdictTest {
         assertEquals("FAIL", ProbeVerdict.speed("PASS", "FAIL"))
         assertEquals("INCONCLUSIVE", ProbeVerdict.speed("FAIL", null))
         assertEquals("INCONCLUSIVE", ProbeVerdict.speed("PASS", "SKIPPED"))
+        assertEquals("PASS", ProbeVerdict.speed("SKIPPED", "PASS"))
+        assertEquals("FAIL", ProbeVerdict.speed("SKIPPED", "FAIL"))
     }
 }

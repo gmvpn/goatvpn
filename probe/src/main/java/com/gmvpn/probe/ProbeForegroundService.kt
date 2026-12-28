@@ -30,6 +30,7 @@ class ProbeForegroundService : Service() {
         Thread(runnable, "GMVPN-Probe-Test").apply { isDaemon = true }
     }
     private val testRunning = AtomicBoolean(false)
+    private val coreInitializationScheduled = AtomicBoolean(false)
     private val queueScheduler: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "GMVPN-Probe-Queue").apply { isDaemon = true }
@@ -130,13 +131,11 @@ class ProbeForegroundService : Service() {
     private fun ensureNetwork() {
         val controller = networkController ?: return
         if (controller.isReady()) {
-            broadcastStatus(true, "Direct Internet verified; Probe process remains bound to selected network")
-            updateNotification("Direct Internet verified — ready for Health and Speed tests")
-            runPendingTest()
-            if (queuePollingEnabled) startQueuePolling()
+            broadcastStatus(true, "Direct Internet verified; initializing persistent Hiddify Core")
+            updateNotification("Direct Internet verified — initializing Hiddify Core")
+            ensureCoreInitialized()
             return
         }
-
         controller.requestNetwork { ready, message ->
             broadcastStatus(ready, message)
             updateNotification(message)
@@ -144,13 +143,35 @@ class ProbeForegroundService : Service() {
                 networkRetryAttempt = 0
                 networkRetryTask?.cancel(false)
                 networkRetryTask = null
-                runPendingTest()
-                if (queuePollingEnabled) startQueuePolling()
+                ensureCoreInitialized()
             } else {
                 scheduleNetworkRetry()
             }
-            // Keep a user-requested test pending across transient network loss.
-            // It starts only after the same strict direct Internet verification succeeds.
+        }
+    }
+
+    private fun ensureCoreInitialized() {
+        if (isServiceStopping || !coreInitializationScheduled.compareAndSet(false, true)) return
+        try {
+            testWorker.execute {
+                val initialized = runner?.initializeCore() == true
+                if (!initialized) {
+                    coreInitializationScheduled.set(false)
+                    broadcastStatus(false, "Hiddify Core initialization failed; Probe queue remains paused")
+                    updateNotification("Hiddify Core initialization failed")
+                    scheduleNetworkRetry()
+                    return@execute
+                }
+                ProbeCrashLog.mark(this, "SERVICE_HIDDIFY_CORE_READY setupPersistent=true")
+                if (isServiceStopping) return@execute
+                broadcastStatus(true, "Persistent Hiddify Core ready — Download-only Probe enabled")
+                updateNotification("Hiddify Core ready — Download-only Probe")
+                runPendingTest()
+                if (queuePollingEnabled) startQueuePolling()
+            }
+        } catch (error: java.util.concurrent.RejectedExecutionException) {
+            coreInitializationScheduled.set(false)
+            ProbeCrashLog.recordException(this, "SERVICE_CORE_INITIALIZATION_SCHEDULING_FAILED", error)
         }
     }
 
@@ -316,18 +337,15 @@ class ProbeForegroundService : Service() {
                             val remaining = TimeUnit.NANOSECONDS.toMillis(
                                 (deadlineNs - System.nanoTime()).coerceAtLeast(1L)
                             )
-                            val combined = runner?.runHealthAndSpeed(config.configLink, remaining)
+                            val speedStartedNs = System.nanoTime()
+                            speed = runner?.run("SPEED", config.configLink, remaining)
                                 ?: throw IllegalStateException("Probe runner is unavailable")
-                            health = combined.health
-                            speed = combined.speed
-                            healthDurationMs = combined.healthDurationMs
-                            speedDurationMs = combined.speedDurationMs
+                            speedDurationMs = ((System.nanoTime() - speedStartedNs) / 1_000_000L).coerceAtLeast(0L)
+                            // Automatic Probe eligibility and publication use Download only.
+                            // Health is deliberately not executed and cannot gate this result.
+                            health = null
                             if (!controller.isSameNetwork(networkSnapshot)) {
-                                val networkFailure = "Direct network changed during combined Health+Speed test; measurements discarded"
-                                health = health?.copy(
-                                    status = "INCONCLUSIVE",
-                                    reason = listOfNotNull(health?.reason, networkFailure).joinToString("; ")
-                                )
+                                val networkFailure = "Direct network changed during Download test; measurement discarded"
                                 speed = speed?.copy(
                                     status = "INCONCLUSIVE",
                                     reason = listOfNotNull(speed?.reason, networkFailure).joinToString("; ")
@@ -340,13 +358,13 @@ class ProbeForegroundService : Service() {
                         if (isServiceStopping || Thread.currentThread().isInterrupted) {
                             throw InterruptedException("Probe stopped during combined config test; current config retained for retry")
                         }
-                        val healthStatus = health?.status ?: "INCONCLUSIVE"
+                        val healthStatus = "SKIPPED"
                         val speedStatus = ProbeVerdict.speed(healthStatus, speed?.status)
-                        val overall = ProbeVerdict.overall(healthStatus, speedStatus)
+                        val overall = speedStatus
                         val duration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
                         val failureReason = listOfNotNull(failure, health?.reason, speed?.reason)
                             .filter { it.isNotBlank() }.distinct().joinToString(" | ")
-                        ProbeCrashLog.mark(this, "PROBE_CONFIG_STAGES batch=${job.batchId} jobId=${config.jobId} health=$healthStatus speed=$speedStatus healthMs=${healthDurationMs ?: -1L} speedMs=${speedDurationMs ?: -1L} healthBytes=${health?.bytesRead ?: 0L} speedProxyBytes=${speed?.bytesRead ?: 0L} speedKbps=${speed?.speedKbps} directSpeedKbps=${speed?.directSpeedKbps} reason=${failureReason.take(500)}")
+                        ProbeCrashLog.mark(this, "PROBE_CONFIG_STAGES batch=${job.batchId} jobId=${config.jobId} mode=DOWNLOAD_ONLY health=SKIPPED speed=$speedStatus speedMs=${speedDurationMs ?: -1L} speedProxyBytes=${speed?.bytesRead ?: 0L} speedKbps=${speed?.speedKbps} directSpeedKbps=${speed?.directSpeedKbps} reason=${failureReason.take(500)}")
                         val result = JSONObject()
                             .put("schema_version", 1)
                             .put("job_id", config.jobId)
@@ -355,14 +373,14 @@ class ProbeForegroundService : Service() {
                             .put("status", overall)
                             .put("health_status", healthStatus)
                             .put("speed_status", speedStatus)
-                            .put("health_bytes", health?.bytesRead ?: 0L)
+                            .put("health_bytes", 0L)
                             .put("speed_kbps", speed?.speedKbps ?: JSONObject.NULL)
                             .put("speed_bytes", speed?.bytesRead ?: 0L)
                             .put("direct_speed_kbps", speed?.directSpeedKbps ?: JSONObject.NULL)
                             .put("health_ttfb_ms", health?.ttfbMs ?: JSONObject.NULL)
                             .put("speed_ttfb_ms", speed?.ttfbMs ?: JSONObject.NULL)
                             .put("queue_wait_ms", queueWaitMs)
-                            .put("health_duration_ms", healthDurationMs ?: JSONObject.NULL)
+                            .put("health_duration_ms", JSONObject.NULL)
                             .put("speed_duration_ms", speedDurationMs ?: JSONObject.NULL)
                             .put("duration_ms", duration)
                             .put("failure_reason", if (failureReason.isBlank()) JSONObject.NULL else failureReason)
@@ -482,7 +500,7 @@ class ProbeForegroundService : Service() {
             val request = pendingManualTests.poll() ?: break
             ProbeCrashLog.mark(this, "MANUAL_TEST_STARTED requestId=${request.requestId} type=${request.type} remaining=${pendingManualTests.size}")
             broadcastStatus(controller.isReady(), "Manual ${request.type} test started", request.requestId)
-            updateNotification("Running manual Speed test over direct Internet")
+            updateNotification("Running manual Download-only test over direct Internet")
             if (!controller.isReady()) {
                 pendingManualTests.offer(request)
                 ProbeCrashLog.mark(this, "MANUAL_TEST_REQUEUED requestId=${request.requestId} reason=DIRECT_NETWORK_CHANGED_BEFORE_START")
@@ -497,35 +515,23 @@ class ProbeForegroundService : Service() {
                 if (activeRunner == null) {
                     ProbeTestRunner.Result(request.type, "INCONCLUSIVE", null, null, null, null,
                         null, null, 0, null, "Probe runner is unavailable")
-                } else if (request.combined) {
-                    val combined = activeRunner.runHealthAndSpeed(request.shareLink)
-                    val speedResult = combined.speed ?: ProbeTestRunner.Result(
-                        "SPEED", "INCONCLUSIVE", null, null, null, null,
-                        null, null, 0, null, "Combined test did not produce a Speed result"
-                    )
-                    val speedStatus = ProbeVerdict.speed(combined.health.status, speedResult.status)
-                    speedResult.copy(
-                        type = "SPEED",
-                        status = ProbeVerdict.overall(combined.health.status, speedStatus),
-                        healthStatus = combined.health.status,
-                        speedStatus = speedStatus,
-                        healthDurationMs = combined.healthDurationMs,
-                        speedDurationMs = combined.speedDurationMs,
-                        reason = listOfNotNull(
-                            "Health=${combined.health.status}: ${combined.health.reason}",
-                            "Speed=$speedStatus: ${speedResult.reason}"
-                        ).joinToString(" | ")
-                    )
                 } else {
+                    val speedStartedNs = System.nanoTime()
                     val speedResult = activeRunner.run("SPEED", request.shareLink)
+                    val speedDurationMs = ((System.nanoTime() - speedStartedNs) / 1_000_000L).coerceAtLeast(0L)
                     speedResult.copy(
                         healthStatus = "SKIPPED",
                         speedStatus = speedResult.status,
-                        reason = speedResult.reason ?: if (speedResult.status == "PASS") {
-                            "Speed download accepted by the >50% transfer rule"
-                        } else {
-                            "Speed test finished with ${speedResult.status}"
-                        }
+                        healthDurationMs = null,
+                        speedDurationMs = speedDurationMs,
+                        reason = listOfNotNull(
+                            "Health=SKIPPED (Download-only Probe policy)",
+                            speedResult.reason ?: if (speedResult.status == "PASS") {
+                                "Official Hiddify Core DownloadTest completed"
+                            } else {
+                                "Download test finished with ${speedResult.status}"
+                            }
+                        ).joinToString(" | ")
                     )
                 }
             } catch (error: Exception) {

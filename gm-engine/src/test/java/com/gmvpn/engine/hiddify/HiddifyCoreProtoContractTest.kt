@@ -1,6 +1,7 @@
 package com.gmvpn.engine.hiddify
 
 import com.hiddify.core.api.v2.hcore.OutboundInfo
+import com.hiddify.core.api.v2.hcore.StartRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,4 +31,18 @@ class HiddifyCoreProtoContractTest {
         assertEquals(0, decoded.url_test_time?.nanos)
     }
 
+    @Test
+    fun hotReloadUsesThePinnedCoreStartRequestContract() {
+        val request = StartRequest(
+            config_path = "/cache/parsed-profiles/profile.conf",
+            config_name = "profile-sha256",
+            disable_memory_limit = false,
+            delay_start = false,
+        )
+        val decoded = StartRequest.ADAPTER.decode(StartRequest.ADAPTER.encode(request))
+        assertEquals(request.config_path, decoded.config_path)
+        assertEquals(request.config_name, decoded.config_name)
+        assertEquals(request.disable_memory_limit, decoded.disable_memory_limit)
+        assertEquals(request.delay_start, decoded.delay_start)
+    }
 }

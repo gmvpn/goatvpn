@@ -132,6 +132,8 @@ class ProbeTestRunner(
             ProbeCrashLog.mark(appContext, "RUNNER_TIMEOUT type=$normalizedType; cancelling active RPC and requesting orderly Hiddify Core stop")
             cancelActiveDownload("per-config timeout")
             hiddifyProbeCore.cancelStart()
+            hiddifyProbeCore.markPoisoned("Per-config test timed out or was interrupted; active Core operation state is uncertain")
+            PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
@@ -142,6 +144,8 @@ class ProbeTestRunner(
             ProbeCrashLog.mark(appContext, "RUNNER_INTERRUPTED type=$normalizedType; shutdown verification delegated to core worker")
             cancelActiveDownload("caller interrupted")
             hiddifyProbeCore.cancelStart()
+            hiddifyProbeCore.markPoisoned("Per-config test timed out or was interrupted; active Core operation state is uncertain")
+            PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
             Result(
                 normalizedType, "INCONCLUSIVE", null, null, null, null,
@@ -177,6 +181,8 @@ class ProbeTestRunner(
             ProbeCrashLog.mark(appContext, "RUNNER_COMBINED_TIMEOUT; cancelling active RPC and requesting orderly Hiddify Core stop")
             cancelActiveDownload("combined test timeout")
             hiddifyProbeCore.cancelStart()
+            hiddifyProbeCore.markPoisoned("Combined test timed out or was interrupted; active Core operation state is uncertain")
+            PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
             CombinedResult(
                 inconclusive("HEALTH", "Per-config Health+Speed hard timeout reached; Hiddify Core shutdown requested"),
@@ -186,6 +192,8 @@ class ProbeTestRunner(
             ProbeCrashLog.mark(appContext, "RUNNER_COMBINED_INTERRUPTED; shutdown verification delegated to core worker")
             cancelActiveDownload("combined caller interrupted")
             hiddifyProbeCore.cancelStart()
+            hiddifyProbeCore.markPoisoned("Combined test timed out or was interrupted; active Core operation state is uncertain")
+            PROCESS_CORE_POISONED.set(true)
             task.cancel(true)
             CombinedResult(
                 inconclusive("HEALTH", "Probe stage was interrupted; Hiddify Core shutdown requested"),
@@ -284,19 +292,6 @@ class ProbeTestRunner(
             }
         }
 
-        if (core != null && !stopCore(core)) {
-            PROCESS_CORE_POISONED.set(true)
-            ProbeCrashLog.mark(appContext, "CORE_SHUTDOWN_UNVERIFIED port=${core.port}; runner poisoned")
-            val shutdownReason = "native core shutdown could not be verified; further tests are blocked"
-            health = health?.copy(
-                status = "INCONCLUSIVE",
-                reason = listOfNotNull(health?.reason, shutdownReason).joinToString("; ")
-            )
-            speed = speed?.copy(
-                status = "INCONCLUSIVE",
-                reason = listOfNotNull(speed?.reason, shutdownReason).joinToString("; ")
-            )
-        }
 
         val finalHealth = health ?: inconclusive("HEALTH", "Health stage did not produce a result")
         Log.i(TAG, "PROBE_COMBINED_TEST_RESULT health=" + finalHealth.status +
@@ -316,11 +311,31 @@ class ProbeTestRunner(
     private fun elapsedSinceMs(startedNs: Long): Long =
         ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(0L)
 
+    fun initializeCore(timeoutMillis: Long = 30_000L): Boolean {
+        if (corePoisoned || coreExecutor.isShutdown) return false
+        val task = coreExecutor.submit<Boolean> {
+            PROCESS_CORE_LOCK.withLock {
+                requireNetworkReady()
+                hiddifyProbeCore.initialize()
+                true
+            }
+        }
+        return try {
+            task.get(timeoutMillis.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            hiddifyProbeCore.markPoisoned("Core Setup did not finish within ${timeoutMillis}ms")
+            task.cancel(true)
+            PROCESS_CORE_POISONED.set(true)
+            false
+        } catch (error: Exception) {
+            ProbeCrashLog.recordException(appContext, "RUNNER_CORE_INITIALIZE_FAILED", error)
+            false
+        }
+    }
+
     fun shutdownAndAwait() {
         ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_BEGIN poisoned=$corePoisoned executorShutdown=${coreExecutor.isShutdown}")
         cancelActiveDownload("runner shutdown")
-        // Let the active core task finish its stopCore() verification without
-        // injecting a second interrupt into the native shutdown sequence.
         coreExecutor.shutdown()
         try {
             if (!coreExecutor.awaitTermination(15, TimeUnit.SECONDS)) {
@@ -328,13 +343,22 @@ class ProbeTestRunner(
                 coreExecutor.shutdownNow()
                 if (!coreExecutor.awaitTermination(5, TimeUnit.SECONDS)) {
                     PROCESS_CORE_POISONED.set(true)
+                    hiddifyProbeCore.markPoisoned("Core worker did not terminate during service shutdown")
                     ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_UNVERIFIED executorDidNotTerminate=true")
                 }
             }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             PROCESS_CORE_POISONED.set(true)
+            hiddifyProbeCore.markPoisoned("Service shutdown waiter was interrupted")
             ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_WAITER_INTERRUPTED")
+        }
+        if (coreExecutor.isTerminated) {
+            val stopped = runCatching { PROCESS_CORE_LOCK.withLock { hiddifyProbeCore.shutdown() } }
+                .onFailure { ProbeCrashLog.recordException(appContext, "RUNNER_CORE_SHUTDOWN_FAILED", it) }
+                .getOrDefault(false)
+            PROCESS_CORE_POISONED.set(!stopped)
+            ProbeCrashLog.mark(appContext, "RUNNER_CORE_SHUTDOWN_RESULT stopped=$stopped")
         }
         ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_TERMINATED=${coreExecutor.isTerminated} poisoned=$corePoisoned")
     }
@@ -393,16 +417,6 @@ class ProbeTestRunner(
             )
         }
 
-        if (core != null && !stopCore(core)) {
-            PROCESS_CORE_POISONED.set(true)
-            result = result.copy(
-                status = "INCONCLUSIVE",
-                reason = listOfNotNull(
-                    result.reason,
-                    "Hiddify Core shutdown could not be verified; further tests are blocked"
-                ).joinToString("; ")
-            )
-        }
         Log.i(TAG, "PROBE_TEST_RESULT type=$normalizedType status=${result.status} " +
             "target=${result.selectedTarget} bytes=${result.bytesRead} " +
             "speedKbps=${result.speedKbps} reason=${result.reason}")
@@ -636,58 +650,19 @@ class ProbeTestRunner(
         requireNetworkReady()
         val inputHash = MessageDigest.getInstance("SHA-256")
             .digest(shareLink.toByteArray()).joinToString("") { "%02x".format(it) }
-        ProbeCrashLog.mark(
-            appContext,
-            "ENGINE_ROUTE selected=hiddify mode=unified-profile-parser sha256=$inputHash"
-        )
+        ProbeCrashLog.mark(appContext, "ENGINE_ROUTE selected=hiddify mode=persistent-core-official-hot-reload sha256=$inputHash")
         val runtime = hiddifyProbeCore.start(shareLink)
         val session = CoreSession(runtime.port, "hiddify", runtime)
-        try {
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)
-            while (System.nanoTime() < deadline) {
-                requireNetworkReady()
-                if (isSocksReady(session.port)) {
-                    ProbeCrashLog.mark(
-                        appContext,
-                        "CORE_READY engine=hiddify port=${session.port} profileSha256=${runtime.profileSha256}"
-                    )
-                    return session
-                }
-                Thread.sleep(100L)
-            }
-            throw IllegalStateException("Hiddify Probe SOCKS listener did not remain ready")
-        } catch (error: Exception) {
-            if (!stopCore(session)) {
-                PROCESS_CORE_POISONED.set(true)
-                throw IllegalStateException("Hiddify Probe startup failed and Core shutdown is unconfirmed", error)
-            }
-            throw error
+        if (!isSocksReady(session.port)) {
+            hiddifyProbeCore.markPoisoned("Mixed listener failed validation after profile activation")
+            PROCESS_CORE_POISONED.set(true)
+            throw IllegalStateException("Hiddify Probe SOCKS listener did not remain ready after profile activation")
         }
+        ProbeCrashLog.mark(appContext, "CORE_PROFILE_ACTIVE engine=hiddify port=${session.port} profileSha256=${runtime.profileSha256} persistent=true")
+        return session
     }
 
-    private fun stopCore(session: CoreSession): Boolean {
-        val interruptedBeforeStop = Thread.interrupted()
-        ProbeCrashLog.mark(
-            appContext,
-            "CORE_STOP_REQUEST engine=${session.engine} port=${session.port} interruptedBeforeStop=$interruptedBeforeStop"
-        )
-        return try {
-            val stopped = session.hiddifyRuntime?.let { hiddifyProbeCore.stop(it) } ?: false
-            if (!stopped) PROCESS_CORE_POISONED.set(true)
-            ProbeCrashLog.mark(
-                appContext,
-                "CORE_STOP_VERIFICATION engine=${session.engine} port=${session.port} stopped=$stopped"
-            )
-            if (!stopped) Log.e(TAG, "CORE_STOP_UNVERIFIED engine=${session.engine} port=${session.port}")
-            stopped
-        } catch (error: Exception) {
-            PROCESS_CORE_POISONED.set(true)
-            ProbeCrashLog.recordException(appContext, "CORE_STOP_FAILED engine=${session.engine} port=${session.port}", error)
-            false
-        } finally {
-            if (interruptedBeforeStop) Thread.currentThread().interrupt()
-        }
-    }
+
 
     private fun isSocksReady(port: Int): Boolean {
         return try {

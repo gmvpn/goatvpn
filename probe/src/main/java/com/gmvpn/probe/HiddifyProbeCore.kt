@@ -70,12 +70,30 @@ internal class HiddifyProbeCore(
         private val processLock = Any()
         @Volatile private var setupComplete = false
         @Volatile private var activeSession = false
+        @Volatile private var activeConfigPath: String? = null
+        @Volatile private var activeProfileSha256: String? = null
         @Volatile private var poisoned = false
         @Volatile private var coreStopped = AtomicBoolean(false)
     }
 
     fun canRun(): Boolean = !poisoned
+
+    /** Initializes Setup, the RPC server and PlatformInterface once per Probe service lifetime. */
+    fun initialize() = synchronized(processLock) {
+        check(!poisoned) { "Previous Hiddify Probe Core state is unverified" }
+        check(isNetworkReady()) { "Probe physical network is not ready before Hiddify setup" }
+        setupLocked()
+        ProbeCrashLog.mark(app, "HIDDIFY_PROBE_RUNTIME_INITIALIZED setupPersistent=true activeProfile=§{activeProfileSha256 ?: "none"}")
+    }
+
+    fun markPoisoned(reason: String) {
+        poisoned = true
+        ProbeCrashLog.mark(app, "HIDDIFY_PROBE_RUNTIME_POISONED reason=§{reason.take(400)}")
+    }
+
     fun cancelStart() { runCatching { coreCancelStart() } }
+
+    private class ProfileRejectedException(message: String) : IllegalStateException(message)
 
     private val stoppedListener = object : CoreStoppedListener {
         override fun onCoreStopped(messageType: Int, message: String) {
@@ -153,108 +171,171 @@ internal class HiddifyProbeCore(
 
     fun start(rawProfile: String): Session = synchronized(processLock) {
         require(rawProfile.isNotBlank()) { "Hiddify Probe profile is empty" }
-        check(!poisoned) { "Previous Hiddify Probe Core shutdown was not confirmed" }
-        check(!activeSession) { "A Hiddify Probe session is already active" }
-        check(isNetworkReady()) { "Probe physical network is not ready before Hiddify start" }
-        check(!isSocksReady(MIXED_PORT)) {
-            "Hiddify Probe local mixed port $MIXED_PORT is already occupied"
-        }
-
+        check(!poisoned) { "Previous Hiddify Probe Core state is unverified" }
+        check(isNetworkReady()) { "Probe physical network is not ready before Hiddify profile switch" }
         setupLocked()
-        coreStopped.set(false)
         val digest = java.security.MessageDigest.getInstance("SHA-256")
             .digest(rawProfile.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
-        ProbeCrashLog.mark(
-            app,
-            "HIDDIFY_PROBE_START_BEGIN profileSha256=$digest chars=${rawProfile.length} mixedPort=$MIXED_PORT"
-        )
+        val currentPath = activeConfigPath
+        if (activeSession && activeProfileSha256 == digest && currentPath != null) {
+            check(!coreStopped.get() && isSocksReady(MIXED_PORT)) {
+                poisoned = true
+                "The active Hiddify profile listener is no longer healthy"
+            }
+            ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_REUSE profileSha256=$digest")
+            return Session(MIXED_PORT, digest, currentPath)
+        }
+        if (activeSession) {
+            check(!coreStopped.get() && isSocksReady(MIXED_PORT)) {
+                poisoned = true
+                "The active Hiddify Core runtime stopped before profile reload"
+            }
+        } else {
+            check(!isSocksReady(MIXED_PORT)) {
+                poisoned = true
+                "Hiddify Probe mixed port $MIXED_PORT is occupied without an owned active session"
+            }
+        }
 
         val profileDirectory = File(tempDirectory ?: error("Hiddify Probe temp directory is unavailable"), "parsed-profiles")
-        val configFile = File(profileDirectory, "$digest.conf")
+        val candidateFile = File(profileDirectory, "$digest.conf")
+        val previousPath = activeConfigPath
+        val hadActiveProfile = activeSession
         try {
             check(profileDirectory.isDirectory || profileDirectory.mkdirs()) {
                 "Unable to create Hiddify Probe parsed-profile directory"
             }
-            // Use Hiddify Next's official protected-profile Parse path. Start reads
-            // the validated representation that Parse writes to configFile.
-            ProbeCrashLog.mark(
-                app,
-                "HIDDIFY_PROBE_PROFILE_PARSE_BEGIN profileSha256=$digest inputChars=${rawProfile.length}"
-            )
+            ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_PARSE_BEGIN profileSha256=$digest inputChars=${rawProfile.length}")
             val normalizedConfig = try {
-                coreParseConfig(rawProfile, configFile.absolutePath, "", "", false)
+                coreParseConfig(rawProfile, candidateFile.absolutePath, "", "", false)
             } catch (error: Throwable) {
-                runCatching { configFile.delete() }
-                ProbeCrashLog.recordException(
-                    app,
-                    "HIDDIFY_PROBE_PROFILE_PARSE_FAILED profileSha256=$digest",
-                    error
-                )
-                throw error
+                runCatching { candidateFile.delete() }
+                ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_PROFILE_PARSE_FAILED profileSha256=$digest", error)
+                throw ProfileRejectedException("Hiddify profile parser rejected the candidate: ${error.message.orEmpty()}")
             }
-            check(configFile.isFile && configFile.length() > 0L) {
+            check(candidateFile.isFile && candidateFile.length() > 0L) {
                 "Hiddify profile parser did not persist the validated profile"
             }
-            ProbeCrashLog.mark(
-                app,
-                "HIDDIFY_PROBE_PROFILE_PARSE_SUCCEEDED profileSha256=$digest parserResponseChars=${normalizedConfig.length}"
-            )
-            val startResponse = lifecycleRpc?.startBlocking(configFile.absolutePath, digest)
-                ?: error("Hiddify Probe lifecycle gRPC client is unavailable")
-            check(
-                startResponse.message_type == MessageType.EMPTY ||
-                    (startResponse.message_type == MessageType.ALREADY_STARTED &&
-                        startResponse.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))
-            ) {
-                "Hiddify Probe Start rejected: ${startResponse.message_type} ${startResponse.message}"
-            }
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
-            while (System.nanoTime() < deadline) {
-                check(isNetworkReady()) { "Probe physical network binding was lost during Hiddify start" }
-                check(!coreStopped.get()) { "Hiddify Probe Core stopped during startup" }
-                if (isSocksReady(MIXED_PORT)) {
-                    activeSession = true
-                    ProbeCrashLog.mark(
-                        app,
-                        "HIDDIFY_PROBE_READY profileSha256=$digest mixedPort=$MIXED_PORT tunEnabled=false"
-                    )
-                    return Session(MIXED_PORT, digest, configFile.absolutePath)
+            ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_PARSE_SUCCEEDED profileSha256=$digest parserResponseChars=${normalizedConfig.length} bytes=${candidateFile.length()}")
+
+            if (!hadActiveProfile) {
+                startRuntimeLocked(candidateFile.absolutePath, digest)
+                ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_STARTED profileSha256=$digest mode=initial-start")
+            } else {
+                val rpc = lifecycleRpc ?: error("Hiddify Probe lifecycle gRPC client is unavailable")
+                val reloadResponse = try {
+                    rpc.hotReloadBlocking(candidateFile.absolutePath, digest)
+                } catch (rpcError: Throwable) {
+                    ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_HOT_RELOAD_RPC_UNCERTAIN profileSha256=$digest", rpcError)
+                    check(stopRuntimeKeepingSetupLocked()) {
+                        poisoned = true
+                        "HotReload transport failed and Core Stop could not be verified"
+                    }
+                    previousPath?.let { runCatching { File(it).delete() } }
+                    activeConfigPath = null
+                    activeProfileSha256 = null
+                    startRuntimeLocked(candidateFile.absolutePath, digest)
+                    ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_STARTED profileSha256=$digest mode=verified-restart-after-rpc-uncertain")
+                    null
                 }
-                Thread.sleep(100L)
+
+                if (reloadResponse != null) {
+                    when (reloadResponse.message_type) {
+                        MessageType.EMPTY -> {
+                            ProbeCrashLog.mark(app, "HIDDIFY_PROBE_HOT_RELOAD_SUCCEEDED profileSha256=$digest coreState=${reloadResponse.core_state}")
+                        }
+                        MessageType.HOT_RELOAD_FAILED -> {
+                            ProbeCrashLog.mark(app, "HIDDIFY_PROBE_HOT_RELOAD_UNSUPPORTED profileSha256=$digest message=${reloadResponse.message.take(400)} fallback=stop-start-keep-setup")
+                            check(stopRuntimeKeepingSetupLocked()) {
+                                poisoned = true
+                                "HotReload was rejected but the old Core runtime could not be stopped safely"
+                            }
+                            startRuntimeLocked(candidateFile.absolutePath, digest)
+                            ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_STARTED profileSha256=$digest mode=verified-restart-fallback")
+                        }
+                        MessageType.ERROR_BUILDING_CONFIG, MessageType.ERROR_EXTENSION -> {
+                            throw ProfileRejectedException("Hiddify Core rejected profile before applying it: ${reloadResponse.message_type} ${reloadResponse.message}")
+                        }
+                        else -> {
+                            poisoned = true
+                            throw IllegalStateException("Hiddify Core returned an unclassified HotReload response: ${reloadResponse.message_type} ${reloadResponse.message}")
+                        }
+                    }
+                }
             }
-            throw IllegalStateException("Hiddify local mixed/SOCKS listener did not become ready on $MIXED_PORT")
+
+            awaitSocksReady(MIXED_PORT, 12L, digest)
+            activeSession = true
+            activeConfigPath = candidateFile.absolutePath
+            activeProfileSha256 = digest
+            if (previousPath != null && previousPath != candidateFile.absolutePath) runCatching { File(previousPath).delete() }
+            ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_ACTIVE profileSha256=$digest mode=${if (hadActiveProfile) "hot-reload-or-fallback" else "initial-start"} mixedPort=$MIXED_PORT")
+            return Session(MIXED_PORT, digest, candidateFile.absolutePath)
+        } catch (error: ProfileRejectedException) {
+            runCatching { candidateFile.delete() }
+            ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_PROFILE_REJECTED profileSha256=$digest", error)
+            throw error
         } catch (error: Throwable) {
-            ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_START_FAILED profileSha256=$digest", error)
-            runCatching { coreCancelStart() }
-            val stopOk = runCatching {
-                val response = lifecycleRpc?.stopBlocking()
-                    ?: error("Hiddify Probe lifecycle gRPC client is unavailable")
-                check(response.message_type == MessageType.EMPTY ||
-                    response.message_type == MessageType.ALREADY_STOPPED) {
-                    "Hiddify Probe Stop rejected: ${response.message_type} ${response.message}"
-                }
-            }.isSuccess
-            val listenerClosed = awaitSocksClosed(MIXED_PORT, 5L)
-            val coreCloseOk = listenerClosed &&
-                runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }.isSuccess
-            val platformCloseOk = coreCloseOk && runCatching { platform?.close() }.isSuccess
-            val resourcesReleased = coreCloseOk && platformCloseOk
-            if (resourcesReleased) {
-                runCatching { clearCoreStoppedListener() }
-                platform = null
-                lifecycleRpc = null
-                setupComplete = false
-                tempDirectory = null
-                runCatching { configFile.delete() }
-            }
-            poisoned = !resourcesReleased
-            activeSession = false
-            if (poisoned) {
-                Log.e(TAG, "HIDDIFY_PROBE_START_CLEANUP_UNCONFIRMED stop=$stopOk close=$coreCloseOk listenerClosed=$listenerClosed")
+            ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_PROFILE_SWITCH_FAILED profileSha256=$digest", error)
+            val safelyStopped = stopRuntimeKeepingSetupLocked()
+            if (safelyStopped) {
+                previousPath?.let { runCatching { File(it).delete() } }
+                runCatching { candidateFile.delete() }
+                activeConfigPath = null
+                activeProfileSha256 = null
+                activeSession = false
+            } else {
+                poisoned = true
+                ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_SWITCH_UNVERIFIED profileSha256=$digest previousProfile=${activeProfileSha256 ?: "none"}")
             }
             throw error
         }
+    }
+
+    private fun startRuntimeLocked(configPath: String, digest: String) {
+        check(isNetworkReady()) { "Probe physical network was lost before Hiddify Core Start" }
+        coreStopped.set(false)
+        val response = lifecycleRpc?.startBlocking(configPath, digest)
+            ?: error("Hiddify Probe lifecycle gRPC client is unavailable")
+        check(
+            response.message_type == MessageType.EMPTY ||
+                (response.message_type == MessageType.ALREADY_STARTED &&
+                    response.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))
+        ) {
+            "Hiddify Probe Start rejected: ${response.message_type} ${response.message}"
+        }
+        awaitSocksReady(MIXED_PORT, 12L, digest)
+        activeSession = true
+    }
+
+    private fun awaitSocksReady(port: Int, timeoutSeconds: Long, digest: String) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+        while (System.nanoTime() < deadline) {
+            check(isNetworkReady()) { "Probe physical network binding was lost while activating profile $digest" }
+            check(!coreStopped.get()) { "Hiddify Probe Core stopped while activating profile $digest" }
+            if (isSocksReady(port)) return
+            Thread.sleep(100L)
+        }
+        throw IllegalStateException("Hiddify local mixed/SOCKS listener did not become ready on $port for profile $digest")
+    }
+
+    /** Stops only the active service; Setup, RPC server and PlatformInterface remain alive. */
+    private fun stopRuntimeKeepingSetupLocked(): Boolean {
+        runCatching { coreCancelStart() }
+        val stopCall = runCatching {
+            val response = lifecycleRpc?.stopBlocking() ?: error("Hiddify Probe lifecycle gRPC client is unavailable")
+            check(response.message_type == MessageType.EMPTY || response.message_type == MessageType.ALREADY_STOPPED) {
+                "Hiddify Probe Stop rejected: ${response.message_type} ${response.message}"
+            }
+        }.onFailure { ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_PROFILE_SWITCH_STOP_FAILED", it) }.isSuccess
+        val listenerClosed = awaitSocksClosed(MIXED_PORT, 15L)
+        if (listenerClosed) {
+            activeSession = false
+            coreStopped.set(true)
+        }
+        ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_SWITCH_STOP stopCall=$stopCall listenerClosed=$listenerClosed")
+        return listenerClosed
     }
 
     data class DownloadSpeedResult internal constructor(
@@ -434,47 +515,40 @@ internal class HiddifyProbeCore(
         }.onFailure { ProbeCrashLog.recordException(app, "HIDDIFY_NATIVE_STDERR_READ_FAILED reason=$reason", it) }
     }
 
-    fun stop(session: Session): Boolean = synchronized(processLock) {
-        runCatching { coreCancelStart() }
-        ProbeCrashLog.mark(
-            app,
-            "HIDDIFY_PROBE_STOP_BEGIN profileSha256=${session.profileSha256} mixedPort=${session.port}"
-        )
-        var stopCallSucceeded = false
-        try {
-            val response = lifecycleRpc?.stopBlocking()
-                ?: error("Hiddify Probe lifecycle gRPC client is unavailable")
-            check(response.message_type == MessageType.EMPTY ||
-                response.message_type == MessageType.ALREADY_STOPPED) {
-                "Hiddify Probe Stop rejected: ${response.message_type} ${response.message}"
-            }
-            stopCallSucceeded = true
-        } catch (error: Throwable) {
-            ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_STOP_CALL_FAILED", error)
+    fun shutdown(): Boolean = synchronized(processLock) {
+        ProbeCrashLog.mark(app, "HIDDIFY_PROBE_RUNTIME_SHUTDOWN_BEGIN active=$activeSession profileSha256=${activeProfileSha256 ?: "none"} poisoned=$poisoned")
+        if (!setupComplete) {
+            activeSession = false
+            activeConfigPath = null
+            activeProfileSha256 = null
+            poisoned = false
+            return true
         }
-
-        val listenerClosed = awaitSocksClosed(session.port, 15L)
-        val closeCallSucceeded = listenerClosed &&
+        val runtimeStopped = if (activeSession || isSocksReady(MIXED_PORT)) stopRuntimeKeepingSetupLocked() else true
+        val closeCallSucceeded = runtimeStopped &&
             runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }
-                .onFailure { ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_CLOSE_CALL_FAILED", it) }
-                .isSuccess
-        val platformCloseSucceeded = closeCallSucceeded && runCatching { platform?.close() }.isSuccess
-        val stopped = listenerClosed && closeCallSucceeded && platformCloseSucceeded
+                .onFailure { ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_CLOSE_CALL_FAILED", it) }.isSuccess
+        val platformCloseSucceeded = closeCallSucceeded &&
+            runCatching { platform?.close() }
+                .onFailure { ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_PLATFORM_CLOSE_FAILED", it) }.isSuccess
+        val stopped = runtimeStopped && closeCallSucceeded && platformCloseSucceeded
         if (stopped) {
             runCatching { clearCoreStoppedListener() }
             platform = null
             lifecycleRpc = null
             activeSession = false
+            activeConfigPath = null
+            activeProfileSha256 = null
             setupComplete = false
-            runCatching { File(session.configPath).delete() }
+            tempDirectory?.let { File(it, "parsed-profiles").deleteRecursively() }
             tempDirectory = null
+            coreStopped.set(false)
+            poisoned = false
+        } else {
+            poisoned = true
         }
-        poisoned = !stopped
-        ProbeCrashLog.mark(
-            app,
-            "HIDDIFY_PROBE_STOP_VERIFICATION profileSha256=${session.profileSha256} stopCall=$stopCallSucceeded closeCall=$closeCallSucceeded stopped=$stopped"
-        )
-        if (!stopped) Log.e(TAG, "HIDDIFY_PROBE_STOP_UNCONFIRMED port=${session.port}")
+        ProbeCrashLog.mark(app, "HIDDIFY_PROBE_RUNTIME_SHUTDOWN_VERIFICATION runtimeStopped=$runtimeStopped closeCall=$closeCallSucceeded platformClose=$platformCloseSucceeded stopped=$stopped")
+        if (!stopped) Log.e(TAG, "HIDDIFY_PROBE_RUNTIME_SHUTDOWN_UNCONFIRMED")
         stopped
     }
 
