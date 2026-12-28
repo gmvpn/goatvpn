@@ -29,7 +29,7 @@ object HiddifyOutboundSelection {
             if (!current.is_group) return current
 
             val nestedTag = current.group_selected_tag
-            if (nestedTag.isBlank() || nestedTag == currentTag) return current
+            if (nestedTag.isNullOrBlank() || nestedTag == currentTag) return current
             currentTag = nestedTag
         }
 
