@@ -3,6 +3,7 @@ package com.goatvpn.app
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -86,13 +87,17 @@ class IndependentTestTopology(
     suspend fun runActive(request: TestRequest): TestOutcome =
         withUniqueConfigs(listOf(request)) {
             requireCurrentEpoch(request)
-            activeVpnTest(request.copy(kind = "ACTIVE_VPN"))
+            val result = activeVpnTest(request.copy(kind = "ACTIVE_VPN"))
+            if (currentNetworkEpoch() == request.networkEpoch) result
+            else result.copy(status = "INCONCLUSIVE", downloadKbps = null, reason = "NETWORK_EPOCH_CHANGED")
         }
 
     suspend fun runReverse(request: TestRequest): TestOutcome =
         withUniqueConfigs(listOf(request)) {
             requireCurrentEpoch(request)
-            runDedicated(reverseWorker, request.copy(kind = "REVERSE"))
+            val result = runDedicated(reverseWorker, request.copy(kind = "REVERSE"))
+            if (currentNetworkEpoch() == request.networkEpoch) result
+            else result.copy(status = "INCONCLUSIVE", downloadKbps = null, reason = "NETWORK_EPOCH_CHANGED")
         }
 
     suspend fun runGeneral(request: TestRequest): TestOutcome =
@@ -101,7 +106,9 @@ class IndependentTestTopology(
             generalSlots.acquire()
             try {
                 val worker = reserveFirstAvailable()
-                runDedicated(worker, request.copy(kind = "GENERAL"), alreadyReserved = true)
+                val result = runDedicated(worker, request.copy(kind = "GENERAL"), alreadyReserved = true)
+                if (currentNetworkEpoch() == request.networkEpoch) result
+                else result.copy(status = "INCONCLUSIVE", downloadKbps = null, reason = "NETWORK_EPOCH_CHANGED")
             } finally {
                 generalSlots.release()
             }
@@ -118,14 +125,7 @@ class IndependentTestTopology(
             "THREE_WAY_STALE_NETWORK_EPOCH"
         }
 
-        val reserved = topologyMutex.withLock {
-            val ordered = workers.sortedBy { it.id }
-            if (ordered.any { workerStates[it.id] !in setOf(WorkerState.IDLE, WorkerState.STOPPED) }) {
-                throw IllegalStateException("THREE_WAY_POOL_NOT_FULLY_AVAILABLE")
-            }
-            ordered.forEach { workerStates[it.id] = WorkerState.BUSY }
-            ordered
-        }
+        val reserved = reserveAllWorkers()
 
         try {
             coroutineScope {
@@ -168,6 +168,20 @@ class IndependentTestTopology(
 
     fun workerStateSnapshot(): Map<String, WorkerState> = synchronized(workerStates) {
         workerStates.toMap()
+    }
+
+    private suspend fun reserveAllWorkers(): List<CoreWorker> {
+        while (true) {
+            val reserved = topologyMutex.withLock {
+                val ordered = workers.sortedBy { it.id }
+                if (ordered.all { workerStates[it.id] in setOf(WorkerState.IDLE, WorkerState.STOPPED) }) {
+                    ordered.forEach { workerStates[it.id] = WorkerState.BUSY }
+                    ordered
+                } else null
+            }
+            if (reserved != null) return reserved
+            delay(100L)
+        }
     }
 
     private suspend fun reserveFirstAvailable(): CoreWorker = topologyMutex.withLock {
