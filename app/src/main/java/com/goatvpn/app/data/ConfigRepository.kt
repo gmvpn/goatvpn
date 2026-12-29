@@ -261,12 +261,16 @@ class ConfigRepository(context: Context) {
 
         val normalized = config.trim().lowercase()
 
-        return normalized.startsWith("vless://") ||
-            normalized.startsWith("vmess://") ||
-            normalized.startsWith("trojan://") ||
-            normalized.startsWith("ss://") ||
-            normalized.startsWith("hysteria2://") ||
-            normalized.startsWith("hy2://")
+        // Keep the raw string untouched; this predicate only gates whether
+        // Hiddify Core receives the subscription entry. Keep this scheme set
+        // aligned with the URI protocols accepted by the shared Core matrix.
+        return listOf(
+            "vless://", "vmess://", "trojan://", "ss://", "shadowsocks://",
+            "hysteria://", "hysteria2://", "hy2://", "tuic://", "anytls://",
+            "shadowtls://", "socks://", "socks4://", "socks5://",
+            "http://", "https://", "ssh://", "naive://", "naive+https://",
+            "wireguard://", "wg://", "masque://"
+        ).any(normalized::startsWith)
     }
 
     private data class SubscriptionEntry(
