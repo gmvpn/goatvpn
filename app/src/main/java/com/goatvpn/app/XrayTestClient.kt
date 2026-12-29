@@ -13,6 +13,7 @@ import android.os.Messenger
 import android.util.Log
 import com.gmvpn.engine.EngineRoutePlanner
 import com.gmvpn.engine.SubscriptionTextNormalizer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -83,15 +84,19 @@ data class XrayTestResult(
 
 class XrayTestClient(
     context: Context,
-    private val onResult: (Boolean) -> Unit
+    private val onResult: (Boolean) -> Unit,
+    private val serviceClass: Class<out XrayTestService> = XrayTestService::class.java,
+    private val registerGlobalCancellation: Boolean = true
 ) {
 
     private val appContext = context.applicationContext
     private val stateLock = Any()
 
     init {
-        ProcessTestGate.registerCancellationHandler(this) { reason ->
-            cancelActiveTestForPreemption(reason)
+        if (registerGlobalCancellation) {
+            ProcessTestGate.registerCancellationHandler(this) { reason ->
+                cancelActiveTestForPreemption(reason)
+            }
         }
     }
 
@@ -149,6 +154,9 @@ class XrayTestClient(
     private val readinessWaiters =
         mutableListOf<(Boolean) -> Unit>()
 
+    @Volatile
+    private var pendingCoreShutdown: CompletableDeferred<Boolean>? = null
+
     // ---------------------------------------------------------
     // Reply messenger
     // ---------------------------------------------------------
@@ -159,6 +167,12 @@ class XrayTestClient(
             override fun handleMessage(msg: Message) {
 
                 when (msg.what) {
+
+                    XrayTestService.MSG_CORE_SHUTDOWN_RESULT -> {
+                        pendingCoreShutdown?.complete(
+                            msg.data.getBoolean(XrayTestService.EXTRA_SUCCESS, false)
+                        )
+                    }
 
                     XrayTestService.MSG_PONG -> {
 
@@ -564,7 +578,7 @@ class XrayTestClient(
 
         val intent = Intent(
             appContext,
-            XrayTestService::class.java
+            serviceClass
         )
 
         try {
@@ -2508,6 +2522,23 @@ class XrayTestClient(
         disconnect()
     }
 
+    suspend fun shutdownCoreAwait(timeoutMs: Long = 10_000L): Boolean {
+        if (!connectAndAwaitReady()) return false
+        val deferred = CompletableDeferred<Boolean>()
+        pendingCoreShutdown = deferred
+        return try {
+            val message = Message.obtain(null, XrayTestService.MSG_SHUTDOWN_CORE)
+            message.replyTo = replyMessenger
+            serviceMessenger?.send(message) ?: return false
+            withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
+        } catch (error: Exception) {
+            Log.e(TAG, "Core idle shutdown request failed", error)
+            false
+        } finally {
+            if (pendingCoreShutdown === deferred) pendingCoreShutdown = null
+        }
+    }
+
     fun disconnect() {
 
         val pendingRequestId = synchronized(stateLock) {
@@ -2545,7 +2576,7 @@ class XrayTestClient(
 
         notifyReadiness(false)
 
-        ProcessTestGate.unregisterCancellationHandler(this)
+        if (registerGlobalCancellation) ProcessTestGate.unregisterCancellationHandler(this)
         Log.d(TAG, "Test client disconnected")
     }
 

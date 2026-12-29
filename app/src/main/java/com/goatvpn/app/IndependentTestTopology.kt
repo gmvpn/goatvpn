@@ -120,7 +120,7 @@ class IndependentTestTopology(
 
         val reserved = topologyMutex.withLock {
             val ordered = workers.sortedBy { it.id }
-            if (ordered.any { workerStates[it.id] != WorkerState.IDLE }) {
+            if (ordered.any { workerStates[it.id] !in setOf(WorkerState.IDLE, WorkerState.STOPPED) }) {
                 throw IllegalStateException("THREE_WAY_POOL_NOT_FULLY_AVAILABLE")
             }
             ordered.forEach { workerStates[it.id] = WorkerState.BUSY }
@@ -172,7 +172,7 @@ class IndependentTestTopology(
 
     private suspend fun reserveFirstAvailable(): CoreWorker = topologyMutex.withLock {
         val worker = workers.sortedBy { it.id }
-            .firstOrNull { workerStates[it.id] == WorkerState.IDLE }
+            .firstOrNull { workerStates[it.id] in setOf(WorkerState.IDLE, WorkerState.STOPPED) }
             ?: throw IllegalStateException("GENERAL_POOL_BUSY_OR_POISONED")
         workerStates[worker.id] = WorkerState.BUSY
         worker
@@ -181,7 +181,7 @@ class IndependentTestTopology(
     private suspend fun runDedicated(worker: CoreWorker, request: TestRequest, alreadyReserved: Boolean = false): TestOutcome {
         if (!alreadyReserved) topologyMutex.withLock {
             val state = workerStates[worker.id]
-            check(state == WorkerState.IDLE) { "WORKER_NOT_IDLE:${worker.id}:$state" }
+            check(state == WorkerState.IDLE || state == WorkerState.STOPPED) { "WORKER_NOT_IDLE:${worker.id}:$state" }
             workerStates[worker.id] = WorkerState.BUSY
         }
         return try {

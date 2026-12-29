@@ -49,12 +49,15 @@ import java.net.NoRouteToHostException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
 
-class XrayTestService : VpnService() {
+open class XrayTestService : VpnService() {
 
     private lateinit var messenger: Messenger
 
     private val testIdCounter = AtomicLong(1)
-    private val hiddifyTestCore by lazy { GoatHiddifyTestCore(this, "hiddify-full-test", 12334, 16757) }
+    protected open val testCoreName: String = "hiddify-full-test"
+    protected open val testSocksPort: Int = 12334
+    protected open val testHttpPort: Int = 16757
+    private val hiddifyTestCore by lazy { GoatHiddifyTestCore(this, testCoreName, testSocksPort, testHttpPort) }
 
     private val testRunning = AtomicBoolean(false)
     private val testCancelled = AtomicBoolean(false)
@@ -101,6 +104,8 @@ class XrayTestService : VpnService() {
         const val MSG_PREEMPT_FOR_VPN = 9
         const val EXTRA_PREEMPT_REASON = "preempt_reason"
         const val MSG_TEST_ACTIVE_SPEED = 7
+        const val MSG_SHUTDOWN_CORE = 10
+        const val MSG_CORE_SHUTDOWN_RESULT = 11
 
         // درخواست مستقل تست قابلیت IPv6
         const val MSG_TEST_IPV6 = 8
@@ -3987,6 +3992,27 @@ class XrayTestService : VpnService() {
         override fun handleMessage(msg: Message) {
 
             when (msg.what) {
+
+                MSG_SHUTDOWN_CORE -> {
+                    val replyTo = msg.replyTo
+                    if (testRunning.get()) {
+                        val reply = Message.obtain(null, MSG_CORE_SHUTDOWN_RESULT)
+                        reply.data = Bundle().apply { putBoolean(EXTRA_SUCCESS, false) }
+                        runCatching { replyTo?.send(reply) }
+                        return
+                    }
+                    Thread({
+                        val closed = runCatching { hiddifyTestCore.close() }.getOrDefault(false)
+                        testCoreShutdownUnconfirmed.set(!closed)
+                        val reply = Message.obtain(null, MSG_CORE_SHUTDOWN_RESULT)
+                        reply.data = Bundle().apply { putBoolean(EXTRA_SUCCESS, closed) }
+                        runCatching { replyTo?.send(reply) }
+                        if (closed) stopSelf()
+                    }, "GoatVPN-CoreIdleShutdown").apply {
+                        isDaemon = true
+                        start()
+                    }
+                }
 
                 MSG_PREEMPT_FOR_VPN -> {
                     val reason = msg.data.getString(EXTRA_PREEMPT_REASON) ?: "FOREGROUND_VPN_PREEMPT"
