@@ -40,10 +40,6 @@ class ConfigTestScheduler(
         private const val GENERAL_INTERVAL_MS = 3_600_000L
         private const val GENERAL_RETRY_DELAY_MS = 10_000L
         private const val THREE_WAY_COMPARISON_KEY = "THREE_WAY_PERIODIC_COMPARISON"
-        private const val IPV6_SCAN_INTERVAL_MS = 3_600_000L
-        private const val IPV6_RETEST_INTERVAL_MS = 86_400_000L
-        private const val IPV6_INCONCLUSIVE_RETRY_MS = 3_600_000L
-        private const val IPV6_TIMEOUT_MS = 90_000L
         private const val ACTIVE_HEALTH_COOLDOWN_MS = 60_000L
         private const val REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES = 2
         private const val FULL_TEST_BUSY_RETRY_MS = 30_000L
@@ -101,7 +97,6 @@ class ConfigTestScheduler(
 
     private val schedulingLock = Any()
     private val scheduledKeys = mutableSetOf<String>()
-    private val ipv6Queue = ArrayDeque<String>()
 
     private var schedulerJob: Job? = null
     private var trafficMonitorJob: Job? = null
@@ -117,7 +112,6 @@ class ConfigTestScheduler(
     private var nextReserveDiscoveryAt = 0L
     private var nextGeneralAt = 0L
     private var nextWorkerMaintenanceAt = 0L
-    private var nextIpv6ScanAt = 0L
     private var lastActiveHealthAt = 0L
     private var lastTrafficMismatchHealthAt = 0L
 
@@ -170,7 +164,6 @@ class ConfigTestScheduler(
         nextReserveDiscoveryAt = now
         nextGeneralAt = now
         nextWorkerMaintenanceAt = now + 5_000L
-        nextIpv6ScanAt = now
         generalScanPending = true
 
         resetTrafficWindow()
@@ -184,7 +177,7 @@ class ConfigTestScheduler(
                 "lightweightHealthInterval=5000ms dualRoleGap=2500ms " +
                 "reserveCore=persistent " +
                 "generalInterval=${GENERAL_INTERVAL_MS}ms " +
-                "ipv6ScanInterval=${IPV6_SCAN_INTERVAL_MS}ms active=${service.activeConfigId}"
+                "active=${service.activeConfigId}"
         )
 
         DiagnosticLogger.record(
@@ -197,7 +190,6 @@ class ConfigTestScheduler(
                 "reserveCorePersistent" to true,
                 "reserveDiscoveryRetryMs" to RESERVE_DISCOVERY_RETRY_MS,
                 "generalIntervalMs" to GENERAL_INTERVAL_MS,
-                "ipv6IntervalMs" to IPV6_SCAN_INTERVAL_MS
             )
         )
         trafficMonitorJob = scope.launch { trafficMonitorLoop() }
@@ -317,7 +309,6 @@ class ConfigTestScheduler(
             scheduledKeys.clear()
         }
 
-        ipv6Queue.clear()
         activeCoordinator.shutdown()
         reverseCoordinator.shutdown()
         generalCoordinator.shutdown()
@@ -387,26 +378,6 @@ class ConfigTestScheduler(
 
                 if (generalScanPending && !activeId.isNullOrBlank()) {
                     queueGeneralScan()
-                }
-
-                if (activeId.isNullOrBlank()) {
-                    // IPv6 capability tests are meaningful only while a usable
-                    // Active exists. Drop stale work and rescan immediately
-                    // after Bootstrap/Recovery assigns a new Active.
-                    if (ipv6Queue.isNotEmpty()) {
-                        Log.i(TAG, "IPV6_QUEUE_PAUSED activeMissing=true dropped=${ipv6Queue.size}")
-                        ipv6Queue.clear()
-                    }
-                    nextIpv6ScanAt = now
-                } else {
-                    if (now >= nextIpv6ScanAt) {
-                        nextIpv6ScanAt = now + IPV6_SCAN_INTERVAL_MS
-                        loadIpv6Queue()
-                    }
-
-                    if (ipv6Queue.isNotEmpty()) {
-                        queueNextIpv6Test()
-                    }
                 }
 
             } catch (cancelled: CancellationException) {
@@ -1202,34 +1173,6 @@ class ConfigTestScheduler(
         }
     }
 
-    private fun queueNextIpv6Test() {
-        val configId = ipv6Queue.firstOrNull() ?: return
-        submitTask(
-            key = "IPV6_$configId",
-            priority = TestCoordinator.Priority.IPV6
-        ) {
-            // Re-check at execution time: Active may have disappeared after
-            // this low-priority task was queued.
-            if (service.activeConfigId.isNullOrBlank()) {
-                if (configId !in ipv6Queue) ipv6Queue.addFirst(configId)
-                Log.i(TAG, "IPV6_TEST_DEFERRED activeMissing=true id=$configId")
-                return@submitTask
-            }
-            if (ipv6Queue.firstOrNull() == configId) {
-                ipv6Queue.removeFirst()
-            }
-
-            try {
-                runIpv6Test(configId)
-            } catch (cancelled: CancellationException) {
-                if (running && configId !in ipv6Queue) {
-                    ipv6Queue.addFirst(configId)
-                }
-                throw cancelled
-            }
-        }
-    }
-
     private fun coordinatorFor(
         key: String,
         priority: TestCoordinator.Priority
@@ -1238,8 +1181,7 @@ class ConfigTestScheduler(
         priority == TestCoordinator.Priority.RESERVE_HEALTH ||
             priority == TestCoordinator.Priority.RESERVE_DISCOVERY -> reverseCoordinator
         priority == TestCoordinator.Priority.GENERAL ||
-            priority == TestCoordinator.Priority.OPTIMIZATION ||
-            priority == TestCoordinator.Priority.IPV6 -> generalCoordinator
+            priority == TestCoordinator.Priority.OPTIMIZATION -> generalCoordinator
         else -> activeCoordinator
     }
 
@@ -1511,120 +1453,4 @@ class ConfigTestScheduler(
         resetTrafficWindow()
     }
 
-    // ---------------------------------------------------------
-    // Low-priority IPv6 capability maintenance
-    // ---------------------------------------------------------
-
-    private suspend fun loadIpv6Queue() {
-        if (!running || service.activeConfigId.isNullOrBlank()) return
-
-        val now = System.currentTimeMillis()
-        val normalCutoff = now - IPV6_RETEST_INTERVAL_MS
-        val inconclusiveCutoff = now - IPV6_INCONCLUSIVE_RETRY_MS
-        val alreadyQueued = ipv6Queue.toSet()
-
-        val allConfigs = dao.getAllConfigs()
-        val candidates = allConfigs.filter { config ->
-            if (config.id in alreadyQueued) return@filter false
-            when (config.ipv6SupportStatus.uppercase()) {
-                "UNKNOWN" -> true
-                "INCONCLUSIVE" ->
-                    config.lastIpv6TestAt == null ||
-                        config.lastIpv6TestAt <= inconclusiveCutoff
-                "SUPPORTED", "UNSUPPORTED" ->
-                    config.lastIpv6TestAt == null ||
-                        config.lastIpv6TestAt <= normalCutoff
-                else -> true
-            }
-        }.sortedWith(
-            compareBy<ConfigEntity> {
-                when (it.ipv6SupportStatus.uppercase()) {
-                    "UNKNOWN" -> 0
-                    "INCONCLUSIVE" -> 1
-                    "SUPPORTED", "UNSUPPORTED" -> 2
-                    else -> 0
-                }
-            }.thenBy { it.lastIpv6TestAt ?: 0L }
-                .thenBy { it.backendRank ?: Int.MAX_VALUE }
-                .thenBy { it.addedAt }
-        )
-
-        candidates.forEach { ipv6Queue.addLast(it.id) }
-
-        Log.i(
-            TAG,
-            "IPV6_QUEUE_LOADED totalConfigs=${dao.getConfigCount()} " +
-                "eligible=${candidates.size} queued=${ipv6Queue.size}"
-        )
-        DiagnosticLogger.record(
-            category = "IPV6", event = "IPV6_QUEUE_LOADED",
-            module = "ConfigTestScheduler",
-            fields = mapOf(
-                "totalConfigs" to allConfigs.size,
-                "unknown" to allConfigs.count { it.ipv6SupportStatus.equals("UNKNOWN", true) },
-                "inconclusive" to allConfigs.count { it.ipv6SupportStatus.equals("INCONCLUSIVE", true) },
-                "supported" to allConfigs.count { it.ipv6SupportStatus.equals("SUPPORTED", true) },
-                "unsupported" to allConfigs.count { it.ipv6SupportStatus.equals("UNSUPPORTED", true) },
-                "newlyEligible" to candidates.size,
-                "queued" to ipv6Queue.size
-            )
-        )
-    }
-
-    private suspend fun runIpv6Test(configId: String) {
-        if (service.activeConfigId.isNullOrBlank()) {
-            Log.i(TAG, "IPV6_TEST_SKIPPED activeMissing=true id=$configId")
-            return
-        }
-        val config = dao.getConfigById(configId) ?: return
-
-        val ready = testClient.connectAndAwaitReady()
-        if (!ready) {
-            Log.w(TAG, "IPV6_TEST_INCONCLUSIVE serviceNotReady=true id=$configId")
-            return
-        }
-
-        val result = testClient.testIpv6DetailedAwait(
-            shareLink = config.config,
-            timeoutMs = IPV6_TIMEOUT_MS
-        )
-
-        if (result.isCancelled) {
-            if (configId !in ipv6Queue) ipv6Queue.addFirst(configId)
-            return
-        }
-
-        if (service.activeConfigId.isNullOrBlank()) {
-            Log.i(TAG, "IPV6_TEST_RESULT_DISCARDED activeLostDuringTest=true id=$configId")
-            return
-        }
-
-        val status = when (result.status.uppercase()) {
-            "SUPPORTED" -> "SUPPORTED"
-            "UNSUPPORTED" -> "UNSUPPORTED"
-            else -> "INCONCLUSIVE"
-        }
-
-        val latency = result.pingMs.takeIf {
-            status == "SUPPORTED" && it != null && it >= 0L
-        }
-
-        dao.updateIpv6TestResult(
-            id = configId,
-            status = status,
-            latencyMs = latency,
-            testedAt = System.currentTimeMillis()
-        )
-
-        Log.i(TAG, "IPV6_TEST_RESULT id=$configId status=$status latency=$latency reason=${result.reason}")
-        DiagnosticLogger.record(
-            category = "IPV6", event = "IPV6_TEST_RESULT",
-            level = if (status == "INCONCLUSIVE") "WARN" else "INFO",
-            module = "ConfigTestScheduler", message = result.reason.orEmpty(),
-            fields = mapOf(
-                "configId" to configId, "status" to status,
-                "latencyMs" to latency, "cancelled" to result.isCancelled
-            )
-        )
-    }
 }

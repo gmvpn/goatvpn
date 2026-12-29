@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Single entry point for all config tests and comparisons.
  *
- * A comparison is submitted as one task, so General/IPv6 work cannot be
+ * A comparison is submitted as one task, so General maintenance work cannot be
  * interleaved between Active, Reserve and the General candidate.
  * Active recovery may preempt any lower-priority task.
  */
@@ -30,7 +30,6 @@ class TestCoordinator(
         RESERVE_DISCOVERY(2),
         OPTIMIZATION(3),
         GENERAL(4),
-        IPV6(5)
     }
 
     private data class Task(
