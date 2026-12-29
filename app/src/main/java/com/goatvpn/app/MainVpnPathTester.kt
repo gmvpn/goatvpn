@@ -41,7 +41,7 @@ class MainVpnPathTester(
         }
         var connection: HttpURLConnection? = null
         try {
-            connection = (URL("https://speed.cloudflare.com/__down?bytes=$expectedBytes").openConnection()
+            connection = (network.openConnection(URL("https://speed.cloudflare.com/__down?bytes=$expectedBytes"))
                 as HttpURLConnection).apply {
                 connectTimeout = 8_000
                 readTimeout = 15_000

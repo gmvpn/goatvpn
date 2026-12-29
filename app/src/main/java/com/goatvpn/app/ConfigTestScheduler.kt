@@ -72,7 +72,6 @@ class ConfigTestScheduler(
         testClient = testClient,
         testTopology = testTopology
     )
-    private val healthClient = XrayHealthClient(service.applicationContext)
     private val healthStatePrefs = service.applicationContext.getSharedPreferences(
         "goatvpn_health_monitor",
         Context.MODE_PRIVATE
@@ -313,7 +312,6 @@ class ConfigTestScheduler(
         reverseCoordinator.shutdown()
         generalCoordinator.shutdown()
         testClient.disconnect()
-        healthClient.disconnect()
         scope.cancel()
 
         Log.i(TAG, "Scheduler stopped")
@@ -564,28 +562,16 @@ class ConfigTestScheduler(
     }
 
     private suspend fun healthMonitorLoop() {
-        Log.i(TAG, "LIGHTWEIGHT_HEALTH_MONITOR_STARTED interval=5000ms probeBytes=16384")
+        Log.i(TAG, "LIGHTWEIGHT_HEALTH_MONITOR_STARTED interval=5000ms activeVpnBytes=65536 reverseCoreBytes=524288")
 
         while (running && scope.isActive) {
             try {
-                if (!healthClient.connectAndAwaitReady()) {
-                    DiagnosticLogger.record(
-                        category = "HEALTH",
-                        event = "HEALTH_CLIENT_NOT_READY",
-                        level = "WARN",
-                        module = "ConfigTestScheduler"
-                    )
-                    delay(1_000L)
-                    continue
-                }
-
                 val activeId = service.activeConfigId
                 val reserveId = repository.getBootstrapState().reserveConfigId
                 if (!reserveRoleInitialized || lastObservedReserveId != reserveId) {
                     // Release the old persistent Core as soon as the Reserve role changes.
                     // Restart the dual-role cadence from Active so a newly assigned
                     // Reserve is never probed ahead of the current Active.
-                    healthClient.clearReserveCore()
                     lastObservedReserveId = reserveId
                     reserveRoleInitialized = true
                     nextDualHealthRole = "ACTIVE"
@@ -683,7 +669,6 @@ class ConfigTestScheduler(
                     val expectedId = reserveId ?: continue
                     val reserve = dao.getConfigById(expectedId)
                     if (reserve == null) {
-                        healthClient.clearReserveCore()
                         synchronized(healthStateLock) {
                             reserveBlockedUntilChangeId = expectedId
                             persistBlockedHealthStateLocked()
@@ -702,9 +687,22 @@ class ConfigTestScheduler(
                             module = "ConfigTestScheduler",
                             fields = mapOf("reserveId" to expectedId)
                         )
-                        val result = healthClient.probeReserve(
+                        val reverseOutcome = testTopology.runReverse(
+                            IndependentTestTopology.TestRequest(
+                                configId = expectedId,
+                                config = reserve.config,
+                                kind = "REVERSE_LIGHT",
+                                networkEpoch = testTopology.currentNetworkEpoch()
+                            )
+                        )
+                        val result = HealthProbeResult(
+                            role = "RESERVE",
                             configId = expectedId,
-                            shareLink = reserve.config
+                            status = reverseOutcome.status,
+                            directHealthy = hasValidatedDirectInternet(),
+                            successfulTarget = if (reverseOutcome.status == "PASS") "REVERSE_CORE" else null,
+                            reason = reverseOutcome.reason,
+                            bytesRead = if (reverseOutcome.status == "PASS") 512 * 1024 else 0
                         )
                         val currentReserveId = repository.getBootstrapState().reserveConfigId
                         if (currentReserveId != expectedId) {
@@ -759,6 +757,16 @@ class ConfigTestScheduler(
      * are unavailable, preserve any independent direct-connectivity result
      * rather than erasing evidence that can trigger a full Active check.
      */
+    private fun hasValidatedDirectInternet(): Boolean {
+        val connectivity = service.getSystemService(ConnectivityManager::class.java) ?: return false
+        return connectivity.allNetworks.any { network ->
+            val capabilities = connectivity.getNetworkCapabilities(network) ?: return@any false
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
+                capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+        }
+    }
+
     private suspend fun probeActiveWithTunnelVerification(
         expectedActiveId: String
     ): HealthProbeResult {
@@ -789,7 +797,26 @@ class ConfigTestScheduler(
             return inconclusive("Active TUN counters unavailable before lightweight probe")
         }
 
-        val result = healthClient.probeActive(expectedActiveId)
+        val outcome = testTopology.runActive(
+            IndependentTestTopology.TestRequest(
+                configId = expectedActiveId,
+                config = dao.getConfigById(expectedActiveId)?.config.orEmpty(),
+                kind = "ACTIVE_LIGHT",
+                networkEpoch = testTopology.currentNetworkEpoch()
+            )
+        )
+        val connectivity = service.getSystemService(ConnectivityManager::class.java)
+        val activeNetworkHandle = connectivity?.activeNetwork?.networkHandle
+        val result = HealthProbeResult(
+            role = "ACTIVE",
+            configId = expectedActiveId,
+            status = outcome.status,
+            directHealthy = hasValidatedDirectInternet(),
+            successfulTarget = if (outcome.status == "PASS") "MAIN_VPN" else null,
+            reason = outcome.reason,
+            bytesRead = if (outcome.status == "PASS") 64 * 1024 else 0,
+            networkHandle = activeNetworkHandle
+        )
         if (service.activeConfigId != expectedActiveId) return result
 
         val after = service.captureActiveTunnelTrafficSnapshot()
