@@ -1311,7 +1311,8 @@ class GoatVpnService : VpnService() {
                 }
                 throw switchError
             }
-            Log.e("GoatVPN", "HIDDIFY_ACTIVE_SWITCH_FAILED candidate=${candidate.id}", switchError)            DiagnosticLogger.error(
+            Log.e("GoatVPN", "HIDDIFY_ACTIVE_SWITCH_FAILED candidate=${candidate.id}", switchError)
+            DiagnosticLogger.error(
                 category = "SWITCH", event = "HIDDIFY_ACTIVE_SWITCH_FAILED",
                 module = "GoatVpnService", error = switchError,
                 fields = mapOf("candidateId" to candidate.id, "previousActiveId" to previousConfig?.id)
