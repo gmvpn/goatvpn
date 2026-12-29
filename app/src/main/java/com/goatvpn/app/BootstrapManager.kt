@@ -359,7 +359,7 @@ class BootstrapManager(
             return null
         }
 
-        val ready = testClient.connectAndAwaitReady()
+        val ready = service.isHiddifyEngineActive() || testClient.connectAndAwaitReady()
         if (!ready) {
             Log.w(TAG, "ACTIVE_HEALTH_INCONCLUSIVE serviceNotReady=true")
             return XrayTestResult(
@@ -519,10 +519,26 @@ class BootstrapManager(
         // Android VPN-Network HTTPS checks instead of fabricating counters or
         // treating missing Xray metrics as a configuration failure.
         if (service.isHiddifyEngineActive()) {
-            val result = testClient.testActiveHealthDetailedAwait(
-                timeoutMs = ACTIVE_HEALTH_TIMEOUT_MS,
+            val topology = testTopology ?: return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "Independent Active VPN-path topology is unavailable"
+            )
+            val epoch = topology.currentNetworkEpoch()
+            val measured = topology.runActive(
+                IndependentTestTopology.TestRequest(
+                    configId = activeId,
+                    config = dao.getConfigById(activeId)?.config.orEmpty(),
+                    kind = "ACTIVE_HEALTH_FULL",
+                    networkEpoch = epoch
+                )
+            )
+            val result = XrayTestResult(
+                status = measured.status,
+                downloadSpeedKbps = measured.downloadKbps,
+                reason = measured.reason,
+                directHealthy = directNetworkFingerprint() != null,
                 slowThresholdKbps = slowThresholdKbps,
-                configId = activeId
+                engine = "HIDDIFY"
             )
             if (result.isCancelled || service.activeConfigId != activeId) return result
             if (!service.verifyHiddifyActiveDataPlane()) {
@@ -1694,6 +1710,7 @@ class BootstrapManager(
 
         val networkAfter = directNetworkFingerprint()
         if (networkAfter == null || networkAfter != networkBefore) {
+            topology.onNetworkChanged()
             Log.w(TAG, "OPTIMIZATION_INVALID directNetworkChangedOrUnknown=true before=$networkBefore after=$networkAfter")
             return abort("FINAL_DIRECT_NETWORK_CHANGED_OR_UNKNOWN", mapOf("networkBefore" to networkBefore, "networkAfter" to networkAfter))
         }
@@ -2236,12 +2253,62 @@ class BootstrapManager(
         testConfigWithBoundedRetryGuarded(config, testType, fixedThreshold)
     }
 
+    private suspend fun testViaIndependentLane(
+        config: ConfigEntity,
+        testType: String
+    ): XrayTestResult {
+        val topology = testTopology ?: throw IllegalStateException("Independent test topology is unavailable")
+        val epoch = topology.currentNetworkEpoch()
+        val request = IndependentTestTopology.TestRequest(
+            configId = config.id,
+            config = config.config,
+            kind = testType,
+            networkEpoch = epoch
+        )
+        val networkBefore = directNetworkFingerprint()
+        val outcome = when {
+            testType.contains("RESERVE", ignoreCase = true) -> topology.runReverse(request)
+            testType.contains("ACTIVE", ignoreCase = true) -> topology.runActive(request)
+            else -> topology.runGeneral(request)
+        }
+        val networkAfter = directNetworkFingerprint()
+        if (networkBefore == null || networkAfter == null || networkAfter != networkBefore) {
+            topology.onNetworkChanged()
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "NETWORK_CHANGED_DURING_TEST",
+                directHealthy = networkAfter != null,
+                engine = "HIDDIFY"
+            )
+        }
+        val directHealthy = true
+        return XrayTestResult(
+            status = outcome.status,
+            downloadSpeedKbps = outcome.downloadKbps,
+            reason = outcome.reason,
+            directHealthy = directHealthy,
+            slowThresholdKbps = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS,
+            engine = "HIDDIFY",
+            target1TransferElapsedMs = (outcome.completedAtMs - outcome.startedAtMs).coerceAtLeast(0L)
+        )
+    }
+
     private suspend fun testConfigWithBoundedRetryGuarded(
         config: ConfigEntity,
         testType: String,
         fixedThreshold: Double?
     ): XrayTestResult {
         val threshold = fixedThreshold ?: slowThreshold(config)
+        if (testTopology != null) {
+            val first = testViaIndependentLane(config, testType)
+            if (
+                first.isPassed || first.isSlow || first.isCancelled ||
+                isNetworkUnavailable(first) || !isRetryableTransportFailure(first)
+            ) return first
+            Log.w(TAG, "INDEPENDENT_LANE_RETRY id=${config.id} type=$testType status=${first.status} reason=${first.reason}")
+            delay(RETRY_DELAY_MS)
+            return testViaIndependentLane(config, "${testType}_RETRY")
+        }
         val coordinationLockKey = if (service.activeConfigId == config.id) {
             ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
         } else {

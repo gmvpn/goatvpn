@@ -67,6 +67,7 @@ class IndependentTestTopology(
     private val topologyMutex = Mutex()
     private val generalSlots = Semaphore(maxConcurrentGeneral.coerceIn(1, 2))
     private val inFlightConfigIds = ConcurrentHashMap.newKeySet<String>()
+    private val startedWorkers = ConcurrentHashMap.newKeySet<String>()
     private val workerStates = (workers + reverseWorker).associate { it.id to WorkerState.IDLE }.toMutableMap()
     private val workerLastUsed = (workers + reverseWorker).associate { it.id to clock() }.toMutableMap()
     private val networkEpoch = AtomicLong(0L)
@@ -154,12 +155,13 @@ class IndependentTestTopology(
     suspend fun shutdownIdleWorkers(nowMs: Long = clock()) {
         val candidates = topologyMutex.withLock {
             (workers + reverseWorker).filter {
-                workerStates[it.id] == WorkerState.IDLE &&
+                it.id in startedWorkers && workerStates[it.id] == WorkerState.IDLE &&
                     nowMs - (workerLastUsed[it.id] ?: nowMs) >= idleShutdownMs
             }.also { list -> list.forEach { workerStates[it.id] = WorkerState.BUSY } }
         }
         candidates.forEach { worker ->
             val stopped = runCatching { worker.shutdown() }.getOrDefault(false)
+            if (stopped) startedWorkers.remove(worker.id)
             topologyMutex.withLock {
                 workerStates[worker.id] = if (stopped) WorkerState.STOPPED else WorkerState.POISONED
             }
@@ -198,6 +200,7 @@ class IndependentTestTopology(
             check(state == WorkerState.IDLE || state == WorkerState.STOPPED) { "WORKER_NOT_IDLE:${worker.id}:$state" }
             workerStates[worker.id] = WorkerState.BUSY
         }
+        startedWorkers.add(worker.id)
         return try {
             worker.test(request)
         } catch (cancelled: CancellationException) {
@@ -219,6 +222,7 @@ class IndependentTestTopology(
     }
 
     private suspend fun executeReserved(worker: CoreWorker, request: TestRequest): TestOutcome {
+        startedWorkers.add(worker.id)
         val outcome = worker.test(request)
         check(outcome.workerId == worker.id) {
             "WORKER_ID_MISMATCH:${worker.id}:${outcome.workerId}"

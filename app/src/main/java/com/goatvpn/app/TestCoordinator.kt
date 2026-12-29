@@ -20,7 +20,8 @@ import java.util.concurrent.atomic.AtomicLong
  * Active recovery may preempt any lower-priority task.
  */
 class TestCoordinator(
-    parentScope: CoroutineScope
+    parentScope: CoroutineScope,
+    private val preemptGlobalGate: Boolean = true
 ) {
     enum class Priority(val order: Int) {
         ACTIVE_RECOVERY(0),
@@ -85,7 +86,7 @@ class TestCoordinator(
         )
 
         // Only genuine Active recovery may interrupt running work.
-        if (priority == Priority.ACTIVE_RECOVERY) {
+        if (priority == Priority.ACTIVE_RECOVERY && preemptGlobalGate) {
             ProcessTestGate.preemptBelow(priority.order)
         }
 

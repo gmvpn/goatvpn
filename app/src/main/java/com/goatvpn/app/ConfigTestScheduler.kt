@@ -61,7 +61,9 @@ class ConfigTestScheduler(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val coordinator = TestCoordinator(scope)
+    private val activeCoordinator = TestCoordinator(scope, preemptGlobalGate = false)
+    private val reverseCoordinator = TestCoordinator(scope, preemptGlobalGate = false)
+    private val generalCoordinator = TestCoordinator(scope, preemptGlobalGate = false)
     private val mainVpnPathTester = MainVpnPathTester(service.applicationContext) { service.activeConfigId }
     private val testTopology = GoatTestTopologyFactory.create(
         service.applicationContext,
@@ -114,6 +116,7 @@ class ConfigTestScheduler(
     private var nextInitialBootstrapAt = 0L
     private var nextReserveDiscoveryAt = 0L
     private var nextGeneralAt = 0L
+    private var nextWorkerMaintenanceAt = 0L
     private var nextIpv6ScanAt = 0L
     private var lastActiveHealthAt = 0L
     private var lastTrafficMismatchHealthAt = 0L
@@ -166,6 +169,7 @@ class ConfigTestScheduler(
         }
         nextReserveDiscoveryAt = now
         nextGeneralAt = now
+        nextWorkerMaintenanceAt = now + 5_000L
         nextIpv6ScanAt = now
         generalScanPending = true
 
@@ -314,7 +318,9 @@ class ConfigTestScheduler(
         }
 
         ipv6Queue.clear()
-        coordinator.shutdown()
+        activeCoordinator.shutdown()
+        reverseCoordinator.shutdown()
+        generalCoordinator.shutdown()
         testClient.disconnect()
         healthClient.disconnect()
         scope.cancel()
@@ -331,7 +337,9 @@ class ConfigTestScheduler(
      * Call stop() first; this is a teardown barrier, not a restart operation.
      */
     suspend fun awaitStopped() {
-        coordinator.awaitTermination()
+        activeCoordinator.awaitTermination()
+        reverseCoordinator.awaitTermination()
+        generalCoordinator.awaitTermination()
         scope.coroutineContext[Job]?.join()
     }
 
@@ -349,6 +357,10 @@ class ConfigTestScheduler(
                 val now = System.currentTimeMillis()
                 val activeId = service.activeConfigId
                 val state = repository.getBootstrapState()
+                if (now >= nextWorkerMaintenanceAt) {
+                    nextWorkerMaintenanceAt = now + 5_000L
+                    testTopology.shutdownIdleWorkers(now)
+                }
 
                 if (activeId.isNullOrBlank()) {
                     if (now >= nextInitialBootstrapAt && !isScheduled("INITIAL_BOOTSTRAP")) {
@@ -952,7 +964,7 @@ class ConfigTestScheduler(
         scope.launch {
             var fullResult: XrayTestResult? = null
             try {
-                fullResult = coordinator.execute(
+                fullResult = activeCoordinator.execute(
                     name = "ACTIVE_HEALTH_FULL_$activeId",
                     priority = TestCoordinator.Priority.ACTIVE_HEALTH
                 ) {
@@ -1049,7 +1061,7 @@ class ConfigTestScheduler(
             var fullResult: XrayTestResult? = null
             var currentReserveId: String? = reserveId
             try {
-                fullResult = coordinator.execute(
+                fullResult = reverseCoordinator.execute(
                     name = "RESERVE_HEALTH_FULL_$reserveId",
                     priority = TestCoordinator.Priority.RESERVE_HEALTH
                 ) {
@@ -1218,6 +1230,19 @@ class ConfigTestScheduler(
         }
     }
 
+    private fun coordinatorFor(
+        key: String,
+        priority: TestCoordinator.Priority
+    ): TestCoordinator = when {
+        key == "INITIAL_BOOTSTRAP" -> generalCoordinator
+        priority == TestCoordinator.Priority.RESERVE_HEALTH ||
+            priority == TestCoordinator.Priority.RESERVE_DISCOVERY -> reverseCoordinator
+        priority == TestCoordinator.Priority.GENERAL ||
+            priority == TestCoordinator.Priority.OPTIMIZATION ||
+            priority == TestCoordinator.Priority.IPV6 -> generalCoordinator
+        else -> activeCoordinator
+    }
+
     private fun submitTask(
         key: String,
         priority: TestCoordinator.Priority,
@@ -1236,7 +1261,7 @@ class ConfigTestScheduler(
 
         scope.launch {
             try {
-                coordinator.execute(
+                coordinatorFor(key, priority).execute(
                     name = key,
                     priority = priority,
                     action = action
