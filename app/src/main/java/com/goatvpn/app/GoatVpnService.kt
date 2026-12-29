@@ -1261,7 +1261,7 @@ class GoatVpnService : VpnService() {
                 // HotReload may have partially applied; finish teardown/rollback outside the cancelled Job.
                 withContext(NonCancellable) {
                     DiagnosticLogger.error(category = "SWITCH", event = "HIDDIFY_ACTIVE_SWITCH_CANCELLED",
-                        level = "WARN", module = "GoatVpnService", error = switchError,
+                        module = "GoatVpnService", error = switchError,
                         fields = mapOf("candidateId" to candidate.id, "previousActiveId" to previousConfig?.id,
                             "cleanup" to "NON_CANCELLABLE_STOP_AND_ROLLBACK"))
                     stopHiddifyTrafficMonitor()
