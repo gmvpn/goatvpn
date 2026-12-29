@@ -18,6 +18,17 @@ class ProbeConfigIntegrityTest {
     }
 
     @Test
+    fun identityCheckRejectsAnyContentChangeAfterCheckpointing() {
+        val original = "vless://id@example.com:443?first=1&second=2#tag"
+        val md5 = ProbeConfigIntegrity.legacyMd5(original)
+        val sha = ProbeConfigIntegrity.sha256(original)
+        assertEquals(true, ProbeConfigIntegrity.matches(original, md5, sha))
+        assertEquals(false, ProbeConfigIntegrity.matches(
+            "vless://id@example.com:443?second=2&first=1#tag", md5, sha
+        ))
+    }
+
+    @Test
     fun legacyMd5RemainsStableForExistingQueueIds() {
         assertEquals(
             "5d41402abc4b2a76b9719d911017c592",

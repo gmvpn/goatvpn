@@ -459,9 +459,17 @@ class ProbeForegroundService : Service() {
         val items = checkpoint.getJSONArray("configs")
         val configs = (0 until items.length()).map { index ->
             val item = items.getJSONObject(index)
-            ProbeGitHubQueueClient.Config(item.getString("job_id"), item.getString("link_hash"),
+            val config = ProbeGitHubQueueClient.Config(
+                item.getString("job_id"), item.getString("link_hash"),
                 item.getString("protocol"), item.getString("config_link"),
-                item.optString("config_sha256").takeIf { it.isNotBlank() && it != "null" })
+                item.optString("config_sha256").takeIf { it.isNotBlank() && it != "null" }
+            )
+            require(ProbeConfigIntegrity.matches(
+                config.configLink, config.linkHash, config.configSha256
+            )) {
+                "CONFIG_INTEGRITY_MISMATCH: saved Probe checkpoint config identity changed"
+            }
+            config
         }
         require(configs.isNotEmpty() && configs.size <= 20) { "Saved Probe batch has invalid config count" }
         return ProbeGitHubQueueClient.Job(checkpoint.getInt("issue_number"), checkpoint.getString("batch_id"),

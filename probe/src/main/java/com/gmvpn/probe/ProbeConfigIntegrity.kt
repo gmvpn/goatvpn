@@ -14,6 +14,10 @@ internal object ProbeConfigIntegrity {
 
     fun legacyMd5(value: String): String = digest("MD5", value)
 
+    fun matches(value: String, expectedMd5: String, expectedSha256: String?): Boolean =
+        legacyMd5(value) == expectedMd5 &&
+            (expectedSha256 == null || sha256(value) == expectedSha256)
+
     private fun digest(algorithm: String, value: String): String {
         val bytes = MessageDigest.getInstance(algorithm)
             .digest(value.toByteArray(StandardCharsets.UTF_8))

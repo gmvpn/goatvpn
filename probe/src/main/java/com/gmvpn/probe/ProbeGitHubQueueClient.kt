@@ -221,9 +221,16 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
         }
         if (
             jobId.isBlank() || linkHash.isBlank() || link.isBlank() || protocol.isBlank() ||
-            !testsValid || md5(link) != linkHash ||
-            (schemaVersion >= 3 && (sha256 == null || ProbeConfigIntegrity.sha256(link) != sha256))
+            !testsValid
         ) return null
+        if (schemaVersion >= 3 && sha256 == null) {
+            Log.e(TAG, "CONFIG_INTEGRITY_MISMATCH job=$jobId reason=MISSING_SHA256")
+            return null
+        }
+        if (!ProbeConfigIntegrity.matches(link, linkHash, sha256)) {
+            Log.e(TAG, "CONFIG_INTEGRITY_MISMATCH job=$jobId expectedSha256=" + (sha256 ?: "legacy"))
+            return null
+        }
         return Config(jobId, linkHash, protocol, link, sha256)
     }
 
