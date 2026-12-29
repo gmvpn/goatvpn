@@ -1,0 +1,87 @@
+package com.goatvpn.app
+
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class IndependentTestTopologyTest {
+
+    private open class FakeWorker(override val id: String) : IndependentTestTopology.CoreWorker {
+        override suspend fun test(request: IndependentTestTopology.TestRequest) =
+            IndependentTestTopology.TestOutcome(
+                configId = request.configId,
+                status = "PASS",
+                downloadKbps = 512.0,
+                networkEpoch = request.networkEpoch,
+                workerId = id,
+                startedAtMs = 10L,
+                completedAtMs = 20L
+            )
+
+        override suspend fun shutdown(): Boolean = true
+    }
+
+    private fun topology() = IndependentTestTopology(
+        activeVpnTest = { request ->
+            IndependentTestTopology.TestOutcome(
+                request.configId, "PASS", 700.0, networkEpoch = request.networkEpoch,
+                workerId = "MAIN_VPN", startedAtMs = 10L, completedAtMs = 20L
+            )
+        },
+        reverseWorker = FakeWorker("REVERSE"),
+        workers = listOf(FakeWorker("A"), FakeWorker("B"), FakeWorker("C"))
+    )
+
+    private fun request(id: String, epoch: Long = 0L) =
+        IndependentTestTopology.TestRequest(id, "config://$id", "TEST", epoch)
+
+    @Test
+    fun threeWayReservesThreeDistinctWorkersAndAcceptsOnlyCompleteResults() = runBlocking {
+        val result = topology().runThreeWay(
+            request("active"), request("reverse"), request("general")
+        )
+        assertTrue(result.valid)
+        assertEquals("A", result.active.workerId)
+        assertEquals("B", result.reverse.workerId)
+        assertEquals("C", result.general.workerId)
+    }
+
+    @Test
+    fun networkChangeInvalidatesOldRequests() = runBlocking {
+        val topology = topology()
+        topology.onNetworkChanged()
+        val result = runCatching { topology.runGeneral(request("old", epoch = 0L)) }
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message?.contains("STALE_NETWORK_EPOCH") == true)
+    }
+
+    @Test
+    fun threeWayRejectsDuplicateConfigIds() = runBlocking {
+        val result = runCatching {
+            topology().runThreeWay(request("same"), request("same"), request("third"))
+        }
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message?.contains("DUPLICATE_OR_EMPTY_CONFIG_ID") == true)
+    }
+
+    @Test
+    fun failedIdleShutdownPoisonsWorker() = runBlocking {
+        val poisoned = object : FakeWorker("A") {
+            override suspend fun shutdown(): Boolean = false
+        }
+        val topology = IndependentTestTopology(
+            activeVpnTest = { error("not used") },
+            reverseWorker = FakeWorker("REVERSE"),
+            workers = listOf(poisoned, FakeWorker("B"), FakeWorker("C")),
+            clock = { 0L },
+            idleShutdownMs = 1L
+        )
+        topology.shutdownIdleWorkers(nowMs = 10L)
+        assertEquals(
+            IndependentTestTopology.WorkerState.POISONED,
+            topology.workerStateSnapshot()["A"]
+        )
+    }
+}

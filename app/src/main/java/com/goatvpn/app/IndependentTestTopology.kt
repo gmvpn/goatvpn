@@ -1,0 +1,238 @@
+package com.goatvpn.app
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Independent execution topology. Every CoreWorker MUST own a separate Android
+ * process, Hiddify runtime, port pair and private data directory.
+ * Active health checks use the injected main-VPN path, never a test Core.
+ */
+class IndependentTestTopology(
+    private val activeVpnTest: suspend (TestRequest) -> TestOutcome,
+    private val reverseWorker: CoreWorker,
+    private val workers: List<CoreWorker>,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val maxConcurrentGeneral: Int = 2,
+    private val idleShutdownMs: Long = 60_000L
+) {
+    enum class WorkerState { IDLE, BUSY, POISONED, STOPPED }
+
+    data class TestRequest(
+        val configId: String,
+        val config: String,
+        val kind: String,
+        val networkEpoch: Long,
+        val submittedAtMs: Long = System.currentTimeMillis()
+    )
+
+    data class TestOutcome(
+        val configId: String,
+        val status: String,
+        val downloadKbps: Double?,
+        val reason: String? = null,
+        val networkEpoch: Long,
+        val workerId: String,
+        val startedAtMs: Long,
+        val completedAtMs: Long
+    ) {
+        val valid: Boolean
+            get() = status in setOf("PASS", "SLOW") &&
+                downloadKbps?.isFinite() == true && downloadKbps > 0.0 &&
+                completedAtMs >= startedAtMs
+    }
+
+    data class ThreeWayResult(
+        val networkEpoch: Long,
+        val active: TestOutcome,
+        val reverse: TestOutcome,
+        val general: TestOutcome,
+        val valid: Boolean
+    )
+
+    interface CoreWorker {
+        val id: String
+        suspend fun test(request: TestRequest): TestOutcome
+        /** True only after native Core shutdown is confirmed. */
+        suspend fun shutdown(): Boolean
+    }
+
+    private val topologyMutex = Mutex()
+    private val generalSlots = Semaphore(maxConcurrentGeneral.coerceIn(1, 2))
+    private val inFlightConfigIds = ConcurrentHashMap.newKeySet<String>()
+    private val workerStates = (workers + reverseWorker).associate { it.id to WorkerState.IDLE }.toMutableMap()
+    private val workerLastUsed = (workers + reverseWorker).associate { it.id to clock() }.toMutableMap()
+    private val networkEpoch = AtomicLong(0L)
+
+    init {
+        require(workers.map { it.id }.toSet().size == workers.size) { "Worker IDs must be unique" }
+        require(workers.map { it.id }.toSet() == setOf("A", "B", "C")) {
+            "General pool must contain exactly workers A, B and C"
+        }
+        require(reverseWorker.id !in workers.map { it.id }) {
+            "Reverse worker must not be shared with the General pool"
+        }
+    }
+
+    fun currentNetworkEpoch(): Long = networkEpoch.get()
+    fun onNetworkChanged(): Long = networkEpoch.incrementAndGet()
+
+    suspend fun runActive(request: TestRequest): TestOutcome =
+        withUniqueConfigs(listOf(request)) {
+            requireCurrentEpoch(request)
+            activeVpnTest(request.copy(kind = "ACTIVE_VPN"))
+        }
+
+    suspend fun runReverse(request: TestRequest): TestOutcome =
+        withUniqueConfigs(listOf(request)) {
+            requireCurrentEpoch(request)
+            runDedicated(reverseWorker, request.copy(kind = "REVERSE"))
+        }
+
+    suspend fun runGeneral(request: TestRequest): TestOutcome =
+        withUniqueConfigs(listOf(request)) {
+            requireCurrentEpoch(request)
+            generalSlots.acquire()
+            try {
+                val worker = reserveFirstAvailable()
+                runDedicated(worker, request.copy(kind = "GENERAL"), alreadyReserved = true)
+            } finally {
+                generalSlots.release()
+            }
+        }
+
+    /** Atomically reserves A/B/C, then runs all three measurements concurrently. */
+    suspend fun runThreeWay(
+        activeRequest: TestRequest,
+        reverseRequest: TestRequest,
+        generalRequest: TestRequest
+    ): ThreeWayResult = withUniqueConfigs(listOf(activeRequest, reverseRequest, generalRequest)) {
+        val epoch = currentNetworkEpoch()
+        require(listOf(activeRequest, reverseRequest, generalRequest).all { it.networkEpoch == epoch }) {
+            "THREE_WAY_STALE_NETWORK_EPOCH"
+        }
+
+        val reserved = topologyMutex.withLock {
+            val ordered = workers.sortedBy { it.id }
+            if (ordered.any { workerStates[it.id] != WorkerState.IDLE }) {
+                throw IllegalStateException("THREE_WAY_POOL_NOT_FULLY_AVAILABLE")
+            }
+            ordered.forEach { workerStates[it.id] = WorkerState.BUSY }
+            ordered
+        }
+
+        try {
+            coroutineScope {
+                val a = async { executeReserved(reserved[0], activeRequest.copy(kind = "THREE_WAY_ACTIVE")) }
+                val b = async { executeReserved(reserved[1], reverseRequest.copy(kind = "THREE_WAY_REVERSE")) }
+                val c = async { executeReserved(reserved[2], generalRequest.copy(kind = "THREE_WAY_GENERAL")) }
+                val outcomes = listOf(a.await(), b.await(), c.await())
+                val sameEpoch = outcomes.all { it.networkEpoch == epoch } && currentNetworkEpoch() == epoch
+                ThreeWayResult(
+                    epoch, outcomes[0], outcomes[1], outcomes[2],
+                    valid = sameEpoch && outcomes.all { it.valid }
+                )
+            }
+        } finally {
+            topologyMutex.withLock {
+                reserved.forEach { worker ->
+                    if (workerStates[worker.id] != WorkerState.POISONED) {
+                        workerStates[worker.id] = WorkerState.IDLE
+                        workerLastUsed[worker.id] = clock()
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun shutdownIdleWorkers(nowMs: Long = clock()) {
+        val candidates = topologyMutex.withLock {
+            (workers + reverseWorker).filter {
+                workerStates[it.id] == WorkerState.IDLE &&
+                    nowMs - (workerLastUsed[it.id] ?: nowMs) >= idleShutdownMs
+            }.also { list -> list.forEach { workerStates[it.id] = WorkerState.BUSY } }
+        }
+        candidates.forEach { worker ->
+            val stopped = runCatching { worker.shutdown() }.getOrDefault(false)
+            topologyMutex.withLock {
+                workerStates[worker.id] = if (stopped) WorkerState.STOPPED else WorkerState.POISONED
+            }
+        }
+    }
+
+    fun workerStateSnapshot(): Map<String, WorkerState> = synchronized(workerStates) {
+        workerStates.toMap()
+    }
+
+    private suspend fun reserveFirstAvailable(): CoreWorker = topologyMutex.withLock {
+        val worker = workers.sortedBy { it.id }
+            .firstOrNull { workerStates[it.id] == WorkerState.IDLE }
+            ?: throw IllegalStateException("GENERAL_POOL_BUSY_OR_POISONED")
+        workerStates[worker.id] = WorkerState.BUSY
+        worker
+    }
+
+    private suspend fun runDedicated(worker: CoreWorker, request: TestRequest, alreadyReserved: Boolean = false): TestOutcome {
+        if (!alreadyReserved) topologyMutex.withLock {
+            val state = workerStates[worker.id]
+            check(state == WorkerState.IDLE) { "WORKER_NOT_IDLE:${worker.id}:$state" }
+            workerStates[worker.id] = WorkerState.BUSY
+        }
+        return try {
+            worker.test(request)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Throwable) {
+            TestOutcome(
+                request.configId, "INCONCLUSIVE", null,
+                error.message ?: error.javaClass.simpleName,
+                request.networkEpoch, worker.id, clock(), clock()
+            )
+        } finally {
+            topologyMutex.withLock {
+                if (workerStates[worker.id] != WorkerState.POISONED) {
+                    workerStates[worker.id] = WorkerState.IDLE
+                    workerLastUsed[worker.id] = clock()
+                }
+            }
+        }
+    }
+
+    private suspend fun executeReserved(worker: CoreWorker, request: TestRequest): TestOutcome {
+        val outcome = worker.test(request)
+        check(outcome.workerId == worker.id) {
+            "WORKER_ID_MISMATCH:${worker.id}:${outcome.workerId}"
+        }
+        return outcome
+    }
+
+    private suspend fun requireCurrentEpoch(request: TestRequest) {
+        check(request.networkEpoch == currentNetworkEpoch()) { "STALE_NETWORK_EPOCH" }
+    }
+
+    private suspend fun <T> withUniqueConfigs(
+        requests: List<TestRequest>,
+        block: suspend () -> T
+    ): T {
+        val ids = requests.map { it.configId }
+        require(ids.all { it.isNotBlank() } && ids.toSet().size == ids.size) {
+            "DUPLICATE_OR_EMPTY_CONFIG_ID"
+        }
+        val acquired = mutableListOf<String>()
+        try {
+            ids.forEach { id ->
+                check(inFlightConfigIds.add(id)) { "CONFIG_ALREADY_IN_FLIGHT:$id" }
+                acquired += id
+            }
+            return block()
+        } finally {
+            acquired.forEach(inFlightConfigIds::remove)
+        }
+    }
+}
