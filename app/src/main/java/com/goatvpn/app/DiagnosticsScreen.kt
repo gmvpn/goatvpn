@@ -274,7 +274,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                             pathDiagnosticSummary = ""
                             notice = "Running three-path network diagnostics..."
                             val healthClient = XrayHealthClient(context)
-                            val testClient = XrayTestClient(context) { }
+                            val testClient = XrayTestClient(context, onResult = {})
                             try {
                                 if (!GoatVpnService.isVpnServiceActive() ||
                                     GoatVpnService.getCurrentStatus() != GoatVpnService.STATUS_CORE_RUNNING

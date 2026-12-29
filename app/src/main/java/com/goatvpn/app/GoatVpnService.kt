@@ -1631,13 +1631,14 @@ class GoatVpnService : VpnService() {
                     configRepository = repository
 
                     val testClient = XrayTestClient(
-                        applicationContext
-                    ) { ready ->
-                        Log.i(
-                            "GoatVPN",
-                            "TEST_SERVICE_READY=$ready"
-                        )
-                    }
+                        applicationContext,
+                        onResult = { ready ->
+                            Log.i(
+                                "GoatVPN",
+                                "TEST_SERVICE_READY=$ready"
+                            )
+                        }
+                    )
 
                     hiddifyTestClient = testClient
 

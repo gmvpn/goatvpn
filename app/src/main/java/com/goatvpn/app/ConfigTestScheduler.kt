@@ -522,13 +522,13 @@ class ConfigTestScheduler(
      */
     private fun updateActiveProbeFailureStreak(
         configId: String,
-        result: XrayTestResult
+        result: HealthProbeResult
     ): Int = synchronized(healthStateLock) {
         if (activeProbeFailureConfigId != configId) {
             activeProbeFailureConfigId = configId
             activeProbeFailureStreak = 0
         }
-        if (result.isFailed && result.directHealthy == true) {
+        if (result.status == "FAIL" && result.directHealthy == true) {
             activeProbeFailureStreak++
         } else {
             activeProbeFailureStreak = 0

@@ -2775,9 +2775,8 @@ open class XrayTestService : VpnService() {
                     }
                     return TestOutcome(
                         status = status,
-                        pingMs = officialOutboundResult?.delayMs,
+                        pingMs = officialOutboundResult?.delayMs?.toLong(),
                         directHealthy = true,
-                        successfulTarget = if (status == "PASS") "HIDDIFY_CORE_URLTEST" else null,
                         reason = officialOutboundResult?.error
                             ?: if (status == "PASS") null else "HIDDIFY_CORE_URLTEST_NO_VALID_RESULT",
                         slowThresholdKbps = slowThresholdKbps

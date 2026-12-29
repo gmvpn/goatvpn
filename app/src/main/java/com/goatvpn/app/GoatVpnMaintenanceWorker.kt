@@ -56,9 +56,9 @@ class GoatVpnMaintenanceWorker(
         )
         val dao = DatabaseProvider.getDatabase(applicationContext).configDao()
         val repository = ConfigRepository(applicationContext)
-        val testClient = XrayTestClient(applicationContext) { ready ->
+        val testClient = XrayTestClient(applicationContext, onResult = { ready ->
             Log.i(TAG, "MAINTENANCE_TEST_SERVICE_READY=$ready")
-        }
+        })
 
         try {
             // Subscription sync runs only for vacant pool slots or a deletion-eligible replacement.
