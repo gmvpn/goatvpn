@@ -78,6 +78,7 @@ class IndependentTestTopologyTest {
             clock = { 0L },
             idleShutdownMs = 1L
         )
+        topology.runGeneral(request("warm"))
         topology.shutdownIdleWorkers(nowMs = 10L)
         assertEquals(
             IndependentTestTopology.WorkerState.POISONED,
