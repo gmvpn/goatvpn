@@ -375,7 +375,6 @@ class ProbeForegroundService : Service() {
                         }
                         result
                             .put("probe_id", store.probeId())
-                            .put("probe_id", store.probeId())
                             .put("status", overall)
                             .put("health_status", healthStatus)
                             .put("speed_status", speedStatus)
