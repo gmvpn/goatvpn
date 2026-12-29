@@ -1225,77 +1225,36 @@ class XrayTestClient(
     // Preemption
     // ---------------------------------------------------------
 
-    private fun cancelLowerPriorityTestForActiveHealth() {
-
-        val typeToCancel = synchronized(stateLock) {
-
+    /**
+     * Reserve the next test slot for Active Health without interrupting a test
+     * that is already transferring data. The mutex is FIFO: Active Health waits
+     * for the current request's real completion, while activeHealthPending blocks
+     * new lower-priority work from entering ahead of it.
+     */
+    private fun reserveActiveHealthPriority() {
+        val current = synchronized(stateLock) {
             activeHealthPending = true
-
-            if (
-                testCallback != null &&
-                    activeTestType != null &&
-                    activeTestType != "ACTIVE" &&
-                    activeTestType != "ACTIVE_HEALTH"
-            ) {
-                activeTestType
+            if (testCallback != null) {
+                activeTestType to activeSlotRequestId
             } else {
-                null
+                null to null
             }
         }
-
-        if (typeToCancel != null) {
-            Log.w(TAG, "ACTIVE_HEALTH_PREEMPT: Hiddify test cancellation requested type=$typeToCancel")
-        }
-
-        if (typeToCancel == null) {
-
-            Log.i(
-                TAG,
-                "ACTIVE_HEALTH_PRIORITY_RESERVED " +
-                    "currentTest=$activeTestType"
+        DiagnosticLogger.record(
+            category = "SCHEDULER",
+            event = if (current.first == null) {
+                "ACTIVE_HEALTH_PRIORITY_RESERVED"
+            } else {
+                "ACTIVE_HEALTH_QUEUED_BEHIND_RUNNING_TEST"
+            },
+            module = "XrayTestClient",
+            fields = mapOf(
+                "currentTestType" to current.first,
+                "currentRequestId" to current.second,
+                "runningTestPreserved" to (current.first != null),
+                "preempted" to false
             )
-
-            return
-        }
-
-        val messenger = serviceMessenger
-
-        if (messenger == null || !serviceReady) {
-
-            Log.w(
-                TAG,
-                "ACTIVE_HEALTH_PREEMPT: service unavailable; " +
-                    "cannot cancel $typeToCancel"
-            )
-
-            return
-        }
-
-        try {
-
-            val message = Message.obtain(
-                null,
-                XrayTestService.MSG_CANCEL_TEST
-            )
-
-            message.replyTo = replyMessenger
-
-            messenger.send(message)
-
-            Log.w(
-                TAG,
-                "ACTIVE_HEALTH_PREEMPT: " +
-                    "cancellation requested for $typeToCancel"
-            )
-
-        } catch (e: Exception) {
-
-            Log.e(
-                TAG,
-                "ACTIVE_HEALTH_PREEMPT: cancellation request failed",
-                e
-            )
-        }
+        )
     }
 
     // ---------------------------------------------------------
@@ -1859,7 +1818,8 @@ class XrayTestClient(
             )
         }
 
-        cancelLowerPriorityTestForActiveHealth()
+        val waitStartedAtMs = System.currentTimeMillis()
+        reserveActiveHealthPriority()
 
         val requestId = acquireTestSlot(timeoutMs)
 
@@ -1880,6 +1840,17 @@ class XrayTestClient(
                 reason = "Another test is still running"
             )
         }
+
+        DiagnosticLogger.record(
+            category = "SCHEDULER",
+            event = "ACTIVE_HEALTH_TEST_SLOT_ACQUIRED",
+            module = "XrayTestClient",
+            fields = mapOf(
+                "requestId" to requestId,
+                "slotWaitMs" to (System.currentTimeMillis() - waitStartedAtMs),
+                "previousTestWasCancelled" to false
+            )
+        )
 
         val result = withTimeoutOrNull(timeoutMs) {
 

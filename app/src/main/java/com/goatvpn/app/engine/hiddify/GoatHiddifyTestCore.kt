@@ -27,6 +27,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
@@ -76,10 +77,15 @@ internal class GoatHiddifyTestCore(
         val updatedAfterRequest: Boolean
     )
 
+    private class CoreStartupTimeoutException(message: String) : IllegalStateException(message)
+    private class CoreStartupCooldownException(message: String) : IllegalStateException(message)
+
     companion object {
         private const val TAG = "GoatHiddifyTestCore"
         private const val MODE_GRPC_BACKGROUND_INSECURE = 4
+        private const val CORE_STARTUP_FAILURE_COOLDOWN_MS = 60_000L
         private val processLock = Any()
+        private val startupFailureCooldowns = ConcurrentHashMap<String, Long>()
         @Volatile private var setupComplete = false
         @Volatile private var activeSession = false
         @Volatile private var poisoned = false
@@ -154,6 +160,32 @@ internal class GoatHiddifyTestCore(
         require(rawProfile.isNotBlank()) { "Hiddify test profile is empty" }
         check(!poisoned) { "Previous Hiddify test Core shutdown is unconfirmed" }
         check(!activeSession) { "A Hiddify test session is already active" }
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(rawProfile.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val cooldownKey = digest + "|" + network.networkHandle
+        val nowMs = System.currentTimeMillis()
+        val cooldownUntilMs = startupFailureCooldowns[cooldownKey]
+        if (cooldownUntilMs != null && cooldownUntilMs > nowMs) {
+            val remainingMs = cooldownUntilMs - nowMs
+            DiagnosticLogger.record(
+                category = "ENGINE",
+                event = "HIDDIFY_TEST_CORE_START_COOLDOWN",
+                level = "WARN",
+                module = TAG,
+                fields = mapOf(
+                    "profileSha256" to digest,
+                    "networkHandle" to network.networkHandle,
+                    "testKind" to testKind,
+                    "remainingMs" to remainingMs,
+                    "cooldownMs" to CORE_STARTUP_FAILURE_COOLDOWN_MS
+                )
+            )
+            throw CoreStartupCooldownException(
+                "Hiddify Core startup cooldown for this profile/network: ${remainingMs}ms remaining"
+            )
+        }
+        if (cooldownUntilMs != null) startupFailureCooldowns.remove(cooldownKey, cooldownUntilMs)
         val previouslyBound = connectivityManager.boundNetworkForProcess
         if (setupComplete && (previouslyBound != network || coreStopped.get())) {
             DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_CORE_REBIND_OR_RECOVERY_REQUIRED",
@@ -172,9 +204,6 @@ internal class GoatHiddifyTestCore(
             throw error
         }
         coreStopped.set(false)
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(rawProfile.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
         DiagnosticLogger.record(
             category = "ENGINE",
             event = "HIDDIFY_TEST_CORE_START_BEGIN",
@@ -247,10 +276,11 @@ internal class GoatHiddifyTestCore(
                         CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES)) {
                         "Hiddify test HotReload returned unexpected state: ${response.core_state}"
                     }
-                    check(response.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES)) {
-                        "Hiddify test HotReload returned unexpected state: ${response.core_state}"
+                    if (!awaitCoreStarted(12_000L)) {
+                        throw CoreStartupTimeoutException(
+                            "CoreInfoListener did not confirm STARTED after test HotReload"
+                        )
                     }
-                    check(awaitCoreStarted(12_000L)) { "CoreInfoListener did not confirm STARTED after test HotReload" }
                 } catch (reloadError: Throwable) {
                     if (reloadError is java.util.concurrent.CancellationException || reloadError is InterruptedException || Thread.currentThread().isInterrupted) {
                         Thread.currentThread().interrupt()
@@ -284,7 +314,11 @@ internal class GoatHiddifyTestCore(
                             startResponse.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))) {
                         "Hiddify test fallback Start rejected: ${startResponse.message_type} ${startResponse.message}"
                     }
-                    check(awaitCoreStarted(12_000L)) { "CoreInfoListener did not confirm STARTED after restart fallback" }
+                    if (!awaitCoreStarted(12_000L)) {
+                        throw CoreStartupTimeoutException(
+                            "CoreInfoListener did not confirm STARTED after restart fallback"
+                        )
+                    }
                     reloadUsed = false
                     restartFallbackUsed = true
                     DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_RESTART_FALLBACK_SUCCEEDED",
@@ -298,7 +332,11 @@ internal class GoatHiddifyTestCore(
                         startResponse.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))) {
                     "Hiddify test Start rejected: ${startResponse.message_type} ${startResponse.message}"
                 }
-                check(awaitCoreStarted(12_000L)) { "CoreInfoListener did not confirm STARTED after test Start" }
+                if (!awaitCoreStarted(12_000L)) {
+                    throw CoreStartupTimeoutException(
+                        "CoreInfoListener did not confirm STARTED after test Start"
+                    )
+                }
             }
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
             while (System.nanoTime() < deadline) {
@@ -340,6 +378,28 @@ internal class GoatHiddifyTestCore(
                 error = error,
                 fields = mapOf("profileSha256" to digest, "networkHandle" to network.networkHandle)
             )
+            if (error is CoreStartupTimeoutException) {
+                val failedAtMs = System.currentTimeMillis()
+                val cooldownUntil = failedAtMs + CORE_STARTUP_FAILURE_COOLDOWN_MS
+                startupFailureCooldowns[cooldownKey] = cooldownUntil
+                startupFailureCooldowns.entries.toList().forEach { entry ->
+                    if (entry.value <= failedAtMs) startupFailureCooldowns.remove(entry.key, entry.value)
+                }
+                DiagnosticLogger.record(
+                    category = "ENGINE",
+                    event = "HIDDIFY_TEST_CORE_START_COOLDOWN_SET",
+                    level = "WARN",
+                    module = TAG,
+                    message = error.message.orEmpty(),
+                    fields = mapOf(
+                        "profileSha256" to digest,
+                        "networkHandle" to network.networkHandle,
+                        "testKind" to testKind,
+                        "cooldownMs" to CORE_STARTUP_FAILURE_COOLDOWN_MS,
+                        "cooldownUntilMs" to cooldownUntil
+                    )
+                )
+            }
             runCatching { coreCancelStart() }
             val stopOk = runCatching {
                 val response = lifecycleRpc?.stopBlocking()
@@ -385,7 +445,11 @@ internal class GoatHiddifyTestCore(
         val stream = rpc.openStatusStream(streamScope)
         try {
             stream.begin()
-            withTimeout(timeoutMs) {
+            // A Core readiness timeout is an internal startup failure, not a caller
+            // cancellation. Convert only this timeout to false so HotReload can take
+            // the controlled Stop/Close/Setup/Start fallback. Parent cancellation
+            // still propagates normally through withTimeoutOrNull.
+            withTimeoutOrNull(timeoutMs) {
                 var sawStarting = false
                 while (true) {
                     val info = stream.responses.receive()
@@ -393,16 +457,17 @@ internal class GoatHiddifyTestCore(
                     DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_CORE_STATUS",
                         module = TAG, fields = mapOf("coreState" to info.core_state.name,
                             "messageType" to info.message_type.name, "message" to info.message.take(500)))
-                    if (info.core_state == CoreStates.STARTED) return@withTimeout true
-                    if (info.core_state == CoreStates.STOPPED && sawStarting) return@withTimeout false
+                    if (info.core_state == CoreStates.STARTED) return@withTimeoutOrNull true
+                    if (info.core_state == CoreStates.STOPPED && sawStarting) return@withTimeoutOrNull false
                 }
                 false
-            }
+            } ?: false
         } finally {
             stream.cancel()
             streamScope.cancel()
         }
     }
+
     /**
      * Runs the pinned Hiddify Core's official UrlTest against the currently
      * selected outbound and reads its result from the official OutboundsInfo

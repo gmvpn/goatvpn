@@ -45,6 +45,7 @@ class ConfigTestScheduler(
         private const val IPV6_INCONCLUSIVE_RETRY_MS = 3_600_000L
         private const val IPV6_TIMEOUT_MS = 90_000L
         private const val ACTIVE_HEALTH_COOLDOWN_MS = 60_000L
+        private const val REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES = 2
         private const val FULL_TEST_BUSY_RETRY_MS = 30_000L
         private const val FULL_TEST_HEALTHY_RECHECK_MS = 60_000L
         private const val FULL_TEST_TRANSIENT_RETRY_MS = 60_000L
@@ -80,6 +81,8 @@ class ConfigTestScheduler(
     private var reserveFullTestRetryConfigId: String? = null
     private var activeFullTestRetryAtMs = 0L
     private var reserveFullTestRetryAtMs = 0L
+    private var activeProbeFailureConfigId: String? = null
+    private var activeProbeFailureStreak = 0
     private var activeBlockedUntilChangeId: String? = null
     private var reserveBlockedUntilChangeId: String? = null
     private var nextDualHealthRole = "ACTIVE"
@@ -518,6 +521,27 @@ class ConfigTestScheduler(
         }
     }
 
+    /**
+     * A single failed lightweight sample is not enough to queue the full test
+     * pipeline. Require two consecutive failures for the same Active while
+     * the direct path is known healthy; any other result resets the streak.
+     */
+    private fun updateActiveProbeFailureStreak(
+        configId: String,
+        result: XrayTestResult
+    ): Int = synchronized(healthStateLock) {
+        if (activeProbeFailureConfigId != configId) {
+            activeProbeFailureConfigId = configId
+            activeProbeFailureStreak = 0
+        }
+        if (result.isFailed && result.directHealthy == true) {
+            activeProbeFailureStreak++
+        } else {
+            activeProbeFailureStreak = 0
+        }
+        activeProbeFailureStreak
+    }
+
     private fun isFullTestHealthy(result: XrayTestResult?): Boolean {
         return result != null &&
             !result.isFailed &&
@@ -641,7 +665,23 @@ class ConfigTestScheduler(
                             TAG,
                             "ACTIVE_LIGHTWEIGHT_RESULT id=$expectedId status=${result.status} directHealthy=${result.directHealthy} target=${result.successfulTarget} reason=${result.reason}"
                         )
-                        if (result.isFailed && result.directHealthy == true) {
+                        val failureStreak = updateActiveProbeFailureStreak(expectedId, result)
+                        DiagnosticLogger.record(
+                            category = "HEALTH",
+                            event = "ACTIVE_LIGHTWEIGHT_FAILURE_STREAK",
+                            level = if (failureStreak >= REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES) "WARN" else "INFO",
+                            module = "ConfigTestScheduler",
+                            message = result.reason.orEmpty(),
+                            fields = mapOf(
+                                "activeId" to expectedId,
+                                "status" to result.status,
+                                "directHealthy" to result.directHealthy,
+                                "consecutiveFailures" to failureStreak,
+                                "requiredFailures" to REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES,
+                                "fullHealthQueued" to (failureStreak >= REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES)
+                            )
+                        )
+                        if (failureStreak >= REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES) {
                             launchActiveFullTest(expectedId)
                         }
                     }

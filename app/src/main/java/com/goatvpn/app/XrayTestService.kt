@@ -206,7 +206,7 @@ class XrayTestService : VpnService() {
     ): TestOutcome {
         return TestOutcome(
             status = "CANCELLED",
-            reason = "Preempted by priority Active Health",
+            reason = "Cancelled by an explicit higher-priority operation",
             slowThresholdKbps = slowThresholdKbps
         )
     }
