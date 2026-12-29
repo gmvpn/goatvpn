@@ -257,21 +257,8 @@ class ConfigRepository(context: Context) {
     // بررسی پروتکل‌های پشتیبانی‌شده
     // --------------------------------------------------
 
-    fun isSupportedConfig(config: String): Boolean {
-
-        val normalized = config.trim().lowercase()
-
-        // Keep the raw string untouched; this predicate only gates whether
-        // Hiddify Core receives the subscription entry. Keep this scheme set
-        // aligned with the URI protocols accepted by the shared Core matrix.
-        return listOf(
-            "vless://", "vmess://", "trojan://", "ss://", "shadowsocks://",
-            "hysteria://", "hysteria2://", "hy2://", "tuic://", "anytls://",
-            "shadowtls://", "socks://", "socks4://", "socks5://",
-            "http://", "https://", "ssh://", "naive://", "naive+https://",
-            "wireguard://", "wg://", "masque://"
-        ).any(normalized::startsWith)
-    }
+    fun isSupportedConfig(config: String): Boolean =
+        SubscriptionConfigClassifier.protocol(config) != null
 
     private data class SubscriptionEntry(
         val id: String,
@@ -299,7 +286,7 @@ class ConfigRepository(context: Context) {
             entries += SubscriptionEntry(
                 id = id,
                 config = config,
-                protocol = config.substringBefore("://").lowercase(),
+                protocol = requireNotNull(SubscriptionConfigClassifier.protocol(config)),
                 rank = index
             )
         }
