@@ -2078,7 +2078,25 @@ class XrayTestClient(
             level = "WARN", module = "XrayTestClient", message = reason,
             fields = mapOf("requestId" to requestId, "testType" to activeTestType,
                 "engine" to "HIDDIFY"))
-        if (requestId != null) cancelServiceTest(requestId, reason, allowActiveHealth = true)
+        val messenger = synchronized(stateLock) { serviceMessenger }
+        if (messenger != null) {
+            try {
+                val message = Message.obtain(null, XrayTestService.MSG_PREEMPT_FOR_VPN)
+                message.data = Bundle().apply {
+                    putString(XrayTestService.EXTRA_PREEMPT_REASON, reason)
+                    putLong(EXTRA_CLIENT_REQUEST_ID, requestId ?: -1L)
+                }
+                messenger.send(message)
+                DiagnosticLogger.record(category = "SCHEDULER", event = "REMOTE_TEST_PROCESS_PREEMPT_SENT",
+                    level = "WARN", module = "XrayTestClient", message = reason,
+                    fields = mapOf("requestId" to requestId, "testType" to activeTestType,
+                        "warmCoreCloseRequested" to true))
+            } catch (error: Exception) {
+                Log.e(TAG, "REMOTE_TEST_PROCESS_PREEMPT_FAILED reason=$reason", error)
+            }
+        } else if (requestId != null) {
+            cancelServiceTest(requestId, reason, allowActiveHealth = true)
+        }
     }
 
     private fun cancelServiceTest(

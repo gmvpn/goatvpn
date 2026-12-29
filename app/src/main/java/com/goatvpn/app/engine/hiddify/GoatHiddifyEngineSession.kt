@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.goatvpn.app.data.ConfigEntity
 import com.goatvpn.app.BuildConfig
+import com.goatvpn.app.DiagnosticLogger
 import com.gmvpn.engine.hiddify.HiddifyGrpcEndpoint
 import com.gmvpn.engine.hiddify.HiddifySettingsPayload
 import kotlinx.coroutines.sync.Mutex
@@ -82,11 +83,31 @@ internal class GoatHiddifyEngineSession(
         }
     }
 
+    /** Apply a profile in-place while preserving the current TUN whenever Core supports it. */
+    suspend fun hotReload(config: ConfigEntity): Boolean = lifecycleMutex.withLock {
+        check(selectedConfigId != null && startCallReturned) { "Hiddify session is not started" }
+        val profile = GoatHiddifyProfileInput.from(config)
+        val previousId = selectedConfigId
+        DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_SESSION_HOT_RELOAD_REQUESTED",
+            module = TAG, fields = mapOf("previousConfigId" to previousId, "candidateConfigId" to profile.configId))
+        val reloaded = runtime.hotReload(profile)
+        if (reloaded) {
+            selectedConfigId = profile.configId
+            startCallReturned = true
+            DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_SESSION_HOT_RELOAD_COMMITTED",
+                module = TAG, fields = mapOf("previousConfigId" to previousId, "activeConfigId" to profile.configId))
+        }
+        reloaded
+    }
+
+    suspend fun verifyActiveOutbound(): Boolean = lifecycleMutex.withLock {
+        selectedConfigId != null && startCallReturned && runtime.verifyActiveOutbound()
+    }
+
     /**
      * Stops Core before releasing the platform adapter's retained TUN FD.
      */
-    suspend fun stopAndClose() {
-        lifecycleMutex.withLock {
+    suspend fun stopAndClose() {        lifecycleMutex.withLock {
             if (selectedConfigId == null && !startCallReturned) return
             runtime.stopAndClose()
             selectedConfigId = null

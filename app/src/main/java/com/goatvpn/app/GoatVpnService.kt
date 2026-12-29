@@ -26,6 +26,7 @@ import com.goatvpn.app.data.ConfigEntity
 import com.goatvpn.app.data.ConfigRepository
 import com.goatvpn.app.data.DatabaseProvider
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -777,172 +778,44 @@ class GoatVpnService : VpnService() {
         }
     }
 
-    private suspend fun verifyActiveCoreDataPlane(configId: String): Boolean =
-        withContext(Dispatchers.IO) {
-            val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-            val vpnNetworks = manager.allNetworks.filter { network ->
-                manager.getNetworkCapabilities(network)
-                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
-            }
-            val vpnNetwork = manager.activeNetwork
-                ?.takeIf { active -> vpnNetworks.any { it == active } }
-                ?: vpnNetworks.firstOrNull()
-
-            if (vpnNetwork == null) {
-                DiagnosticLogger.record(
-                    category = "ACTIVE",
-                    event = "ACTIVE_CORE_SMOKE_TEST_FAILED",
-                    level = "ERROR",
-                    module = "GoatVpnService",
-                    message = "Android did not expose an active VPN Network",
-                    fields = mapOf("configId" to configId, "reason" to "VPN_NETWORK_UNAVAILABLE")
-                )
-                return@withContext false
-            }
-
-            val vpnLinkProperties = manager.getLinkProperties(vpnNetwork)
-            val vpnDnsServers = vpnLinkProperties?.dnsServers.orEmpty()
-                .map { it.hostAddress.orEmpty() }
-            val targets = listOf(
-                "CLOUDFLARE" to "https://speed.cloudflare.com/__down?bytes=524288",
-                "CACHEFLY" to "https://cachefly.cachefly.net/50mb.test"
-            )
-            val failures = mutableListOf<String>()
-            val successfulTargets = mutableListOf<String>()
-            for ((target, address) in targets) {
-                var connection: HttpURLConnection? = null
-                var bytesRead = 0
-                var failure: String? = null
-                var failureKind = "UNKNOWN"
-                var httpStatus: Int? = null
-                var ttfbMs: Long? = null
-                val targetStartedAt = SystemClock.elapsedRealtime()
-                try {
-                    val activeConnection =
-                        vpnNetwork.openConnection(URL(address)) as HttpURLConnection
-                    connection = activeConnection
-                    activeConnection.connectTimeout = 5_000
-                    activeConnection.readTimeout = 5_000
-                    activeConnection.requestMethod = "GET"
-                    activeConnection.useCaches = false
-                    activeConnection.instanceFollowRedirects = true
-                    activeConnection.setRequestProperty("User-Agent", "GoatVPN-Active-Smoke/1.0")
-                    activeConnection.setRequestProperty("Accept", "*/*")
-                    activeConnection.setRequestProperty("Range", "bytes=0-16383")
-                    activeConnection.setRequestProperty("Connection", "close")
-
-                    val statusCode = activeConnection.responseCode
-                    httpStatus = statusCode
-                    ttfbMs = SystemClock.elapsedRealtime() - targetStartedAt
-                    if (statusCode !in 200..299) {
-                        failure = "HTTP_$statusCode"
-                    } else {
-                        activeConnection.inputStream.use { input ->
-                            val buffer = ByteArray(4 * 1024)
-                            while (bytesRead < 16 * 1024) {
-                                val count = input.read(
-                                    buffer,
-                                    0,
-                                    minOf(buffer.size, 16 * 1024 - bytesRead)
-                                )
-                                if (count < 0) break
-                                if (count > 0) bytesRead += count
-                            }
-                        }
-                        if (bytesRead == 16 * 1024) {
-                            DiagnosticLogger.record(
-                                category = "ACTIVE",
-                                event = "ACTIVE_CORE_SMOKE_TEST_PASSED",
-                                module = "GoatVpnService",
-                                fields = mapOf(
-                                    "configId" to configId,
-                                    "engine" to "HIDDIFY",
-                                    "target" to target,
-                                    "bytesRead" to bytesRead,
-                                    "httpStatus" to httpStatus,
-                                    "ttfbMs" to ttfbMs,
-                                    "elapsedMs" to (SystemClock.elapsedRealtime() - targetStartedAt),
-                                    "networkHandle" to vpnNetwork.networkHandle
-                                )
-                            )
-                            successfulTargets += target
-                        } else {
-                            failure = "INCOMPLETE_BODY_$bytesRead/16384"
-                        }
-                    }
-                } catch (error: Exception) {
-                    failureKind = when (error) {
-                        is java.net.UnknownHostException -> "DNS_FAILURE"
-                        is java.net.SocketTimeoutException -> "NETWORK_TIMEOUT"
-                        is java.net.ConnectException -> "NETWORK_CONNECT_FAILURE"
-                        is java.net.NoRouteToHostException -> "NETWORK_ROUTE_FAILURE"
-                        is SecurityException -> "SOCKET_BINDING_PERMISSION"
-                        else -> "HTTPS_SMOKE_EXCEPTION"
-                    }
-                    failure = error.javaClass.simpleName + ": " + error.message.orEmpty()
-                } finally {
-                    runCatching { connection?.disconnect() }
-                }
-                if (target in successfulTargets) continue
-                failures += "$target=$failureKind:$failure"
-                DiagnosticLogger.record(
-                    category = "ACTIVE",
-                    event = "ACTIVE_CORE_SMOKE_TARGET_FAILED",
-                    level = "WARN",
-                    module = "GoatVpnService",
-                    fields = mapOf(
-                        "configId" to configId,
-                        "engine" to "HIDDIFY",
-                        "target" to target,
-                        "bytesRead" to bytesRead,
-                        "httpStatus" to httpStatus,
-                        "ttfbMs" to ttfbMs,
-                        "elapsedMs" to (SystemClock.elapsedRealtime() - targetStartedAt),
-                        "failureKind" to failureKind,
-                        "reason" to failure,
-                        "networkHandle" to vpnNetwork.networkHandle,
-                        "vpnInterface" to vpnLinkProperties?.interfaceName,
-                        "vpnDnsServers" to vpnDnsServers
-                    )
-                )
-            }
-
-            if (successfulTargets.isNotEmpty()) {
-                val failedTargets = targets.map { it.first }.filterNot { it in successfulTargets }
-                DiagnosticLogger.record(
-                    category = "ACTIVE",
-                    event = "ACTIVE_CORE_SMOKE_TEST_SUMMARY",
-                    module = "GoatVpnService",
-                    fields = mapOf(
-                        "configId" to configId,
-                        "engine" to "HIDDIFY",
-                        "status" to if (failedTargets.isEmpty()) "PASS" else "PASS_PARTIAL",
-                        "successfulTargets" to successfulTargets,
-                        "failedTargets" to failedTargets,
-                        "failureDetails" to failures,
-                        "networkHandle" to vpnNetwork.networkHandle
-                    )
-                )
-                return@withContext true
-            }
-
-            DiagnosticLogger.record(
-                category = "ACTIVE",
-                event = "ACTIVE_CORE_SMOKE_TEST_FAILED",
-                level = "ERROR",
-                module = "GoatVpnService",
-                message = failures.joinToString("; "),
-                fields = mapOf(
-                    "configId" to configId,
-                    "engine" to "HIDDIFY",
-                    "networkHandle" to vpnNetwork.networkHandle,
-                    "vpnInterface" to vpnLinkProperties?.interfaceName,
-                    "vpnDnsServers" to vpnDnsServers
-                )
-            )
-            false
+    /**
+     * Verify the production Core with Hiddify's official UrlTestActive RPC.
+     * A Java socket explicitly bound to Android's VPN Network can fail with
+     * EPERM on Android 12 and is invalid when GoatVPN is excluded from per-app routing.
+     */
+    private suspend fun verifyActiveCoreDataPlane(configId: String, outboundAlreadyVerified: Boolean = false): Boolean {
+        val session = hiddifyEngineSession
+        val adapter = hiddifyPlatformInterface
+        val manager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val vpnNetwork = manager.allNetworks.firstOrNull { network ->
+            manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
         }
-
+        val tunEstablished = adapter?.isTunEstablished == true
+        val profileMatches = session?.currentProfileId() == configId
+        val startedAt = SystemClock.elapsedRealtime()
+        if (vpnNetwork == null || !tunEstablished || !profileMatches) {
+            DiagnosticLogger.record(category = "ACTIVE", event = "ACTIVE_CORE_SMOKE_TEST_FAILED",
+                level = "ERROR", module = "GoatVpnService",
+                message = "VPN network, TUN ownership or active profile identity is not ready",
+                fields = mapOf("configId" to configId, "vpnNetworkAvailable" to (vpnNetwork != null),
+                    "tunEstablished" to tunEstablished, "profileMatches" to profileMatches,
+                    "reason" to "PRECONDITION_FAILED"))
+            return false
+        }
+        val verified = outboundAlreadyVerified || runCatching { session.verifyActiveOutbound() }.getOrDefault(false)
+        DiagnosticLogger.record(
+            category = "ACTIVE",
+            event = if (verified) "ACTIVE_CORE_SMOKE_TEST_PASSED" else "ACTIVE_CORE_SMOKE_TEST_FAILED",
+            level = if (verified) "INFO" else "ERROR",
+            module = "GoatVpnService",
+            fields = mapOf("configId" to configId, "engine" to "HIDDIFY",
+                "verification" to if (outboundAlreadyVerified) "HOT_RELOAD_OUTBOUND_ALREADY_VERIFIED" else "OFFICIAL_URL_TEST_ACTIVE",
+                "vpnNetworkHandle" to vpnNetwork.networkHandle,
+                "tunEstablished" to tunEstablished, "profileMatches" to profileMatches,
+                "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt), "verified" to verified)
+        )
+        return verified
+    }
     suspend fun isMainCoreRunning(): Boolean? = coreStateMutex.withLock {
         if (!connectionStarted) return@withLock false
         isHiddifyEngineActive()
@@ -954,23 +827,26 @@ class GoatVpnService : VpnService() {
      */
     suspend fun awaitActiveTunnelReady(timeoutMs: Long = 8_000L): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(0L)
+        var readyProfileId: String? = null
         do {
             val id = activeConfigId
-            if (!id.isNullOrBlank() &&
-                hiddifyEngineSession?.currentProfileId() == id &&
-                isHiddifyEngineActive() &&
-                verifyActiveCoreDataPlane(id)
-            ) {
-                DiagnosticLogger.record(
-                    category = "VPN", event = "HIDDIFY_ACTIVE_TUNNEL_READY",
-                    module = "GoatVpnService",
-                    fields = mapOf("activeId" to id, "tunEstablished" to true, "httpsVerified" to true)
-                )
-                return true
+            if (!id.isNullOrBlank() && hiddifyEngineSession?.currentProfileId() == id &&
+                isHiddifyEngineActive() && hiddifyPlatformInterface?.isTunEstablished == true) {
+                readyProfileId = id
+                break
             }
             if (SystemClock.elapsedRealtime() >= deadline) break
             delay(250L)
         } while (true)
+        val id = readyProfileId
+        if (id != null && verifyActiveCoreDataPlane(id)) {
+            DiagnosticLogger.record(
+                category = "VPN", event = "HIDDIFY_ACTIVE_TUNNEL_READY",
+                module = "GoatVpnService",
+                fields = mapOf("activeId" to id, "tunEstablished" to true, "officialOutboundVerified" to true)
+            )
+            return true
+        }
         DiagnosticLogger.record(
             category = "VPN", event = "ACTIVE_TUNNEL_READY_TIMEOUT",
             level = "WARN", module = "GoatVpnService",
@@ -1315,26 +1191,49 @@ class GoatVpnService : VpnService() {
             )
         )
 
+        var hotReloadUsed = false
         try {
-            if (session.currentProfileId() != null || adapter.isTunEstablished) {
+            val previousId = session.currentProfileId()
+            if (previousId != null && adapter.isTunEstablished) {
                 stopHiddifyTrafficMonitor()
-                session.stopAndClose()
+                hotReloadUsed = runCatching { session.hotReload(candidate) }
+                    .onFailure { reloadError ->
+                        if (reloadError is CancellationException) throw reloadError
+                        DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_ACTIVE_HOT_RELOAD_REJECTED",
+                            module = "GoatVpnService", error = reloadError,
+                            fields = mapOf("previousConfigId" to previousId, "candidateConfigId" to candidate.id,
+                                "fallback" to "CONTROLLED_RESTART", "tunPreservedBeforeFallback" to adapter.isTunEstablished))
+                    }.getOrDefault(false)
             }
-            check(!adapter.isTunEstablished) { "Previous Hiddify TUN remains open; refusing a second TUN" }
-            hiddifyCoreStoppedByCallback = false
-            session.start(candidate)
-            check(adapter.isTunEstablished) { "Hiddify start returned without establishing Android VPN TUN" }
-            delay(1_500L)
-            check(verifyActiveCoreDataPlane(candidate.id)) {
-                "Hiddify Core started but HTTPS data-plane verification failed"
+            if (!hotReloadUsed) {
+                if (session.currentProfileId() != null || adapter.isTunEstablished) {
+                    DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_ACTIVE_RESTART_FALLBACK_BEGIN",
+                        level = "WARN", module = "GoatVpnService",
+                        fields = mapOf("candidateId" to candidate.id, "previousActiveId" to previousId,
+                            "reason" to "HOT_RELOAD_UNAVAILABLE_OR_REJECTED"))
+                    session.stopAndClose()
+                }
+                check(!adapter.isTunEstablished) { "Previous Hiddify TUN remains open; refusing a second TUN" }
+                hiddifyCoreStoppedByCallback = false
+                session.start(candidate)
             }
+            check(adapter.isTunEstablished) { "Hiddify activation returned without retaining/establishing Android VPN TUN" }
+            delay(500L)
+            check(verifyActiveCoreDataPlane(candidate.id, outboundAlreadyVerified = hotReloadUsed)) {
+                "Hiddify Core did not pass official Core outbound verification"
+            }
+            DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_ACTIVE_PROFILE_APPLY_MODE",
+                module = "GoatVpnService",
+                fields = mapOf("candidateId" to candidate.id, "previousActiveId" to previousId,
+                    "mode" to if (hotReloadUsed) "HOT_RELOAD" else "CONTROLLED_RESTART",
+                    "tunPreserved" to hotReloadUsed))
 
             activeConfig = candidate
             activeConfigId = candidate.id
             EngineCompatibilityStore.saveVpnRuntimeVerified(
                 context = this, fingerprint = EngineCompatibilityStore.fingerprint(candidate.config),
                 engine = "HIDDIFY", protocol = candidate.protocol,
-                reason = "HIDDIFY_CORE_TUN_AND_HTTPS_DATA_PLANE_VERIFIED"
+                reason = if (hotReloadUsed) "HIDDIFY_CORE_HOT_RELOAD_TUN_AND_OFFICIAL_OUTBOUND_VERIFIED" else "HIDDIFY_CORE_RESTART_TUN_AND_OFFICIAL_OUTBOUND_VERIFIED"
             )
             if (persistBootstrapRoles) {
                 val nextReserveId = if (previousBootstrapState?.reserveConfigId == candidate.id) {
@@ -1358,8 +1257,61 @@ class GoatVpnService : VpnService() {
             )
             return true
         } catch (switchError: Exception) {
-            Log.e("GoatVPN", "HIDDIFY_ACTIVE_SWITCH_FAILED candidate=${candidate.id}", switchError)
-            DiagnosticLogger.error(
+            if (switchError is CancellationException) {
+                // HotReload may have partially applied; finish teardown/rollback outside the cancelled Job.
+                withContext(NonCancellable) {
+                    DiagnosticLogger.error(category = "SWITCH", event = "HIDDIFY_ACTIVE_SWITCH_CANCELLED",
+                        level = "WARN", module = "GoatVpnService", error = switchError,
+                        fields = mapOf("candidateId" to candidate.id, "previousActiveId" to previousConfig?.id,
+                            "cleanup" to "NON_CANCELLABLE_STOP_AND_ROLLBACK"))
+                    stopHiddifyTrafficMonitor()
+                    val stopped = runCatching { session.stopAndClose(); !adapter.isTunEstablished }
+                        .onFailure { DiagnosticLogger.error(category = "SWITCH", event = "HIDDIFY_CANCELLED_SWITCH_STOP_FAILED",
+                            module = "GoatVpnService", error = it) }.getOrDefault(false)
+                    if (stopped && previousConfig != null) {
+                        val restored = runCatching {
+                            hiddifyCoreStoppedByCallback = false
+                            session.start(previousConfig)
+                            check(adapter.isTunEstablished) { "Cancelled switch rollback did not establish TUN" }
+                            delay(1_500L)
+                            check(verifyActiveCoreDataPlane(previousConfig.id)) {
+                                "Cancelled switch rollback failed official Core outbound verification"
+                            }
+                            activeConfig = previousConfig
+                            activeConfigId = previousConfig.id
+                            startStatsMonitoring()
+                            broadcastStatus(STATUS_CORE_RUNNING)
+                            true
+                        }.onFailure {
+                            DiagnosticLogger.error(category = "SWITCH", event = "HIDDIFY_CANCELLED_SWITCH_ROLLBACK_FAILED",
+                                module = "GoatVpnService", error = it)
+                            runCatching { session.stopAndClose() }
+                            activeConfig = null
+                            activeConfigId = null
+                            if (persistBootstrapRoles) runCatching {
+                                configDao.updateBootstrapRoles(activeId = null,
+                                    reserveId = previousBootstrapState?.reserveConfigId,
+                                    updatedAt = System.currentTimeMillis())
+                            }
+                            broadcastStatus(STATUS_FAILED)
+                        }.getOrDefault(false)
+                        DiagnosticLogger.record(category = "SWITCH", event = "HIDDIFY_CANCELLED_SWITCH_RECOVERY_RESULT",
+                            level = if (restored) "INFO" else "ERROR", module = "GoatVpnService",
+                            fields = mapOf("restoredPreviousConfigId" to previousConfig.id, "restored" to restored))
+                    } else {
+                        activeConfig = null
+                        activeConfigId = null
+                        if (persistBootstrapRoles) runCatching {
+                            configDao.updateBootstrapRoles(activeId = null,
+                                reserveId = previousBootstrapState?.reserveConfigId,
+                                updatedAt = System.currentTimeMillis())
+                        }
+                        broadcastStatus(if (stopped) STATUS_DISCONNECTED else STATUS_STOP_FAILED)
+                    }
+                }
+                throw switchError
+            }
+            Log.e("GoatVPN", "HIDDIFY_ACTIVE_SWITCH_FAILED candidate=${candidate.id}", switchError)            DiagnosticLogger.error(
                 category = "SWITCH", event = "HIDDIFY_ACTIVE_SWITCH_FAILED",
                 module = "GoatVpnService", error = switchError,
                 fields = mapOf("candidateId" to candidate.id, "previousActiveId" to previousConfig?.id)
@@ -1386,7 +1338,7 @@ class GoatVpnService : VpnService() {
                     check(adapter.isTunEstablished) { "Rollback Hiddify TUN was not established" }
                     delay(1_500L)
                     check(verifyActiveCoreDataPlane(previousConfig.id)) {
-                        "Rollback Hiddify profile failed HTTPS data-plane verification"
+                        "Rollback Hiddify profile failed official Core outbound verification"
                     }
                     activeConfig = previousConfig
                     activeConfigId = previousConfig.id

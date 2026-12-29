@@ -15,10 +15,13 @@ import com.hiddify.core.setupWithPlatform
 import com.hiddify.core.start as coreStart
 import com.hiddify.core.stop as coreStop
 import com.gmvpn.engine.hiddify.HiddifyCoreLifecycleRpc
+import com.gmvpn.engine.hiddify.HiddifyOutboundSelection
 import com.gmvpn.engine.hiddify.HiddifyCoreStatusStream
 import com.gmvpn.engine.hiddify.HiddifyCoreSettingsRpc
 import com.hiddify.core.api.v2.hcore.CoreInfoResponse
 import com.hiddify.core.api.v2.hcore.CoreStates
+import com.hiddify.core.api.v2.hcommon.ResponseCode
+import com.hiddify.core.api.v2.hcore.MessageType
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
@@ -35,6 +38,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Serialized lifecycle boundary for the process-global pinned Hiddify Core.
@@ -48,7 +52,7 @@ internal class GoatHiddifyCoreRuntime(
     private val closeMode: Int = GoatHiddifySetupOptions.MODE_OLD,
     private val onCoreStopped: (messageType: Int, message: String) -> Unit = { _, _ -> },
 ) {
-    private enum class State { NEW, SET_UP, STARTING, STARTED, FAILED, STOPPING, CLOSED }
+    private enum class State { NEW, SET_UP, STARTING, STARTED, RELOADING, FAILED, STOPPING, CLOSED }
 
     @Volatile private var state: State = State.NEW
     @Volatile private var coreGeneration: Long = 0L
@@ -65,6 +69,16 @@ internal class GoatHiddifyCoreRuntime(
     private var firstStatus = CompletableDeferred<CoreInfoResponse>()
 
     @Volatile private var lastCoreInfo: CoreInfoResponse? = null
+    @Volatile private var statusSequence: Long = 0L
+
+    private data class OfficialOutboundCheck(
+        val verified: Boolean,
+        val outboundTag: String?,
+        val delayMs: Int?,
+        val error: String?,
+        val updatedAfterRequest: Boolean,
+        val responseCode: String
+    )
 
     fun currentCoreState(): String? = lastCoreInfo?.core_state?.name
 
@@ -89,6 +103,7 @@ internal class GoatHiddifyCoreRuntime(
     private fun handleCoreInfo(info: CoreInfoResponse) {
         firstStatus.complete(info)
         lastCoreInfo = info
+        statusSequence += 1L
         DiagnosticLogger.record(
             category = "ENGINE",
             event = "HIDDIFY_CORE_STATUS",
@@ -293,12 +308,22 @@ internal class GoatHiddifyCoreRuntime(
                 )
 
                 setCoreStoppedListener(stoppedListenerFor(generation))
+                val statusBeforeStart = statusSequence
                 withContext(Dispatchers.IO) {
                     coreStart(configFile.absolutePath, "")
                 }
                 check(generation == coreGeneration) { "Hiddify Core start was superseded by a stop request" }
                 check(state == State.STARTING) {
                     "Hiddify Core stopped while its native Start call was in progress"
+                }
+                withTimeout(15_000L) {
+                    while (statusSequence <= statusBeforeStart || lastCoreInfo?.core_state != CoreStates.STARTED) {
+                        check(state == State.STARTING) { "Hiddify Core left STARTING before STARTED confirmation" }
+                        delay(100L)
+                    }
+                }
+                check(generation == coreGeneration && state == State.STARTING) {
+                    "Hiddify Core start was superseded or stopped before readiness confirmation"
                 }
                 state = State.STARTED
                 DiagnosticLogger.record(
@@ -328,6 +353,135 @@ internal class GoatHiddifyCoreRuntime(
     }
 
     /**
+     * Runs UrlTestActive and requires a fresh OutboundsInfo result for the root
+     * selector. An accepted RPC without a fresh successful outbound result is
+     * deliberately not considered a verified active data plane.
+     */
+    private suspend fun runOfficialActiveOutboundCheck(rpc: HiddifyCoreLifecycleRpc): OfficialOutboundCheck {
+        val streamScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val stream = rpc.openOutboundInfoStream(streamScope)
+        try {
+            stream.begin()
+            val initial = withTimeout(5_000L) { stream.responses.receive() }
+            val initialInfo = HiddifyOutboundSelection.selected(initial)
+            val response = withContext(Dispatchers.IO) { rpc.urlTestActiveBlocking() }
+            if (response.code != ResponseCode.OK) {
+                return OfficialOutboundCheck(false, initialInfo?.tag, initialInfo?.url_test_delay,
+                    response.message, false, response.code.name)
+            }
+            val updated = withTimeoutOrNull(12_000L) {
+                while (true) {
+                    val candidate = HiddifyOutboundSelection.selected(stream.responses.receive())
+                    if (candidate != null && (initialInfo == null ||
+                        candidate.url_test_time != initialInfo.url_test_time ||
+                        candidate.url_test_delay != initialInfo.url_test_delay ||
+                        candidate.error != initialInfo.error)) return@withTimeoutOrNull candidate
+                }
+                null
+            }
+            val verified = updated != null && updated.error.isNullOrBlank() &&
+                (updated.url_test_delay ?: 0) > 0
+            val result = OfficialOutboundCheck(verified, updated?.tag, updated?.url_test_delay,
+                updated?.error, updated != null, response.code.name)
+            DiagnosticLogger.record(category = "ACTIVE", event = "HIDDIFY_OFFICIAL_URL_TEST_RESULT",
+                level = if (verified) "INFO" else "WARN", module = TAG,
+                fields = mapOf("requestAccepted" to true, "updatedAfterRequest" to result.updatedAfterRequest,
+                    "outboundTag" to result.outboundTag, "delayMs" to result.delayMs,
+                    "outboundError" to result.error, "responseCode" to result.responseCode,
+                    "verified" to result.verified))
+            return result
+        } finally {
+            stream.cancel()
+            streamScope.cancel()
+        }
+    }
+    /** Apply a candidate profile in-place; require CoreInfoListener, TUN and URLTest verification. */
+    suspend fun hotReload(profile: GoatHiddifyProfileInput): Boolean = processMutex.withLock {
+        check(processOwner === this && state == State.STARTED) { "Hiddify runtime cannot hot-reload from state=$state" }
+        val rpc = lifecycleRpc ?: error("Hiddify lifecycle RPC is unavailable")
+        val tunWasEstablished = platform.isTunEstablished
+        val previousFile = activeConfigFile
+        val digest = MessageDigest.getInstance("SHA-256").digest(profile.content.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val directory = File(tempDirectory ?: error("Hiddify temp directory is unavailable"), "parsed-profiles")
+            .apply { check(isDirectory || mkdirs()) }
+        val configFile = File(directory, "$digest.conf")
+        val normalized = coreParseConfig(profile.content, configFile.absolutePath, "", "", false)
+        check(configFile.isFile && configFile.length() > 0L) { "Hiddify parser did not persist hot-reload profile" }
+        val sequenceBefore = statusSequence
+        val generation = ++coreGeneration
+        state = State.RELOADING
+        unexpectedStopGeneration = -1L
+        setCoreStoppedListener(stoppedListenerFor(generation))
+        DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_HOT_RELOAD_BEGIN", module = TAG,
+            fields = mapOf("configId" to profile.configId, "profileSha256" to digest,
+                "inputBytes" to profile.contentBytes, "parserResponseBytes" to normalized.toByteArray(Charsets.UTF_8).size,
+                "coreStateBefore" to (lastCoreInfo?.core_state?.name ?: "UNKNOWN"),
+                "tunWasEstablished" to tunWasEstablished, "generation" to generation))
+        try {
+            val response = withContext(Dispatchers.IO) { rpc.hotReloadBlocking(configFile.absolutePath, profile.configId) }
+            check(response.message_type == MessageType.EMPTY || response.message_type == MessageType.ALREADY_STARTED) {
+                "Hiddify HotReload rejected: ${response.message_type} ${response.message}"
+            }
+            check(response.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED,
+                CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES)) {
+                "Hiddify HotReload returned unexpected Core state: ${response.core_state}"
+            }
+            withTimeout(15_000L) {
+                while (statusSequence <= sequenceBefore || lastCoreInfo?.core_state != CoreStates.STARTED) {
+                    check(state == State.RELOADING && generation == coreGeneration) { "Core left RELOADING or reload was superseded" }
+                    delay(100L)
+                }
+            }
+            check(platform.isTunEstablished == tunWasEstablished) { "HotReload changed Android TUN ownership" }
+            state = State.STARTED
+            val urlTest = runOfficialActiveOutboundCheck(rpc)
+            check(urlTest.verified) {
+                "Official active outbound test failed: tag=${urlTest.outboundTag} delayMs=${urlTest.delayMs} error=${urlTest.error} updated=${urlTest.updatedAfterRequest}"
+            }
+            check(state == State.STARTED && lastCoreInfo?.core_state == CoreStates.STARTED) {
+                "Hiddify Core stopped after outbound verification and before profile commit"
+            }
+            activeConfigFile = configFile
+            if (previousFile != null && previousFile != configFile) runCatching { previousFile.delete() }
+            DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_HOT_RELOAD_SUCCEEDED", module = TAG,
+                fields = mapOf("configId" to profile.configId, "profileSha256" to digest,
+                    "coreState" to (lastCoreInfo?.core_state?.name ?: "UNKNOWN"),
+                    "statusUpdatesObserved" to (statusSequence - sequenceBefore),
+                    "tunPreserved" to (platform.isTunEstablished == tunWasEstablished),
+                    "activeOutboundUrlTest" to urlTest.responseCode, "outboundTag" to urlTest.outboundTag,
+                    "outboundDelayMs" to urlTest.delayMs, "outboundError" to urlTest.error,
+                    "generation" to generation))
+            true
+        } catch (error: Throwable) {
+            if (state == State.RELOADING) {
+                // Preserve Stop eligibility unless CoreInfoListener actually confirmed STOPPED.
+                state = if (lastCoreInfo?.core_state == CoreStates.STOPPED) State.FAILED else State.STARTED
+            }
+            DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_HOT_RELOAD_FAILED", module = TAG, error = error,
+                fields = mapOf("configId" to profile.configId, "profileSha256" to digest,
+                    "runtimeState" to state.name, "coreState" to (lastCoreInfo?.core_state?.name ?: "UNKNOWN"),
+                    "tunEstablished" to platform.isTunEstablished, "generation" to generation, "fallbackRequired" to true))
+            runCatching { configFile.delete() }
+            throw error
+        }
+    }
+
+    /** Verify current profile using Hiddify's official Core URLTestActive API. */
+    suspend fun verifyActiveOutbound(): Boolean = processMutex.withLock {
+        if (state != State.STARTED || lifecycleRpc == null || !platform.isTunEstablished) return@withLock false
+        val outbound = runOfficialActiveOutboundCheck(lifecycleRpc!!)
+        val verified = outbound.verified && lastCoreInfo?.core_state == CoreStates.STARTED
+        DiagnosticLogger.record(category = "ACTIVE", event = "HIDDIFY_OFFICIAL_ACTIVE_OUTBOUND_VERIFY",
+            level = if (verified) "INFO" else "WARN", module = TAG,
+            fields = mapOf("responseCode" to outbound.responseCode, "outboundTag" to outbound.outboundTag,
+                "delayMs" to outbound.delayMs, "outboundError" to outbound.error,
+                "updatedAfterRequest" to outbound.updatedAfterRequest,
+                "coreState" to (lastCoreInfo?.core_state?.name ?: "UNKNOWN"),
+                "tunEstablished" to platform.isTunEstablished, "verified" to verified))
+        verified
+    }
+    /**
      * The Android service owns native Start/Stop, as Hiddify BoxService does.
      * cancelStart interrupts an in-flight native Start; Close is the final
      * teardown barrier before Android TUN resources may be released.
@@ -345,7 +499,7 @@ internal class GoatHiddifyCoreRuntime(
             if (state == State.NEW || state == State.CLOSED) return
             check(processOwner === this) { "Hiddify process ownership changed unexpectedly" }
 
-            if (previousState == State.STARTING || previousState == State.STARTED) {
+            if (previousState == State.STARTING || previousState == State.STARTED || previousState == State.RELOADING) {
                 runCatching {
                     withContext(Dispatchers.IO) { coreStop() }
                 }.onFailure {
@@ -375,7 +529,7 @@ internal class GoatHiddifyCoreRuntime(
                 module = TAG,
                 fields = mapOf(
                     "previousState" to previousState.name,
-                    "stopApi" to if (previousState == State.STARTING || previousState == State.STARTED) "NATIVE_FFI" else "NOT_REQUIRED",
+                    "stopApi" to if (previousState == State.STARTING || previousState == State.STARTED || previousState == State.RELOADING) "NATIVE_FFI" else "NOT_REQUIRED",
                     "statusStreamState" to (lastCoreInfo?.core_state?.name ?: "UNKNOWN"),
                     "tunReleased" to !platform.isTunEstablished
                 )

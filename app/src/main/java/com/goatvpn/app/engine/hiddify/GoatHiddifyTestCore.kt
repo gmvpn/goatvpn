@@ -57,11 +57,15 @@ internal class GoatHiddifyTestCore(
     @Volatile private var platform: GoatHiddifyPlatformInterface? = null
     @Volatile private var tempDirectory: File? = null
     @Volatile private var lifecycleRpc: HiddifyCoreLifecycleRpc? = null
+    @Volatile private var currentProfileSha256: String? = null
+    @Volatile private var currentConfigPath: String? = null
+    @Volatile private var boundNetworkHandle: Long? = null
 
     data class Session internal constructor(
         val port: Int,
         val profileSha256: String,
-        val configPath: String
+        val configPath: String,
+        val testKind: String = "GENERAL"
     )
 
     data class OfficialOutboundUrlTestResult(
@@ -146,15 +150,21 @@ internal class GoatHiddifyTestCore(
         }
     }
 
-    fun start(rawProfile: String, network: Network): Session = synchronized(processLock) {
+    fun start(rawProfile: String, network: Network, testKind: String = "GENERAL"): Session = synchronized(processLock) {
         require(rawProfile.isNotBlank()) { "Hiddify test profile is empty" }
         check(!poisoned) { "Previous Hiddify test Core shutdown is unconfirmed" }
         check(!activeSession) { "A Hiddify test session is already active" }
-        check(!isSocksReady(mixedPort)) { "Hiddify test mixed port $mixedPort is already occupied" }
+        val previouslyBound = connectivityManager.boundNetworkForProcess
+        if (setupComplete && (previouslyBound != network || coreStopped.get())) {
+            DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_CORE_REBIND_OR_RECOVERY_REQUIRED",
+                level = "WARN", module = TAG, fields = mapOf("previousNetworkHandle" to previouslyBound?.networkHandle,
+                    "requestedNetworkHandle" to network.networkHandle, "coreStopped" to coreStopped.get(), "restartRequired" to true))
+            check(closeLocked()) { "Unable to close Hiddify test Core before network rebind/recovery" }
+        }
         check(connectivityManager.bindProcessToNetwork(network)) {
             "Unable to bind isolated Hiddify test process to selected physical Network"
         }
-
+        boundNetworkHandle = network.networkHandle
         try {
             setupLocked()
         } catch (error: Throwable) {
@@ -173,6 +183,7 @@ internal class GoatHiddifyTestCore(
                 "profileSha256" to digest,
                 "profileChars" to rawProfile.length,
                 "networkHandle" to network.networkHandle,
+                "testKind" to testKind,
                 "mixedPort" to mixedPort,
                 "tunEnabled" to false
             )
@@ -218,38 +229,110 @@ internal class GoatHiddifyTestCore(
                     "parserResponseChars" to normalizedConfig.length
                 )
             )
-            val startResponse = lifecycleRpc?.startBlocking(configFile.absolutePath, digest)
-                ?: error("Hiddify test lifecycle gRPC client is unavailable")
-            check(
-                startResponse.message_type == MessageType.EMPTY ||
+            var rpc = lifecycleRpc ?: error("Hiddify test lifecycle gRPC client is unavailable")
+            val previousDigest = currentProfileSha256
+            var reloadUsed = setupComplete && previousDigest != null
+            var restartFallbackUsed = false
+            if (reloadUsed) {
+                DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_HOT_RELOAD_BEGIN",
+                    module = TAG, fields = mapOf("previousProfileSha256" to previousDigest,
+                        "candidateProfileSha256" to digest, "networkHandle" to network.networkHandle,
+                        "testKind" to testKind, "port" to mixedPort, "tunEnabled" to false))
+                try {
+                    val response = rpc.hotReloadBlocking(configFile.absolutePath, digest)
+                    check(response.message_type == MessageType.EMPTY || response.message_type == MessageType.ALREADY_STARTED) {
+                        "Hiddify test HotReload rejected: ${response.message_type} ${response.message}"
+                    }
+                    check(response.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED,
+                        CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES)) {
+                        "Hiddify test HotReload returned unexpected state: ${response.core_state}"
+                    }
+                    check(response.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES)) {
+                        "Hiddify test HotReload returned unexpected state: ${response.core_state}"
+                    }
+                    check(awaitCoreStarted(12_000L)) { "CoreInfoListener did not confirm STARTED after test HotReload" }
+                } catch (reloadError: Throwable) {
+                    if (reloadError is java.util.concurrent.CancellationException || reloadError is InterruptedException || Thread.currentThread().isInterrupted) {
+                        Thread.currentThread().interrupt()
+                        throw reloadError
+                    }
+                    DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_HOT_RELOAD_FAILED_RESTART_FALLBACK",
+                        module = TAG, error = reloadError,
+                        fields = mapOf("previousProfileSha256" to previousDigest, "candidateProfileSha256" to digest,
+                            "testKind" to testKind, "fallback" to "STOP_CLOSE_SETUP_START",
+                            "networkHandle" to network.networkHandle))
+                    check(closeLocked()) { "Hiddify test Core could not be safely closed after HotReload failure" }
+                    check(connectivityManager.bindProcessToNetwork(network)) {
+                        "Unable to restore physical Network binding after test HotReload fallback"
+                    }
+                    boundNetworkHandle = network.networkHandle
+                    setupLocked()
+                    coreStopped.set(false)
+                    // Close may have removed the prior profile file when both profiles share a digest.
+                    val fallbackParse = coreParseConfig(rawProfile, configFile.absolutePath, "", "", false)
+                    check(configFile.isFile && configFile.length() > 0L) {
+                        "Hiddify test fallback Parse did not persist the candidate profile"
+                    }
+                    DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_RESTART_FALLBACK_PROFILE_REPARSED",
+                        module = TAG, fields = mapOf("candidateProfileSha256" to digest,
+                            "parserResponseBytes" to fallbackParse.toByteArray(Charsets.UTF_8).size,
+                            "testKind" to testKind))
+                    rpc = lifecycleRpc ?: error("Hiddify test lifecycle RPC unavailable after fallback setup")
+                    val startResponse = rpc.startBlocking(configFile.absolutePath, digest)
+                    check(startResponse.message_type == MessageType.EMPTY ||
+                        (startResponse.message_type == MessageType.ALREADY_STARTED &&
+                            startResponse.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))) {
+                        "Hiddify test fallback Start rejected: ${startResponse.message_type} ${startResponse.message}"
+                    }
+                    check(awaitCoreStarted(12_000L)) { "CoreInfoListener did not confirm STARTED after restart fallback" }
+                    reloadUsed = false
+                    restartFallbackUsed = true
+                    DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_RESTART_FALLBACK_SUCCEEDED",
+                        module = TAG, fields = mapOf("candidateProfileSha256" to digest, "testKind" to testKind,
+                            "networkHandle" to network.networkHandle, "tunEnabled" to false))
+                }
+            } else {
+                val startResponse = rpc.startBlocking(configFile.absolutePath, digest)
+                check(startResponse.message_type == MessageType.EMPTY ||
                     (startResponse.message_type == MessageType.ALREADY_STARTED &&
-                        startResponse.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))
-            ) {
-                "Hiddify test Start rejected: ${startResponse.message_type} ${startResponse.message}"
+                        startResponse.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))) {
+                    "Hiddify test Start rejected: ${startResponse.message_type} ${startResponse.message}"
+                }
+                check(awaitCoreStarted(12_000L)) { "CoreInfoListener did not confirm STARTED after test Start" }
             }
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(12)
             while (System.nanoTime() < deadline) {
                 check(!coreStopped.get()) { "Hiddify test Core stopped during startup" }
                 check(isBoundTo(network)) { "Selected physical Network binding changed during Hiddify startup" }
-                if (isSocksReady(mixedPort)) {
+                if (isSocksReady(mixedPort) && !coreStopped.get()) {
                     activeSession = true
+                    val previousPath = currentConfigPath
+                    currentProfileSha256 = digest
+                    currentConfigPath = configFile.absolutePath
+                    if (previousPath != null && previousPath != configFile.absolutePath) runCatching { File(previousPath).delete() }
                     DiagnosticLogger.record(
                         category = "ENGINE",
-                        event = "HIDDIFY_TEST_CORE_READY",
+                        event = when { reloadUsed -> "HIDDIFY_TEST_HOT_RELOAD_SUCCEEDED"; restartFallbackUsed -> "HIDDIFY_TEST_RESTART_FALLBACK_SUCCEEDED"; else -> "HIDDIFY_TEST_CORE_READY" },
                         module = TAG,
                         fields = mapOf(
                             "profileSha256" to digest,
                             "networkHandle" to network.networkHandle,
                             "port" to mixedPort,
-                            "tunEnabled" to false
+                            "tunEnabled" to false,
+                            "reloadUsed" to reloadUsed,
+                            "restartFallbackUsed" to restartFallbackUsed,
+                            "testKind" to testKind,
+                            "previousProfileSha256" to previousDigest,
+                            "networkBindingPreserved" to (boundNetworkHandle == network.networkHandle)
                         )
                     )
-                    return Session(mixedPort, digest, configFile.absolutePath)
+                    return Session(mixedPort, digest, configFile.absolutePath, testKind)
                 }
                 Thread.sleep(100L)
             }
             throw IllegalStateException("Hiddify test SOCKS listener did not become ready on $mixedPort")
         } catch (error: Throwable) {
+            val threadWasInterrupted = Thread.interrupted()
             DiagnosticLogger.error(
                 category = "ENGINE",
                 event = "HIDDIFY_TEST_CORE_START_FAILED",
@@ -266,29 +349,60 @@ internal class GoatHiddifyTestCore(
                     "Hiddify test Stop rejected: ${response.message_type} ${response.message}"
                 }
             }.isSuccess
-            val listenerClosed = awaitSocksClosed(mixedPort, 5L)
-            val coreCloseOk = listenerClosed &&
-                runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }.isSuccess
+            val listenerClosedBeforeClose = awaitSocksClosed(mixedPort, 5L)
+            val coreCloseOk = runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }.isSuccess
+            val listenerClosedAfterClose = awaitSocksClosed(mixedPort, 5L)
             val platformCloseOk = coreCloseOk && runCatching { platform?.close() }.isSuccess
-            val resourcesReleased = coreCloseOk && platformCloseOk
+            val resourcesReleased = coreCloseOk && listenerClosedAfterClose && platformCloseOk
             if (resourcesReleased) {
                 runCatching { clearCoreStoppedListener() }
                 platform = null
                 lifecycleRpc = null
                 setupComplete = false
+                currentProfileSha256 = null
+                currentConfigPath = null
                 tempDirectory = null
                 connectivityManager.bindProcessToNetwork(null)
+                boundNetworkHandle = null
                 runCatching { configFile.delete() }
             }
             poisoned = !resourcesReleased
             activeSession = false
             if (poisoned) {
-                Log.e(TAG, "HIDDIFY_TEST_START_CLEANUP_UNCONFIRMED stop=$stopOk close=$coreCloseOk listenerClosed=$listenerClosed")
+                Log.e(TAG, "HIDDIFY_TEST_START_CLEANUP_UNCONFIRMED stop=$stopOk close=$coreCloseOk listenerClosedBefore=$listenerClosedBeforeClose listenerClosedAfter=$listenerClosedAfterClose")
+            }
+            if (threadWasInterrupted || error is InterruptedException || error is java.util.concurrent.CancellationException) {
+                Thread.currentThread().interrupt()
             }
             throw error
         }
     }
 
+    /** Official CoreInfoListener readiness gate; lifecycle RPC replies alone are not sufficient. */
+    private fun awaitCoreStarted(timeoutMs: Long): Boolean = runBlocking(Dispatchers.IO) {
+        val rpc = lifecycleRpc ?: return@runBlocking false
+        val streamScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val stream = rpc.openStatusStream(streamScope)
+        try {
+            stream.begin()
+            withTimeout(timeoutMs) {
+                var sawStarting = false
+                while (true) {
+                    val info = stream.responses.receive()
+                    if (info.core_state == CoreStates.STARTING) sawStarting = true
+                    DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_CORE_STATUS",
+                        module = TAG, fields = mapOf("coreState" to info.core_state.name,
+                            "messageType" to info.message_type.name, "message" to info.message.take(500)))
+                    if (info.core_state == CoreStates.STARTED) return@withTimeout true
+                    if (info.core_state == CoreStates.STOPPED && sawStarting) return@withTimeout false
+                }
+                false
+            }
+        } finally {
+            stream.cancel()
+            streamScope.cancel()
+        }
+    }
     /**
      * Runs the pinned Hiddify Core's official UrlTest against the currently
      * selected outbound and reads its result from the official OutboundsInfo
@@ -342,55 +456,87 @@ internal class GoatHiddifyTestCore(
         }
     }
 
+    /** Release the candidate lease but retain Core and physical-network binding for the next HotReload. */
     fun stop(session: Session): Boolean = synchronized(processLock) {
+        if (!activeSession) return@synchronized !poisoned
+        if (session.profileSha256 != currentProfileSha256) {
+            DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_SESSION_RELEASE_REJECTED",
+                level = "ERROR", module = TAG, fields = mapOf("sessionProfileSha256" to session.profileSha256,
+                    "currentProfileSha256" to currentProfileSha256, "testKind" to session.testKind, "reason" to "STALE_SESSION"))
+            return@synchronized false
+        }
+        activeSession = false
+        val listenerReady = isSocksReady(session.port)
+        if (!listenerReady || coreStopped.get()) {
+            DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_WARM_CORE_REUSE_DISABLED",
+                level = "WARN", module = TAG,
+                fields = mapOf("profileSha256" to session.profileSha256, "testKind" to session.testKind,
+                    "socksListenerReady" to listenerReady, "coreStopped" to coreStopped.get(),
+                    "fallback" to "FULL_CORE_CLOSE"))
+            return@synchronized closeLocked()
+        }
+        DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_SESSION_RELEASED",
+            module = TAG, fields = mapOf("profileSha256" to session.profileSha256, "testKind" to session.testKind,
+                "coreKeptWarm" to true, "networkHandle" to boundNetworkHandle, "socksListenerStillReady" to listenerReady))
+        !poisoned
+    }
+
+    fun isWarm(): Boolean = synchronized(processLock) {
+        setupComplete && !poisoned && !coreStopped.get() && isSocksReady(mixedPort)
+    }
+
+    /** Full teardown for service destruction, physical-network change or recovery. */
+    fun close(): Boolean = synchronized(processLock) { closeLocked() }
+
+    private fun closeLocked(): Boolean {
+        if (!setupComplete && platform == null) {
+            activeSession = false
+            connectivityManager.bindProcessToNetwork(null)
+            boundNetworkHandle = null
+            return !poisoned
+        }
         runCatching { coreCancelStart() }
         var stopOk = false
         try {
-            val response = lifecycleRpc?.stopBlocking()
-                ?: error("Hiddify test lifecycle gRPC client is unavailable")
-            check(response.message_type == MessageType.EMPTY ||
-                response.message_type == MessageType.ALREADY_STOPPED) {
+            val response = lifecycleRpc?.stopBlocking() ?: error("Hiddify test lifecycle gRPC client is unavailable")
+            check(response.message_type == MessageType.EMPTY || response.message_type == MessageType.ALREADY_STOPPED) {
                 "Hiddify test Stop rejected: ${response.message_type} ${response.message}"
             }
             stopOk = true
         } catch (error: Throwable) {
             DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_STOP_FAILED", module = TAG, error = error)
         }
-        val listenerClosed = awaitSocksClosed(session.port, 15L)
-        val coreCloseOk = listenerClosed && runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }
-            .onFailure { DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_CLOSE_FAILED", module = TAG, error = it) }
-            .isSuccess
+        val listenerClosedBeforeClose = awaitSocksClosed(mixedPort, 15L)
+        // Core Close is the final native teardown barrier; invoke it even if Stop leaves a listener behind.
+        val coreCloseOk = runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }
+            .onFailure { DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_CLOSE_FAILED", module = TAG, error = it) }.isSuccess
+        val listenerClosedAfterClose = awaitSocksClosed(mixedPort, 5L)
         val platformCloseOk = coreCloseOk && runCatching { platform?.close() }
-            .onFailure { DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_PLATFORM_CLOSE_FAILED", module = TAG, error = it) }
-            .isSuccess
-        val stopped = listenerClosed && coreCloseOk && platformCloseOk
+            .onFailure { DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_PLATFORM_CLOSE_FAILED", module = TAG, error = it) }.isSuccess
+        val closingProfileSha256 = currentProfileSha256
+        val stopped = coreCloseOk && listenerClosedAfterClose && platformCloseOk
         if (stopped) {
             runCatching { clearCoreStoppedListener() }
             platform = null
             lifecycleRpc = null
             activeSession = false
             setupComplete = false
-            runCatching { File(session.configPath).delete() }
+            currentConfigPath?.let { runCatching { File(it).delete() } }
+            currentConfigPath = null
+            currentProfileSha256 = null
             tempDirectory = null
             connectivityManager.bindProcessToNetwork(null)
+            boundNetworkHandle = null
         }
         poisoned = !stopped
-        DiagnosticLogger.record(
-            category = "ENGINE",
-            event = "HIDDIFY_TEST_CORE_STOP_VERIFIED",
-            level = if (stopped) "INFO" else "ERROR",
-            module = TAG,
-            fields = mapOf(
-                "profileSha256" to session.profileSha256,
-                "stopCall" to stopOk,
-                "closeCall" to coreCloseOk,
-                "listenerClosed" to listenerClosed,
-                "stopped" to stopped
-            )
-        )
+        DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_CORE_STOP_VERIFIED",
+            level = if (stopped) "INFO" else "ERROR", module = TAG,
+            fields = mapOf("profileSha256" to (closingProfileSha256 ?: "NONE"), "stopCall" to stopOk,
+                "closeCall" to coreCloseOk, "listenerClosedBeforeClose" to listenerClosedBeforeClose,
+                "listenerClosedAfterClose" to listenerClosedAfterClose, "stopped" to stopped,
+                "networkBindingReleased" to (connectivityManager.boundNetworkForProcess == null)))
         stopped
     }
-
     private fun awaitSocksClosed(port: Int, timeoutSeconds: Long): Boolean {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
         while (System.nanoTime() < deadline && isSocksReady(port)) {

@@ -75,6 +75,7 @@ class XrayTestService : VpnService() {
         AtomicReference<java.net.HttpURLConnection?>(null)
 
     private val activeHiddifyTestSession = AtomicReference<GoatHiddifyTestCore.Session?>(null)
+    private val closeWarmCoreAfterPreempt = AtomicBoolean(false)
     private val activeHiddifyTestNetwork = AtomicReference<Network?>(null)
 
     // سوکت مستقل تست IPv6 برای امکان لغو فوری توسط Active Health
@@ -97,6 +98,8 @@ class XrayTestService : VpnService() {
         const val MSG_TEST_RESULT = 4
         const val MSG_TEST_ACTIVE_HEALTH = 5
         const val MSG_CANCEL_TEST = 6
+        const val MSG_PREEMPT_FOR_VPN = 9
+        const val EXTRA_PREEMPT_REASON = "preempt_reason"
         const val MSG_TEST_ACTIVE_SPEED = 7
 
         // درخواست مستقل تست قابلیت IPv6
@@ -2937,7 +2940,7 @@ class XrayTestService : VpnService() {
     ): TestOutcome {
 
         var hiddifyStartAttempted = false
-        var hiddifyShutdownConfirmed = true
+        var hiddifySessionReleased = true
         var hiddifySession: GoatHiddifyTestCore.Session? = null
 
         val testStartTime = System.nanoTime()
@@ -3004,7 +3007,7 @@ class XrayTestService : VpnService() {
                 ?: throw IllegalStateException("Selected physical Network is unavailable")
             activeHiddifyTestNetwork.set(physicalNetwork)
             hiddifyStartAttempted = true
-            hiddifySession = hiddifyTestCore.start(shareLink, physicalNetwork)
+            hiddifySession = hiddifyTestCore.start(shareLink, physicalNetwork, "IPV6")
             val port = hiddifySession!!.port
 
             ensureTestNotCancelled()
@@ -3204,12 +3207,13 @@ class XrayTestService : VpnService() {
             }
 
             if (hiddifyStartAttempted) {
-                hiddifyShutdownConfirmed = hiddifySession?.let { hiddifyTestCore.stop(it) }
+                hiddifySessionReleased = hiddifySession?.let { hiddifyTestCore.stop(it) }
                     ?: hiddifyTestCore.canRun()
                 activeHiddifyTestNetwork.set(null)
-                if (!hiddifyShutdownConfirmed) {
+                Log.i(TAG, "IPV6_TEST[$testId] HIDDIFY_SESSION_RELEASED=$hiddifySessionReleased coreKeptWarm=${hiddifyTestCore.isWarm()}")
+                if (!hiddifySessionReleased) {
                     testCoreShutdownUnconfirmed.set(true)
-                    Log.e(TAG, "IPV6_TEST[$testId] TEST_SLOT_POISONED hiddifyShutdownUnconfirmed=true")
+                    Log.e(TAG, "IPV6_TEST[$testId] TEST_SLOT_POISONED hiddifySessionReleaseUnconfirmed=true")
                 }
             }
 
@@ -3265,7 +3269,7 @@ class XrayTestService : VpnService() {
 
         var dnsConfigured = false
         var hiddifyStartAttempted = false
-        var hiddifyShutdownConfirmed = true
+        var hiddifySessionReleased = true
         var hiddifyPort: Int? = null
 
         var currentStage = "INITIALIZATION"
@@ -3404,7 +3408,7 @@ class XrayTestService : VpnService() {
                 ?: throw IllegalStateException("Selected physical Network is unavailable")
             activeHiddifyTestNetwork.set(physicalNetwork)
             hiddifyStartAttempted = true
-            val hiddifySession = hiddifyTestCore.start(shareLink, physicalNetwork)
+            val hiddifySession = hiddifyTestCore.start(shareLink, physicalNetwork, testType)
             activeHiddifyTestSession.set(hiddifySession)
             val port = hiddifySession.port
 
@@ -3870,14 +3874,15 @@ class XrayTestService : VpnService() {
             Log.i(TAG, "TEST[$testId] CLEANUP_START")
 
             if (hiddifyStartAttempted) {
-                Log.i(TAG, "TEST[$testId] STOPPING_HIDDIFY_CORE")
+                Log.i(TAG, "TEST[$testId] RELEASING_HIDDIFY_TEST_SESSION_CORE_RETAINED")
                 val activeSession = activeHiddifyTestSession.getAndSet(null)
-                hiddifyShutdownConfirmed = activeSession?.let { hiddifyTestCore.stop(it) }
+                hiddifySessionReleased = activeSession?.let { hiddifyTestCore.stop(it) }
                     ?: hiddifyTestCore.canRun()
                 activeHiddifyTestNetwork.set(null)
-                if (!hiddifyShutdownConfirmed) {
+                Log.i(TAG, "TEST[$testId] HIDDIFY_SESSION_RELEASED=$hiddifySessionReleased coreKeptWarm=${hiddifyTestCore.isWarm()}")
+                if (!hiddifySessionReleased) {
                     testCoreShutdownUnconfirmed.set(true)
-                    Log.e(TAG, "TEST[$testId] TEST_SLOT_POISONED hiddifyShutdownUnconfirmed=true")
+                    Log.e(TAG, "TEST[$testId] TEST_SLOT_POISONED hiddifySessionReleaseUnconfirmed=true")
                 }
             } else {
                 Log.i(TAG, "TEST[$testId] HIDDIFY_START_NOT_ATTEMPTED")
@@ -3982,6 +3987,75 @@ class XrayTestService : VpnService() {
         override fun handleMessage(msg: Message) {
 
             when (msg.what) {
+
+                MSG_PREEMPT_FOR_VPN -> {
+                    val reason = msg.data.getString(EXTRA_PREEMPT_REASON) ?: "FOREGROUND_VPN_PREEMPT"
+                    closeWarmCoreAfterPreempt.set(true)
+                    DiagnosticLogger.record(
+                        category = "SCHEDULER", event = "HIDDIFY_TEST_PROCESS_PREEMPT_RECEIVED",
+                        level = "WARN", module = "XrayTestService",
+                        message = reason,
+                        fields = mapOf("testRunning" to testRunning.get(),
+                            "worker" to activeWorker.get()?.name, "warmCoreCloseRequested" to true)
+                    )
+                    val worker = activeWorker.get()
+                    if (testRunning.get() && worker != null && worker.isAlive) {
+                        val cancel = Message.obtain(null, MSG_CANCEL_TEST)
+                        cancel.data = Bundle().apply { putBoolean(EXTRA_FORCE_CANCEL_ACTIVE, true) }
+                        handleMessage(cancel)
+                        Thread({
+                            try {
+                                worker.join(10_000L)
+                            } catch (_: InterruptedException) {
+                                Thread.currentThread().interrupt()
+                            }
+                            if (worker.isAlive) {
+                                Log.e(TAG, "VPN_PREEMPT_WATCHDOG_PROCESS_RESTART worker=" + worker.name)
+                                android.os.Process.killProcess(android.os.Process.myPid())
+                            } else if (closeWarmCoreAfterPreempt.getAndSet(false)) {
+                                val closed = runCatching { hiddifyTestCore.close() }
+                                    .onFailure {
+                                        DiagnosticLogger.error(category = "ENGINE",
+                                            event = "HIDDIFY_TEST_PREEMPT_CLOSE_FAILED",
+                                            module = "XrayTestService", error = it)
+                                    }
+                                    .getOrDefault(false)
+                                testCoreShutdownUnconfirmed.set(!closed)
+                                DiagnosticLogger.record(
+                                    category = "ENGINE", event = "HIDDIFY_TEST_PREEMPT_CLOSE_RESULT",
+                                    level = if (closed) "INFO" else "ERROR", module = "XrayTestService",
+                                    fields = mapOf("closed" to closed, "worker" to worker.name,
+                                        "coreKeptWarm" to false, "reason" to reason)
+                                )
+                            }
+                        }, "GoatVPN-TestCorePreemptCleanup").apply {
+                            isDaemon = true
+                            start()
+                        }
+                    } else {
+                        Thread({
+                            val closed = runCatching { hiddifyTestCore.close() }
+                                .onFailure {
+                                    DiagnosticLogger.error(category = "ENGINE",
+                                        event = "HIDDIFY_TEST_PREEMPT_CLOSE_FAILED",
+                                        module = "XrayTestService", error = it,
+                                        fields = mapOf("reason" to reason))
+                                }
+                                .getOrDefault(false)
+                            closeWarmCoreAfterPreempt.set(false)
+                            testCoreShutdownUnconfirmed.set(!closed)
+                            DiagnosticLogger.record(
+                                category = "ENGINE", event = "HIDDIFY_TEST_PREEMPT_CLOSE_RESULT",
+                                level = if (closed) "INFO" else "ERROR", module = "XrayTestService",
+                                fields = mapOf("closed" to closed, "reason" to reason,
+                                    "testRunning" to testRunning.get())
+                            )
+                        }, "GoatVPN-TestCorePreemptClose").apply {
+                            isDaemon = true
+                            start()
+                        }
+                    }
+                }
 
                 MSG_CANCEL_TEST -> {
 
@@ -4105,6 +4179,21 @@ class XrayTestService : VpnService() {
                             if (workerToCancel.isAlive) {
                                 Log.e(TAG, "CANCEL_WATCHDOG_PROCESS_RESTART worker=" + workerToCancel.name)
                                 android.os.Process.killProcess(android.os.Process.myPid())
+                            } else if (closeWarmCoreAfterPreempt.getAndSet(false)) {
+                                val closed = runCatching { hiddifyTestCore.close() }
+                                    .onFailure {
+                                        DiagnosticLogger.error(category = "ENGINE",
+                                            event = "HIDDIFY_TEST_PREEMPT_CLOSE_FAILED",
+                                            module = "XrayTestService", error = it)
+                                    }
+                                    .getOrDefault(false)
+                                testCoreShutdownUnconfirmed.set(!closed)
+                                DiagnosticLogger.record(
+                                    category = "ENGINE", event = "HIDDIFY_TEST_PREEMPT_CLOSE_RESULT",
+                                    level = if (closed) "INFO" else "ERROR", module = "XrayTestService",
+                                    fields = mapOf("closed" to closed, "worker" to workerToCancel.name,
+                                        "coreKeptWarm" to false)
+                                )
                             }
                         }, "GoatVPN-TestCancelWatchdog").apply {
                             isDaemon = true
@@ -4814,8 +4903,15 @@ class XrayTestService : VpnService() {
     // ---------------------------------------------------------
 
     private fun releaseBridgeLeaseIfSafe() {
+        val closed = runCatching { hiddifyTestCore.close() }
+            .onFailure { DiagnosticLogger.error(category = "ENGINE",
+                event = "HIDDIFY_TEST_CORE_DESTROY_CLOSE_FAILED", module = TAG, error = it) }
+            .getOrDefault(false)
+        DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_CORE_DESTROY_CLOSE_RESULT",
+            level = if (closed) "INFO" else "ERROR", module = TAG,
+            fields = mapOf("closed" to closed, "shutdownPreviouslyUnconfirmed" to testCoreShutdownUnconfirmed.get()))
+        testCoreShutdownUnconfirmed.set(!closed)
     }
-
     override fun onDestroy() {
 
         synchronized(testStateLock) {
@@ -4835,12 +4931,13 @@ class XrayTestService : VpnService() {
         val workerToJoin = activeWorker.get()
         workerToJoin?.interrupt()
 
-        // The process-scoped manager owns the binding, not this Service.
-        // Keep its lease until the worker/Core has actually stopped.
-        if (testCoreShutdownUnconfirmed.get()) {
-            Log.e(TAG, "TEST_DESTROY_CORE_SHUTDOWN_UNCONFIRMED; bridgeLeaseRetained=true")
-        } else if (workerToJoin == null || !workerToJoin.isAlive) {
-            releaseBridgeLeaseIfSafe()
+        // The process-scoped Core is closed only after the worker has exited.
+        // Even a previously unconfirmed stop gets one final serialized close attempt.
+        if (workerToJoin == null || !workerToJoin.isAlive) {
+            Thread({ releaseBridgeLeaseIfSafe() }, "GoatVPN-TestDestroyCleanup").apply {
+                isDaemon = true
+                start()
+            }
         } else {
             Thread({
                 var interrupted = false
@@ -4851,11 +4948,7 @@ class XrayTestService : VpnService() {
                         interrupted = true
                     }
                 }
-                if (testCoreShutdownUnconfirmed.get()) {
-                    Log.e(TAG, "TEST_DESTROY_CORE_SHUTDOWN_UNCONFIRMED; bridgeLeaseRetained=true")
-                } else {
-                    releaseBridgeLeaseIfSafe()
-                }
+                releaseBridgeLeaseIfSafe()
                 if (interrupted) Thread.currentThread().interrupt()
             }, "GoatVPN-TestDestroyCleanup").apply {
                 isDaemon = true
