@@ -279,7 +279,9 @@ class ConfigRepository(context: Context) {
     private fun parseSubscriptionEntries(text: String): List<SubscriptionEntry> {
         val entries = mutableListOf<SubscriptionEntry>()
         text.removePrefix("\uFEFF").lineSequence().forEachIndexed { index, rawLine ->
-            val config = rawLine.trim()
+            // Preserve every stored config character. CR is only the line-ending
+            // byte removed by lineSequence on CRLF feeds, not URI content.
+            val config = rawLine.removeSuffix("\r")
             if (config.isBlank()) return@forEachIndexed
             if (!isSupportedConfig(config)) {
                 Log.w(TAG, "SUBSCRIPTION_CONFIG_SKIPPED_UNSUPPORTED line=${index + 1}")
@@ -437,7 +439,7 @@ class ConfigRepository(context: Context) {
                     }
 
                     val existingIds = currentConfigs.map { it.id }.toSet()
-                    val existingLinks = currentConfigs.map { it.config.trim() }.toSet()
+                    val existingLinks = currentConfigs.map { it.config }.toSet()
                     DiagnosticLogger.record(
                         category = "SUBSCRIPTION",
                         event = "SUBSCRIPTION_FETCH_STARTED",
@@ -449,7 +451,7 @@ class ConfigRepository(context: Context) {
                         is ApiClient.SubscriptionFetchResult.Success -> {
                             val entries = parseSubscriptionEntries(response.text)
                             val newConfigs = entries
-                                .filterNot { it.id in existingIds || it.config.trim() in existingLinks }
+                                .filterNot { it.id in existingIds || it.config in existingLinks }
                                 .take(requestedSlots)
                                 .map { entry ->
                                     ConfigEntity(

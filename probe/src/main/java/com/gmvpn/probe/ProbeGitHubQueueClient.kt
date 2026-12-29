@@ -7,16 +7,20 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import java.security.MessageDigest
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () -> Boolean = { true }) {
-    data class Config(val jobId: String, val linkHash: String, val protocol: String, val configLink: String)
+    data class Config(
+        val jobId: String,
+        val linkHash: String,
+        val protocol: String,
+        val configLink: String,
+        val configSha256: String? = null
+    )
     data class Job(val issueNumber: Int, val batchId: String, val configs: List<Config>, val leaseSeconds: Long, val queuedAtEpochMs: Long)
 
     private val appContext = context.applicationContext
@@ -136,7 +140,7 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
             val configs = mutableListOf<Config>()
             val batchId: String
             when (payload.optInt("schema_version", -1)) {
-                2 -> {
+                2, 3 -> {
                     batchId = payload.optString("batch_id")
                     val items = payload.optJSONArray("items") ?: continue
                     if (batchId.isBlank() || items.length() !in 1..20 || payload.optString("execution_order") != "sequential") continue
@@ -144,14 +148,14 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
                     var invalid = false
                     for (i in 0 until items.length()) {
                         val item = items.optJSONObject(i)
-                        val config = item?.let { parseConfig(it) }
+                        val config = item?.let { parseConfig(it, payload.optInt("schema_version")) }
                         if (config == null || !seen.add(config.linkHash)) { invalid = true; break }
                         configs.add(config)
                     }
                     if (invalid) continue
                 }
                 1 -> {
-                    val config = parseConfig(payload) ?: continue
+                    val config = parseConfig(payload, 1) ?: continue
                     batchId = config.jobId
                     configs.add(config)
                 }
@@ -202,16 +206,25 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
             JSONObject().put("labels", JSONArray().put("probe:queued")))
     }
 
-    private fun parseConfig(item: JSONObject): Config? {
+    private fun parseConfig(item: JSONObject, schemaVersion: Int): Config? {
         val jobId = item.optString("job_id")
         val linkHash = item.optString("link_hash")
         val link = item.optString("config_link")
         val protocol = item.optString("protocol")
         val tests = item.optJSONArray("required_tests")
-        if (jobId.isBlank() || linkHash.isBlank() || link.isBlank() || protocol.isBlank() ||
-            tests == null || tests.length() != 2 || tests.optString(0) != "HEALTH" ||
-            tests.optString(1) != "SPEED" || md5(link) != linkHash) return null
-        return Config(jobId, linkHash, protocol, link)
+        val sha256 = item.optString("config_sha256").takeIf { it.isNotBlank() && it != "null" }
+        val testsValid = if (schemaVersion >= 3) {
+            tests != null && tests.length() == 1 && tests.optString(0) == "SPEED"
+        } else {
+            tests != null && tests.length() == 2 &&
+                tests.optString(0) == "HEALTH" && tests.optString(1) == "SPEED"
+        }
+        if (
+            jobId.isBlank() || linkHash.isBlank() || link.isBlank() || protocol.isBlank() ||
+            !testsValid || md5(link) != linkHash ||
+            (schemaVersion >= 3 && (sha256 == null || ProbeConfigIntegrity.sha256(link) != sha256))
+        ) return null
+        return Config(jobId, linkHash, protocol, link, sha256)
     }
 
     /**
@@ -316,10 +329,7 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
         return true
     }
 
-    private fun md5(value: String): String {
-        val digest = MessageDigest.getInstance("MD5").digest(value.toByteArray(StandardCharsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(Locale.US, it.toInt() and 0xff) }
-    }
+    private fun md5(value: String): String = ProbeConfigIntegrity.legacyMd5(value)
     private fun isoTime(epochMs: Long): String {
         val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
         format.timeZone = TimeZone.getTimeZone("UTC")

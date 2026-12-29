@@ -367,9 +367,14 @@ class ProbeForegroundService : Service() {
                             .filter { it.isNotBlank() }.distinct().joinToString(" | ")
                         ProbeCrashLog.mark(this, "PROBE_CONFIG_STAGES batch=${job.batchId} jobId=${config.jobId} mode=DOWNLOAD_ONLY health=SKIPPED speed=$speedStatus speedMs=${speedDurationMs ?: -1L} speedProxyBytes=${speed?.bytesRead ?: 0L} speedKbps=${speed?.speedKbps} directSpeedKbps=${speed?.directSpeedKbps} reason=${failureReason.take(500)}")
                         val result = JSONObject()
-                            .put("schema_version", 1)
+                            .put("schema_version", if (config.configSha256 != null) 2 else 1)
                             .put("job_id", config.jobId)
                             .put("link_hash", config.linkHash)
+                        if (config.configSha256 != null) {
+                            result.put("config_sha256", config.configSha256)
+                        }
+                        result
+                            .put("probe_id", store.probeId())
                             .put("probe_id", store.probeId())
                             .put("status", overall)
                             .put("health_status", healthStatus)
@@ -443,6 +448,7 @@ class ProbeForegroundService : Service() {
         val configs = JSONArray()
         job.configs.forEach { config ->
             configs.put(JSONObject().put("job_id", config.jobId).put("link_hash", config.linkHash)
+                .put("config_sha256", config.configSha256 ?: "")
                 .put("protocol", config.protocol).put("config_link", config.configLink))
         }
         return JSONObject().put("issue_number", job.issueNumber).put("batch_id", job.batchId)
@@ -455,7 +461,8 @@ class ProbeForegroundService : Service() {
         val configs = (0 until items.length()).map { index ->
             val item = items.getJSONObject(index)
             ProbeGitHubQueueClient.Config(item.getString("job_id"), item.getString("link_hash"),
-                item.getString("protocol"), item.getString("config_link"))
+                item.getString("protocol"), item.getString("config_link"),
+                item.optString("config_sha256").takeIf { it.isNotBlank() && it != "null" })
         }
         require(configs.isNotEmpty() && configs.size <= 20) { "Saved Probe batch has invalid config count" }
         return ProbeGitHubQueueClient.Job(checkpoint.getInt("issue_number"), checkpoint.getString("batch_id"),
