@@ -535,7 +535,7 @@ internal class GoatHiddifyTestCore(
                 "closeCall" to coreCloseOk, "listenerClosedBeforeClose" to listenerClosedBeforeClose,
                 "listenerClosedAfterClose" to listenerClosedAfterClose, "stopped" to stopped,
                 "networkBindingReleased" to (connectivityManager.boundNetworkForProcess == null)))
-        stopped
+        return stopped
     }
     private fun awaitSocksClosed(port: Int, timeoutSeconds: Long): Boolean {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
