@@ -67,6 +67,21 @@ class IndependentTestTopologyTest {
     }
 
     @Test
+    fun reverseLightUrlTestCanBeValidWithoutThroughput() {
+        val outcome = IndependentTestTopology.TestOutcome(
+            configId = "reverse-light",
+            status = "PASS",
+            downloadKbps = null,
+            networkEpoch = 0L,
+            workerId = "REVERSE",
+            startedAtMs = 10L,
+            completedAtMs = 20L,
+            latencyMs = 45L
+        )
+        assertTrue(outcome.valid)
+    }
+
+    @Test
     fun failedIdleShutdownPoisonsWorker() = runBlocking {
         val poisoned = object : FakeWorker("A") {
             override suspend fun shutdown(): Boolean = false

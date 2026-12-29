@@ -707,9 +707,9 @@ class ConfigTestScheduler(
                             configId = expectedId,
                             status = reverseOutcome.status,
                             directHealthy = hasValidatedDirectInternet(),
-                            successfulTarget = if (reverseOutcome.status == "PASS") "REVERSE_CORE" else null,
+                            successfulTarget = if (reverseOutcome.status == "PASS") "HIDDIFY_CORE_URLTEST" else null,
                             reason = reverseOutcome.reason,
-                            bytesRead = if (reverseOutcome.status == "PASS") 512 * 1024 else 0
+                            bytesRead = 0
                         )
                         val currentReserveId = repository.getBootstrapState().reserveConfigId
                         if (currentReserveId != expectedId) {

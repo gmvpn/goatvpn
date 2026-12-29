@@ -41,11 +41,13 @@ class IndependentTestTopology(
         val networkEpoch: Long,
         val workerId: String,
         val startedAtMs: Long,
-        val completedAtMs: Long
+        val completedAtMs: Long,
+        val latencyMs: Long? = null
     ) {
         val valid: Boolean
             get() = status in setOf("PASS", "SLOW") &&
-                downloadKbps?.isFinite() == true && downloadKbps > 0.0 &&
+                ((downloadKbps?.isFinite() == true && downloadKbps > 0.0) ||
+                    (latencyMs != null && latencyMs > 0L)) &&
                 completedAtMs >= startedAtMs
     }
 

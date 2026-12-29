@@ -36,7 +36,8 @@ class HiddifyProcessCoreWorker(
             networkEpoch = request.networkEpoch,
             workerId = id,
             startedAtMs = startedAt,
-            completedAtMs = System.currentTimeMillis()
+            completedAtMs = System.currentTimeMillis(),
+            latencyMs = result.pingMs
         )
     }
 

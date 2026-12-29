@@ -2285,6 +2285,7 @@ class BootstrapManager(
         return XrayTestResult(
             status = outcome.status,
             downloadSpeedKbps = outcome.downloadKbps,
+            pingMs = outcome.latencyMs,
             reason = outcome.reason,
             directHealthy = directHealthy,
             slowThresholdKbps = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS,

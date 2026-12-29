@@ -2765,6 +2765,24 @@ open class XrayTestService : VpnService() {
                 )
                 stageSuccess("HIDDIFY_CORE_OFFICIAL_OUTBOUND_TEST", stepStart)
                 ensureTestNotCancelled()
+
+                if (testType.equals("REVERSE_LIGHT", ignoreCase = true)) {
+                    val status = when {
+                        officialOutboundResult == null || !officialOutboundResult.requestAccepted -> "INCONCLUSIVE"
+                        !officialOutboundResult.error.isNullOrBlank() -> "FAIL"
+                        officialOutboundResult.delayMs == null || officialOutboundResult.delayMs <= 0L -> "INCONCLUSIVE"
+                        else -> "PASS"
+                    }
+                    return TestOutcome(
+                        status = status,
+                        pingMs = officialOutboundResult?.delayMs,
+                        directHealthy = true,
+                        successfulTarget = if (status == "PASS") "HIDDIFY_CORE_URLTEST" else null,
+                        reason = officialOutboundResult?.error
+                            ?: if (status == "PASS") null else "HIDDIFY_CORE_URLTEST_NO_VALID_RESULT",
+                        slowThresholdKbps = slowThresholdKbps
+                    )
+                }
             }
 
             // 6. Create SOCKS proxy. No preflight or ping stages.
