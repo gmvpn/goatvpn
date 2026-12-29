@@ -682,6 +682,11 @@ class ConfigTestScheduler(
                             )
                         )
                         if (failureStreak >= REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES) {
+                            synchronized(healthStateLock) {
+                                if (activeProbeFailureConfigId == expectedId) {
+                                    activeProbeFailureStreak = 0
+                                }
+                            }
                             launchActiveFullTest(expectedId)
                         }
                     }

@@ -1821,7 +1821,14 @@ class XrayTestClient(
         val waitStartedAtMs = System.currentTimeMillis()
         reserveActiveHealthPriority()
 
-        val requestId = acquireTestSlot(timeoutMs)
+        val requestId = try {
+            acquireTestSlot(timeoutMs)
+        } catch (error: Throwable) {
+            synchronized(stateLock) {
+                if (!activeHealthOwnsSlot) activeHealthPending = false
+            }
+            throw error
+        }
 
         if (requestId == null) {
 
