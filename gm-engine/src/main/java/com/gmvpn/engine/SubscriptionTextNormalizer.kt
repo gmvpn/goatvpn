@@ -11,6 +11,26 @@ object SubscriptionTextNormalizer {
         "socks4://", "http://", "https://", "ssh://", "wg://", "wireguard://", "naive://", "naive+https://", "masque://"
     )
 
+    /**
+     * Decodes a subscription envelope while preserving the decoded config text
+     * byte-for-byte at the UTF-8 string level. Unlike decode(), this method
+     * never trims entries or rewrites aliases such as shadowsocks://.
+     */
+    fun decodePreservingContent(raw: String): String {
+        val text = raw.removePrefix("\uFEFF")
+        if (text.isEmpty() || looksLikeConfig(text)) return text
+
+        val body = text.lineSequence().filterNot { line ->
+            val lower = line.trim().lowercase()
+            lower.startsWith("#profile-title:") || lower.startsWith("#subscription-userinfo:") ||
+                lower.startsWith("#support-url:") || lower.startsWith("#profile-web-page-url:") ||
+                lower.startsWith("#profile-update-interval:")
+        }.joinToString("").filterNot(Char::isWhitespace)
+        if (body.isEmpty()) return text
+
+        return decodeBase64(body)?.takeIf { looksLikeConfig(it) } ?: text
+    }
+
     fun decode(raw: String): String {
         val text = raw.trim()
         if (text.isEmpty()) return text

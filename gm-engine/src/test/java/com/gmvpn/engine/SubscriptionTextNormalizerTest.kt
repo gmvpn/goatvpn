@@ -14,6 +14,20 @@ class SubscriptionTextNormalizerTest {
         assertEquals(plain, SubscriptionTextNormalizer.decode(encoded))
     }
 
+
+    @Test
+    fun preservingDecoderKeepsDecodedUriTextExactly() {
+        val plain = "shadowsocks://YWVzLTI1Ni1nY206cGFzcw==@example.com:8388#original\nvless://id@example.org:443?z=2&a=1#tag\n"
+        val encoded = Base64.getEncoder().encodeToString(plain.toByteArray())
+        assertEquals(plain, SubscriptionTextNormalizer.decodePreservingContent(encoded))
+    }
+
+    @Test
+    fun preservingDecoderDoesNotTrimOrRewritePlainLinks() {
+        val plain = "  shadowsocks://credential@example.com:8388?b=2&a=1#raw  "
+        assertEquals(plain, SubscriptionTextNormalizer.decodePreservingContent(plain))
+    }
+
     @Test
     fun normalizesShadowsocksSchemeAlias() {
         val normalized = SubscriptionTextNormalizer.decode(

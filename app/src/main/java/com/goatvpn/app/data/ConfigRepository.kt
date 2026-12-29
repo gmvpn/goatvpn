@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.room.withTransaction
 import com.goatvpn.app.ApiClient
 import com.goatvpn.app.DiagnosticLogger
+import com.gmvpn.engine.SubscriptionTextNormalizer
 import com.goatvpn.app.XrayTestResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -269,7 +270,8 @@ class ConfigRepository(context: Context) {
 
     private fun parseSubscriptionEntries(text: String): List<SubscriptionEntry> {
         val entries = mutableListOf<SubscriptionEntry>()
-        text.removePrefix("\uFEFF").lineSequence().forEachIndexed { index, rawLine ->
+        val decodedText = SubscriptionTextNormalizer.decodePreservingContent(text)
+        decodedText.removePrefix("\uFEFF").lineSequence().forEachIndexed { index, rawLine ->
             // Preserve every stored config character. CR is only the line-ending
             // byte removed by lineSequence on CRLF feeds, not URI content.
             val config = rawLine.removeSuffix("\r")
