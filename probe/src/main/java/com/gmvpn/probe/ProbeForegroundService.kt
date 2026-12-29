@@ -450,12 +450,15 @@ class ProbeForegroundService : Service() {
                 .put("config_sha256", config.configSha256 ?: "")
                 .put("protocol", config.protocol).put("config_link", config.configLink))
         }
-        return JSONObject().put("issue_number", job.issueNumber).put("batch_id", job.batchId)
+        val checkpointSchema = if (job.configs.all { it.configSha256 != null }) 3 else 2
+        return JSONObject().put("schema_version", checkpointSchema)
+            .put("issue_number", job.issueNumber).put("batch_id", job.batchId)
             .put("lease_seconds", job.leaseSeconds).put("queued_at", job.queuedAtEpochMs)
             .put("configs", configs).put("next_index", 0).put("results", JSONArray())
     }
 
     private fun jobFromCheckpoint(checkpoint: JSONObject): ProbeGitHubQueueClient.Job {
+        val checkpointSchema = checkpoint.optInt("schema_version", 1)
         val items = checkpoint.getJSONArray("configs")
         val configs = (0 until items.length()).map { index ->
             val item = items.getJSONObject(index)
@@ -464,6 +467,9 @@ class ProbeForegroundService : Service() {
                 item.getString("protocol"), item.getString("config_link"),
                 item.optString("config_sha256").takeIf { it.isNotBlank() && it != "null" }
             )
+            require(checkpointSchema < 3 || config.configSha256 != null) {
+                "CONFIG_INTEGRITY_MISMATCH: new Probe checkpoint lost its SHA-256 fingerprint"
+            }
             require(ProbeConfigIntegrity.matches(
                 config.configLink, config.linkHash, config.configSha256
             )) {
