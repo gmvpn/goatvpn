@@ -110,6 +110,7 @@ open class XrayTestService : VpnService() {
         const val EXTRA_ERROR = "error"
         const val EXTRA_STATUS = "status"
         const val EXTRA_TEST_TYPE = "test_type"
+        const val EXTRA_DIAGNOSTIC_RUN_ID = "diagnostic_run_id"
         const val EXTRA_IS_RETRY = "is_retry"
         const val EXTRA_CANCELLED = "cancelled"
         const val EXTRA_FORCE_CANCEL_ACTIVE = "force_cancel_active"
