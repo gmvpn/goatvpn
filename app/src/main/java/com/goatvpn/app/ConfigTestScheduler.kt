@@ -1,6 +1,8 @@
 package com.goatvpn.app
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import com.goatvpn.app.data.ConfigDao
 import com.goatvpn.app.data.ConfigEntity
@@ -18,9 +20,9 @@ import kotlinx.coroutines.launch
 /**
  * Foreground test scheduler.
  *
- * Full tests are submitted to TestCoordinator. Lightweight Active/Reserve
- * probes use the isolated XrayHealthService and never enter that queue.
- * Active and Reserve roles remain managed by BootstrapManager.
+ * Active, Reverse and General work use independent coordinators and Core paths.
+ * Active health runs over the live VPN Network; Reverse probes use the dedicated
+ * Reverse Core. General inventory and three-way comparisons use workers A/B/C.
  */
 class ConfigTestScheduler(
     private val service: GoatVpnService,

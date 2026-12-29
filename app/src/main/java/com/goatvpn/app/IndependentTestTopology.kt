@@ -88,9 +88,26 @@ class IndependentTestTopology(
     suspend fun runActive(request: TestRequest): TestOutcome =
         withUniqueConfigs(listOf(request)) {
             requireCurrentEpoch(request)
+            val startedAt = clock()
+            DiagnosticLogger.record(
+                category = "SCHEDULER", event = "ISOLATED_LANE_TEST_STARTED",
+                module = "IndependentTestTopology",
+                fields = mapOf("lane" to "ACTIVE_VPN", "workerId" to "MAIN_VPN",
+                    "configId" to request.configId, "networkEpoch" to request.networkEpoch,
+                    "queueWaitMs" to (startedAt - request.submittedAtMs).coerceAtLeast(0L))
+            )
             val result = activeVpnTest(request.copy(kind = "ACTIVE_VPN"))
-            if (currentNetworkEpoch() == request.networkEpoch) result
-            else result.copy(status = "INCONCLUSIVE", downloadKbps = null, reason = "NETWORK_EPOCH_CHANGED")
+            val finalResult = if (currentNetworkEpoch() == request.networkEpoch) result
+                else result.copy(status = "INCONCLUSIVE", downloadKbps = null, reason = "NETWORK_EPOCH_CHANGED")
+            DiagnosticLogger.record(
+                category = "SCHEDULER", event = "ISOLATED_LANE_TEST_FINISHED",
+                module = "IndependentTestTopology",
+                fields = mapOf("lane" to "ACTIVE_VPN", "workerId" to "MAIN_VPN",
+                    "configId" to request.configId, "status" to finalResult.status,
+                    "downloadKbps" to finalResult.downloadKbps,
+                    "durationMs" to (clock() - startedAt).coerceAtLeast(0L))
+            )
+            finalResult
         }
 
     suspend fun runReverse(request: TestRequest): TestOutcome =
@@ -201,8 +218,25 @@ class IndependentTestTopology(
             workerStates[worker.id] = WorkerState.BUSY
         }
         startedWorkers.add(worker.id)
+        val startedAt = clock()
+        DiagnosticLogger.record(
+            category = "SCHEDULER", event = "ISOLATED_WORKER_TEST_STARTED",
+            module = "IndependentTestTopology",
+            fields = mapOf("workerId" to worker.id, "configId" to request.configId,
+                "testType" to request.kind, "networkEpoch" to request.networkEpoch,
+                "queueWaitMs" to (startedAt - request.submittedAtMs).coerceAtLeast(0L))
+        )
         return try {
-            worker.test(request)
+            worker.test(request).also { outcome ->
+                DiagnosticLogger.record(
+                    category = "SCHEDULER", event = "ISOLATED_WORKER_TEST_FINISHED",
+                    module = "IndependentTestTopology",
+                    fields = mapOf("workerId" to worker.id, "configId" to request.configId,
+                        "testType" to request.kind, "status" to outcome.status,
+                        "downloadKbps" to outcome.downloadKbps,
+                        "durationMs" to (clock() - startedAt).coerceAtLeast(0L))
+                )
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Throwable) {
@@ -223,7 +257,23 @@ class IndependentTestTopology(
 
     private suspend fun executeReserved(worker: CoreWorker, request: TestRequest): TestOutcome {
         startedWorkers.add(worker.id)
+        val startedAt = clock()
+        DiagnosticLogger.record(
+            category = "OPTIMIZATION", event = "THREE_WAY_WORKER_STARTED",
+            module = "IndependentTestTopology",
+            fields = mapOf("workerId" to worker.id, "configId" to request.configId,
+                "testType" to request.kind, "networkEpoch" to request.networkEpoch,
+                "queueWaitMs" to (startedAt - request.submittedAtMs).coerceAtLeast(0L))
+        )
         val outcome = worker.test(request)
+        DiagnosticLogger.record(
+            category = "OPTIMIZATION", event = "THREE_WAY_WORKER_FINISHED",
+            module = "IndependentTestTopology",
+            fields = mapOf("workerId" to worker.id, "configId" to request.configId,
+                "testType" to request.kind, "status" to outcome.status,
+                "downloadKbps" to outcome.downloadKbps,
+                "durationMs" to (clock() - startedAt).coerceAtLeast(0L))
+        )
         check(outcome.workerId == worker.id) {
             "WORKER_ID_MISMATCH:${worker.id}:${outcome.workerId}"
         }
