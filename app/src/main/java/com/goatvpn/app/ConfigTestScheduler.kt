@@ -62,11 +62,17 @@ class ConfigTestScheduler(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val coordinator = TestCoordinator(scope)
+    private val mainVpnPathTester = MainVpnPathTester(service.applicationContext) { service.activeConfigId }
+    private val testTopology = GoatTestTopologyFactory.create(
+        service.applicationContext,
+        mainVpnPathTester::test
+    )
     private val bootstrapManager = BootstrapManager(
         service = service,
         dao = dao,
         repository = repository,
-        testClient = testClient
+        testClient = testClient,
+        testTopology = testTopology
     )
     private val healthClient = XrayHealthClient(service.applicationContext)
     private val healthStatePrefs = service.applicationContext.getSharedPreferences(

@@ -21,7 +21,8 @@ class BootstrapManager(
     private val service: GoatVpnService,
     private val dao: ConfigDao,
     private val repository: ConfigRepository,
-    private val testClient: XrayTestClient
+    private val testClient: XrayTestClient,
+    private val testTopology: IndependentTestTopology? = null
 ) {
     data class GeneralScanResult(
         val configId: String? = null,
@@ -1629,35 +1630,63 @@ class BootstrapManager(
             return abort("DIRECT_NETWORK_UNKNOWN")
         }
 
-        val measured = mutableListOf<RankedMeasurement>()
-        for ((index, config) in configs.withIndex()) {
-            val testType = when (index) {
-                0 -> TEST_TYPE_ACTIVE_COMPARISON
-                1 -> TEST_TYPE_RESERVE_COMPARISON
-                else -> TEST_TYPE_OPTIMIZATION
-            }
-            val result = testConfigWithBoundedRetry(
-                config, testType = testType, fixedThreshold = COMPARISON_THRESHOLD_KBPS
+        val topology = testTopology ?: return abort("THREE_WAY_TOPOLOGY_NOT_CONFIGURED")
+        val epoch = topology.currentNetworkEpoch()
+        val comparison = try {
+            topology.runThreeWay(
+                activeRequest = IndependentTestTopology.TestRequest(
+                    configId = configs[0].id, config = configs[0].config,
+                    kind = "THREE_WAY_ACTIVE", networkEpoch = epoch
+                ),
+                reverseRequest = IndependentTestTopology.TestRequest(
+                    configId = configs[1].id, config = configs[1].config,
+                    kind = "THREE_WAY_REVERSE", networkEpoch = epoch
+                ),
+                generalRequest = IndependentTestTopology.TestRequest(
+                    configId = configs[2].id, config = configs[2].config,
+                    kind = "THREE_WAY_GENERAL", networkEpoch = epoch
+                )
             )
-            if (result.isCancelled) throw CancellationException(result.reason)
-            if (result.directHealthy != true) {
-                Log.w(TAG, "OPTIMIZATION_INVALID directNetworkUnhealthyOrUnknown=true config=${config.id} status=${result.status} directHealthy=${result.directHealthy}")
-                return abort("DIRECT_NETWORK_UNHEALTHY_OR_UNKNOWN", mapOf("configId" to config.id, "status" to result.status, "directHealthy" to result.directHealthy))
-            }
-            val networkAfterCurrentTest = directNetworkFingerprint()
-            if (networkAfterCurrentTest == null || networkAfterCurrentTest != networkBefore) {
-                Log.w(TAG, "OPTIMIZATION_INVALID networkChangedDuringSequence=true config=${config.id} before=$networkBefore after=$networkAfterCurrentTest")
-                return abort("NETWORK_CHANGED_DURING_MEASUREMENT", mapOf("configId" to config.id, "networkBefore" to networkBefore, "networkAfter" to networkAfterCurrentTest))
-            }
+        } catch (error: Exception) {
+            return abort("THREE_WAY_EXECUTION_FAILED", mapOf("error" to (error.message ?: error.javaClass.simpleName)))
+        }
+        if (!comparison.valid) {
+            return abort(
+                "THREE_WAY_RESULT_INVALID",
+                mapOf(
+                    "networkEpoch" to comparison.networkEpoch,
+                    "activeStatus" to comparison.active.status,
+                    "reverseStatus" to comparison.reverse.status,
+                    "generalStatus" to comparison.general.status,
+                    "activeWorker" to comparison.active.workerId,
+                    "reverseWorker" to comparison.reverse.workerId,
+                    "generalWorker" to comparison.general.workerId
+                )
+            )
+        }
+
+        val measured = mutableListOf<RankedMeasurement>()
+        val outcomes = listOf(comparison.active, comparison.reverse, comparison.general)
+        for ((index, outcome) in outcomes.withIndex()) {
+            val config = configs[index]
+            val result = XrayTestResult(
+                status = outcome.status,
+                downloadSpeedKbps = outcome.downloadKbps,
+                reason = outcome.reason,
+                directHealthy = true,
+                slowThresholdKbps = COMPARISON_THRESHOLD_KBPS,
+                engine = "HIDDIFY"
+            )
             DiagnosticLogger.record(
                 category = "OPTIMIZATION", event = "THREE_WAY_MEASUREMENT",
-                level = if (isHealthy(result)) "INFO" else "WARN",
-                module = "BootstrapManager", message = result.reason.orEmpty(),
+                level = "INFO", module = "BootstrapManager", message = result.reason.orEmpty(),
                 fields = mapOf(
                     "configId" to config.id, "position" to index + 1,
-                    "role" to listOf("ACTIVE", "RESERVE", "GENERAL")[index],
+                    "role" to listOf("ACTIVE", "REVERSE", "GENERAL")[index],
+                    "workerId" to outcome.workerId,
+                    "networkEpoch" to outcome.networkEpoch,
                     "status" to result.status, "speedKbps" to result.downloadSpeedKbps,
-                    "directHealthy" to result.directHealthy, "healthy" to isHealthy(result)
+                    "directHealthy" to true, "healthy" to isHealthy(result)
                 )
             )
             measured.add(RankedMeasurement(config, result))
