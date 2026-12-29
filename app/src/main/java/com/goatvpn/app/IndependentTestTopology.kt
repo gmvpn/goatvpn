@@ -97,6 +97,7 @@ class IndependentTestTopology(
                     "queueWaitMs" to (startedAt - request.submittedAtMs).coerceAtLeast(0L))
             )
             val result = activeVpnTest(request.copy(kind = "ACTIVE_VPN"))
+            if (result.reason == "NETWORK_CHANGED_DURING_TEST") onNetworkChanged()
             val finalResult = if (currentNetworkEpoch() == request.networkEpoch) result
                 else result.copy(status = "INCONCLUSIVE", downloadKbps = null, reason = "NETWORK_EPOCH_CHANGED")
             DiagnosticLogger.record(
@@ -169,6 +170,50 @@ class IndependentTestTopology(
         }
     }
 
+    suspend fun shutdownAllWorkers(timeoutMs: Long = 15_000L) {
+        val deadline = clock() + timeoutMs
+        while (true) {
+            val candidates = topologyMutex.withLock {
+                val all = workers + reverseWorker
+                val idle = all.filter {
+                    it.id in startedWorkers &&
+                        workerStates[it.id] in setOf(WorkerState.IDLE, WorkerState.STOPPED, WorkerState.POISONED)
+                }
+                idle.forEach { workerStates[it.id] = WorkerState.BUSY }
+                idle
+            }
+            candidates.forEach { worker ->
+                val stopped = runCatching { worker.shutdown() }.getOrDefault(false)
+                if (stopped) startedWorkers.remove(worker.id)
+                topologyMutex.withLock {
+                    workerStates[worker.id] = if (stopped) WorkerState.STOPPED else WorkerState.POISONED
+                }
+                DiagnosticLogger.record(
+                    category = "SCHEDULER", event = "WORKER_SHUTDOWN_RESULT",
+                    level = if (stopped) "INFO" else "ERROR",
+                    module = "IndependentTestTopology",
+                    fields = mapOf("workerId" to worker.id, "confirmed" to stopped,
+                        "reason" to "SCHEDULER_STOP")
+                )
+            }
+            val busy = topologyMutex.withLock {
+                (workers + reverseWorker).any { workerStates[it.id] == WorkerState.BUSY }
+            }
+            if (!busy) return
+            if (clock() >= deadline) {
+                topologyMutex.withLock {
+                    (workers + reverseWorker).forEach { worker ->
+                        if (workerStates[worker.id] == WorkerState.BUSY) {
+                            workerStates[worker.id] = WorkerState.POISONED
+                        }
+                    }
+                }
+                return
+            }
+            delay(100L)
+        }
+    }
+
     suspend fun shutdownIdleWorkers(nowMs: Long = clock()) {
         val candidates = topologyMutex.withLock {
             (workers + reverseWorker).filter {
@@ -238,6 +283,7 @@ class IndependentTestTopology(
                 )
             }
         } catch (cancelled: CancellationException) {
+            topologyMutex.withLock { workerStates[worker.id] = WorkerState.POISONED }
             throw cancelled
         } catch (error: Throwable) {
             TestOutcome(
@@ -265,19 +311,24 @@ class IndependentTestTopology(
                 "testType" to request.kind, "networkEpoch" to request.networkEpoch,
                 "queueWaitMs" to (startedAt - request.submittedAtMs).coerceAtLeast(0L))
         )
-        val outcome = worker.test(request)
-        DiagnosticLogger.record(
-            category = "OPTIMIZATION", event = "THREE_WAY_WORKER_FINISHED",
-            module = "IndependentTestTopology",
-            fields = mapOf("workerId" to worker.id, "configId" to request.configId,
-                "testType" to request.kind, "status" to outcome.status,
-                "downloadKbps" to outcome.downloadKbps,
-                "durationMs" to (clock() - startedAt).coerceAtLeast(0L))
-        )
-        check(outcome.workerId == worker.id) {
-            "WORKER_ID_MISMATCH:${worker.id}:${outcome.workerId}"
+        try {
+            val outcome = worker.test(request)
+            DiagnosticLogger.record(
+                category = "OPTIMIZATION", event = "THREE_WAY_WORKER_FINISHED",
+                module = "IndependentTestTopology",
+                fields = mapOf("workerId" to worker.id, "configId" to request.configId,
+                    "testType" to request.kind, "status" to outcome.status,
+                    "downloadKbps" to outcome.downloadKbps,
+                    "durationMs" to (clock() - startedAt).coerceAtLeast(0L))
+            )
+            check(outcome.workerId == worker.id) {
+                "WORKER_ID_MISMATCH:${worker.id}:${outcome.workerId}"
+            }
+            return outcome
+        } catch (error: Throwable) {
+            topologyMutex.withLock { workerStates[worker.id] = WorkerState.POISONED }
+            throw error
         }
-        return outcome
     }
 
     private suspend fun requireCurrentEpoch(request: TestRequest) {

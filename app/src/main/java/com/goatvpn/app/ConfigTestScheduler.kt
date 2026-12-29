@@ -63,6 +63,7 @@ class ConfigTestScheduler(
     private val reverseCoordinator = TestCoordinator(scope, preemptGlobalGate = false)
     private val generalCoordinator = TestCoordinator(scope, preemptGlobalGate = false)
     private val mainVpnPathTester = MainVpnPathTester(service.applicationContext) { service.activeConfigId }
+    private var workerShutdownJob: Job? = null
     private val testTopology = GoatTestTopologyFactory.create(
         service.applicationContext,
         mainVpnPathTester::test
@@ -314,6 +315,9 @@ class ConfigTestScheduler(
         reverseCoordinator.shutdown()
         generalCoordinator.shutdown()
         testClient.disconnect()
+        workerShutdownJob = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            testTopology.shutdownAllWorkers()
+        }
         scope.cancel()
 
         Log.i(TAG, "Scheduler stopped")
@@ -331,6 +335,7 @@ class ConfigTestScheduler(
         activeCoordinator.awaitTermination()
         reverseCoordinator.awaitTermination()
         generalCoordinator.awaitTermination()
+        workerShutdownJob?.join()
         scope.coroutineContext[Job]?.join()
     }
 

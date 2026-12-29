@@ -59,6 +59,9 @@ class MainVpnPathTester(
                     received += count
                 }
             }
+            if (connectivity.activeNetwork != network) {
+                return@withContext inconclusive("NETWORK_CHANGED_DURING_TEST")
+            }
             val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
             val speed = received.toDouble() / 1024.0 / (elapsed.toDouble() / 1_000.0)
             val status = if (received >= expectedBytes) "PASS" else "FAIL"
