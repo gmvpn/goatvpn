@@ -2463,13 +2463,13 @@ class BootstrapManager(
 
     // Full role health requires the exact PASS verdict plus the minimum throughput.
     private fun isFullRolePass(result: XrayTestResult): Boolean =
-        result.status.equals("PASS", ignoreCase = true) &&
-            !result.isFailed &&
-            !result.isInconclusive &&
-            !result.isCancelled &&
-            result.downloadSpeedKbps?.let {
-                it.isFinite() && it >= MINIMUM_ACTIVE_SPEED_KBPS
-            } == true
+        TestSpeedPolicy.isFullRolePass(
+            status = result.status,
+            downloadSpeedKbps = result.downloadSpeedKbps,
+            failed = result.isFailed,
+            inconclusive = result.isInconclusive,
+            cancelled = result.isCancelled
+        )
 
     // General candidate ranking may still distinguish PASS/SLOW by measured speed.
     private fun isHealthy(result: XrayTestResult): Boolean =
