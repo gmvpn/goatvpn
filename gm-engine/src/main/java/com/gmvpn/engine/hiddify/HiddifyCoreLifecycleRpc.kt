@@ -122,7 +122,8 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
     }
 
     fun openStatusStream(scope: CoroutineScope): HiddifyCoreStatusStream {
-        val call: GrpcStreamingCall<Empty, CoreInfoResponse> = core.CoreInfoListener()
+        // This is a long-lived stream; use the client with no read timeout.
+        val call: GrpcStreamingCall<Empty, CoreInfoResponse> = streamingCore.CoreInfoListener()
         val (requests, responses) = call.executeIn(scope)
         return HiddifyCoreStatusStream(call, requests, responses)
     }

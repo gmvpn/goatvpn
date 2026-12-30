@@ -114,6 +114,7 @@ class ConfigTestScheduler(
     private var nextInitialBootstrapAt = 0L
     private var nextReserveDiscoveryAt = 0L
     private var nextGeneralAt = 0L
+    private var nextThreeWayCheckAt = 0L
     private var nextWorkerMaintenanceAt = 0L
     private var lastActiveHealthAt = 0L
     private var lastTrafficMismatchHealthAt = 0L
@@ -166,6 +167,7 @@ class ConfigTestScheduler(
         }
         nextReserveDiscoveryAt = now
         nextGeneralAt = now
+        nextThreeWayCheckAt = now + 15_000L
         nextWorkerMaintenanceAt = now + 5_000L
         generalScanPending = true
 
@@ -372,6 +374,35 @@ class ConfigTestScheduler(
                                 priority = TestCoordinator.Priority.RESERVE_DISCOVERY
                             ) {
                                 bootstrapManager.discoverReserve()
+                            }
+                        }
+                    }
+                }
+
+                // Recheck previously successful General candidates after the
+                // managed roles receive fresh full-test measurements.
+                if (now >= nextThreeWayCheckAt) {
+                    nextThreeWayCheckAt = now + 15_000L
+                    if (!isScheduled("THREE_WAY_CANDIDATE_RECHECK") &&
+                        !isScheduled(THREE_WAY_COMPARISON_KEY)) {
+                        submitTask(
+                            key = "THREE_WAY_CANDIDATE_RECHECK",
+                            priority = TestCoordinator.Priority.OPTIMIZATION
+                        ) {
+                            val candidateId = bootstrapManager.findCompetitiveGeneralCandidateForOptimization()
+                            if (candidateId != null) {
+                                queueThreeWayComparison(
+                                    generalCandidateId = candidateId,
+                                    trigger = "FRESH_ROLE_SNAPSHOT_RECHECK"
+                                )
+                            } else {
+                                DiagnosticLogger.record(
+                                    category = "OPTIMIZATION",
+                                    event = "THREE_WAY_RECHECK_NO_COMPETITIVE_CANDIDATE",
+                                    module = "ConfigTestScheduler",
+                                    fields = mapOf("activeId" to service.activeConfigId,
+                                        "reserveId" to repository.getBootstrapState().reserveConfigId)
+                                )
                             }
                         }
                     }
@@ -1133,68 +1164,69 @@ class ConfigTestScheduler(
             key = "GENERAL_SCAN",
             priority = TestCoordinator.Priority.GENERAL
         ) {
-            val result = bootstrapManager.testNextGeneralCandidate()
+            // Select two different configs before dispatching either one. Each
+            // coroutine reaches IndependentTestTopology.runGeneral and obtains
+            // its own Core process (A first, then B).
+            val results = bootstrapManager.testNextGeneralCandidates(maxCandidates = 2)
+            var queuedThreeWay = false
+            results.filter { it.configId != null && !it.networkUnavailable }.forEach { result ->
+                if (!result.healthyCandidate) return@forEach
+                val candidateId = result.configId ?: return@forEach
+                synchronized(healthStateLock) {
+                    var blockedStateChanged = false
+                    if (activeBlockedUntilChangeId == candidateId) {
+                        activeBlockedUntilChangeId = null
+                        blockedStateChanged = true
+                    }
+                    if (reserveBlockedUntilChangeId == candidateId) {
+                        reserveBlockedUntilChangeId = null
+                        blockedStateChanged = true
+                    }
+                    if (blockedStateChanged) persistBlockedHealthStateLocked()
+                }
+                val outranksManagedRole = bootstrapManager.shouldOptimizeThreeWay(candidateId)
+                DiagnosticLogger.record(
+                    category = "OPTIMIZATION",
+                    event = "THREE_WAY_GENERAL_CANDIDATE_EVALUATED",
+                    level = if (outranksManagedRole) "INFO" else "DEBUG",
+                    module = "ConfigTestScheduler",
+                    fields = mapOf("generalCandidateId" to candidateId,
+                        "generalHealthy" to true,
+                        "outranksActiveOrReserve" to outranksManagedRole)
+                )
+                if (outranksManagedRole && !queuedThreeWay) {
+                    queuedThreeWay = queueThreeWayComparison(
+                        generalCandidateId = candidateId,
+                        trigger = "GENERAL_OUTRANKS_ACTIVE_OR_RESERVE"
+                    )
+                }
+            }
 
             when {
-                result.networkUnavailable -> {
+                results.any { it.networkUnavailable } -> {
                     generalScanPending = false
                     nextGeneralAt = System.currentTimeMillis() + GENERAL_RETRY_DELAY_MS
-                    Log.w(TAG, "GENERAL_SCAN_PAUSED retryAt=$nextGeneralAt")
+                    DiagnosticLogger.record(
+                        category = "GENERAL", event = "GENERAL_BATCH_PAUSED_NETWORK",
+                        level = "WARN", module = "ConfigTestScheduler",
+                        fields = mapOf("candidateIds" to results.mapNotNull { it.configId },
+                            "retryAt" to nextGeneralAt)
+                    )
                 }
-
-                result.configId == null -> {
+                results.isEmpty() -> {
                     generalScanPending = false
                     Log.i(TAG, "GENERAL_SCAN_CAUGHT_UP")
                 }
-
                 else -> {
-                    var threeWayQueued = false
-                    if (result.healthyCandidate) {
-                        val recoveredConfigId = result.configId
-                        synchronized(healthStateLock) {
-                            var blockedStateChanged = false
-                            if (activeBlockedUntilChangeId == recoveredConfigId) {
-                                activeBlockedUntilChangeId = null
-                                blockedStateChanged = true
-                            }
-                            if (reserveBlockedUntilChangeId == recoveredConfigId) {
-                                reserveBlockedUntilChangeId = null
-                                blockedStateChanged = true
-                            }
-                            if (blockedStateChanged) persistBlockedHealthStateLocked()
-                        }
-
-                        // A General PASS alone is not sufficient. Compare its
-                        // measured speed with the latest fresh Active and Reserve
-                        // full-test snapshots; queue only if it beats either one.
-                        val outranksManagedRole = bootstrapManager.shouldOptimizeThreeWay(recoveredConfigId)
-                        DiagnosticLogger.record(
-                            category = "OPTIMIZATION",
-                            event = "THREE_WAY_GENERAL_CANDIDATE_EVALUATED",
-                            level = if (outranksManagedRole) "INFO" else "DEBUG",
-                            module = "ConfigTestScheduler",
-                            fields = mapOf(
-                                "generalCandidateId" to recoveredConfigId,
-                                "generalHealthy" to true,
-                                "outranksActiveOrReserve" to outranksManagedRole
-                            )
-                        )
-                        if (outranksManagedRole) {
-                            threeWayQueued = queueThreeWayComparison(
-                                generalCandidateId = recoveredConfigId,
-                                trigger = "GENERAL_OUTRANKS_ACTIVE_OR_RESERVE"
-                            )
-                        }
-                    }
-                    Log.i(
-                        TAG,
-                        "GENERAL_RESULT_STORED config=${result.configId} healthy=${result.healthyCandidate}; " +
-                            "threeWayOptimizationQueued=$threeWayQueued"
-                    )
-                    // Continue the normal General inventory scan. The comparison
-                    // is a separate atomic priority-3 task and runs before the next
-                    // lower-priority General/IPv6 maintenance item.
                     generalScanPending = true
+                    DiagnosticLogger.record(
+                        category = "GENERAL", event = "GENERAL_BATCH_COMPLETED",
+                        module = "ConfigTestScheduler",
+                        fields = mapOf("candidateIds" to results.mapNotNull { it.configId },
+                            "candidateCount" to results.size,
+                            "threeWayQueued" to queuedThreeWay,
+                            "nextBatchPending" to true)
+                    )
                 }
             }
         }

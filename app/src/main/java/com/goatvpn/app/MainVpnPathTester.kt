@@ -27,8 +27,20 @@ class MainVpnPathTester(
         if (activeConfigId() != request.configId) return@withContext inconclusive("ACTIVE_CONFIG_CHANGED")
         val connectivity = appContext.getSystemService(ConnectivityManager::class.java)
             ?: return@withContext inconclusive("CONNECTIVITY_SERVICE_UNAVAILABLE")
-        val network = connectivity.activeNetwork
-            ?: return@withContext inconclusive("VPN_NETWORK_UNAVAILABLE")
+        // activeNetwork can refer to the physical default network from a
+        // VpnService-owned process. Select the actual VPN Network explicitly,
+        // preferring the default only when it is itself the VPN.
+        val vpnNetworks = connectivity.allNetworks.filter { candidate ->
+            connectivity.getNetworkCapabilities(candidate)
+                ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        }
+        val defaultNetwork = connectivity.activeNetwork
+        val network = defaultNetwork?.takeIf { it in vpnNetworks }
+            ?: vpnNetworks.singleOrNull()
+            ?: return@withContext inconclusive(
+                if (vpnNetworks.isEmpty()) "VPN_NETWORK_UNAVAILABLE"
+                else "VPN_NETWORK_AMBIGUOUS:${vpnNetworks.size}"
+            )
         val capabilities = connectivity.getNetworkCapabilities(network)
         if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) {
             return@withContext inconclusive("VPN_TRANSPORT_NOT_ACTIVE")
@@ -59,8 +71,11 @@ class MainVpnPathTester(
                     received += count
                 }
             }
-            if (connectivity.activeNetwork != network) {
-                return@withContext inconclusive("NETWORK_CHANGED_DURING_TEST")
+            val networkStillVpn = network in connectivity.allNetworks &&
+                connectivity.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            if (!networkStillVpn) {
+                return@withContext inconclusive("VPN_NETWORK_CHANGED_DURING_TEST")
             }
             val elapsed = (System.currentTimeMillis() - startedAt).coerceAtLeast(1L)
             val speed = received.toDouble() / 1024.0 / (elapsed.toDouble() / 1_000.0)

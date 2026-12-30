@@ -8,6 +8,9 @@ import com.goatvpn.app.data.ConfigEntity
 import com.goatvpn.app.data.ConfigRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
@@ -36,6 +39,10 @@ class BootstrapManager(
         val config: ConfigEntity,
         val result: XrayTestResult
     )
+
+    // Reserve candidate IDs before dispatch so concurrent General batches cannot
+    // accidentally send the same config to two worker processes.
+    private val generalCandidateReservations = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private data class RankedMeasurement(
         val config: ConfigEntity,
@@ -1472,26 +1479,73 @@ class BootstrapManager(
      * Tests one due General config. The caller can enqueue a three-way comparison
      * as a separate, higher-priority operation when a healthy candidate is found.
      */
-    suspend fun testNextGeneralCandidate(): GeneralScanResult {
+    suspend fun testNextGeneralCandidate(): GeneralScanResult =
+        testNextGeneralCandidates(maxCandidates = 1).firstOrNull() ?: GeneralScanResult()
+
+    /** Select two distinct due configs first, then run them concurrently on A/B. */
+    suspend fun testNextGeneralCandidates(maxCandidates: Int = 2): List<GeneralScanResult> {
+        require(maxCandidates in 1..2) { "General batch size must be 1 or 2" }
         DiagnosticLogger.record(
-            category = "GENERAL", event = "GENERAL_CANDIDATE_SCAN_STARTED",
+            category = "GENERAL", event = "GENERAL_CANDIDATE_BATCH_STARTED",
             module = "BootstrapManager",
-            fields = mapOf("retestIntervalMs" to GENERAL_RETEST_INTERVAL_MS)
+            fields = mapOf("maxCandidates" to maxCandidates,
+                "workerPoolCapacity" to 2, "selectionMode" to "RESERVE_BEFORE_DISPATCH")
         )
         val cutoff = System.currentTimeMillis() - GENERAL_RETEST_INTERVAL_MS
+        val candidates = dao.getGeneralTestCandidates(cutoff)
+            .asSequence()
+            .filter { repository.isSupportedConfig(it.config) }
+            .filter { !ConfigFullTestRegistry.isInFlight(it.id) }
+            .filter { generalCandidateReservations.add(it.id) }
+            .take(maxCandidates)
+            .toList()
 
-        // General is the complete config inventory, including the current
-        // Active and Reserve roles. Their lightweight health probes are separate;
-        // this hourly scan must not exclude either role.
-        val candidate = dao.getGeneralTestCandidates(cutoff)
-            .firstOrNull {
-                repository.isSupportedConfig(it.config)
-            }
-
-        if (candidate == null) {
-            return GeneralScanResult()
+        if (candidates.isEmpty()) {
+            DiagnosticLogger.record(
+                category = "GENERAL", event = "GENERAL_CANDIDATE_BATCH_EMPTY",
+                module = "BootstrapManager",
+                fields = mapOf("maxCandidates" to maxCandidates,
+                    "reason" to "NO_DUE_UNRESERVED_CANDIDATE")
+            )
+            return emptyList()
         }
 
+        DiagnosticLogger.record(
+            category = "GENERAL", event = "GENERAL_CANDIDATE_BATCH_RESERVED",
+            module = "BootstrapManager",
+            fields = mapOf("candidateIds" to candidates.map { it.id },
+                "candidateCount" to candidates.size,
+                "parallelDispatch" to (candidates.size > 1))
+        )
+        return try {
+            coroutineScope {
+                candidates.map { candidate ->
+                    async {
+                        try {
+                            testGeneralCandidate(candidate)
+                        } finally {
+                            generalCandidateReservations.remove(candidate.id)
+                        }
+                    }
+                }.awaitAll()
+            }
+        } finally {
+            candidates.forEach { generalCandidateReservations.remove(it.id) }
+            DiagnosticLogger.record(
+                category = "GENERAL", event = "GENERAL_CANDIDATE_BATCH_FINISHED",
+                module = "BootstrapManager",
+                fields = mapOf("candidateIds" to candidates.map { it.id },
+                    "candidateCount" to candidates.size)
+            )
+        }
+    }
+
+    private suspend fun testGeneralCandidate(candidate: ConfigEntity): GeneralScanResult {
+        DiagnosticLogger.record(
+            category = "GENERAL", event = "GENERAL_CANDIDATE_TEST_STARTED",
+            module = "BootstrapManager",
+            fields = mapOf("configId" to candidate.id)
+        )
         val result = testConfigWithBoundedRetry(
             candidate,
             testType = TEST_TYPE_GENERAL,
@@ -1499,13 +1553,9 @@ class BootstrapManager(
         )
 
         if (result.isCancelled) throw CancellationException(result.reason)
-
         if (isNetworkUnavailable(result)) {
             Log.w(TAG, "GENERAL_SCAN_PAUSED networkUnavailable=true id=${candidate.id}")
-            return GeneralScanResult(
-                configId = candidate.id,
-                networkUnavailable = true
-            )
+            return GeneralScanResult(configId = candidate.id, networkUnavailable = true)
         }
 
         repository.recordTestResult(
@@ -1513,20 +1563,15 @@ class BootstrapManager(
             result = result,
             isGeneralTest = true
         )
-
         val healthy = isHealthy(result)
         Log.i(TAG, "GENERAL_SCAN_RESULT id=${candidate.id} status=${result.status} healthy=$healthy")
         DiagnosticLogger.record(
             category = "GENERAL", event = "GENERAL_SCAN_RESULT",
             level = if (healthy) "INFO" else "WARN",
             module = "BootstrapManager", message = result.reason.orEmpty(),
-            fields = mapOf(
-                "configId" to candidate.id,
-                "status" to result.status,
+            fields = mapOf("configId" to candidate.id, "status" to result.status,
                 "speedKbps" to result.downloadSpeedKbps,
-                "directHealthy" to result.directHealthy,
-                "healthy" to healthy
-            )
+                "directHealthy" to result.directHealthy, "healthy" to healthy)
         )
         return GeneralScanResult(candidate.id, healthy)
     }

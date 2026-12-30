@@ -98,7 +98,8 @@ class IndependentTestTopology(
                     "configId" to request.configId, "networkEpoch" to request.networkEpoch,
                     "queueWaitMs" to (startedAt - request.submittedAtMs).coerceAtLeast(0L))
             )
-            val result = activeVpnTest(request.copy(kind = "ACTIVE_VPN"))
+            // Preserve LIGHTWEIGHT/FULL request identity for transfer sizing.
+            val result = activeVpnTest(request)
             if (result.reason == "NETWORK_CHANGED_DURING_TEST") onNetworkChanged()
             val finalResult = if (currentNetworkEpoch() == request.networkEpoch) result
                 else result.copy(status = "INCONCLUSIVE", downloadKbps = null, reason = "NETWORK_EPOCH_CHANGED")
@@ -146,14 +147,16 @@ class IndependentTestTopology(
             "THREE_WAY_STALE_NETWORK_EPOCH"
         }
 
-        val reserved = reserveAllWorkers()
+        // A tests on pool worker A, Reverse uses its dedicated Core, and
+        // General uses pool worker C. Worker B remains available to General.
+        val reserved = reserveThreeWayWorkers()
 
         try {
             coroutineScope {
-                val a = async { executeReserved(reserved[0], activeRequest.copy(kind = "THREE_WAY_ACTIVE")) }
-                val b = async { executeReserved(reserved[1], reverseRequest.copy(kind = "THREE_WAY_REVERSE")) }
-                val c = async { executeReserved(reserved[2], generalRequest.copy(kind = "THREE_WAY_GENERAL")) }
-                val outcomes = listOf(a.await(), b.await(), c.await())
+                val active = async { executeReserved(reserved[0], activeRequest.copy(kind = "THREE_WAY_ACTIVE")) }
+                val reverse = async { executeReserved(reserved[1], reverseRequest.copy(kind = "THREE_WAY_REVERSE")) }
+                val general = async { executeReserved(reserved[2], generalRequest.copy(kind = "THREE_WAY_GENERAL")) }
+                val outcomes = listOf(active.await(), reverse.await(), general.await())
                 val sameEpoch = outcomes.all { it.networkEpoch == epoch } && currentNetworkEpoch() == epoch
                 ThreeWayResult(
                     epoch, outcomes[0], outcomes[1], outcomes[2],
@@ -236,30 +239,50 @@ class IndependentTestTopology(
         workerStates.toMap()
     }
 
-    private suspend fun reserveAllWorkers(): List<CoreWorker> {
+    /** Atomically reserve A, the dedicated Reverse Core, and C for comparison. */
+    private suspend fun reserveThreeWayWorkers(): List<CoreWorker> {
+        val ordered = listOf(
+            workers.first { it.id == "A" },
+            reverseWorker,
+            workers.first { it.id == "C" }
+        )
         while (true) {
             val reserved = topologyMutex.withLock {
-                val ordered = workers.sortedBy { it.id }
                 check(ordered.none { workerStates[it.id] == WorkerState.POISONED }) {
-                    "THREE_WAY_POOL_CONTAINS_POISONED_WORKER"
+                    "THREE_WAY_REQUIRED_WORKER_POISONED"
                 }
                 if (ordered.all { workerStates[it.id] in setOf(WorkerState.IDLE, WorkerState.STOPPED) }) {
-                    // Reserve A/B/C atomically before launching any of the three tests.
                     ordered.forEach { workerStates[it.id] = WorkerState.BUSY }
                     ordered
                 } else null
             }
-            if (reserved != null) return reserved
+            if (reserved != null) {
+                DiagnosticLogger.record(
+                    category = "OPTIMIZATION", event = "THREE_WAY_WORKERS_RESERVED",
+                    module = "IndependentTestTopology",
+                    fields = mapOf("activeWorker" to reserved[0].id,
+                        "reverseWorker" to reserved[1].id, "generalWorker" to reserved[2].id,
+                        "generalWorkerBAvailable" to true)
+                )
+                return reserved
+            }
             delay(100L)
         }
     }
 
-    private suspend fun reserveFirstAvailable(): CoreWorker = topologyMutex.withLock {
-        val worker = workers.sortedBy { it.id }
-            .firstOrNull { workerStates[it.id] in setOf(WorkerState.IDLE, WorkerState.STOPPED) }
-            ?: throw IllegalStateException("GENERAL_POOL_BUSY_OR_POISONED")
-        workerStates[worker.id] = WorkerState.BUSY
-        worker
+    private suspend fun reserveFirstAvailable(): CoreWorker {
+        while (true) {
+            val worker = topologyMutex.withLock {
+                check(workers.none { workerStates[it.id] == WorkerState.POISONED }) {
+                    "GENERAL_POOL_CONTAINS_POISONED_WORKER"
+                }
+                workers.sortedBy { it.id }
+                    .firstOrNull { workerStates[it.id] in setOf(WorkerState.IDLE, WorkerState.STOPPED) }
+                    ?.also { workerStates[it.id] = WorkerState.BUSY }
+            }
+            if (worker != null) return worker
+            delay(100L)
+        }
     }
 
     private suspend fun runDedicated(worker: CoreWorker, request: TestRequest, alreadyReserved: Boolean = false): TestOutcome {

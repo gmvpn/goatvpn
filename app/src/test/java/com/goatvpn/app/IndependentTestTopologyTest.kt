@@ -1,5 +1,9 @@
 package com.goatvpn.app
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,7 +48,7 @@ class IndependentTestTopologyTest {
         )
         assertTrue(result.valid)
         assertEquals("A", result.active.workerId)
-        assertEquals("B", result.reverse.workerId)
+        assertEquals("REVERSE", result.reverse.workerId)
         assertEquals("C", result.general.workerId)
     }
 
@@ -100,4 +104,32 @@ class IndependentTestTopologyTest {
             topology.workerStateSnapshot()["A"]
         )
     }
+    @Test
+    fun twoGeneralRequestsUseTwoDistinctPoolWorkersConcurrently() = runBlocking {
+        val slowA = object : FakeWorker("A") {
+            override suspend fun test(request: IndependentTestTopology.TestRequest) = run {
+                delay(100L)
+                super.test(request)
+            }
+        }
+        val slowB = object : FakeWorker("B") {
+            override suspend fun test(request: IndependentTestTopology.TestRequest) = run {
+                delay(100L)
+                super.test(request)
+            }
+        }
+        val topology = IndependentTestTopology(
+            activeVpnTest = { error("not used") },
+            reverseWorker = FakeWorker("REVERSE"),
+            workers = listOf(slowA, slowB, FakeWorker("C"))
+        )
+        val workerIds = coroutineScope {
+            listOf(
+                async { topology.runGeneral(request("general-1")).workerId },
+                async { topology.runGeneral(request("general-2")).workerId }
+            ).awaitAll()
+        }
+        assertEquals(setOf("A", "B"), workerIds.toSet())
+    }
+
 }
