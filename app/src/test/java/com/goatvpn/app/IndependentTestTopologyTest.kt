@@ -48,8 +48,68 @@ class IndependentTestTopologyTest {
         )
         assertTrue(result.valid)
         assertEquals("A", result.active.workerId)
-        assertEquals("REVERSE", result.reverse.workerId)
+        assertEquals("B", result.reverse.workerId)
         assertEquals("C", result.general.workerId)
+    }
+
+    @Test
+    fun activeLightweightAndGeneralMayRunForTheSameConfigAtTheSameTime() = runBlocking {
+        val activeEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val generalEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val topology = IndependentTestTopology(
+            activeVpnTest = { request ->
+                activeEntered.complete(Unit)
+                generalEntered.await()
+                IndependentTestTopology.TestOutcome(
+                    request.configId, "PASS", 700.0, networkEpoch = request.networkEpoch,
+                    workerId = "MAIN_VPN", startedAtMs = 10L, completedAtMs = 20L
+                )
+            },
+            reverseWorker = FakeWorker("REVERSE"),
+            workers = listOf(FakeWorker("A"), FakeWorker("B"), FakeWorker("C"))
+        )
+        coroutineScope {
+            val active = async { topology.runActive(request("same-config")) }
+            val general = async {
+                activeEntered.await()
+                generalEntered.complete(Unit)
+                topology.runGeneral(request("same-config"))
+            }
+            assertEquals("PASS", active.await().status)
+            assertEquals("PASS", general.await().status)
+        }
+    }
+
+    @Test
+    fun reverseLightweightAndThreeWayUseIndependentCoreLanesForSameReserveConfig() = runBlocking {
+        val reverseEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val reverseWorker = object : FakeWorker("REVERSE") {
+            override suspend fun test(request: IndependentTestTopology.TestRequest): IndependentTestTopology.TestOutcome {
+                reverseEntered.complete(Unit)
+                delay(60L)
+                return super.test(request)
+            }
+        }
+        val topology = IndependentTestTopology(
+            activeVpnTest = { error("not used") },
+            reverseWorker = reverseWorker,
+            workers = listOf(FakeWorker("A"), FakeWorker("B"), FakeWorker("C"))
+        )
+        coroutineScope {
+            val light = async { topology.runReverse(request("same-reserve")) }
+            reverseEntered.await()
+            val comparison = async {
+                topology.runThreeWay(
+                    request("active-candidate"),
+                    request("same-reserve"),
+                    request("general-candidate")
+                )
+            }
+            assertEquals("PASS", light.await().status)
+            val result = comparison.await()
+            assertTrue(result.valid)
+            assertEquals("B", result.reverse.workerId)
+        }
     }
 
     @Test
