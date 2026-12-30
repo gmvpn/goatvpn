@@ -53,13 +53,13 @@ class BootstrapManager(
         // Managed-role ranking mirrors the shared full-PASS policy:
         // SLOW and inconclusive measurements cannot enter Active/Reserve.
         val healthy: Boolean
-            get() = result.status.equals("PASS", ignoreCase = true) &&
-                !result.isFailed &&
-                !result.isInconclusive &&
-                !result.isCancelled &&
-                result.downloadSpeedKbps?.let {
-                    it.isFinite() && it >= TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS
-                } == true
+            get() = TestSpeedPolicy.isFullRolePass(
+                status = result.status,
+                downloadSpeedKbps = result.downloadSpeedKbps,
+                failed = result.isFailed,
+                inconclusive = result.isInconclusive,
+                cancelled = result.isCancelled
+            )
 
         val speed: Double
             get() = result.downloadSpeedKbps ?: 0.0
