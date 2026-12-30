@@ -1326,24 +1326,24 @@ class GoatVpnMaintenanceWorker(
 
     // Managed Active/Reserve roles require a full PASS, never SLOW.
     private fun isHealthy(result: XrayTestResult): Boolean =
-        result.status.equals("PASS", ignoreCase = true) &&
-            !result.isFailed &&
-            !result.isInconclusive &&
-            !result.isCancelled &&
-            result.downloadSpeedKbps?.let {
-                it.isFinite() && it >= TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS
-            } == true
+        TestSpeedPolicy.isFullRolePass(
+            status = result.status,
+            downloadSpeedKbps = result.downloadSpeedKbps,
+            failed = result.isFailed,
+            inconclusive = result.isInconclusive,
+            cancelled = result.isCancelled
+        )
 
     // General observations may use SLOW to schedule a full Three-way check,
     // but that measurement is never itself sufficient to assign a role.
     private fun isGeneralMeasurementUsable(result: XrayTestResult): Boolean =
-        (result.isPassed || result.isSlow) &&
-            !result.isFailed &&
-            !result.isInconclusive &&
-            !result.isCancelled &&
-            result.downloadSpeedKbps?.let {
-                it.isFinite() && it >= TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS
-            } == true
+        TestSpeedPolicy.isGeneralMeasurementUsable(
+            status = result.status,
+            downloadSpeedKbps = result.downloadSpeedKbps,
+            failed = result.isFailed,
+            inconclusive = result.isInconclusive,
+            cancelled = result.isCancelled
+        )
 
     private fun isNetworkUnknown(result: XrayTestResult): Boolean =
         result.isInconclusive && result.directHealthy != true
