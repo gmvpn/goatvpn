@@ -467,31 +467,21 @@ class BootstrapManager(
                 }
             }
 
+            result.isInconclusive -> {
+                // Environmental uncertainty (including socket permission/bind
+                // errors) is never evidence that the selected proxy is dead.
+                // Preserve both the Active role and the live TUN; do not promote
+                // Reserve or enter recovery on an INCONCLUSIVE result.
+                Log.w(
+                    TAG,
+                    "ACTIVE_HEALTH_NETWORK_UNKNOWN keepActive=true recoverActive=false id=$activeId reason=${result.reason}"
+                )
+            }
+
             !isHealthy(result) &&
                 result.directHealthy == true -> {
                 persistLocalOutcome(activeId, result)
-
-                // An INCONCLUSIVE Active result with a healthy direct path is
-                // config-specific evidence. Promote the already-validated
-                // Reserve immediately instead of spending another probe on it.
-                if (
-                    result.isInconclusive &&
-                    promoteValidatedReserveWithoutRetest(
-                        failedActiveId = activeId,
-                        reason = reason
-                    )
-                ) {
-                    return result
-                }
-
                 recoverActive(activeId, "ACTIVE_HEALTH_${result.status}")
-            }
-
-            result.isInconclusive -> {
-                Log.w(
-                    TAG,
-                    "ACTIVE_HEALTH_NETWORK_UNKNOWN keepActive=true id=$activeId"
-                )
             }
         }
 
@@ -1158,8 +1148,28 @@ class BootstrapManager(
 
             persistLocalOutcome(activeId, activeResult)
             if (!isHealthy(activeResult)) {
+                // The candidate already passed its independent proxy test.
+                // Store it before attempting Active recovery so recovery can
+                // use it and Three-Way scheduling is not permanently starved.
+                if (service.activeConfigId == activeId) {
+                    repository.setBootstrapRoles(activeId, candidate.id)
+                    DiagnosticLogger.record(
+                        category = "RESERVE",
+                        event = "RESERVE_ROLE_ASSIGNED",
+                        level = "WARN",
+                        module = "BootstrapManager",
+                        message = activeResult.reason.orEmpty(),
+                        fields = mapOf(
+                            "activeId" to activeId,
+                            "reserveId" to candidate.id,
+                            "candidateSpeedKbps" to candidateResult.downloadSpeedKbps,
+                            "activeComparisonStatus" to activeResult.status,
+                            "assignmentReason" to "HEALTHY_CANDIDATE_PRESERVED_BEFORE_ACTIVE_RECOVERY"
+                        )
+                    )
+                }
                 recoverActive(activeId, "ACTIVE_FAILED_DURING_RESERVE_DISCOVERY")
-                return false
+                return repository.getBootstrapState().reserveConfigId == candidate.id
             }
 
             val comparisonNetworkAfter = directNetworkFingerprint()

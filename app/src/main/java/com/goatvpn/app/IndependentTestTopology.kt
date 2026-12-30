@@ -21,7 +21,9 @@ class IndependentTestTopology(
     private val workers: List<CoreWorker>,
     private val clock: () -> Long = System::currentTimeMillis,
     private val maxConcurrentGeneral: Int = 2,
-    private val idleShutdownMs: Long = 60_000L
+    private val idleShutdownMs: Long = 60_000L,
+    private val generalConcurrencyLimit: () -> Int = { maxConcurrentGeneral },
+    private val canRunThreeWay: () -> Boolean = { true }
 ) {
     enum class WorkerState { IDLE, BUSY, POISONED, STOPPED }
 
@@ -67,7 +69,8 @@ class IndependentTestTopology(
     }
 
     private val topologyMutex = Mutex()
-    private val generalSlots = Semaphore(maxConcurrentGeneral.coerceIn(1, 2))
+    private val generalAdmissionMutex = Mutex()
+    private var activeGeneralCount = 0
     private val inFlightConfigIds = ConcurrentHashMap.newKeySet<String>()
     private val startedWorkers = ConcurrentHashMap.newKeySet<String>()
     private val workerStates = (workers + reverseWorker).associate { it.id to WorkerState.IDLE }.toMutableMap()
@@ -125,14 +128,14 @@ class IndependentTestTopology(
     suspend fun runGeneral(request: TestRequest): TestOutcome =
         withUniqueConfigs(listOf(request)) {
             requireCurrentEpoch(request)
-            generalSlots.acquire()
+            acquireGeneralSlot()
             try {
                 val worker = reserveFirstAvailable()
                 val result = runDedicated(worker, request.copy(kind = "GENERAL"), alreadyReserved = true)
                 if (currentNetworkEpoch() == request.networkEpoch) result
                 else result.copy(status = "INCONCLUSIVE", downloadKbps = null, reason = "NETWORK_EPOCH_CHANGED")
             } finally {
-                generalSlots.release()
+                releaseGeneralSlot()
             }
         }
 
@@ -142,6 +145,16 @@ class IndependentTestTopology(
         reverseRequest: TestRequest,
         generalRequest: TestRequest
     ): ThreeWayResult = withUniqueConfigs(listOf(activeRequest, reverseRequest, generalRequest)) {
+        if (!canRunThreeWay()) {
+            DiagnosticLogger.record(
+                category = "OPTIMIZATION",
+                event = "THREE_WAY_DEFERRED_LOW_MEMORY",
+                level = "WARN",
+                module = "IndependentTestTopology",
+                fields = mapOf("reason" to "AVAILABLE_MEMORY_BELOW_SAFE_THRESHOLD")
+            )
+            throw IllegalStateException("THREE_WAY_DEFERRED_LOW_MEMORY")
+        }
         val epoch = currentNetworkEpoch()
         require(listOf(activeRequest, reverseRequest, generalRequest).all { it.networkEpoch == epoch }) {
             "THREE_WAY_STALE_NETWORK_EPOCH"
@@ -267,6 +280,26 @@ class IndependentTestTopology(
                 return reserved
             }
             delay(100L)
+        }
+    }
+
+    private suspend fun acquireGeneralSlot() {
+        while (true) {
+            val acquired = generalAdmissionMutex.withLock {
+                val limit = generalConcurrencyLimit().coerceIn(1, 2)
+                if (activeGeneralCount < limit) {
+                    activeGeneralCount++
+                    true
+                } else false
+            }
+            if (acquired) return
+            delay(200L)
+        }
+    }
+
+    private suspend fun releaseGeneralSlot() {
+        generalAdmissionMutex.withLock {
+            activeGeneralCount = (activeGeneralCount - 1).coerceAtLeast(0)
         }
     }
 

@@ -872,7 +872,6 @@ class ConfigTestScheduler(
         }.orEmpty()
         val activeNetworkHandle = connectivity?.activeNetwork
             ?.takeIf { it in vpnNetworks }?.networkHandle
-            ?: vpnNetworks.singleOrNull()?.networkHandle
         val result = HealthProbeResult(
             role = "ACTIVE",
             configId = expectedActiveId,
@@ -898,7 +897,7 @@ class ConfigTestScheduler(
                 level = "WARN",
                 module = "ConfigTestScheduler",
                 message = if (result.networkHandle != null) {
-                    "VPN Network-bound probe completed; counters unavailable and retained as diagnostic-only evidence"
+                    "Default route is confirmed as VPN; counters unavailable and retained as diagnostic-only evidence"
                 } else {
                     "VPN Network counters unavailable and the route could not be confirmed"
                 },
