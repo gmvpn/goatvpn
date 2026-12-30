@@ -178,21 +178,23 @@ class TestCoordinator(
                 current?.cancelRequested = true
                 runningAction?.cancel(CancellationException("$reason:${priority.name}"))
             }
-            DiagnosticLogger.record(
-                category = "SCHEDULER",
-                event = "CROSS_LANE_PRIORITY_PREEMPTION",
-                level = if (preempted || removed.isNotEmpty()) "WARN" else "INFO",
-                module = "TestCoordinator",
-                fields = mapOf(
-                    "priority" to priority.name,
-                    "reason" to reason,
-                    "runningTask" to current?.name,
-                    "runningPriority" to current?.priority?.name,
-                    "runningPreempted" to preempted,
-                    "queuedTasksRemoved" to removed.size
+            if (preempted || removed.isNotEmpty()) {
+                DiagnosticLogger.record(
+                    category = "SCHEDULER",
+                    event = "CROSS_LANE_PRIORITY_PREEMPTION",
+                    level = "WARN",
+                    module = "TestCoordinator",
+                    fields = mapOf(
+                        "priority" to priority.name,
+                        "reason" to reason,
+                        "runningTask" to current?.name,
+                        "runningPriority" to current?.priority?.name,
+                        "runningPreempted" to preempted,
+                        "queuedTasksRemoved" to removed.size
+                    )
                 )
-            )
-            scheduleDrainLocked()
+                scheduleDrainLocked()
+            }
         }
     }
 
