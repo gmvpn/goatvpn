@@ -228,14 +228,15 @@ internal object IpFamilyPolicy {
     }
 
     /**
-     * Temporary IPv4-only diagnostic mode: use IPv4 for proxy bootstrap and
-     * application DNS so no AAAA destination is selected by the engine.
+     * Client DNS follows the same dual-stack policy as proxy bootstrap.
+     * IPv4/IPv6 reachability probes are deliberately not part of role health
+     * or DNS-family selection.
      */
     fun applicationDnsFamily(bootstrapFamily: String): String {
         require(bootstrapFamily == AUTO || bootstrapFamily == IPV4 || bootstrapFamily == IPV6) {
             "Unsupported bootstrap IP family: $bootstrapFamily"
         }
-        return IPV4
+        return AUTO
     }
 
     /** Returns the Xray DNS strategy for the selected address family. */
