@@ -722,6 +722,14 @@ class ConfigTestScheduler(
                     nextDualHealthRole = "ACTIVE"
                 }
 
+                // Active Recovery owns the system while Active is empty.
+                // Do not start a Reserve lightweight Core that could contend
+                // with the higher-priority recovery candidate tests.
+                if (activeId.isNullOrBlank()) {
+                    delay(500L)
+                    continue
+                }
+
                 synchronized(healthStateLock) {
                     var blockedStateChanged = false
                     if (activeBlockedUntilChangeId != null &&
