@@ -357,21 +357,45 @@ class ConfigTestScheduler(
                 val now = System.currentTimeMillis()
                 val activeId = service.activeConfigId
                 val state = repository.getBootstrapState()
+                val reserveId = state.reserveConfigId
+
                 if (now >= nextWorkerMaintenanceAt) {
                     nextWorkerMaintenanceAt = now + 5_000L
                     testTopology.shutdownIdleWorkers(now)
                 }
 
-                if (activeId.isNullOrBlank()) {
-                    if (now >= nextInitialBootstrapAt && !isScheduled("INITIAL_BOOTSTRAP")) {
-                        startBootstrapWithoutActive("NO_ACTIVE_CONFIG")
+                when {
+                    activeId.isNullOrBlank() -> {
+                        // Active Recovery is the highest role-level priority.
+                        // Stop queued/running lower-priority work in every lane.
+                        generalCoordinator.preemptBelow(
+                            TestCoordinator.Priority.ACTIVE_RECOVERY,
+                            "ACTIVE_ROLE_EMPTY"
+                        )
+                        reverseCoordinator.preemptBelow(
+                            TestCoordinator.Priority.ACTIVE_RECOVERY,
+                            "ACTIVE_ROLE_EMPTY"
+                        )
+                        activeCoordinator.preemptBelow(
+                            TestCoordinator.Priority.ACTIVE_RECOVERY,
+                            "ACTIVE_ROLE_EMPTY"
+                        )
+                        generalScanPending = false
+                        if (now >= nextInitialBootstrapAt && !isScheduled("INITIAL_BOOTSTRAP")) {
+                            startBootstrapWithoutActive("NO_ACTIVE_CONFIG")
+                        }
                     }
-                } else {
-                    if (state.reserveConfigId.isNullOrBlank()) {
+
+                    reserveId.isNullOrBlank() -> {
+                        // Active is valid but Reverse is empty. Reverse Recovery
+                        // outranks all General scans and Three-way comparisons.
+                        generalCoordinator.preemptBelow(
+                            TestCoordinator.Priority.RESERVE_DISCOVERY,
+                            "REVERSE_ROLE_EMPTY"
+                        )
+                        generalScanPending = false
                         if (now >= nextReserveDiscoveryAt && !reserveDiscoveryScheduled) {
                             nextReserveDiscoveryAt = now + RESERVE_DISCOVERY_RETRY_MS
-                            // Mark pending before dispatch so General cannot race
-                            // Reserve discovery and test the same candidate.
                             reserveDiscoveryScheduled = true
                             val accepted = submitTask(
                                 key = "RESERVE_DISCOVERY",
@@ -386,8 +410,6 @@ class ConfigTestScheduler(
                                             System.currentTimeMillis() + GENERAL_RETRY_DELAY_MS
                                     }
                                 } catch (cancelled: CancellationException) {
-                                    // Foreground VPN startup may preempt maintenance;
-                                    // retry promptly instead of waiting three minutes.
                                     nextReserveDiscoveryAt =
                                         System.currentTimeMillis() + GENERAL_RETRY_DELAY_MS
                                     throw cancelled
@@ -398,54 +420,59 @@ class ConfigTestScheduler(
                             if (!accepted) reserveDiscoveryScheduled = false
                         }
                     }
-                }
 
-                // Recheck previously successful General candidates after the
-                // managed roles receive fresh full-test measurements.
-                if (now >= nextThreeWayCheckAt) {
-                    nextThreeWayCheckAt = now + 15_000L
-                    if (!isScheduled("THREE_WAY_CANDIDATE_RECHECK") &&
-                        !isScheduled(THREE_WAY_COMPARISON_KEY)) {
-                        submitTask(
-                            key = "THREE_WAY_CANDIDATE_RECHECK",
-                            priority = TestCoordinator.Priority.OPTIMIZATION
-                        ) {
-                            val candidateId = bootstrapManager.findCompetitiveGeneralCandidateForOptimization()
-                            if (candidateId != null) {
-                                queueThreeWayComparison(
-                                    generalCandidateId = candidateId,
-                                    trigger = "FRESH_ROLE_SNAPSHOT_RECHECK"
-                                )
-                            } else {
-                                DiagnosticLogger.record(
-                                    category = "OPTIMIZATION",
-                                    event = "THREE_WAY_RECHECK_NO_COMPETITIVE_CANDIDATE",
-                                    module = "ConfigTestScheduler",
-                                    fields = mapOf("activeId" to service.activeConfigId,
-                                        "reserveId" to repository.getBootstrapState().reserveConfigId)
-                                )
+                    else -> {
+                        // Both managed roles are populated: normal cadence resumes.
+                        if (now >= nextThreeWayCheckAt) {
+                            nextThreeWayCheckAt = now + 15_000L
+                            if (!isScheduled("THREE_WAY_CANDIDATE_RECHECK") &&
+                                !isScheduled(THREE_WAY_COMPARISON_KEY)
+                            ) {
+                                submitTask(
+                                    key = "THREE_WAY_CANDIDATE_RECHECK",
+                                    priority = TestCoordinator.Priority.OPTIMIZATION
+                                ) {
+                                    val latest = repository.getBootstrapState()
+                                    if (service.activeConfigId.isNullOrBlank() ||
+                                        latest.reserveConfigId.isNullOrBlank()
+                                    ) return@submitTask
+
+                                    val candidateId =
+                                        bootstrapManager.findCompetitiveGeneralCandidateForOptimization()
+                                    if (candidateId != null) {
+                                        queueThreeWayComparison(
+                                            generalCandidateId = candidateId,
+                                            trigger = "FRESH_ROLE_SNAPSHOT_RECHECK"
+                                        )
+                                    } else {
+                                        DiagnosticLogger.record(
+                                            category = "OPTIMIZATION",
+                                            event = "THREE_WAY_RECHECK_NO_COMPETITIVE_CANDIDATE",
+                                            module = "ConfigTestScheduler",
+                                            fields = mapOf(
+                                                "activeId" to service.activeConfigId,
+                                                "reserveId" to latest.reserveConfigId
+                                            )
+                                        )
+                                    }
+                                }
                             }
+                        }
+
+                        if (now >= nextGeneralAt) {
+                            nextGeneralAt = now + GENERAL_INTERVAL_MS
+                            generalScanPending = true
+                        }
+                        if (generalScanPending && !reserveDiscoveryScheduled) {
+                            queueGeneralScan()
                         }
                     }
                 }
-
-                if (now >= nextGeneralAt) {
-                    nextGeneralAt = now + GENERAL_INTERVAL_MS
-                    generalScanPending = true
-                }
-
-                if (generalScanPending && !activeId.isNullOrBlank() &&
-                    !reserveDiscoveryScheduled
-                ) {
-                    queueGeneralScan()
-                }
-
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 Log.e(TAG, "Scheduler loop error", error)
             }
-
             delay(LOOP_DELAY_MS)
         }
     }
@@ -455,11 +482,36 @@ class ConfigTestScheduler(
      * completed General test has beaten at least one recent managed-role test.
      */
     private fun queueThreeWayComparison(generalCandidateId: String, trigger: String): Boolean {
+        val roleSnapshot = repository.getBootstrapState()
+        if (service.activeConfigId.isNullOrBlank() || roleSnapshot.reserveConfigId.isNullOrBlank()) {
+            DiagnosticLogger.record(
+                category = "OPTIMIZATION",
+                event = "THREE_WAY_REJECTED_ROLE_RECOVERY_PENDING",
+                level = "WARN",
+                module = "ConfigTestScheduler",
+                fields = mapOf(
+                    "activeId" to service.activeConfigId,
+                    "reserveId" to roleSnapshot.reserveConfigId,
+                    "generalCandidateId" to generalCandidateId
+                )
+            )
+            return false
+        }
         val accepted = submitTask(
             key = THREE_WAY_COMPARISON_KEY,
             priority = TestCoordinator.Priority.OPTIMIZATION
         ) {
             val state = repository.getBootstrapState()
+            if (service.activeConfigId.isNullOrBlank() || state.reserveConfigId.isNullOrBlank()) {
+                DiagnosticLogger.record(
+                    category = "OPTIMIZATION",
+                    event = "THREE_WAY_ABORTED_ROLE_RECOVERY_PENDING",
+                    level = "WARN",
+                    module = "ConfigTestScheduler",
+                    fields = mapOf("activeId" to service.activeConfigId, "reserveId" to state.reserveConfigId)
+                )
+                return@submitTask
+            }
             DiagnosticLogger.record(
                 category = "OPTIMIZATION",
                 event = "THREE_WAY_TRIGGER_RECHECK",
@@ -609,8 +661,7 @@ class ConfigTestScheduler(
         if (configId.isNullOrBlank()) return false
         return synchronized(healthStateLock) {
             activeBlockedUntilChangeId != configId &&
-                activeFullTestInFlightId != configId &&
-                !ConfigFullTestRegistry.isInFlight(configId)
+                activeFullTestInFlightId != configId
         }
     }
 
@@ -618,8 +669,7 @@ class ConfigTestScheduler(
         if (configId.isNullOrBlank()) return false
         return synchronized(healthStateLock) {
             reserveBlockedUntilChangeId != configId &&
-                reserveFullTestInFlightId != configId &&
-                !ConfigFullTestRegistry.isInFlight(configId)
+                reserveFullTestInFlightId != configId
         }
     }
 
@@ -1188,6 +1238,17 @@ class ConfigTestScheduler(
     }
 
     private fun queueGeneralScan() {
+        val roleSnapshot = repository.getBootstrapState()
+        if (service.activeConfigId.isNullOrBlank() || roleSnapshot.reserveConfigId.isNullOrBlank()) {
+            generalScanPending = true
+            DiagnosticLogger.record(
+                category = "GENERAL",
+                event = "GENERAL_SCAN_DEFERRED_ROLE_RECOVERY",
+                module = "ConfigTestScheduler",
+                fields = mapOf("activeId" to service.activeConfigId, "reserveId" to roleSnapshot.reserveConfigId)
+            )
+            return
+        }
         val accepted = submitTask(
             key = "GENERAL_SCAN",
             priority = TestCoordinator.Priority.GENERAL
