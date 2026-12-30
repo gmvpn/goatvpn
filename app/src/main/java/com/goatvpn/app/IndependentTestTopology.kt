@@ -155,8 +155,10 @@ class IndependentTestTopology(
         // Preserve the exact request classification. XrayTestService uses
         // REVERSE_LIGHT to return immediately after Hiddify's official UrlTest;
         // renaming it to RESERVE_LIGHT would accidentally run the full downloads.
-        val reverseKind = request.kind.ifBlank { "RESERVE" }
-        val result = runDedicated(reverseWorker, request.copy(kind = reverseKind))
+        val result = runDedicated(
+            reverseWorker,
+            request.copy(kind = normalizeReverseKind(request.kind))
+        )
         return if (currentNetworkEpoch() == request.networkEpoch) result
             else result.copy(status = "INCONCLUSIVE", downloadKbps = null, reason = "NETWORK_EPOCH_CHANGED")
     }
@@ -473,4 +475,8 @@ class IndependentTestTopology(
         check(request.networkEpoch == currentNetworkEpoch()) { "STALE_NETWORK_EPOCH" }
     }
 
+    companion object {
+        internal fun normalizeReverseKind(kind: String): String =
+            kind.ifBlank { "RESERVE" }
+    }
 }
