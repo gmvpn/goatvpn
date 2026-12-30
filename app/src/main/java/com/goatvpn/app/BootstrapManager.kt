@@ -53,7 +53,8 @@ class BootstrapManager(
         // Match BootstrapManager.isHealthy(): a role candidate must have
         // a conclusive measurement at or above the shared 40 KB/s floor.
         val healthy: Boolean
-            get() = !result.isFailed &&
+            get() = result.status.equals("PASS", ignoreCase = true) &&
+                !result.isFailed &&
                 !result.isInconclusive &&
                 !result.isCancelled &&
                 result.downloadSpeedKbps?.let {
@@ -172,7 +173,7 @@ class BootstrapManager(
                 } else {
                     persistLocalOutcome(savedReserveId, reserveResult)
 
-                    if (isHealthy(reserveResult)) {
+                    if (isFullRolePass(reserveResult)) {
                         val promoted = switchAndVerify(
                             candidate = dao.getConfigById(savedReserveId) ?: savedReserve,
                             reserveAfterSwitch = null,
@@ -268,7 +269,7 @@ class BootstrapManager(
                     "status" to test.status,
                     "speedKbps" to test.downloadSpeedKbps,
                     "directHealthy" to test.directHealthy,
-                    "healthy" to isHealthy(test),
+                    "healthy" to isFullRolePass(test),
                     "cancelled" to test.isCancelled
                 )
             )
@@ -297,7 +298,7 @@ class BootstrapManager(
             // streak; INCONCLUSIVE network outcomes are never persisted as FAIL.
             consecutiveNetworkUnknownCandidates = 0
             persistLocalOutcome(candidate.id, test)
-            if (!isHealthy(test)) {
+            if (!isFullRolePass(test)) {
                 Log.w(
                     TAG,
                     "INITIAL_BOOTSTRAP_CANDIDATE_REJECTED " +
@@ -858,7 +859,7 @@ class BootstrapManager(
             } else {
                 persistLocalOutcome(reserve.id, reserveResult)
 
-                if (isHealthy(reserveResult)) {
+                if (isFullRolePass(reserveResult)) {
                     val switched = switchAndVerify(
                         candidate = dao.getConfigById(reserve.id) ?: reserve,
                         reserveAfterSwitch = null,
@@ -1067,7 +1068,7 @@ class BootstrapManager(
             }
 
             persistLocalOutcome(candidate.id, candidateResult)
-            val candidateHealthy = isHealthy(candidateResult)
+            val candidateHealthy = isFullRolePass(candidateResult)
             if (candidateHealthy) healthyCandidates++ else if (candidateResult.isFailed) failedCandidates++ else inconclusiveCandidates++
             DiagnosticLogger.record(
                 category = "RESERVE", event = "RESERVE_CANDIDATE_RESULT",
@@ -1147,7 +1148,7 @@ class BootstrapManager(
             }
 
             persistLocalOutcome(activeId, activeResult)
-            if (!isHealthy(activeResult)) {
+            if (!isFullRolePass(activeResult)) {
                 // The candidate already passed its independent proxy test.
                 // Store it before attempting Active recovery so recovery can
                 // use it and Three-Way scheduling is not permanently starved.
@@ -1464,14 +1465,14 @@ class BootstrapManager(
         if (reserveResult.isCancelled) throw CancellationException(reserveResult.reason)
         DiagnosticLogger.record(
             category = "RESERVE", event = "RESERVE_HEALTH_RESULT",
-            level = if (isHealthy(reserveResult)) "INFO" else "WARN",
+            level = if (isFullRolePass(reserveResult)) "INFO" else "WARN",
             module = "BootstrapManager", message = reserveResult.reason.orEmpty(),
             fields = mapOf(
                 "reserveId" to reserveId,
                 "status" to reserveResult.status,
                 "speedKbps" to reserveResult.downloadSpeedKbps,
                 "directHealthy" to reserveResult.directHealthy,
-                "healthy" to isHealthy(reserveResult),
+                "healthy" to isFullRolePass(reserveResult),
                 "thresholdKbps" to comparisonThresholdKbps
             )
         )
@@ -1481,7 +1482,7 @@ class BootstrapManager(
         }
 
         persistLocalOutcome(reserveId, reserveResult)
-        if (!isHealthy(reserveResult)) {
+        if (!isFullRolePass(reserveResult)) {
             repository.setBootstrapRoles(activeId, null)
             Log.w(TAG, "RESERVE_CONFIRMED_UNHEALTHY id=$reserveId status=${reserveResult.status}")
             return discoverReserve(excludedIds = setOf(reserveId))
@@ -1503,7 +1504,7 @@ class BootstrapManager(
         if (activeResult.isCancelled) throw CancellationException(activeResult.reason)
         DiagnosticLogger.record(
             category = "ACTIVE", event = "ACTIVE_COMPARISON_RESULT",
-            level = if (isHealthy(activeResult)) "INFO" else "WARN",
+            level = if (isFullRolePass(activeResult)) "INFO" else "WARN",
             module = "BootstrapManager", message = activeResult.reason.orEmpty(),
             fields = mapOf(
                 "activeId" to activeId,
@@ -1518,7 +1519,7 @@ class BootstrapManager(
         if (activeHealthResult == null) {
             persistLocalOutcome(activeId, activeResult)
         }
-        if (!isHealthy(activeResult)) {
+        if (!isFullRolePass(activeResult)) {
             recoverActive(activeId, "ACTIVE_FAILED_DURING_RESERVE_CHECK")
             return false
         }
@@ -2600,7 +2601,7 @@ class BootstrapManager(
         candidate: XrayTestResult,
         active: XrayTestResult
     ): Boolean {
-        if (!isHealthy(candidate) || !isHealthy(active)) return false
+        if (!isFullRolePass(candidate) || !isFullRolePass(active)) return false
 
         val candidateSpeed = candidate.downloadSpeedKbps
             ?.takeIf { it.isFinite() && it >= 0.0 } ?: return false
