@@ -481,7 +481,7 @@ class ConfigTestScheduler(
      * Queue one atomic Active/Reserve/General comparison only after a freshly
      * completed General test has beaten at least one recent managed-role test.
      */
-    private fun queueThreeWayComparison(generalCandidateId: String, trigger: String): Boolean {
+    private suspend fun queueThreeWayComparison(generalCandidateId: String, trigger: String): Boolean {
         val roleSnapshot = repository.getBootstrapState()
         if (service.activeConfigId.isNullOrBlank() || roleSnapshot.reserveConfigId.isNullOrBlank()) {
             DiagnosticLogger.record(
@@ -1237,7 +1237,7 @@ class ConfigTestScheduler(
         }
     }
 
-    private fun queueGeneralScan() {
+    private suspend fun queueGeneralScan() {
         val roleSnapshot = repository.getBootstrapState()
         if (service.activeConfigId.isNullOrBlank() || roleSnapshot.reserveConfigId.isNullOrBlank()) {
             generalScanPending = true
