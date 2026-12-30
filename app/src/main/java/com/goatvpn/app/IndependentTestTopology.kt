@@ -273,10 +273,13 @@ class IndependentTestTopology(
     private suspend fun reserveFirstAvailable(): CoreWorker {
         while (true) {
             val worker = topologyMutex.withLock {
-                check(workers.none { workerStates[it.id] == WorkerState.POISONED }) {
-                    "GENERAL_POOL_CONTAINS_POISONED_WORKER"
+                val usableWorkers = workers.filter {
+                    workerStates[it.id] != WorkerState.POISONED
                 }
-                workers.sortedBy { it.id }
+                check(usableWorkers.isNotEmpty()) {
+                    "GENERAL_POOL_ALL_WORKERS_POISONED"
+                }
+                usableWorkers.sortedBy { it.id }
                     .firstOrNull { workerStates[it.id] in setOf(WorkerState.IDLE, WorkerState.STOPPED) }
                     ?.also { workerStates[it.id] = WorkerState.BUSY }
             }
