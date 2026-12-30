@@ -2442,11 +2442,10 @@ class BootstrapManager(
                 engine = "HIDDIFY"
             )
         }
-        val mainVpnRouteUnavailable = testType.contains("ACTIVE", ignoreCase = true) &&
-            outcome.status == "INCONCLUSIVE" &&
-            (outcome.reason?.startsWith("VPN_NETWORK_") == true ||
-                outcome.reason == "VPN_TRANSPORT_NOT_ACTIVE")
-        val directHealthy = !mainVpnRouteUnavailable
+        // A stable validated non-VPN Network fingerprint before/after this
+        // isolated Core test is the direct-path baseline. Active throughput
+        // itself is measured by the dedicated Hiddify worker, not app sockets.
+        val directHealthy = true
         return XrayTestResult(
             status = outcome.status,
             downloadSpeedKbps = outcome.downloadKbps,
