@@ -164,18 +164,21 @@ class DynamicResourcePressureController(context: Context) {
         val wall = SystemClock.elapsedRealtime()
         val cpu = Process.getElapsedCpuTime()
         synchronized(this) {
-            if (lastCpuWallMs > 0L) {
-                val wallDelta = wall - lastCpuWallMs
-                val cpuDelta = cpu - lastCpuTimeMs
-                if (wallDelta >= CPU_SAMPLE_INTERVAL_MS) {
-                    cachedCpuRatio = (cpuDelta.toDouble() /
-                        (wallDelta.toDouble() *
-                            Runtime.getRuntime().availableProcessors().coerceAtLeast(1)))
-                        .coerceIn(0.0, 1.0)
-                }
+            if (lastCpuWallMs == 0L) {
+                lastCpuWallMs = wall
+                lastCpuTimeMs = cpu
+                return cachedCpuRatio
             }
-            lastCpuWallMs = wall
-            lastCpuTimeMs = cpu
+            val wallDelta = wall - lastCpuWallMs
+            if (wallDelta >= CPU_SAMPLE_INTERVAL_MS) {
+                val cpuDelta = (cpu - lastCpuTimeMs).coerceAtLeast(0L)
+                cachedCpuRatio = (cpuDelta.toDouble() /
+                    (wallDelta.toDouble() *
+                        Runtime.getRuntime().availableProcessors().coerceAtLeast(1)))
+                    .coerceIn(0.0, 1.0)
+                lastCpuWallMs = wall
+                lastCpuTimeMs = cpu
+            }
             return cachedCpuRatio
         }
     }
