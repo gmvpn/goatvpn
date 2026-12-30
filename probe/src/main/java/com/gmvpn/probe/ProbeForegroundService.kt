@@ -491,7 +491,12 @@ class ProbeForegroundService : Service() {
             val ids = JSONArray()
             completed.keys.sorted().forEach { ids.put(configs[it].jobId) }
             val contiguous = generateSequence(0) { it + 1 }.takeWhile { completed.containsKey(it) }.count()
-            onCheckpoint(ordered, contiguous, ids)
+            try {
+                onCheckpoint(ordered, contiguous, ids)
+            } catch (error: Exception) {
+                ProbeCrashLog.recordException(this, "PROBE_PER_CONFIG_CHECKPOINT_FAILED batch=$batchId", error)
+                abortQueue()
+            }
         }
 
         lateinit var dispatch: (String) -> Unit
