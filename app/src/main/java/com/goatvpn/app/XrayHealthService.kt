@@ -136,66 +136,15 @@ class XrayHealthService : Service() {
                     val requestId = message.data.getLong(KEY_REQUEST_ID, -1L)
                     val runId = message.data.getString(KEY_TEST_RUN_ID).orEmpty()
                     val configId = message.data.getString(KEY_CONFIG_ID).orEmpty()
-                    val shareLink = message.data.getString(KEY_CONFIG).orEmpty()
                     val role = if (message.what == MSG_DIAGNOSTIC_ACTIVE) "ACTIVE" else "RESERVE"
-                    val replyTo = message.replyTo
-
-                    if (requestId <= 0L || runId.isBlank() || configId.isBlank()) {
-                        sendDiagnosticResult(replyTo, requestId, runId, role, "INCONCLUSIVE",
-                            "Missing diagnostic request ID, run ID, or config ID")
-                        return@Handler true
-                    }
-
-                    worker.execute {
-                        val outcome = try {
-                            val diagnosticResult = ConfigTrafficGate.tryWithRoleAndConfigLocks(
-                                context = applicationContext,
-                                configId = configId,
-                                owner = "NETWORK_PATH_DIAGNOSTIC_$role",
-                                roleLockKey = if (role == "ACTIVE") {
-                                    ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
-                                } else {
-                                    configId
-                                }
-                            ) {
-                                if (role == "ACTIVE") {
-                                    val vpnNetwork = getActiveVpnNetwork()
-                                        ?: throw IllegalStateException("Active VPN Network is unavailable; refusing default-route fallback")
-                                    NetworkPathDiagnosticRunner.run(
-                                        path = "ACTIVE",
-                                        testRunId = runId,
-                                        network = vpnNetwork,
-                                        engine = "ACTIVE_TUNNEL"
-                                    )
-                                } else {
-                                    require(shareLink.isNotBlank()) { "Reserve share link is empty" }
-                                    ensureReserveCore(configId, shareLink)
-                                    val port = reserveSocksPort
-                                        ?: throw IllegalStateException("Reserve SOCKS listener is unavailable")
-                                    NetworkPathDiagnosticRunner.run(
-                                        path = "RESERVE",
-                                        testRunId = runId,
-                                        proxy = Proxy(
-                                            Proxy.Type.SOCKS,
-                                            InetSocketAddress("127.0.0.1", port)
-                                        ),
-                                        engine = reserveEngine ?: "UNKNOWN"
-                                    )
-                                }
-                            } ?: throw IllegalStateException("Diagnostic skipped: config traffic lock is owned by another operation")
-                            "SUCCESS" to diagnosticResult
-                        } catch (error: Exception) {
-                            DiagnosticLogger.error(
-                                category = "NETWORK_PATH_DIAGNOSTICS",
-                                event = "PATH_DIAGNOSTIC_FAILED",
-                                module = "XrayHealthService",
-                                error = error,
-                                fields = mapOf("testRunId" to runId, "path" to role, "configId" to configId)
-                            )
-                            "INCONCLUSIVE" to (error.javaClass.simpleName + ": " + error.message.orEmpty())
-                        }
-                        sendDiagnosticResult(replyTo, requestId, runId, role, outcome.first, outcome.second)
-                    }
+                    sendDiagnosticResult(
+                        message.replyTo,
+                        requestId,
+                        runId,
+                        role,
+                        "DISABLED",
+                        "IPv4/IPv6 path diagnostics are disabled by GoatVPN policy"
+                    )
                     true
                 }
                 MSG_PROBE_ACTIVE, MSG_PROBE_RESERVE -> {
