@@ -21,8 +21,8 @@ import kotlinx.coroutines.launch
  * Foreground test scheduler.
  *
  * Active, Reverse and General work use independent coordinators and Core paths.
- * Active health runs over the live VPN Network; Reverse probes use the dedicated
- * Reverse Core. General inventory and three-way comparisons use workers A/B/C.
+ * Active health uses an ordinary app socket through the verified main Hiddify TUN;
+ * Reverse probes use a dedicated Core. General and Three-way share workers A/B/C.
  */
 class ConfigTestScheduler(
     private val service: GoatVpnService,
@@ -117,6 +117,7 @@ class ConfigTestScheduler(
     private var nextGeneralAt = 0L
     private var nextThreeWayCheckAt = 0L
     private var nextWorkerMaintenanceAt = 0L
+    private var lastRolePriorityMode: String? = null
     private var lastActiveHealthAt = 0L
     private var lastTrafficMismatchHealthAt = 0L
 
@@ -358,6 +359,40 @@ class ConfigTestScheduler(
                 val activeId = service.activeConfigId
                 val state = repository.getBootstrapState()
                 val reserveId = state.reserveConfigId
+                val priorityMode = when {
+                    activeId.isNullOrBlank() -> "ACTIVE_RECOVERY"
+                    reserveId.isNullOrBlank() -> "REVERSE_RECOVERY"
+                    else -> "NORMAL"
+                }
+                if (lastRolePriorityMode != priorityMode) {
+                    lastRolePriorityMode = priorityMode
+                    DiagnosticLogger.record(
+                        category = "SCHEDULER",
+                        event = "ROLE_PRIORITY_MODE_CHANGED",
+                        level = if (priorityMode == "NORMAL") "INFO" else "WARN",
+                        module = "ConfigTestScheduler",
+                        fields = mapOf(
+                            "mode" to priorityMode,
+                            "activeId" to activeId,
+                            "reserveId" to reserveId,
+                            "priorityOrder" to when (priorityMode) {
+                                "ACTIVE_RECOVERY" -> 0
+                                "REVERSE_RECOVERY" -> 2
+                                else -> 99
+                            }
+                        )
+                    )
+                }
+
+                // Under critical memory/thermal/CPU pressure, stop low-priority
+                // General and Three-way work. Active/Reverse recovery and health
+                // lanes remain eligible and can take the freed resources.
+                if (testTopology.isUnderCriticalResourcePressure()) {
+                    generalCoordinator.preemptBelow(
+                        TestCoordinator.Priority.ACTIVE_HEALTH,
+                        "CRITICAL_RESOURCE_PRESSURE"
+                    )
+                }
 
                 if (now >= nextWorkerMaintenanceAt) {
                     nextWorkerMaintenanceAt = now + 5_000L
