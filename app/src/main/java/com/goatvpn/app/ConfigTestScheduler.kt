@@ -748,6 +748,13 @@ class ConfigTestScheduler(
             try {
                 val activeId = service.activeConfigId
                 val reserveId = repository.getBootstrapState().reserveConfigId
+                val activePresent = activeId?.let { dao.getConfigById(it) != null } == true
+                if (!activePresent) {
+                    // The scheduler's Active Recovery owns this state; do not
+                    // run a stale Active/Reserve lightweight check in parallel.
+                    delay(500L)
+                    continue
+                }
                 if (!reserveRoleInitialized || lastObservedReserveId != reserveId) {
                     // Release the old persistent Core as soon as the Reserve role changes.
                     // Restart the dual-role cadence from Active so a newly assigned
