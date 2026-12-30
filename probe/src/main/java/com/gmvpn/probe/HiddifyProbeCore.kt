@@ -392,9 +392,9 @@ internal class HiddifyProbeCore(
                     withTimeoutOrNull(5_000L) { stream.responses.receive() }
                         ?: error("Hiddify Core OutboundsInfo stream did not produce its initial snapshot")
 
-                    val clearResponse = rpc.clearSpeedTestsBlocking()
-                    check(clearResponse.code == ResponseCode.OK) {
-                        "Hiddify Core ClearSpeedTests failed: ${clearResponse.message}"
+                    val initialClearResponse = rpc.clearSpeedTestsBlocking()
+                    check(initialClearResponse.code == ResponseCode.OK) {
+                        "Hiddify Core ClearSpeedTests failed: ${initialClearResponse.message}"
                     }
                     val startResponse = rpc.downloadTestBlocking(tag = "", size = sizeBytes, parallel = 1)
                     check(startResponse.code == ResponseCode.OK) {
