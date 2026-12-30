@@ -843,7 +843,13 @@ class ConfigTestScheduler(
             )
         )
         val connectivity = service.getSystemService(ConnectivityManager::class.java)
-        val activeNetworkHandle = connectivity?.activeNetwork?.networkHandle
+        val vpnNetworks = connectivity?.allNetworks?.filter { candidate ->
+            connectivity.getNetworkCapabilities(candidate)
+                ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        }.orEmpty()
+        val activeNetworkHandle = connectivity?.activeNetwork
+            ?.takeIf { it in vpnNetworks }?.networkHandle
+            ?: vpnNetworks.singleOrNull()?.networkHandle
         val result = HealthProbeResult(
             role = "ACTIVE",
             configId = expectedActiveId,
@@ -1211,6 +1217,16 @@ class ConfigTestScheduler(
                         level = "WARN", module = "ConfigTestScheduler",
                         fields = mapOf("candidateIds" to results.mapNotNull { it.configId },
                             "retryAt" to nextGeneralAt)
+                    )
+                }
+                results.any { it.deferred } -> {
+                    generalScanPending = false
+                    nextGeneralAt = System.currentTimeMillis() + GENERAL_RETRY_DELAY_MS
+                    DiagnosticLogger.record(
+                        category = "GENERAL", event = "GENERAL_BATCH_DEFERRED_RETRY_SCHEDULED",
+                        module = "ConfigTestScheduler",
+                        fields = mapOf("retryAt" to nextGeneralAt,
+                            "reason" to "CANDIDATES_ALREADY_IN_FLIGHT")
                     )
                 }
                 results.isEmpty() -> {

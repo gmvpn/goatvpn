@@ -30,7 +30,8 @@ class BootstrapManager(
     data class GeneralScanResult(
         val configId: String? = null,
         val healthyCandidate: Boolean = false,
-        val networkUnavailable: Boolean = false
+        val networkUnavailable: Boolean = false,
+        val deferred: Boolean = false
     )
 
     private enum class SwitchOutcome { FAILED, VERIFIED, UNVERIFIED }
@@ -1501,13 +1502,20 @@ class BootstrapManager(
             .toList()
 
         if (candidates.isEmpty()) {
+            val dueCandidates = dao.getGeneralTestCandidates(cutoff)
+                .count { repository.isSupportedConfig(it.config) }
+            val deferred = dueCandidates > 0
             DiagnosticLogger.record(
-                category = "GENERAL", event = "GENERAL_CANDIDATE_BATCH_EMPTY",
+                category = "GENERAL",
+                event = if (deferred) "GENERAL_CANDIDATE_BATCH_DEFERRED_IN_FLIGHT"
+                    else "GENERAL_CANDIDATE_BATCH_EMPTY",
                 module = "BootstrapManager",
                 fields = mapOf("maxCandidates" to maxCandidates,
-                    "reason" to "NO_DUE_UNRESERVED_CANDIDATE")
+                    "dueCandidateCount" to dueCandidates,
+                    "reason" to if (deferred) "ALL_DUE_CANDIDATES_ALREADY_IN_FLIGHT_OR_RESERVED"
+                        else "NO_DUE_CANDIDATE")
             )
-            return emptyList()
+            return if (deferred) listOf(GeneralScanResult(deferred = true)) else emptyList()
         }
 
         DiagnosticLogger.record(
@@ -1599,14 +1607,33 @@ class BootstrapManager(
      * least one of them. optimizeThreeWay() then re-measures all three atomically.
      */
     suspend fun shouldOptimizeThreeWay(generalCandidateId: String): Boolean {
-        val state = repository.getBootstrapState()
-        val activeId = service.activeConfigId ?: state.activeConfigId ?: return false
-        val reserveId = state.reserveConfigId ?: return false
-        if (generalCandidateId == activeId || generalCandidateId == reserveId) return false
+        fun reject(reason: String, fields: Map<String, Any?> = emptyMap()): Boolean {
+            DiagnosticLogger.record(
+                category = "OPTIMIZATION",
+                event = "THREE_WAY_CANDIDATE_REJECTED",
+                level = "DEBUG",
+                module = "BootstrapManager",
+                fields = mapOf("candidateId" to generalCandidateId, "reason" to reason) + fields
+            )
+            return false
+        }
 
-        val active = dao.getConfigById(activeId) ?: return false
-        val reserve = dao.getConfigById(reserveId) ?: return false
-        val general = dao.getConfigById(generalCandidateId) ?: return false
+        val state = repository.getBootstrapState()
+        val activeId = service.activeConfigId ?: state.activeConfigId
+            ?: return reject("ACTIVE_ROLE_MISSING")
+        val reserveId = state.reserveConfigId ?: return reject("RESERVE_ROLE_MISSING",
+            mapOf("activeId" to activeId))
+        if (generalCandidateId == activeId || generalCandidateId == reserveId) {
+            return reject("CANDIDATE_IS_MANAGED_ROLE",
+                mapOf("activeId" to activeId, "reserveId" to reserveId))
+        }
+
+        val active = dao.getConfigById(activeId)
+            ?: return reject("ACTIVE_CONFIG_NOT_FOUND", mapOf("activeId" to activeId))
+        val reserve = dao.getConfigById(reserveId)
+            ?: return reject("RESERVE_CONFIG_NOT_FOUND", mapOf("reserveId" to reserveId))
+        val general = dao.getConfigById(generalCandidateId)
+            ?: return reject("GENERAL_CONFIG_NOT_FOUND")
 
         val now = System.currentTimeMillis()
         fun hasFreshFullTest(config: ConfigEntity): Boolean {
@@ -1617,15 +1644,20 @@ class BootstrapManager(
                 (status == "PASS" || status == "SLOW") &&
                 speed != null && speed.isFinite() && speed >= MINIMUM_ACTIVE_SPEED_KBPS
         }
-
-        if (!hasFreshFullTest(active) || !hasFreshFullTest(reserve)) {
-            Log.d(
-                TAG,
-                "THREE_WAY_OPTIMIZATION_SKIPPED staleOrUnhealthyRoleSnapshot=true " +
-                    "active=$activeId activeTestedAt=${active.lastTestedAt} " +
-                    "reserve=$reserveId reserveTestedAt=${reserve.lastTestedAt}"
+        val activeFresh = hasFreshFullTest(active)
+        val reserveFresh = hasFreshFullTest(reserve)
+        if (!activeFresh || !reserveFresh) {
+            return reject(
+                "MANAGED_ROLE_FULL_TEST_NOT_FRESH_OR_HEALTHY",
+                mapOf("activeId" to activeId, "activeFresh" to activeFresh,
+                    "activeStatus" to active.lastOverallTestStatus,
+                    "activeSpeedKbps" to active.downloadSpeedKbps,
+                    "activeTestedAt" to active.lastTestedAt,
+                    "reserveId" to reserveId, "reserveFresh" to reserveFresh,
+                    "reserveStatus" to reserve.lastOverallTestStatus,
+                    "reserveSpeedKbps" to reserve.downloadSpeedKbps,
+                    "reserveTestedAt" to reserve.lastTestedAt)
             )
-            return false
         }
 
         val activeSnapshot = XrayTestResult(
@@ -1636,16 +1668,40 @@ class BootstrapManager(
             status = reserve.lastOverallTestStatus ?: "INCONCLUSIVE",
             downloadSpeedKbps = reserve.downloadSpeedKbps
         )
-        val competitive =
-            isGeneralBetterThanResult(general, activeSnapshot) ||
-                isGeneralBetterThanResult(general, reserveSnapshot)
+        val generalHealthy = general.lastGeneralValidStatus in setOf("PASS", "SLOW") &&
+            general.lastGeneralTestStatus in setOf("PASS", "SLOW") &&
+            general.lastGeneralTestAt != null &&
+            general.lastGeneralTestAt == general.lastGeneralValidAt
+        val generalSpeed = general.lastGeneralDownloadSpeedKbps
+        val beatsActive = isGeneralBetterThanResult(general, activeSnapshot)
+        val beatsReserve = isGeneralBetterThanResult(general, reserveSnapshot)
+        val competitive = beatsActive || beatsReserve
 
-        Log.i(
-            TAG,
-            "THREE_WAY_OPTIMIZATION_CANDIDATE_EVALUATED candidate=$generalCandidateId " +
-                "competitive=$competitive active=$activeId reserve=$reserveId " +
-                "generalStatus=${general.lastGeneralValidStatus} " +
-                "generalSpeed=${general.lastGeneralDownloadSpeedKbps}"
+        DiagnosticLogger.record(
+            category = "OPTIMIZATION",
+            event = "THREE_WAY_CANDIDATE_EVALUATED",
+            level = if (competitive) "INFO" else "DEBUG",
+            module = "BootstrapManager",
+            fields = mapOf(
+                "candidateId" to generalCandidateId,
+                "generalHealthyAndFresh" to generalHealthy,
+                "generalStatus" to general.lastGeneralValidStatus,
+                "generalAttemptStatus" to general.lastGeneralTestStatus,
+                "generalSpeedKbps" to generalSpeed,
+                "generalTestedAt" to general.lastGeneralTestAt,
+                "generalValidAt" to general.lastGeneralValidAt,
+                "activeId" to activeId,
+                "activeStatus" to active.lastOverallTestStatus,
+                "activeSpeedKbps" to active.downloadSpeedKbps,
+                "activeTestedAt" to active.lastTestedAt,
+                "beatsActive" to beatsActive,
+                "reserveId" to reserveId,
+                "reserveStatus" to reserve.lastOverallTestStatus,
+                "reserveSpeedKbps" to reserve.downloadSpeedKbps,
+                "reserveTestedAt" to reserve.lastTestedAt,
+                "beatsReserve" to beatsReserve,
+                "competitive" to competitive
+            )
         )
         return competitive
     }
