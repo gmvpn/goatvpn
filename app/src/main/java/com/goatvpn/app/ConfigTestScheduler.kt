@@ -1207,15 +1207,23 @@ class ConfigTestScheduler(
                     }
                     if (blockedStateChanged) persistBlockedHealthStateLocked()
                 }
-                val outranksManagedRole = bootstrapManager.shouldOptimizeThreeWay(candidateId)
+                val latestRoles = repository.getBootstrapState()
+                val isManagedRoleCandidate =
+                    candidateId == service.activeConfigId ||
+                        candidateId == latestRoles.reserveConfigId
+                val outranksManagedRole = !isManagedRoleCandidate &&
+                    bootstrapManager.shouldOptimizeThreeWay(candidateId)
                 DiagnosticLogger.record(
                     category = "OPTIMIZATION",
                     event = "THREE_WAY_GENERAL_CANDIDATE_EVALUATED",
                     level = if (outranksManagedRole) "INFO" else "DEBUG",
                     module = "ConfigTestScheduler",
-                    fields = mapOf("generalCandidateId" to candidateId,
+                    fields = mapOf(
+                        "generalCandidateId" to candidateId,
                         "generalHealthy" to true,
-                        "outranksActiveOrReserve" to outranksManagedRole)
+                        "isManagedRoleCandidate" to isManagedRoleCandidate,
+                        "outranksActiveOrReserve" to outranksManagedRole
+                    )
                 )
                 if (outranksManagedRole && !queuedThreeWay) {
                     queuedThreeWay = queueThreeWayComparison(
