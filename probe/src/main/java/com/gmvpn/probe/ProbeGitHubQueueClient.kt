@@ -167,7 +167,8 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
             val run = runs.optJSONObject(index) ?: return@any false
             val path = run.optString("path")
             val status = run.optString("status")
-            path.endsWith("/scheduled-backend.yml") &&
+            (path.endsWith("/scheduled-backend.yml") ||
+                path.endsWith("/probe-backend-wakeup.yml")) &&
                 (status == "queued" || status == "in_progress" || status == "waiting" || status == "pending")
         }
     }
