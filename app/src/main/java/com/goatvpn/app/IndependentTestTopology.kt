@@ -301,9 +301,10 @@ class IndependentTestTopology(
                 )
             }
         } catch (cancelled: CancellationException) {
-            topologyMutex.withLock { workerStates[worker.id] = WorkerState.POISONED }
+            reconcileWorkerAfterFailure(worker, "CANCELLED")
             throw cancelled
         } catch (error: Throwable) {
+            reconcileWorkerAfterFailure(worker, error.javaClass.simpleName)
             TestOutcome(
                 request.configId, "INCONCLUSIVE", null,
                 error.message ?: error.javaClass.simpleName,
@@ -311,7 +312,9 @@ class IndependentTestTopology(
             )
         } finally {
             topologyMutex.withLock {
-                if (workerStates[worker.id] != WorkerState.POISONED) {
+                // Only a worker still owned by this call transitions to IDLE.
+                // STOPPED/POISONED outcomes from failure reconciliation are preserved.
+                if (workerStates[worker.id] == WorkerState.BUSY) {
                     workerStates[worker.id] = WorkerState.IDLE
                     workerLastUsed[worker.id] = clock()
                 }
@@ -344,9 +347,28 @@ class IndependentTestTopology(
             }
             return outcome
         } catch (error: Throwable) {
-            topologyMutex.withLock { workerStates[worker.id] = WorkerState.POISONED }
+            reconcileWorkerAfterFailure(worker, error.javaClass.simpleName)
             throw error
         }
+    }
+
+    /**
+     * A failed/cancelled RPC must not silently return a potentially live Core
+     * to the pool. Reuse it only after the service confirms native shutdown.
+     */
+    private suspend fun reconcileWorkerAfterFailure(worker: CoreWorker, reason: String) {
+        val stopped = runCatching { worker.shutdown() }.getOrDefault(false)
+        if (stopped) startedWorkers.remove(worker.id)
+        topologyMutex.withLock {
+            workerStates[worker.id] = if (stopped) WorkerState.STOPPED else WorkerState.POISONED
+        }
+        DiagnosticLogger.record(
+            category = "SCHEDULER",
+            event = "WORKER_FAILURE_SHUTDOWN_RECONCILED",
+            level = if (stopped) "WARN" else "ERROR",
+            module = "IndependentTestTopology",
+            fields = mapOf("workerId" to worker.id, "shutdownConfirmed" to stopped, "reason" to reason)
+        )
     }
 
     private suspend fun requireCurrentEpoch(request: TestRequest) {
