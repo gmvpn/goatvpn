@@ -1378,15 +1378,6 @@ class BootstrapManager(
             return result
         }
 
-        if (!isHealthy(result) && result.directHealthy != true) {
-            Log.w(
-                TAG,
-                "RESERVE_FULL_TEST_NETWORK_UNKNOWN keepReserve=true id=$expectedReserveId " +
-                    "status=${result.status} directHealthy=${result.directHealthy} reason=${result.reason}"
-            )
-            return result
-        }
-
         persistLocalOutcome(expectedReserveId, result)
         if (isHealthy(result)) {
             Log.i(
@@ -1409,8 +1400,15 @@ class BootstrapManager(
 
         Log.w(
             TAG,
-            "RESERVE_FULL_TEST_CONFIRMED_UNHEALTHY id=$expectedReserveId status=${result.status} " +
+            "RESERVE_FULL_TEST_NOT_PASS_RECOVERY_STARTED id=$expectedReserveId status=${result.status} " +
                 "directHealthy=${result.directHealthy}; replacingReserve=true"
+        )
+        DiagnosticLogger.record(
+            category = "RESERVE", event = "REVERSE_FULL_TEST_NOT_PASS_RECOVERY_STARTED",
+            level = "WARN", module = "BootstrapManager",
+            fields = mapOf("reserveId" to expectedReserveId, "status" to result.status,
+                "speedKbps" to result.downloadSpeedKbps, "directHealthy" to result.directHealthy,
+                "reason" to result.reason)
         )
         repository.setBootstrapRoles(
             activeConfigId = service.activeConfigId,
