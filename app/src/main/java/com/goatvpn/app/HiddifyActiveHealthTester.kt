@@ -22,6 +22,10 @@ class HiddifyActiveHealthTester(
             request.configId, "INCONCLUSIVE", null, reason,
             request.networkEpoch, "MAIN_VPN", startedAt, System.currentTimeMillis()
         )
+        fun failed(reason: String) = IndependentTestTopology.TestOutcome(
+            request.configId, "FAIL", null, reason,
+            request.networkEpoch, "MAIN_VPN", startedAt, System.currentTimeMillis()
+        )
 
         if (service.activeConfigId != request.configId) {
             return@withContext inconclusive("ACTIVE_CONFIG_CHANGED_BEFORE_HIDDIFY_HEALTH_CHECK")
@@ -30,14 +34,16 @@ class HiddifyActiveHealthTester(
         // awaitActiveTunnelReady verifies the actual Hiddify profile, retained
         // Android TUN descriptor and official active-outbound URL test.
         if (!service.awaitActiveTunnelReady()) {
-            return@withContext inconclusive("HIDDIFY_TUN_OR_OFFICIAL_ACTIVE_OUTBOUND_FAILED")
+            // The caller independently checks direct connectivity. A conclusive
+            // Active failure is counted only when the physical network is healthy.
+            return@withContext failed("HIDDIFY_TUN_OR_OFFICIAL_ACTIVE_OUTBOUND_FAILED")
         }
 
         if (service.activeConfigId != request.configId) {
             return@withContext inconclusive("ACTIVE_CONFIG_CHANGED_DURING_HIDDIFY_HEALTH_CHECK")
         }
         if (service.isMainCoreRunning() != true) {
-            return@withContext inconclusive("HIDDIFY_MAIN_CORE_STOPPED_AFTER_ACTIVE_OUTBOUND_CHECK")
+            return@withContext failed("HIDDIFY_MAIN_CORE_STOPPED_AFTER_ACTIVE_OUTBOUND_CHECK")
         }
 
         DiagnosticLogger.record(
