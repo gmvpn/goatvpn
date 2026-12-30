@@ -35,6 +35,7 @@ class ProbeForegroundService : Service() {
         Thread(runnable, "GMVPN-Probe-Test").apply { isDaemon = true }
     }
     private val testRunning = AtomicBoolean(false)
+    @Volatile private var workerShutdownVerified = true
     private val coreInitializationScheduled = AtomicBoolean(false)
     private val queueScheduler: ScheduledExecutorService =
         Executors.newSingleThreadScheduledExecutor { runnable ->
@@ -162,6 +163,14 @@ class ProbeForegroundService : Service() {
         try {
             testWorker.execute {
                 if (isServiceStopping) return@execute
+                workerShutdownVerified = stopWorkerServices()
+                if (!workerShutdownVerified) {
+                    coreInitializationScheduled.set(false)
+                    broadcastStatus(false, "Probe startup paused: previous worker Core shutdown is unverified; retrying safely")
+                    updateNotification("Probe paused — verifying worker shutdown")
+                    scheduleNetworkRetry()
+                    return@execute
+                }
                 ProbeCrashLog.mark(this, "SERVICE_PROBE_ORCHESTRATOR_READY workerProcesses=3 mainCore=lazy")
                 broadcastStatus(true, "Direct Internet verified — three isolated Hiddify workers available")
                 updateNotification("Probe ready — up to 3 configs in parallel")
@@ -370,11 +379,19 @@ class ProbeForegroundService : Service() {
                 } finally {
                     leaseRenewalTask?.cancel(true)
                     leaseRenewalTask = null
-                    stopWorkerServices()
+                    workerShutdownVerified = stopWorkerServices()
+                    if (!workerShutdownVerified) {
+                        queueTask?.cancel(false)
+                        queueTask = null
+                        coreInitializationScheduled.set(false)
+                        broadcastStatus(false, "Probe paused: worker Core shutdown is unverified; retrying shutdown before new work")
+                        updateNotification("Probe paused — verifying worker shutdown")
+                        scheduleNetworkRetry()
+                    }
                     testRunning.set(false)
                     ProbeCrashLog.mark(this, "PROBE_BATCH_WORKER_RELEASED batch=${job.batchId} manualQueueDepth=${pendingManualTests.size}")
                 }
-                if (pendingManualTests.isNotEmpty() && !isServiceStopping) {
+                if (pendingManualTests.isNotEmpty() && !isServiceStopping && workerShutdownVerified) {
                     try { queueScheduler.execute { runPendingTest() } } catch (_: java.util.concurrent.RejectedExecutionException) { }
                 }
                 if (runner?.canRunTests() == true && queuePollingEnabled && !isServiceStopping) {
@@ -486,7 +503,7 @@ class ProbeForegroundService : Service() {
         }
     }
 
-    private fun stopWorkerServices(cancel: Boolean = false) {
+    private fun stopWorkerServices(cancel: Boolean = false): Boolean {
         val components = listOf(
             ProbeWorkerOneService::class.java,
             ProbeWorkerTwoService::class.java,
@@ -497,7 +514,7 @@ class ProbeForegroundService : Service() {
                 runCatching { startService(Intent(this, component).setAction(ACTION_WORKER_CANCEL)) }
                     .onFailure { ProbeCrashLog.recordException(this, "PROBE_WORKER_CANCEL_REQUEST_FAILED", it) }
             }
-            return
+            return false
         }
         val stopped = ConcurrentHashMap.newKeySet<String>()
         val latch = CountDownLatch(components.size)
@@ -519,14 +536,17 @@ class ProbeForegroundService : Service() {
                 runCatching { startService(Intent(this, component).setAction(ACTION_WORKER_STOP)) }
                     .onFailure { ProbeCrashLog.recordException(this, "PROBE_WORKER_STOP_REQUEST_FAILED", it) }
             }
-            if (!latch.await(45L, TimeUnit.SECONDS)) {
+            val verified = latch.await(45L, TimeUnit.SECONDS)
+            if (!verified) {
                 ProbeCrashLog.mark(this, "PROBE_WORKER_STOP_UNCONFIRMED missing=" + listOf("worker_1", "worker_2", "worker_3").filterNot(stopped::contains))
             } else {
                 ProbeCrashLog.mark(this, "PROBE_WORKERS_STOPPED allThree=true")
             }
+            return verified
         } catch (error: InterruptedException) {
             Thread.currentThread().interrupt()
             ProbeCrashLog.recordException(this, "PROBE_WORKER_STOP_WAIT_INTERRUPTED", error)
+            return false
         } finally {
             runCatching { unregisterReceiver(receiver) }
         }
@@ -602,7 +622,7 @@ class ProbeForegroundService : Service() {
     }
 
     private fun runPendingTest() {
-        if (pendingManualTests.isEmpty() || isServiceStopping) return
+        if (pendingManualTests.isEmpty() || isServiceStopping || !workerShutdownVerified) return
         val controller = networkController ?: return
         if (!controller.isReady()) {
             // Preserve the request through temporary Wi-Fi/mobile loss. The
