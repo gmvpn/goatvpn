@@ -352,140 +352,26 @@ class BootstrapManager(
         validateReserveAfterHealthy: Boolean
     ): XrayTestResult? {
         val activeId = service.activeConfigId
-        DiagnosticLogger.record(
-            category = "ACTIVE", event = "ACTIVE_HEALTH_STARTED",
-            module = "BootstrapManager",
-            fields = mapOf("activeId" to activeId, "reason" to reason)
-        )
         if (activeId.isNullOrBlank()) {
             bootstrapInitialConnection()
             return null
         }
-
-        val active = dao.getConfigById(activeId)
-        if (active == null) {
-            repository.setBootstrapRoles(null, repository.getBootstrapState().reserveConfigId)
-            recoverActive(activeId, "ACTIVE_CONFIG_MISSING")
-            return null
-        }
-
-        val ready = service.isHiddifyEngineActive() || testClient.connectAndAwaitReady()
-        if (!ready) {
-            Log.w(TAG, "ACTIVE_HEALTH_INCONCLUSIVE serviceNotReady=true")
-            return XrayTestResult(
-                status = "INCONCLUSIVE",
-                reason = "Test service is not ready"
-            )
-        }
-
-        val activeComparisonThreshold = slowThreshold(active)
-        val result = testActiveHealthWithTunnelVerification(
-            activeId = activeId,
-            slowThresholdKbps = activeComparisonThreshold,
-            trigger = reason
-        )
-
-        if (service.activeConfigId != activeId) {
-            Log.w(TAG, "ACTIVE_HEALTH_RESULT_IGNORED activeChanged=true tested=$activeId current=${service.activeConfigId}")
-            return result
-        }
-
-        Log.i(
-            TAG,
-            "ACTIVE_HEALTH_RESULT id=$activeId reason=$reason status=${result.status} directHealthy=${result.directHealthy} vpnSpeed=${result.downloadSpeedKbps}"
-        )
         DiagnosticLogger.record(
-            category = "ACTIVE", event = "ACTIVE_HEALTH_RESULT",
-            level = if (result.isFailed) "ERROR" else if (result.isInconclusive || result.isSlow) "WARN" else "INFO",
-            module = "BootstrapManager", message = result.reason.orEmpty(),
-            fields = mapOf(
-                "activeId" to activeId,
-                "trigger" to reason,
-                "status" to result.status,
-                "directHealthy" to result.directHealthy,
-                "directSpeedKbps" to result.directSpeedKbps,
-                "proxySpeedKbps" to result.downloadSpeedKbps,
-                "thresholdKbps" to result.slowThresholdKbps
-            )
+            category = "ACTIVE", event = "ACTIVE_FULL_HEALTH_STARTED",
+            module = "BootstrapManager",
+            fields = mapOf("activeId" to activeId, "reason" to reason,
+                "decisionOwner" to "FULL_ACTIVE_TEST")
         )
 
-        when {
-            result.isInconclusive &&
-                result.reason?.contains("VPN_DNS_ONLY_FAILURE") == true -> {
-                Log.w(
-                    TAG,
-                    "ACTIVE_HEALTH_DNS_ONLY_FAILURE keepActive=true recoverActive=false id=$activeId"
-                )
-                DiagnosticLogger.record(
-                    category = "ACTIVE",
-                    event = "ACTIVE_HEALTH_DNS_ONLY_FAILURE",
-                    level = "WARN",
-                    module = "BootstrapManager",
-                    message = result.reason.orEmpty(),
-                    fields = mapOf(
-                        "activeId" to activeId,
-                        "directHealthy" to result.directHealthy,
-                        "vpnSpeedKbps" to result.downloadSpeedKbps
-                    )
-                )
-            }
+        val result = checkActiveHealthFullTest(activeId) ?: return null
+        if (service.activeConfigId != activeId) return result
 
-            isHealthy(result) -> {
-                persistLocalOutcome(activeId, result)
-
-                // The test service validates the share link independently of
-                // the main VPN Core. A passing probe alone does not prove that
-                // the user's TUN/Core is still running.
-                if (service.isMainCoreRunning() == false) {
-                    val latestActive = dao.getConfigById(activeId) ?: active
-                    val restarted = service.switchActiveConfig(
-                        newConfig = latestActive,
-                        allowBootstrapSwitch = true
-                    )
-                    if (!restarted) {
-                        Log.e(TAG, "ACTIVE_CORE_RESTART_FAILED id=$activeId; startingRecovery=true")
-                        recoverActive(activeId, "ACTIVE_CORE_STOPPED_RESTART_FAILED")
-                        return result
-                    }
-                    Log.i(TAG, "ACTIVE_CORE_RESTARTED_AFTER_HEALTH_PROBE id=$activeId")
-                }
-
-                if (result.isSlow) {
-                    Log.w(TAG, "ACTIVE_HEALTH_SLOW comparingReserveImmediately=true id=$activeId speed=${result.downloadSpeedKbps}")
-                }
-                if (validateReserveAfterHealthy) {
-                    // Legacy callers may still request the combined Reserve validation path.
-                    // The five-second monitor deliberately keeps Reserve health independent.
-                    validateReserve(
-                        activeHealthResult = result,
-                        comparisonThresholdKbps = activeComparisonThreshold
-                    )
-                } else {
-                    Log.i(
-                        TAG,
-                        "ACTIVE_FULL_TEST_PASSED reserveFullTestSkipped=true reserveHasIndependentHealthProbe=true"
-                    )
-                }
-            }
-
-            result.isInconclusive -> {
-                // Environmental uncertainty (including socket permission/bind
-                // errors) is never evidence that the selected proxy is dead.
-                // Preserve both the Active role and the live TUN; do not promote
-                // Reserve or enter recovery on an INCONCLUSIVE result.
-                Log.w(
-                    TAG,
-                    "ACTIVE_HEALTH_NETWORK_UNKNOWN keepActive=true recoverActive=false id=$activeId reason=${result.reason}"
-                )
-            }
-
-            !isHealthy(result) &&
-                result.directHealthy == true -> {
-                persistLocalOutcome(activeId, result)
-                recoverActive(activeId, "ACTIVE_HEALTH_${result.status}")
-            }
+        if (isFullRolePass(result) && validateReserveAfterHealthy) {
+            validateReserve(
+                activeHealthResult = result,
+                comparisonThresholdKbps = COMPARISON_THRESHOLD_KBPS
+            )
         }
-
         return result
     }
 
