@@ -125,6 +125,26 @@ class IndependentTestTopology(
     }
 
     /**
+     * Full Active tests use an isolated Hiddify worker from A/B/C. The
+     * production app package is excluded from its own VPN TUN, so a normal
+     * app socket cannot measure the Active config's proxied throughput.
+     * This lane bypasses General's concurrency budget because Active health
+     * and recovery have higher scheduling priority.
+     */
+    suspend fun runPriorityFull(request: TestRequest): TestOutcome {
+        requireCurrentEpoch(request)
+        val worker = reserveFirstAvailable()
+        return runDedicated(worker, request, alreadyReserved = true).let { result ->
+            if (currentNetworkEpoch() == request.networkEpoch) result
+            else result.copy(
+                status = "INCONCLUSIVE",
+                downloadKbps = null,
+                reason = "NETWORK_EPOCH_CHANGED"
+            )
+        }
+    }
+
+    /**
      * Reverse Lightweight has its own dedicated Core, separate from A/B/C.
      * It can therefore run while General or Three-way uses the pool.
      */
@@ -140,7 +160,11 @@ class IndependentTestTopology(
         acquireGeneralSlot()
         try {
             val worker = reserveFirstAvailable()
-            val result = runDedicated(worker, request.copy(kind = "GENERAL"), alreadyReserved = true)
+            val result = runDedicated(
+                worker,
+                request.copy(kind = request.kind.ifBlank { "GENERAL" }),
+                alreadyReserved = true
+            )
             return if (currentNetworkEpoch() == request.networkEpoch) result
                 else result.copy(status = "INCONCLUSIVE", downloadKbps = null, reason = "NETWORK_EPOCH_CHANGED")
         } finally {
