@@ -1266,6 +1266,69 @@ class BootstrapManager(
     }
 
     /**
+     * Full Active health decision. Lightweight probes never call recovery or
+     * mutate roles; only this isolated full-speed test may retain or recover Active.
+     */
+    suspend fun checkActiveHealthFullTest(
+        expectedActiveId: String
+    ): XrayTestResult? {
+        if (service.activeConfigId != expectedActiveId) {
+            DiagnosticLogger.record(
+                category = "ACTIVE", event = "ACTIVE_FULL_TEST_SKIPPED_STALE",
+                module = "BootstrapManager",
+                fields = mapOf("expectedActiveId" to expectedActiveId, "currentActiveId" to service.activeConfigId)
+            )
+            return null
+        }
+        val active = dao.getConfigById(expectedActiveId)
+        if (active == null) {
+            recoverActive(expectedActiveId, "ACTIVE_CONFIG_MISSING_DURING_FULL_TEST")
+            return null
+        }
+
+        DiagnosticLogger.record(
+            category = "ACTIVE", event = "ACTIVE_LIGHTWEIGHT_ESCALATED_TO_FULL_TEST",
+            module = "BootstrapManager",
+            fields = mapOf("activeId" to expectedActiveId, "testType" to TEST_TYPE_ACTIVE_COMPARISON)
+        )
+        val result = testConfigWithBoundedRetry(
+            active,
+            testType = TEST_TYPE_ACTIVE_COMPARISON,
+            fixedThreshold = COMPARISON_THRESHOLD_KBPS
+        )
+        if (result.isCancelled) throw CancellationException(result.reason)
+        if (service.activeConfigId != expectedActiveId) {
+            DiagnosticLogger.record(
+                category = "ACTIVE", event = "ACTIVE_FULL_TEST_RESULT_IGNORED_STALE",
+                module = "BootstrapManager",
+                fields = mapOf("testedActiveId" to expectedActiveId, "currentActiveId" to service.activeConfigId,
+                    "status" to result.status)
+            )
+            return result
+        }
+
+        persistLocalOutcome(expectedActiveId, result)
+        if (isHealthy(result)) {
+            DiagnosticLogger.record(
+                category = "ACTIVE", event = "ACTIVE_FULL_TEST_PASSED_ROLE_PRESERVED",
+                module = "BootstrapManager",
+                fields = mapOf("activeId" to expectedActiveId, "status" to result.status,
+                    "speedKbps" to result.downloadSpeedKbps, "minimumKbps" to MINIMUM_ACTIVE_SPEED_KBPS)
+            )
+            return result
+        }
+
+        DiagnosticLogger.record(
+            category = "ACTIVE", event = "ACTIVE_FULL_TEST_NOT_PASS_RECOVERY_STARTED",
+            level = "WARN", module = "BootstrapManager",
+            fields = mapOf("activeId" to expectedActiveId, "status" to result.status,
+                "speedKbps" to result.downloadSpeedKbps, "directHealthy" to result.directHealthy,
+                "reason" to result.reason)
+        )
+        recoverActive(expectedActiveId, "ACTIVE_FULL_TEST_${result.status}")
+        return result
+    }
+    /**
      * Full-test fallback for a Reserve that failed its lightweight probe while
      * the direct path was healthy. This intentionally does not run an Active
      * comparison when the Reserve Full Test passes: the role remains unchanged.
@@ -2066,102 +2129,46 @@ class BootstrapManager(
             return SwitchOutcome.UNVERIFIED
         }
 
-        val verification = testActiveHealthWithTunnelVerification(
-            activeId = candidate.id,
-            slowThresholdKbps = slowThreshold(candidate),
-            trigger = "POST_SWITCH_VERIFY"
-        )
+        // The candidate has already passed its full isolated test before
+        // this switch. Post-switch validation is infrastructure/data-plane
+        // readiness only; a lightweight route probe must never decide roles.
+        val routeVerified = service.awaitActiveTunnelReady() &&
+            (!service.isHiddifyEngineActive() || service.verifyHiddifyActiveDataPlane())
 
         if (service.activeConfigId != candidate.id) return SwitchOutcome.FAILED
 
-        when {
-            verification.isCancelled -> {
-                // Cancellation is not evidence that the new Active is broken.
-                // Keep the running candidate and leave it eligible for a later
-                // health verification instead of rolling it back or clearing it.
-                repository.setBootstrapRoles(
-                    candidate.id,
-                    reserveAfterSwitch?.id
+        if (routeVerified) {
+            repository.setBootstrapRoles(candidate.id, reserveAfterSwitch?.id)
+            Log.i(TAG, "POST_SWITCH_DATA_PLANE_VERIFIED active=${candidate.id}; roleDecisionFromFullTest=true")
+            DiagnosticLogger.record(
+                category = "SWITCH", event = "ACTIVE_SWITCH_POST_DATA_PLANE_VERIFIED",
+                module = "BootstrapManager",
+                fields = mapOf(
+                    "activeId" to candidate.id,
+                    "fullCandidateTestPassedBeforeSwitch" to true,
+                    "lightweightProbeCanChangeRole" to false,
+                    "routeVerified" to true
                 )
-                Log.w(
-                    TAG,
-                    "POST_SWITCH_VERIFY_CANCELLED active=${candidate.id}; " +
-                        "keepingCurrentCore=true verificationPending=true"
-                )
-                return SwitchOutcome.UNVERIFIED
-            }
-
-            isHealthy(verification) -> {
-                persistLocalOutcome(candidate.id, verification)
-                repository.setBootstrapRoles(
-                    candidate.id,
-                    reserveAfterSwitch?.id
-                )
-                Log.i(TAG, "POST_SWITCH_VERIFIED active=${candidate.id} status=${verification.status}")
-                DiagnosticLogger.record(
-                    category = "SWITCH", event = "ACTIVE_SWITCH_POST_VERIFY_PASSED",
-                    module = "BootstrapManager",
-                    fields = mapOf("activeId" to candidate.id, "status" to verification.status, "speedKbps" to verification.downloadSpeedKbps)
-                )
-                return SwitchOutcome.VERIFIED
-            }
-
-            verification.isInconclusive && verification.directHealthy != true -> {
-                // Do not punish a candidate when the direct network is unknown.
-                repository.setBootstrapRoles(
-                    candidate.id,
-                    reserveAfterSwitch?.id
-                )
-                Log.w(TAG, "POST_SWITCH_VERIFY_NETWORK_UNKNOWN active=${candidate.id}; keeping current core; verificationPending=true")
-                return SwitchOutcome.UNVERIFIED
-            }
-
-            else -> {
-                persistLocalOutcome(candidate.id, verification)
-                Log.e(TAG, "POST_SWITCH_VERIFY_FAILED active=${candidate.id} status=${verification.status}")
-
-                var rollbackSucceeded = false
-                if (fallbackActive != null && fallbackActive.id != candidate.id) {
-                    rollbackSucceeded = service.switchActiveConfig(
-                        newConfig = fallbackActive,
-                        allowBootstrapSwitch = true
-                    )
-                    if (rollbackSucceeded) {
-                        // switchActiveConfig restores the previous role snapshot.
-                        // Keep its Reserve unless that Reserve is the candidate
-                        // whose post-switch verification just failed.
-                        val restoredRoles = repository.getBootstrapState()
-                        val survivingReserveId = restoredRoles.reserveConfigId
-                            ?.takeUnless { it == candidate.id }
-
-                        repository.setBootstrapRoles(
-                            activeConfigId = fallbackActive.id,
-                            reserveConfigId = survivingReserveId
-                        )
-                        Log.w(
-                            TAG,
-                            "POST_SWITCH_ROLLBACK_SUCCESS active=${fallbackActive.id} " +
-                                "reserve=$survivingReserveId"
-                        )
-                    }
-                }
-
-                if (!rollbackSucceeded && service.activeConfigId == candidate.id) {
-                    val cleared = service.clearActiveForRecovery(
-                        reason = "POST_SWITCH_VERIFICATION_FAILED_${verification.status}"
-                    )
-                    if (!cleared) {
-                        Log.e(TAG, "POST_SWITCH_CLEAR_ABORTED runtimeClearOrPersistenceFailed=true active=${candidate.id}")
-                        return SwitchOutcome.FAILED
-                    }
-                    repository.setBootstrapRoles(
-                        activeConfigId = null,
-                        reserveConfigId = reserveAfterSwitch?.id
-                    )
-                }
-                return SwitchOutcome.FAILED
-            }
+            )
+            return SwitchOutcome.VERIFIED
         }
+
+        // Do not let a post-switch lightweight/data-plane check replace the
+        // full-test decision. Keep the candidate and let its full health lane
+        // make the next config decision.
+        repository.setBootstrapRoles(candidate.id, reserveAfterSwitch?.id)
+        Log.w(TAG, "POST_SWITCH_DATA_PLANE_UNCONFIRMED active=${candidate.id}; keepingRole=true fullTestOwnsRecovery=true")
+        DiagnosticLogger.record(
+            category = "SWITCH", event = "ACTIVE_SWITCH_POST_DATA_PLANE_UNCONFIRMED",
+            level = "WARN", module = "BootstrapManager",
+            fields = mapOf(
+                "activeId" to candidate.id,
+                "fullCandidateTestPassedBeforeSwitch" to true,
+                "routeVerified" to false,
+                "rolePreserved" to true
+            )
+        )
+        return SwitchOutcome.UNVERIFIED
     }
 
     /**
