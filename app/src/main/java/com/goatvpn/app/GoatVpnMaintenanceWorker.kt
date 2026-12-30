@@ -823,7 +823,7 @@ class GoatVpnMaintenanceWorker(
     /**
      * Tests Active and a General candidate with the same short profile.
      * The complete pair is protected by one process-wide gate so no lower-
-     * priority General/IPv6 task can run between the measurements.
+     * priority General/Reserve task can run between the measurements.
      */
     private suspend fun discoverOfflineReserve(
         activeId: String,
