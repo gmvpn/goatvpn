@@ -4,15 +4,15 @@ import android.content.Context
 import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
-import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () -> Boolean = { true }) {
     data class Config(
@@ -518,51 +518,57 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
             ": ${responseBody.take(700)}"
     )
 
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
     private fun request(method: String, path: String, token: String, body: JSONObject? = null): Any? {
         check(isNetworkReady()) { "Direct non-VPN Wi-Fi/mobile network is not verified; GitHub request blocked before $method $path" }
-        var connection: HttpURLConnection? = null
         val startedNs = System.nanoTime()
         try {
             val requestUrl = if (path.startsWith("https://")) path
                 else "https://api.github.com/repos/$repository$path"
-            connection = URL(requestUrl).openConnection() as HttpURLConnection
-            connection.requestMethod = method
-            connection.connectTimeout = 12_000
-            connection.readTimeout = 15_000
-            connection.useCaches = false
-            connection.setRequestProperty("Accept", "application/vnd.github+json")
-            connection.setRequestProperty("Authorization", "Bearer $token")
-            connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-            connection.setRequestProperty("User-Agent", "GMVPN-Probe/1.0")
-            if (body != null) {
-                connection.doOutput = true
-                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
-                connection.outputStream.use { it.write(body.toString().toByteArray(StandardCharsets.UTF_8)) }
+            val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+            val requestBody = body?.toString()?.toRequestBody(jsonMediaType)
+            val actualBody = when (method.uppercase(Locale.US)) {
+                "GET", "HEAD" -> null
+                "DELETE" -> requestBody
+                else -> requestBody ?: ByteArray(0).toRequestBody(jsonMediaType)
             }
-            val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val response = stream?.use { input ->
-                val output = ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
-                while (true) { val count = input.read(buffer); if (count < 0) break; output.write(buffer, 0, count) }
-                output.toString("UTF-8")
-            }.orEmpty()
-            check(isNetworkReady()) { "Direct non-VPN network was lost during GitHub request $method $path" }
-            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
-            if (status !in 200..299) {
-                val failure = GitHubApiException(
-                    method, path, status, response,
-                    connection.getHeaderField("X-GitHub-Request-Id"),
-                    connection.getHeaderField("X-RateLimit-Remaining"),
-                    connection.getHeaderField("Retry-After")
-                )
-                Log.e(TAG, "GITHUB_API_REQUEST_FAILED method=$method path=$path status=$status elapsedMs=$elapsedMs " +
-                    "requestId=${failure.requestId} rateLimitRemaining=${failure.rateLimitRemaining} retryAfter=${failure.retryAfter} body=${response.take(700)}")
-                throw failure
+            val httpRequest = Request.Builder()
+                .url(requestUrl)
+                .header("Accept", "application/vnd.github+json")
+                .header("Authorization", "Bearer $token")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("User-Agent", "GMVPN-Probe/1.0")
+                .method(method.uppercase(Locale.US), actualBody)
+                .build()
+
+            httpClient.newCall(httpRequest).execute().use { response ->
+                val responseText = response.body?.string().orEmpty()
+                check(isNetworkReady()) {
+                    "Direct non-VPN network was lost during GitHub request $method $path"
+                }
+                val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+                if (!response.isSuccessful) {
+                    val failure = GitHubApiException(
+                        method, path, response.code, responseText,
+                        response.header("X-GitHub-Request-Id"),
+                        response.header("X-RateLimit-Remaining"),
+                        response.header("Retry-After")
+                    )
+                    Log.e(TAG, "GITHUB_API_REQUEST_FAILED method=$method path=$path status=${response.code} elapsedMs=$elapsedMs " +
+                        "requestId=${failure.requestId} rateLimitRemaining=${failure.rateLimitRemaining} retryAfter=${failure.retryAfter} body=${responseText.take(700)}")
+                    throw failure
+                }
+                Log.d(TAG, "GITHUB_API_REQUEST_OK method=$method path=$path status=${response.code} elapsedMs=$elapsedMs responseBytes=${responseText.toByteArray().size}")
+                if (responseText.isBlank()) return null
+                return if (responseText.trimStart().startsWith("[")) JSONArray(responseText) else JSONObject(responseText)
             }
-            Log.d(TAG, "GITHUB_API_REQUEST_OK method=$method path=$path status=$status elapsedMs=$elapsedMs responseBytes=${response.toByteArray(StandardCharsets.UTF_8).size}")
-            if (response.isBlank()) return null
-            return if (response.trimStart().startsWith("[")) JSONArray(response) else JSONObject(response)
         } catch (error: GitHubApiException) {
             throw error
         } catch (error: Exception) {
@@ -573,8 +579,6 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
                 "GitHub API $method $path transport failed: ${error.javaClass.simpleName}: ${error.message.orEmpty().take(500)}",
                 error
             )
-        } finally {
-            runCatching { connection?.disconnect() }
         }
     }
 
