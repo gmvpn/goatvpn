@@ -1319,6 +1319,11 @@ class ConfigTestScheduler(
                     nextGeneralAt = System.currentTimeMillis() + GENERAL_RETRY_DELAY_MS
                     Log.w(TAG, "GENERAL_SCAN_CANCELLED retryAt=$nextGeneralAt")
                 }
+                if (key == "RESERVE_DISCOVERY" && running) {
+                    nextReserveDiscoveryAt = System.currentTimeMillis() + GENERAL_RETRY_DELAY_MS
+                    reserveDiscoveryScheduled = false
+                    Log.w(TAG, "RESERVE_DISCOVERY_CANCELLED retryAt=$nextReserveDiscoveryAt")
+                }
                 Log.i(TAG, "SCHEDULED_TASK_CANCELLED key=$key")
             } catch (error: Exception) {
                 if (key == "GENERAL_SCAN" && running) {
@@ -1329,6 +1334,7 @@ class ConfigTestScheduler(
                     Log.e(TAG, "SCHEDULED_TASK_FAILED key=$key", error)
                 }
             } finally {
+                if (key == "RESERVE_DISCOVERY") reserveDiscoveryScheduled = false
                 synchronized(schedulingLock) {
                     scheduledKeys.remove(key)
                 }
