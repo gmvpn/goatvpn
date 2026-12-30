@@ -25,6 +25,7 @@ class DynamicResourcePressureController(context: Context) {
         val thermalStatus: Int,
         val processCpuRatio: Double,
         val generalConcurrency: Int,
+        val idleWorkerShutdownMs: Long,
         val allowGeneral: Boolean,
         val allowThreeWay: Boolean
     )
@@ -122,6 +123,11 @@ class DynamicResourcePressureController(context: Context) {
             Level.CONSTRAINED -> 1
             Level.CRITICAL -> 0
         }
+        val idleWorkerShutdownMs = when (next) {
+            Level.NORMAL -> 60_000L
+            Level.CONSTRAINED -> 15_000L
+            Level.CRITICAL -> 0L
+        }
         val allowThreeWay = next == Level.NORMAL &&
             available >= 820L * MIB && ratio >= 0.19 &&
             pssBytes <= 480L * MIB &&
@@ -133,6 +139,7 @@ class DynamicResourcePressureController(context: Context) {
             availableMemoryRatio = ratio, appPssBytes = pssBytes,
             heapUsedRatio = heapRatio, thermalStatus = thermal,
             processCpuRatio = cpuRatio, generalConcurrency = generalConcurrency,
+            idleWorkerShutdownMs = idleWorkerShutdownMs,
             allowGeneral = next != Level.CRITICAL, allowThreeWay = allowThreeWay
         )
     }
