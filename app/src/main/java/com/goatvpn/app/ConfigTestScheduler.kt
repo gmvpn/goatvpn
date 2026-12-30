@@ -844,7 +844,7 @@ class ConfigTestScheduler(
         )
         val connectivity = service.getSystemService(ConnectivityManager::class.java)
         val vpnNetworks = connectivity?.allNetworks?.filter { candidate ->
-            connectivity.getNetworkCapabilities(candidate)
+            connectivity?.getNetworkCapabilities(candidate)
                 ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
         }.orEmpty()
         val activeNetworkHandle = connectivity?.activeNetwork
