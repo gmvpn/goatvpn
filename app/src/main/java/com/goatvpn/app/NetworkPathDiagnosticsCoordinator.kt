@@ -1,7 +1,6 @@
 package com.goatvpn.app
 
 import org.json.JSONObject
-import java.util.UUID
 
 /**
  * Retired IPv4/IPv6 path diagnostics API.
