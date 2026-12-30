@@ -21,6 +21,7 @@ object GoatTestTopologyFactory {
             ),
             generalConcurrencyLimit = { pressure.snapshot().generalConcurrency },
             idleWorkerShutdownDelayMs = { pressure.snapshot().idleWorkerShutdownMs },
+            isCriticalResourcePressure = { pressure.snapshot().level == DynamicResourcePressureController.Level.CRITICAL },
             canRunGeneral = { pressure.snapshot().allowGeneral },
             canRunThreeWay = { pressure.snapshot().allowThreeWay }
         )
