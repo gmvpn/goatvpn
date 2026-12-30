@@ -1063,9 +1063,16 @@ class GoatVpnService : VpnService() {
         val validSpeed = downloadSpeed != null &&
             downloadSpeed.isFinite() &&
             downloadSpeed >= TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS
-        val normalEligibility = eligibleStatus && validSpeed
-        val bootstrapEligibility = allowBootstrapSwitch && eligibleStatus && validSpeed
-        val persistedCandidateEligibility = isSavedActiveCandidate && eligibleStatus && validSpeed
+        val fullPassEligible = TestSpeedPolicy.isFullRolePass(
+            status = testStatus,
+            downloadSpeedKbps = downloadSpeed,
+            failed = false,
+            inconclusive = false,
+            cancelled = false
+        )
+        val normalEligibility = fullPassEligible
+        val bootstrapEligibility = allowBootstrapSwitch && fullPassEligible
+        val persistedCandidateEligibility = isSavedActiveCandidate && fullPassEligible
 
         if (isSavedActiveCandidate && !persistedCandidateEligibility) {
             DiagnosticLogger.record(
