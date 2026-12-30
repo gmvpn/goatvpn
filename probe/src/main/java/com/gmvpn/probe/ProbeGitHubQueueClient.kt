@@ -186,7 +186,10 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
         val marker = "<!-- GMVPN_SCHEDULER_STATUS_REFRESH "
         val pending = (0 until openRequests.length()).mapNotNull { openRequests.optJSONObject(it) }
             .filter { it.optJSONObject("pull_request") == null }
-            .filter { it.optString("body").contains(marker) }
+            .filter {
+                val body = it.optString("body")
+                body.contains(marker) || body.contains("<!-- GMVPN_FORCE_RUN_REQUEST ")
+            }
         val recent = pending.firstOrNull { issue ->
             val created = parseEpoch(issue.optString("created_at"))
             created <= 0L || now - created < TimeUnit.MINUTES.toMillis(30L)
