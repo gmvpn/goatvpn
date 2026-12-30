@@ -1613,10 +1613,15 @@ class BootstrapManager(
             return GeneralScanResult(configId = candidate.id, networkUnavailable = true)
         }
 
+        val roleState = repository.getBootstrapState()
+        val isManagedRole =
+            candidate.id == service.activeConfigId ||
+                candidate.id == roleState.reserveConfigId
         repository.recordTestResult(
             configId = candidate.id,
             result = result,
-            isGeneralTest = true
+            isGeneralTest = true,
+            protectManagedRole = isManagedRole
         )
         val healthy = isHealthy(result)
         Log.i(TAG, "GENERAL_SCAN_RESULT id=${candidate.id} status=${result.status} healthy=$healthy")
@@ -1624,9 +1629,13 @@ class BootstrapManager(
             category = "GENERAL", event = "GENERAL_SCAN_RESULT",
             level = if (healthy) "INFO" else "WARN",
             module = "BootstrapManager", message = result.reason.orEmpty(),
-            fields = mapOf("configId" to candidate.id, "status" to result.status,
+            fields = mapOf(
+                "configId" to candidate.id, "status" to result.status,
                 "speedKbps" to result.downloadSpeedKbps,
-                "directHealthy" to result.directHealthy, "healthy" to healthy)
+                "directHealthy" to result.directHealthy, "healthy" to healthy,
+                "managedRoleCandidate" to isManagedRole,
+                "roleDeletionProtected" to isManagedRole
+            )
         )
         return GeneralScanResult(candidate.id, healthy)
     }
