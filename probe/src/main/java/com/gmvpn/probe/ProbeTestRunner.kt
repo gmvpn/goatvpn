@@ -11,7 +11,6 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
-import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -555,28 +554,14 @@ class ProbeTestRunner(
             val requiredTimeoutMs = ProbeSpeedPolicy.hiddifyResultTimeoutMillis(PROXY_SPEED_BYTES)
             val coreWaitTimeoutMs = minOf(requiredTimeoutMs, availableTimeoutMs.coerceAtLeast(1L))
             ProbeCrashLog.mark(appContext, "SPEED_CORE_WAIT_BUDGET id=$diagnosticId requiredMs=$requiredTimeoutMs availableMs=$availableTimeoutMs selectedMs=$coreWaitTimeoutMs network=${networkMetadata()}")
-            // All isolated Core processes share the same physical radio. Serialize
-            // the actual throughput measurement so workers do not divide bandwidth
-            // and report artificially low per-config speeds.
-            val lockFile = java.io.File(appContext.filesDir, "probe-speed-test.lock")
-            RandomAccessFile(lockFile, "rw").use { lockHandle ->
-                val channel = lockHandle.channel
-                val lockWaitStarted = System.nanoTime()
-                ProbeCrashLog.mark(appContext, "SPEED_RADIO_LOCK_WAIT id=$diagnosticId")
-                val radioLock = channel.lock()
-                try {
-                    val lockWaitMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - lockWaitStarted)
-                    ProbeCrashLog.mark(appContext, "SPEED_RADIO_LOCK_ACQUIRED id=$diagnosticId waitMs=$lockWaitMs")
-                    hiddifyProbeCore.downloadSpeedTest(
-                        sizeBytes = PROXY_SPEED_BYTES,
-                        timeoutMillis = coreWaitTimeoutMs,
-                        diagnosticId = diagnosticId
-                    )
-                } finally {
-                    radioLock.release()
-                    ProbeCrashLog.mark(appContext, "SPEED_RADIO_LOCK_RELEASED id=$diagnosticId")
-                }
-            }
+            // Throughput-first policy: do not serialize DownloadTest across worker
+            // processes. Each isolated Hiddify Core worker may measure concurrently.
+            ProbeCrashLog.mark(appContext, "SPEED_CONCURRENT_DOWNLOAD_START id=$diagnosticId workers=3")
+            hiddifyProbeCore.downloadSpeedTest(
+                sizeBytes = PROXY_SPEED_BYTES,
+                timeoutMillis = coreWaitTimeoutMs,
+                diagnosticId = diagnosticId
+            )
         } catch (error: InterruptedException) {
             Thread.currentThread().interrupt()
             throw error
