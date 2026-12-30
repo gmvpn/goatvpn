@@ -24,7 +24,7 @@ class HiddifyProcessCoreWorker(
             shareLink = request.config,
             testType = request.kind,
             isRetry = false,
-            slowThresholdKbps = 0.0,
+            slowThresholdKbps = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS,
             coordinationConfigId = request.configId,
             coordinationLockKey = request.configId
         )
