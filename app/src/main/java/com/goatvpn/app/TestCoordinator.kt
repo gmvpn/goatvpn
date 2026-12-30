@@ -160,6 +160,39 @@ class TestCoordinator(
         }
     }
 
+    /** Preempt only one priority class while preserving lower-cost work. */
+    fun preemptAtPriority(priority: Priority, reason: String) {
+        synchronized(lock) {
+            val removed = queue.filter { it.priority.order == priority.order }
+            queue.removeAll(removed.toSet())
+            removed.forEach {
+                it.result.cancel(CancellationException("$reason:${priority.name}"))
+            }
+            val current = runningTask
+            val preempted = current != null && current.priority.order == priority.order
+            if (preempted) {
+                current?.cancelRequested = true
+                runningAction?.cancel(CancellationException("$reason:${priority.name}"))
+            }
+            if (preempted || removed.isNotEmpty()) {
+                DiagnosticLogger.record(
+                    category = "SCHEDULER",
+                    event = "PRIORITY_CLASS_PREEMPTION",
+                    level = "WARN",
+                    module = "TestCoordinator",
+                    fields = mapOf(
+                        "priority" to priority.name,
+                        "reason" to reason,
+                        "runningTask" to current?.name,
+                        "runningPreempted" to preempted,
+                        "queuedTasksRemoved" to removed.size
+                    )
+                )
+                scheduleDrainLocked()
+            }
+        }
+    }
+
     /**
      * Cross-lane emergency arbitration. Unlike cancelQueuedBelow(), this also
      * interrupts an already running lower-priority General/Three-way action.
