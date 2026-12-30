@@ -43,7 +43,7 @@ class ConfigTestScheduler(
         private const val GENERAL_RETRY_DELAY_MS = 10_000L
         private const val THREE_WAY_COMPARISON_KEY = "THREE_WAY_PERIODIC_COMPARISON"
         private const val ACTIVE_HEALTH_COOLDOWN_MS = 60_000L
-        private const val REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES = 2
+        private const val REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES = 1
         private const val FULL_TEST_BUSY_RETRY_MS = 30_000L
         private const val FULL_TEST_HEALTHY_RECHECK_MS = 60_000L
         private const val FULL_TEST_TRANSIENT_RETRY_MS = 60_000L
@@ -698,9 +698,8 @@ class ConfigTestScheduler(
     }
 
     /**
-     * A single failed lightweight sample is not enough to queue the full test
-     * pipeline. Require two consecutive failures for the same Active while
-     * the direct path is known healthy; any other result resets the streak.
+     * Every non-PASS lightweight result escalates immediately to the authoritative
+     * isolated Full Active test. The lightweight lane never changes roles.
      */
     private fun updateActiveProbeFailureStreak(
         configId: String,
@@ -710,7 +709,7 @@ class ConfigTestScheduler(
             activeProbeFailureConfigId = configId
             activeProbeFailureStreak = 0
         }
-        if (result.status == "FAIL" && result.directHealthy == true) {
+        if (result.status != "PASS") {
             activeProbeFailureStreak++
         } else {
             activeProbeFailureStreak = 0
@@ -858,7 +857,7 @@ class ConfigTestScheduler(
                                 "fullHealthQueued" to (failureStreak >= REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES)
                             )
                         )
-                        if (failureStreak >= REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES) {
+                        if (result.status != "PASS") {
                             synchronized(healthStateLock) {
                                 if (activeProbeFailureConfigId == expectedId) {
                                     activeProbeFailureStreak = 0
@@ -921,7 +920,13 @@ class ConfigTestScheduler(
                                 TAG,
                                 "RESERVE_LIGHTWEIGHT_RESULT id=$expectedId status=${result.status} directHealthy=${result.directHealthy} target=${result.successfulTarget} reason=${result.reason}"
                             )
-                            if (result.isFailed && result.directHealthy == true) {
+                            if (result.status != "PASS") {
+                                DiagnosticLogger.record(
+                                    category = "HEALTH", event = "REVERSE_LIGHTWEIGHT_NON_PASS_ESCALATED",
+                                    level = "WARN", module = "ConfigTestScheduler",
+                                    fields = mapOf("reserveId" to expectedId, "status" to result.status,
+                                        "directHealthy" to result.directHealthy, "reason" to result.reason)
+                                )
                                 launchReserveFullTest(expectedId)
                             }
                         }
@@ -1082,10 +1087,7 @@ class ConfigTestScheduler(
                     priority = TestCoordinator.Priority.ACTIVE_HEALTH
                 ) {
                     if (service.activeConfigId == activeId) {
-                        bootstrapManager.checkActiveHealth(
-                            reason = "LIGHTWEIGHT_PROBE_FAILED",
-                            validateReserveAfterHealthy = false
-                        )
+                        bootstrapManager.checkActiveHealthFullTest(activeId)
                     } else null
                 }
             } catch (cancelled: CancellationException) {
