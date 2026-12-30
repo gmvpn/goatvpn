@@ -822,8 +822,9 @@ class GoatVpnService : VpnService() {
     }
 
     /**
-     * Wait until the live Core is running and its TUN counters can be read.
-     * A running native process alone is not proof that the VPN data plane is ready.
+     * Wait until the expected Hiddify profile is active, its Android TUN is
+     * established, and the official Hiddify outbound/data-plane verification
+     * succeeds. Legacy Xray/TUN counters are deliberately not a readiness gate.
      */
     suspend fun awaitActiveTunnelReady(timeoutMs: Long = 8_000L): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceAtLeast(0L)
@@ -856,9 +857,9 @@ class GoatVpnService : VpnService() {
     }
 
     /**
-     * Takes an atomic snapshot of the main Core counters around an Active Health
-     * request. The TUN inbound and Xray outbound counters are independent
-     * observation points for confirming that the request crossed the VPN path.
+     * Legacy diagnostic hook retained for compatibility. Active Lightweight no
+     * longer depends on Xray counters; route proof comes from verified Hiddify
+     * TUN readiness followed by a real unbound app-socket transfer.
      */
     suspend fun captureActiveTunnelTrafficSnapshot(): ActiveTunnelTrafficSnapshot? = null
 
