@@ -479,6 +479,13 @@ class ProbeForegroundService : Service() {
 
         val latch = CountDownLatch(remaining)
         val aborted = AtomicBoolean(false)
+        fun abortQueue() {
+            if (aborted.compareAndSet(false, true)) {
+                pending.clear()
+                stopWorkerServices(cancel = true)
+                while (latch.count > 0L) latch.countDown()
+            }
+        }
         fun checkpoint() {
             val ordered = orderedResults(configs.size, completed)
             val ids = JSONArray()
@@ -490,7 +497,11 @@ class ProbeForegroundService : Service() {
         lateinit var dispatch: (String) -> Unit
         dispatch = { workerId ->
             synchronized(lock) {
-                if (aborted.get() || !shouldContinue()) return@synchronized
+                if (aborted.get()) return@synchronized
+                if (!shouldContinue()) {
+                    abortQueue()
+                    return@synchronized
+                }
                 if (assignments.containsKey(workerId)) return@synchronized
                 val index = pending.pollFirst() ?: return@synchronized
                 val config = configs[index]
@@ -524,7 +535,7 @@ class ProbeForegroundService : Service() {
                         latch.countDown()
                     }
                     ProbeCrashLog.recordException(this, "PROBE_DYNAMIC_WORKER_START_FAILED worker=${workerId} runId=${runId}", error)
-                    if (shouldContinue()) dispatch(workerId) else aborted.set(true)
+                    if (shouldContinue()) dispatch(workerId) else abortQueue()
                 }
             }
         }
@@ -564,10 +575,7 @@ class ProbeForegroundService : Service() {
                     if (shouldContinue()) {
                         dispatch(workerId)
                     } else {
-                        aborted.set(true)
-                        pending.clear()
-                        stopWorkerServices(cancel = true)
-                        while (latch.count > 0L) latch.countDown()
+                        abortQueue()
                     }
                 }
             }
