@@ -242,8 +242,16 @@ class ProbeForegroundService : Service() {
                             { checkBackendSchedulerOnce() }, 0, 60, TimeUnit.SECONDS
                         )
                     }
-                    broadcastStatus(true, "GitHub connected — scheduler watchdog 60s; Probe queue poll 30s")
-                    updateNotification("GitHub control plane connected")
+                    val coreReady = runner?.canRunTests() == true
+                    broadcastStatus(
+                        coreReady,
+                        if (coreReady) {
+                            "GitHub connected; Hiddify workers ready — scheduler watchdog 60s, queue poll 30s"
+                        } else {
+                            "GitHub control plane connected; Hiddify workers initializing — scheduler watchdog active"
+                        }
+                    )
+                    updateNotification(if (coreReady) "GitHub connected — Probe ready" else "GitHub connected — Hiddify initializing")
                 } catch (error: Exception) {
                     ProbeCrashLog.recordException(this, "GITHUB_CONTROL_PLANE_VALIDATION_FAILED", error)
                     broadcastStatus(false, "GitHub connection validation failed: ${error.message ?: error.javaClass.simpleName}")
