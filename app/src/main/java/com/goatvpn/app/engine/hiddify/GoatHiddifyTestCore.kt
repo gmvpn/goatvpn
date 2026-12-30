@@ -464,6 +464,10 @@ internal class GoatHiddifyTestCore(
                     false
                 } ?: false
             } catch (error: Exception) {
+                if (error is java.util.concurrent.CancellationException ||
+                    error is InterruptedException || Thread.currentThread().isInterrupted) {
+                    throw error
+                }
                 DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_STATUS_STREAM_FAILED_RECONCILED",
                     level = "WARN", module = TAG, message = error.message.orEmpty(),
                     fields = mapOf("lifecycleState" to lifecycleState?.name, "socksReady" to isSocksReady(mixedPort)))
