@@ -4,12 +4,10 @@ import org.json.JSONObject
 import java.util.UUID
 
 /**
- * Runs the same IPv4/IPv6 DNS -> TCP -> TLS -> HTTP matrix over each real
- * application route. Paths execute sequentially so the isolated native
- * Xray instances are never overlapped or replaced.
+ * Retired IPv4/IPv6 path diagnostics API.
  *
- * This is an explicit diagnostic API only; results do not feed health,
- * config ranking, acceptance thresholds, or automatic switching.
+ * The coordinator remains as a source-compatible fail-closed entry point;
+ * no network-family tests are executed by this class.
  */
 class NetworkPathDiagnosticsCoordinator(
     private val healthClient: XrayHealthClient,
