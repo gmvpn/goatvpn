@@ -48,20 +48,8 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URL
-import java.util.concurrent.ConcurrentHashMap
 
 class GoatVpnService : VpnService() {
-    private data class PhysicalIpFamilyCapability(
-        val ipv4Reachable: Boolean,
-        val ipv6Reachable: Boolean
-    ) {
-        val preferredFamily: String
-            get() = IpFamilyPolicy.preferredFamily(ipv4Reachable, ipv6Reachable)
-    }
-
-    private val physicalIpFamilyCapabilityCache =
-        ConcurrentHashMap<Long, Pair<Long, PhysicalIpFamilyCapability>>()
-
     companion object {
                 
         const val CHANNEL_ID = "goatvpn_channel"
@@ -126,7 +114,10 @@ class GoatVpnService : VpnService() {
     }
 
     private var tunInterface: ParcelFileDescriptor? = null
-    private var connectionStarted = false
+    @Volatile private var connectionStarted = false
+    private val startupRecoveryLock = Any()
+    @Volatile private var startupRecoveryRequired = false
+    @Volatile private var startupRecoveryInFlight = false
 
     private val physicalNetworkLock = Any()
     @Volatile private var preferredPhysicalNetwork: Network? = null
@@ -503,54 +494,9 @@ class GoatVpnService : VpnService() {
         }.sortedBy { it.second }.map { it.first }
     }
 
-    private fun probePhysicalIpFamily(network: Network): PhysicalIpFamilyCapability {
-        val now = SystemClock.elapsedRealtime()
-        physicalIpFamilyCapabilityCache[network.networkHandle]?.let { cached ->
-            if (now - cached.first < 30_000L) return cached.second
-        }
-
-        fun probe(address: String): Boolean = runCatching {
-            val target = InetAddress.getByName(address)
-            network.socketFactory.createSocket().use { socket ->
-                socket.connect(InetSocketAddress(target, 443), 1_200)
-            }
-            true
-        }.getOrDefault(false)
-
-        // Do not let one resolver anycast address decide whether an entire
-        // address family is usable. Carrier routes may block one provider while
-        // another global endpoint remains reachable.
-        val ipv4ProbeTargets = listOf("1.1.1.1", "8.8.8.8")
-        val ipv6ProbeTargets = listOf("2606:4700:4700::1111", "2001:4860:4860::8888")
-        val capability = PhysicalIpFamilyCapability(
-            ipv4Reachable = ipv4ProbeTargets.any(::probe),
-            ipv6Reachable = ipv6ProbeTargets.any(::probe)
-        )
-        physicalIpFamilyCapabilityCache[network.networkHandle] = now to capability
-        DiagnosticLogger.record(
-            category = "DNS",
-            event = "PHYSICAL_IP_FAMILY_CAPABILITY_PROBED",
-            module = "GoatVpnService",
-            fields = mapOf(
-                "networkHandle" to network.networkHandle,
-                "ipv4Reachable" to capability.ipv4Reachable,
-                "ipv6Reachable" to capability.ipv6Reachable,
-                "preferredFamily" to capability.preferredFamily,
-                "ipv4ProbeTargets" to ipv4ProbeTargets,
-                "ipv6ProbeTargets" to ipv6ProbeTargets,
-                "probePolicy" to "ANY_TARGET_TCP_443",
-                "probeTargetPort" to 443,
-                "cacheTtlMs" to 30_000
-            )
-        )
-        return capability
-    }
-
     private fun selectPhysicalIpFamily(): String {
-        // Hiddify's default policy separates the core's bootstrap lookups from
-        // client DNS: resolve proxy and DNS endpoint hostnames on both families
-        // (IPv4 preferred), keep client DNS IPv4-only by default, and use a
-        // dual-stack TUN to capture IPv6 literals without physical-network leakage.
+        // Keep the Hiddify production path dual-stack. No separate IPv4/IPv6
+        // reachability test is run or used to gate connection eligibility.
         DiagnosticLogger.record(
             category = "DNS",
             event = "IP_FAMILY_POLICY_SELECTED",
@@ -558,14 +504,13 @@ class GoatVpnService : VpnService() {
             fields = mapOf(
                 "selectedPolicy" to IpFamilyPolicy.AUTO,
                 "bootstrapIpFamily" to IpFamilyPolicy.AUTO,
-                "applicationDnsFamily" to IpFamilyPolicy.IPV4,
-                "mode" to "HIDDIFY_DEFAULT_IPV4_CLIENTS_DUAL_STACK_CORE",
+                "applicationDnsFamily" to IpFamilyPolicy.AUTO,
+                "mode" to "DUAL_STACK_NO_FAMILY_PROBES",
                 "tunIpv4Enabled" to true,
                 "tunIpv6Enabled" to supportsIpv6Tun(),
                 "ipv6Blocked" to false,
-                "ipv6CapturedByTun" to supportsIpv6Tun(),
-                "clientDnsIpv6Disabled" to true,
-                "coreHappyEyeballs" to true
+                "coreHappyEyeballs" to true,
+                "familyReachabilityProbe" to false
             )
         )
         return IpFamilyPolicy.AUTO
@@ -577,11 +522,8 @@ class GoatVpnService : VpnService() {
         val candidates = physicalNetworkCandidates(manager)
 
         for (network in candidates) {
-            val capability = probePhysicalIpFamily(network)
-            // AUTO is the Hiddify core policy: resolve both A and AAAA,
-            // order IPv4 first, and let Happy Eyeballs use IPv6 when it works.
-            // Do not collapse the answer set to the physical link's preferred
-            // family; that would remove the alternate path before the proxy dial.
+            // AUTO resolves both A and AAAA; Hiddify's Happy Eyeballs dialer
+            // chooses the usable path without a separate family reachability test.
             val resolverFamily = family
             val result = PhysicalDnsResolver.resolve(hostname, resolverFamily, network)
             val addresses = result.addresses.filter { address ->
@@ -604,8 +546,7 @@ class GoatVpnService : VpnService() {
                         "hostname" to hostname,
                         "family" to family,
                         "resolverFamily" to resolverFamily,
-                        "ipv4Reachable" to capability.ipv4Reachable,
-                        "ipv6Reachable" to capability.ipv6Reachable,
+                        "familyReachabilityProbe" to false,
                         "network" to network.toString(),
                         "source" to result.source,
                         "addressCount" to addresses.size
@@ -1117,7 +1058,9 @@ class GoatVpnService : VpnService() {
             allowPersistedCandidate && previousBootstrapState?.activeConfigId == candidate.id
         val testStatus = candidate.lastOverallTestStatus
         val downloadSpeed = candidate.downloadSpeedKbps
-        val eligibleStatus = testStatus == "PASS" || testStatus == "SLOW"
+        // Active promotion/restoration is exclusively authorized by a full
+        // PASS. SLOW is useful for General ranking but is never role-eligible.
+        val eligibleStatus = testStatus.equals("PASS", ignoreCase = true)
         val validSpeed = downloadSpeed != null &&
             downloadSpeed.isFinite() &&
             downloadSpeed >= TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS
@@ -1135,7 +1078,7 @@ class GoatVpnService : VpnService() {
                     "configId" to candidate.id,
                     "historicalStatus" to testStatus,
                     "historicalDownloadKbps" to downloadSpeed,
-                    "reason" to "PERSISTED_ACTIVE_NOT_PASS_OR_SLOW"
+                    "reason" to "PERSISTED_ACTIVE_NOT_FULL_PASS"
                 )
             )
         }
@@ -1606,6 +1549,14 @@ class GoatVpnService : VpnService() {
             notification
         )
 
+        // A previous startup may have retained a native Core because shutdown
+        // could not be confirmed. Never start a second Core/TUN over it; retry
+        // serialized cleanup first, then ask Android to deliver a fresh start.
+        if (startupRecoveryRequired) {
+            scheduleFailedStartupRecovery()
+            return START_STICKY
+        }
+
         // Restore the actual service state on repeated start commands. A stale
         // Activity must not downgrade a working tunnel to STARTING.
         val reportedStatus = if (
@@ -1838,14 +1789,16 @@ class GoatVpnService : VpnService() {
                         connectionStarted = false
                         stopSelf()
                     } else {
-                        // Keep this service alive so the native Core retains
-                        // its DialerController/protect callback and can be
-                        // stopped by a later recovery attempt. Do not clear the
-                        // runtime identity or release its TUN underneath it.
+                        // Keep the service, Core identity and TUN alive until
+                        // native shutdown is positively confirmed. A bounded
+                        // retry is started now; subsequent Start requests can
+                        // resume it if the native runtime remains unavailable.
+                        startupRecoveryRequired = true
                         Log.e(
                             "GoatVPN",
-                            "VPN_START_FAILURE_CLEANUP_UNCONFIRMED; serviceRetained=true"
+                            "VPN_START_FAILURE_CLEANUP_UNCONFIRMED; serviceRetained=true recoveryScheduled=true"
                         )
+                        scheduleFailedStartupRecovery()
                     }
                 }
             }
@@ -1855,6 +1808,68 @@ class GoatVpnService : VpnService() {
         // recreate the service so the TUN/Core can be rebuilt from persisted roles.
         // Explicit user disconnect still returns START_NOT_STICKY above.
         return START_STICKY
+    }
+
+    private fun scheduleFailedStartupRecovery() {
+        synchronized(startupRecoveryLock) {
+            if (startupRecoveryInFlight || !startupRecoveryRequired) return
+            startupRecoveryInFlight = true
+        }
+        serviceScope.launch {
+            try {
+                repeat(3) { attempt ->
+                    val scheduler = configTestScheduler
+                    scheduler?.stop()
+                    val schedulerStopped = withTimeoutOrNull(2_500L) {
+                        scheduler?.awaitStopped()
+                        true
+                    } ?: false
+                    val coreStopped = schedulerStopped && stopHiddifyCoreSafely()
+                    DiagnosticLogger.record(
+                        category = "VPN",
+                        event = "STARTUP_FAILURE_RECOVERY_ATTEMPT",
+                        level = if (coreStopped) "INFO" else "WARN",
+                        module = "GoatVpnService",
+                        fields = mapOf(
+                            "attempt" to (attempt + 1),
+                            "schedulerStopped" to schedulerStopped,
+                            "coreStopped" to coreStopped
+                        )
+                    )
+                    if (coreStopped) {
+                        configTestScheduler = null
+                        hiddifyTestClient?.disconnect()
+                        hiddifyTestClient = null
+                        configRepository = null
+                        activeConfig = null
+                        activeConfigId = null
+                        releaseTunInterface()
+                        connectionStarted = false
+                        startupRecoveryRequired = false
+                        broadcastStatus(STATUS_STARTING)
+                        val restartIntent = Intent(this@GoatVpnService, GoatVpnService::class.java)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(restartIntent)
+                        } else {
+                            startService(restartIntent)
+                        }
+                        DiagnosticLogger.record(
+                            category = "VPN",
+                            event = "STARTUP_FAILURE_RECOVERY_COMPLETED_RESTART_REQUESTED",
+                            module = "GoatVpnService",
+                            fields = mapOf("tunReleased" to (tunInterface == null))
+                        )
+                        return@launch
+                    }
+                    if (attempt < 2) delay(2_000L)
+                }
+                Log.e("GoatVPN", "STARTUP_FAILURE_RECOVERY_RETRIES_EXHAUSTED; waitingForNextStart=true")
+            } finally {
+                synchronized(startupRecoveryLock) {
+                    startupRecoveryInFlight = false
+                }
+            }
+        }
     }
 
     override fun onRevoke() {
