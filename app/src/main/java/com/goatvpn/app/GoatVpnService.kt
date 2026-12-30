@@ -1756,10 +1756,6 @@ class GoatVpnService : VpnService() {
 
                     val schedulerToStop = configTestScheduler
                     schedulerToStop?.stop()
-                    configTestScheduler = null
-
-                    hiddifyTestClient?.disconnect()
-                    hiddifyTestClient = null
 
                     val schedulerStopped = try {
                         withTimeoutOrNull(2_500L) {
@@ -1771,6 +1767,12 @@ class GoatVpnService : VpnService() {
                     } catch (shutdownError: Exception) {
                         Log.e("GoatVPN", "STARTUP_FAILURE_SCHEDULER_JOIN_FAILED", shutdownError)
                         false
+                    }
+
+                    if (schedulerStopped) {
+                        configTestScheduler = null
+                        hiddifyTestClient?.disconnect()
+                        hiddifyTestClient = null
                     }
 
                     val coreStopped = if (schedulerStopped) {
