@@ -110,6 +110,7 @@ class ConfigTestScheduler(
 
     @Volatile
     private var generalScanPending = false
+    @Volatile private var reserveDiscoveryScheduled = false
 
     private var nextInitialBootstrapAt = 0L
     private var nextReserveDiscoveryAt = 0L
@@ -367,14 +368,34 @@ class ConfigTestScheduler(
                     }
                 } else {
                     if (state.reserveConfigId.isNullOrBlank()) {
-                        if (now >= nextReserveDiscoveryAt) {
+                        if (now >= nextReserveDiscoveryAt && !reserveDiscoveryScheduled) {
                             nextReserveDiscoveryAt = now + RESERVE_DISCOVERY_RETRY_MS
-                            submitTask(
+                            // Mark pending before dispatch so General cannot race
+                            // Reserve discovery and test the same candidate.
+                            reserveDiscoveryScheduled = true
+                            val accepted = submitTask(
                                 key = "RESERVE_DISCOVERY",
                                 priority = TestCoordinator.Priority.RESERVE_DISCOVERY
                             ) {
-                                bootstrapManager.discoverReserve()
+                                try {
+                                    val assigned = bootstrapManager.discoverReserve()
+                                    if (!assigned &&
+                                        repository.getBootstrapState().reserveConfigId.isNullOrBlank()
+                                    ) {
+                                        nextReserveDiscoveryAt =
+                                            System.currentTimeMillis() + GENERAL_RETRY_DELAY_MS
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    // Foreground VPN startup may preempt maintenance;
+                                    // retry promptly instead of waiting three minutes.
+                                    nextReserveDiscoveryAt =
+                                        System.currentTimeMillis() + GENERAL_RETRY_DELAY_MS
+                                    throw cancelled
+                                } finally {
+                                    reserveDiscoveryScheduled = false
+                                }
                             }
+                            if (!accepted) reserveDiscoveryScheduled = false
                         }
                     }
                 }
@@ -413,7 +434,9 @@ class ConfigTestScheduler(
                     generalScanPending = true
                 }
 
-                if (generalScanPending && !activeId.isNullOrBlank()) {
+                if (generalScanPending && !activeId.isNullOrBlank() &&
+                    !reserveDiscoveryScheduled
+                ) {
                     queueGeneralScan()
                 }
 

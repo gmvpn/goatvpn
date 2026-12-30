@@ -17,8 +17,11 @@ class XrayTestWorkerAService : XrayTestService() {
 /** Pool worker B; process and local ports are exclusive to this Core. */
 class XrayTestWorkerBService : XrayTestService() {
     override val testCoreName = "hiddify-worker-b"
-    override val testSocksPort = 12336
-    override val testHttpPort = 16759
+    // 12336/16759 are reserved by the separate Probe app's Hiddify Core.
+    // Android loopback ports are shared across app processes, so the two apps
+    // must not claim the same listener ports.
+    override val testSocksPort = 12339
+    override val testHttpPort = 16762
 }
 
 /** Pool worker C; process and local ports are exclusive to this Core. */

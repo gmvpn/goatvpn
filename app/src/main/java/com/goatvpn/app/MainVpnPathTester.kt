@@ -34,12 +34,14 @@ class MainVpnPathTester(
             connectivity.getNetworkCapabilities(candidate)
                 ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
         }
+        // A VPN Network is not a physical Network that an app can bind
+        // sockets to directly. Confirm it is Android's default route, then let
+        // URLConnection follow that route through the VPN without bindSocket().
         val defaultNetwork = connectivity.activeNetwork
         val network = defaultNetwork?.takeIf { it in vpnNetworks }
-            ?: vpnNetworks.singleOrNull()
             ?: return@withContext inconclusive(
                 if (vpnNetworks.isEmpty()) "VPN_NETWORK_UNAVAILABLE"
-                else "VPN_NETWORK_AMBIGUOUS:${vpnNetworks.size}"
+                else "VPN_NOT_DEFAULT_NETWORK"
             )
         val capabilities = connectivity.getNetworkCapabilities(network)
         if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) {
@@ -53,8 +55,8 @@ class MainVpnPathTester(
         }
         var connection: HttpURLConnection? = null
         try {
-            connection = (network.openConnection(URL("https://speed.cloudflare.com/__down?bytes=$expectedBytes"))
-                as HttpURLConnection).apply {
+            connection = (URL("https://speed.cloudflare.com/__down?bytes=$expectedBytes")
+                .openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8_000
                 readTimeout = 15_000
                 requestMethod = "GET"
@@ -71,7 +73,8 @@ class MainVpnPathTester(
                     received += count
                 }
             }
-            val networkStillVpn = network in connectivity.allNetworks &&
+            val networkStillVpn = connectivity.activeNetwork == network &&
+                network in connectivity.allNetworks &&
                 connectivity.getNetworkCapabilities(network)
                     ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
             if (!networkStillVpn) {

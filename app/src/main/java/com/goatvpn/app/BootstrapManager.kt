@@ -44,6 +44,7 @@ class BootstrapManager(
     // Reserve candidate IDs before dispatch so concurrent General batches cannot
     // accidentally send the same config to two worker processes.
     private val generalCandidateReservations = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val reserveDiscoveryInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private data class RankedMeasurement(
         val config: ConfigEntity,
@@ -980,6 +981,24 @@ class BootstrapManager(
     suspend fun discoverReserve(
         excludedIds: Set<String> = emptySet()
     ): Boolean {
+        if (!reserveDiscoveryInProgress.compareAndSet(false, true)) {
+            DiagnosticLogger.record(
+                category = "RESERVE", event = "RESERVE_DISCOVERY_SKIPPED",
+                level = "WARN", module = "BootstrapManager",
+                fields = mapOf("reason" to "ALREADY_IN_PROGRESS")
+            )
+            return false
+        }
+        return try {
+            discoverReserveInternal(excludedIds)
+        } finally {
+            reserveDiscoveryInProgress.set(false)
+        }
+    }
+
+    private suspend fun discoverReserveInternal(
+        excludedIds: Set<String>
+    ): Boolean {
         val activeId = service.activeConfigId
         DiagnosticLogger.record(
             category = "RESERVE", event = "RESERVE_DISCOVERY_STARTED",
@@ -1499,9 +1518,24 @@ class BootstrapManager(
             fields = mapOf("maxCandidates" to maxCandidates,
                 "workerPoolCapacity" to 2, "selectionMode" to "RESERVE_BEFORE_DISPATCH")
         )
+        if (reserveDiscoveryInProgress.get()) {
+            DiagnosticLogger.record(
+                category = "GENERAL", event = "GENERAL_BATCH_DEFERRED",
+                level = "INFO", module = "BootstrapManager",
+                fields = mapOf("reason" to "RESERVE_DISCOVERY_IN_PROGRESS")
+            )
+            return listOf(GeneralScanResult(networkUnavailable = true))
+        }
+        val roleState = repository.getBootstrapState()
+        val managedRoleIds = setOfNotNull(
+            service.activeConfigId,
+            roleState.activeConfigId,
+            roleState.reserveConfigId
+        )
         val cutoff = System.currentTimeMillis() - GENERAL_RETEST_INTERVAL_MS
         val candidates = dao.getGeneralTestCandidates(cutoff)
             .asSequence()
+            .filter { it.id !in managedRoleIds }
             .filter { repository.isSupportedConfig(it.config) }
             .filter { !ConfigFullTestRegistry.isInFlight(it.id) }
             .filter { generalCandidateReservations.add(it.id) }
