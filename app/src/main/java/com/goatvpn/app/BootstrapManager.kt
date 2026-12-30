@@ -831,7 +831,9 @@ class BootstrapManager(
 
             consecutiveNetworkUnknownCandidates = 0
             persistLocalOutcome(candidate.id, result)
-            if (!isHealthy(result)) continue
+            // Recovery candidates are managed-role promotions, not General
+            // observations: only a full PASS can become Active.
+            if (!isFullRolePass(result)) continue
 
             val switched = switchAndVerify(
                 candidate = dao.getConfigById(candidate.id) ?: candidate,
@@ -1647,7 +1649,7 @@ class BootstrapManager(
             val status = config.lastOverallTestStatus?.uppercase()
             val speed = config.downloadSpeedKbps
             return now - testedAt in 0..GENERAL_RETEST_INTERVAL_MS &&
-                (status == "PASS" || status == "SLOW") &&
+                status == "PASS" &&
                 speed != null && speed.isFinite() && speed >= MINIMUM_ACTIVE_SPEED_KBPS
         }
         val activeFresh = hasFreshFullTest(active)
