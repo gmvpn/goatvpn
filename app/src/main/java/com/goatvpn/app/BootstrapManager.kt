@@ -1308,7 +1308,7 @@ class BootstrapManager(
         }
 
         persistLocalOutcome(expectedActiveId, result)
-        if (isHealthy(result)) {
+        if (isFullRolePass(result)) {
             DiagnosticLogger.record(
                 category = "ACTIVE", event = "ACTIVE_FULL_TEST_PASSED_ROLE_PRESERVED",
                 module = "BootstrapManager",
@@ -1333,7 +1333,7 @@ class BootstrapManager(
      * the direct path was healthy. This intentionally does not run an Active
      * comparison when the Reserve Full Test passes: the role remains unchanged.
      *
-     * A network-unknown Full Test is not evidence against the Reserve.
+     * Any non-PASS Full Test starts Reverse recovery; cancellation/stale results do not.
      */
     suspend fun checkReserveHealthFullTest(
         expectedReserveId: String
@@ -1379,7 +1379,7 @@ class BootstrapManager(
         }
 
         persistLocalOutcome(expectedReserveId, result)
-        if (isHealthy(result)) {
+        if (isFullRolePass(result)) {
             Log.i(
                 TAG,
                 "RESERVE_FULL_TEST_PASSED keepReserve=true id=$expectedReserveId status=${result.status} speed=${result.downloadSpeedKbps}"
@@ -2574,7 +2574,17 @@ class BootstrapManager(
         )
     }
 
-    // Active/Reserve require a conclusive result and at least 40 KB/s.
+    // Full role health requires the exact PASS verdict plus the minimum throughput.
+    private fun isFullRolePass(result: XrayTestResult): Boolean =
+        result.status.equals("PASS", ignoreCase = true) &&
+            !result.isFailed &&
+            !result.isInconclusive &&
+            !result.isCancelled &&
+            result.downloadSpeedKbps?.let {
+                it.isFinite() && it >= MINIMUM_ACTIVE_SPEED_KBPS
+            } == true
+
+    // General candidate ranking may still distinguish PASS/SLOW by measured speed.
     private fun isHealthy(result: XrayTestResult): Boolean =
         !result.isFailed &&
             !result.isInconclusive &&
