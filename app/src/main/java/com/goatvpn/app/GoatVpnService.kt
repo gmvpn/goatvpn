@@ -495,25 +495,24 @@ class GoatVpnService : VpnService() {
     }
 
     private fun selectPhysicalIpFamily(): String {
-        // Keep the Hiddify production path dual-stack. No separate IPv4/IPv6
-        // reachability test is run or used to gate connection eligibility.
+        // Keep the existing IPv4-only Hiddify profile policy. Public IPv4/IPv6
+        // reachability probes are retired and never gate config health or roles.
         DiagnosticLogger.record(
             category = "DNS",
             event = "IP_FAMILY_POLICY_SELECTED",
             module = "GoatVpnService",
             fields = mapOf(
-                "selectedPolicy" to IpFamilyPolicy.AUTO,
-                "bootstrapIpFamily" to IpFamilyPolicy.AUTO,
-                "applicationDnsFamily" to IpFamilyPolicy.AUTO,
-                "mode" to "DUAL_STACK_NO_FAMILY_PROBES",
+                "selectedPolicy" to IpFamilyPolicy.IPV4,
+                "bootstrapIpFamily" to IpFamilyPolicy.IPV4,
+                "applicationDnsFamily" to IpFamilyPolicy.IPV4,
+                "mode" to "IPV4_ONLY_NO_FAMILY_PROBES",
                 "tunIpv4Enabled" to true,
-                "tunIpv6Enabled" to supportsIpv6Tun(),
-                "ipv6Blocked" to false,
-                "coreHappyEyeballs" to true,
+                "tunIpv6KernelSupported" to supportsIpv6Tun(),
+                "ipv6BlockedByProfilePolicy" to true,
                 "familyReachabilityProbe" to false
             )
         )
-        return IpFamilyPolicy.AUTO
+        return IpFamilyPolicy.IPV4
     }
 
     private fun resolveProxyHostOnPhysicalNetwork(hostname: String, family: String): List<InetAddress> {
