@@ -24,7 +24,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
- * Runs real Hiddify Core-backed Health and Speed checks.
+ * Runs Hiddify Core-backed Probe measurements. Automatic queue execution is Download-only.
  *
  * The Probe process must already be bound to the verified direct network.
  * No request is allowed to use Android's default route unless the network
@@ -34,14 +34,15 @@ class ProbeTestRunner(
     context: Context,
     private val isNetworkReady: () -> Boolean,
     private val networkMetadata: () -> String = { "{}" },
-    private val isNetworkBindingReady: () -> Boolean = isNetworkReady
+    private val isNetworkBindingReady: () -> Boolean = isNetworkReady,
+    coreInstanceId: String = "main"
 ) {
     private val appContext = context.applicationContext
     private val coreExecutor: ExecutorService = Executors.newSingleThreadExecutor { runnable -> Thread(runnable, "GMVPN-Probe-Core").apply { isDaemon = true } }
     private val corePoisoned: Boolean get() = PROCESS_CORE_POISONED.get() || !hiddifyProbeCore.canRun()
     @Volatile private var healthFailureDetails: String = ""
     private val activeDownloadCall = AtomicReference<Call?>(null)
-    private val hiddifyProbeCore = HiddifyProbeCore(appContext, networkMetadata) { isNetworkBindingReady() }
+    private val hiddifyProbeCore = HiddifyProbeCore(appContext, networkMetadata, { isNetworkBindingReady() }, coreInstanceId)
 
     data class Result(
         val type: String,

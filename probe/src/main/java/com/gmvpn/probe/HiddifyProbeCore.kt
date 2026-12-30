@@ -49,9 +49,15 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal class HiddifyProbeCore(
     context: Context,
     private val networkMetadata: () -> String = { "{}" },
-    private val isNetworkReady: () -> Boolean
+    private val isNetworkReady: () -> Boolean,
+    coreInstanceId: String = "main"
 ) {
     private val app = context.applicationContext
+    private val instanceId = coreInstanceId.lowercase().replace(Regex("[^a-z0-9_-]"), "_").take(24).ifBlank { "main" }
+    private val instanceSlot = when (instanceId) { "worker_1" -> 1; "worker_2" -> 2; "worker_3" -> 3; else -> 0 }
+    private val mixedPort = 12336 + instanceSlot * 100
+    private val clashApiPort = 16759 + instanceSlot * 100
+    private val instanceDirectory = "hiddify-probe-$instanceId"
     @Volatile private var platform: ProbeHiddifyPlatform? = null
     @Volatile private var tempDirectory: File? = null
     @Volatile private var lifecycleRpc: HiddifyCoreLifecycleRpc? = null
@@ -65,8 +71,6 @@ internal class HiddifyProbeCore(
 
     companion object {
         private const val TAG = "GMVPNProbeHiddify"
-        private const val MIXED_PORT = 12336
-        private const val CLASH_API_PORT = 16759
         private const val MODE_GRPC_BACKGROUND_INSECURE = 4
         private val processLock = Any()
         @Volatile private var setupComplete = false
@@ -108,9 +112,9 @@ internal class HiddifyProbeCore(
 
     private fun setupLocked() {
         if (setupComplete) return
-        val base = File(app.filesDir, "hiddify-probe").apply { mkdirs() }
-        val working = File(app.getExternalFilesDir(null) ?: app.filesDir, "hiddify-probe").apply { mkdirs() }
-        val temp = File(app.cacheDir, "hiddify-probe").apply { mkdirs() }
+        val base = File(app.filesDir, instanceDirectory).apply { mkdirs() }
+        val working = File(app.getExternalFilesDir(null) ?: app.filesDir, instanceDirectory).apply { mkdirs() }
+        val temp = File(app.cacheDir, instanceDirectory).apply { mkdirs() }
         tempDirectory = temp
         val memory = ActivityManager.MemoryInfo().also {
             (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(it)
@@ -125,7 +129,7 @@ internal class HiddifyProbeCore(
             debug = false,
             mode = MODE_GRPC_BACKGROUND_INSECURE,
             fixAndroidStack = Build.VERSION.SDK_INT <= 25 || Build.VERSION.SDK_INT >= 28,
-            memoryLimit = memory.totalMem / 4L,
+            memoryLimit = memory.totalMem / (if (instanceSlot == 0) 4L else 12L),
             lowMemory = (app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isLowRamDevice ||
                 memory.totalMem in 1 until (2560L shl 20),
             appVersion = "",
@@ -141,14 +145,14 @@ internal class HiddifyProbeCore(
                 ProbeCrashLog.recordException(app, "HIDDIFY_NATIVE_STDERR_REDIRECT_FAILED", it)
                 Log.w(TAG, "Unable to redirect Hiddify Probe Core stderr", it)
             }
-        coreSetRuntimeOptions(false, MIXED_PORT, CLASH_API_PORT)
+        coreSetRuntimeOptions(false, mixedPort, clashApiPort)
         val adapter = ProbeHiddifyPlatform(app)
         platform = adapter
         try {
             coreSetupWithPlatform(options, adapter.platform)
             val settings = HiddifySettingsPayload.proxy(
-                mixedPort = MIXED_PORT,
-                clashApiPort = CLASH_API_PORT,
+                mixedPort = mixedPort,
+                clashApiPort = clashApiPort,
                 debug = false,
             )
             HiddifyCoreSettingsRpc.apply(options.listen, settings)
@@ -166,7 +170,7 @@ internal class HiddifyProbeCore(
         }
         ProbeCrashLog.mark(
             app,
-            "HIDDIFY_PROBE_SETUP_OK mode=$MODE_GRPC_BACKGROUND_INSECURE tunEnabled=false mixedPort=$MIXED_PORT processBoundToPhysicalNetwork=true"
+            "HIDDIFY_PROBE_SETUP_OK mode=$MODE_GRPC_BACKGROUND_INSECURE tunEnabled=false mixedPort=$mixedPort processBoundToPhysicalNetwork=true"
         )
     }
 
@@ -180,22 +184,22 @@ internal class HiddifyProbeCore(
             .joinToString("") { "%02x".format(it) }
         val currentPath = activeConfigPath
         if (activeSession && activeProfileSha256 == digest && currentPath != null) {
-            check(!coreStopped.get() && isSocksReady(MIXED_PORT)) {
+            check(!coreStopped.get() && isSocksReady(mixedPort)) {
                 poisoned = true
                 "The active Hiddify profile listener is no longer healthy"
             }
             ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_REUSE profileSha256=$digest")
-            return Session(MIXED_PORT, digest, currentPath)
+            return Session(mixedPort, digest, currentPath)
         }
         if (activeSession) {
-            check(!coreStopped.get() && isSocksReady(MIXED_PORT)) {
+            check(!coreStopped.get() && isSocksReady(mixedPort)) {
                 poisoned = true
                 "The active Hiddify Core runtime stopped before profile reload"
             }
         } else {
-            check(!isSocksReady(MIXED_PORT)) {
+            check(!isSocksReady(mixedPort)) {
                 poisoned = true
-                "Hiddify Probe mixed port $MIXED_PORT is occupied without an owned active session"
+                "Hiddify Probe mixed port $mixedPort is occupied without an owned active session"
             }
         }
 
@@ -266,13 +270,13 @@ internal class HiddifyProbeCore(
                 }
             }
 
-            awaitSocksReady(MIXED_PORT, 12L, digest)
+            awaitSocksReady(mixedPort, 12L, digest)
             activeSession = true
             activeConfigPath = candidateFile.absolutePath
             activeProfileSha256 = digest
             if (previousPath != null && previousPath != candidateFile.absolutePath) runCatching { File(previousPath).delete() }
-            ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_ACTIVE profileSha256=$digest mode=${if (hadActiveProfile) "hot-reload-or-fallback" else "initial-start"} mixedPort=$MIXED_PORT")
-            return Session(MIXED_PORT, digest, candidateFile.absolutePath)
+            ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_ACTIVE profileSha256=$digest mode=${if (hadActiveProfile) "hot-reload-or-fallback" else "initial-start"} mixedPort=$mixedPort")
+            return Session(mixedPort, digest, candidateFile.absolutePath)
         } catch (error: ProfileRejectedException) {
             runCatching { candidateFile.delete() }
             ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_PROFILE_REJECTED profileSha256=$digest", error)
@@ -306,7 +310,7 @@ internal class HiddifyProbeCore(
         ) {
             "Hiddify Probe Start rejected: ${response.message_type} ${response.message}"
         }
-        awaitSocksReady(MIXED_PORT, 12L, digest)
+        awaitSocksReady(mixedPort, 12L, digest)
         activeSession = true
     }
 
@@ -330,7 +334,7 @@ internal class HiddifyProbeCore(
                 "Hiddify Probe Stop rejected: ${response.message_type} ${response.message}"
             }
         }.onFailure { ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_PROFILE_SWITCH_STOP_FAILED", it) }.isSuccess
-        val listenerClosed = awaitSocksClosed(MIXED_PORT, 15L)
+        val listenerClosed = awaitSocksClosed(mixedPort, 15L)
         if (listenerClosed) {
             activeSession = false
             coreStopped.set(true)
@@ -533,7 +537,7 @@ internal class HiddifyProbeCore(
             poisoned = false
             return true
         }
-        val runtimeStopped = if (activeSession || isSocksReady(MIXED_PORT)) stopRuntimeKeepingSetupLocked() else true
+        val runtimeStopped = if (activeSession || isSocksReady(mixedPort)) stopRuntimeKeepingSetupLocked() else true
         val closeCallSucceeded = runtimeStopped &&
             runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }
                 .onFailure { ProbeCrashLog.recordException(app, "HIDDIFY_PROBE_CLOSE_CALL_FAILED", it) }.isSuccess

@@ -6,6 +6,9 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
 import android.os.Build
 import android.os.IBinder
 import android.util.Log
@@ -22,6 +25,8 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ConcurrentHashMap
 
 class ProbeForegroundService : Service() {
     private var networkController: ProbeNetworkController? = null
@@ -132,7 +137,7 @@ class ProbeForegroundService : Service() {
     private fun ensureNetwork() {
         val controller = networkController ?: return
         if (controller.isReady()) {
-            broadcastStatus(true, "Direct Internet verified; initializing persistent Hiddify Core")
+            broadcastStatus(true, "Direct Internet verified; preparing isolated Hiddify Core workers")
             updateNotification("Direct Internet verified — initializing Hiddify Core")
             ensureCoreInitialized()
             return
@@ -151,31 +156,23 @@ class ProbeForegroundService : Service() {
         }
     }
 
+    /** Coordinator owns the queue/network; native cores live in isolated workers. */
     private fun ensureCoreInitialized() {
         if (isServiceStopping || !coreInitializationScheduled.compareAndSet(false, true)) return
         try {
             testWorker.execute {
-                val initialized = runner?.initializeCore() == true
-                if (!initialized) {
-                    coreInitializationScheduled.set(false)
-                    broadcastStatus(false, "Hiddify Core initialization failed; Probe queue remains paused")
-                    updateNotification("Hiddify Core initialization failed")
-                    scheduleNetworkRetry()
-                    return@execute
-                }
-                ProbeCrashLog.mark(this, "SERVICE_HIDDIFY_CORE_READY setupPersistent=true")
                 if (isServiceStopping) return@execute
-                broadcastStatus(true, "Persistent Hiddify Core ready — Download-only Probe enabled")
-                updateNotification("Hiddify Core ready — Download-only Probe")
+                ProbeCrashLog.mark(this, "SERVICE_PROBE_ORCHESTRATOR_READY workerProcesses=3 mainCore=lazy")
+                broadcastStatus(true, "Direct Internet verified — three isolated Hiddify workers available")
+                updateNotification("Probe ready — up to 3 configs in parallel")
                 runPendingTest()
                 if (queuePollingEnabled) startQueuePolling()
             }
         } catch (error: java.util.concurrent.RejectedExecutionException) {
             coreInitializationScheduled.set(false)
-            ProbeCrashLog.recordException(this, "SERVICE_CORE_INITIALIZATION_SCHEDULING_FAILED", error)
+            ProbeCrashLog.recordException(this, "SERVICE_ORCHESTRATOR_SCHEDULING_FAILED", error)
         }
     }
-
     /**
      * Reacquire only the explicit network NetworkRequest after a loss or
      * unavailable callback. Never clear the process binding to the default
@@ -273,7 +270,7 @@ class ProbeForegroundService : Service() {
             if (!testRunning.compareAndSet(false, true)) return
             val initialCheckpoint = checkpoint!!
             ProbeCrashLog.mark(this, "PROBE_BATCH_STARTED batch=${job.batchId} configs=${job.configs.size} resumeIndex=${initialCheckpoint.optInt("next_index") + 1}")
-            broadcastStatus(true, "Batch ${initialCheckpoint.optInt("next_index") + 1}/${job.configs.size}: sequential Probe testing")
+            broadcastStatus(true, "Batch ${initialCheckpoint.optInt("next_index") + 1}/${job.configs.size}: three-worker parallel Download-only testing")
             updateNotification("Probe batch ${job.batchId}: ${job.configs.size} configs")
             testWorker.execute {
                 var leaseRenewalTask: ScheduledFuture<*>? = null
@@ -319,90 +316,37 @@ class ProbeForegroundService : Service() {
                         if (leaseRenewalFailed.get()) {
                             throw IllegalStateException("Probe GitHub claim lease could not be renewed; batch checkpoint retained")
                         }
-                        runQueuedManualTests()
-                        if (runner?.canRunTests() != true) throw IllegalStateException("Hiddify Core shutdown is not verified after a queued manual test")
-                        val config = job.configs[nextIndex]
+                        val groupEnd = (nextIndex + WORKER_COUNT).coerceAtMost(job.configs.size)
+                        val group = job.configs.subList(nextIndex, groupEnd)
+                        val groupRunId = java.util.UUID.randomUUID().toString()
                         val started = System.nanoTime()
-                        ProbeCrashLog.mark(this, "PROBE_CONFIG_STARTED batch=${job.batchId} index=${nextIndex + 1}/${job.configs.size} jobId=${config.jobId}")
                         val queueWaitMs = (System.currentTimeMillis() - job.queuedAtEpochMs).coerceAtLeast(0L)
-                        val deadlineNs = started + TimeUnit.SECONDS.toNanos(210)
                         val networkSnapshot = controller.networkMetadataJson()
-                        ProbeCrashLog.mark(this, "PROBE_CONFIG_NETWORK_SNAPSHOT batch=${job.batchId} jobId=${config.jobId} network=$networkSnapshot")
-                        var health: ProbeTestRunner.Result? = null
-                        var speed: ProbeTestRunner.Result? = null
-                        var healthDurationMs: Long? = null
-                        var speedDurationMs: Long? = null
-                        var failure: String? = null
-                        try {
-                            if (!controller.isReady()) throw IllegalStateException("Direct network is not ready")
-                            val remaining = TimeUnit.NANOSECONDS.toMillis(
-                                (deadlineNs - System.nanoTime()).coerceAtLeast(1L)
-                            )
-                            val speedStartedNs = System.nanoTime()
-                            speed = runner?.run("SPEED", config.configLink, remaining)
-                                ?: throw IllegalStateException("Probe runner is unavailable")
-                            speedDurationMs = ((System.nanoTime() - speedStartedNs) / 1_000_000L).coerceAtLeast(0L)
-                            // Automatic Probe eligibility and publication use Download only.
-                            // Health is deliberately not executed and cannot gate this result.
-                            health = null
-                            if (!controller.isSameNetwork(networkSnapshot)) {
-                                val networkFailure = "Direct network changed during Download test; measurement discarded"
-                                speed = speed?.copy(
-                                    status = "INCONCLUSIVE",
-                                    reason = listOfNotNull(speed?.reason, networkFailure).joinToString("; ")
-                                )
-                                failure = networkFailure
+                        ProbeCrashLog.mark(this, "PROBE_PARALLEL_GROUP_STARTED batch=${job.batchId} runId=$groupRunId range=${nextIndex + 1}-$groupEnd/${job.configs.size} workers=${group.size} network=$networkSnapshot")
+                        if (!controller.isReady()) throw IllegalStateException("Direct network is not ready before parallel group")
+                        val groupResults = runParallelConfigGroup(job.batchId, groupRunId, group, networkSnapshot, queueWaitMs)
+                        if (!controller.isSameNetwork(networkSnapshot)) {
+                            groupResults.forEach { item ->
+                                item.put("status", "INCONCLUSIVE").put("speed_status", "INCONCLUSIVE")
+                                    .put("failure_reason", "Coordinator direct network changed during parallel group")
                             }
-                        } catch (error: Exception) {
-                            failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}"
                         }
-                        if (isServiceStopping || Thread.currentThread().isInterrupted) {
-                            throw InterruptedException("Probe stopped during combined config test; current config retained for retry")
+                        groupResults.forEachIndexed { index, result ->
+                            results.put(result)
+                            ProbeCrashLog.mark(this, "PROBE_PARALLEL_WORKER_RESULT batch=${job.batchId} runId=$groupRunId worker=${result.optString(\"worker_id\")} jobId=${group[index].jobId} status=${result.optString(\"status\")} bytes=${result.optLong(\"speed_bytes\")}")
                         }
-                        val healthStatus = "SKIPPED"
-                        val speedStatus = ProbeVerdict.speed(healthStatus, speed?.status)
-                        val overall = speedStatus
-                        val duration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
-                        val failureReason = listOfNotNull(failure, health?.reason, speed?.reason)
-                            .filter { it.isNotBlank() }.distinct().joinToString(" | ")
-                        ProbeCrashLog.mark(this, "PROBE_CONFIG_STAGES batch=${job.batchId} jobId=${config.jobId} mode=DOWNLOAD_ONLY health=SKIPPED speed=$speedStatus speedMs=${speedDurationMs ?: -1L} speedProxyBytes=${speed?.bytesRead ?: 0L} speedKbps=${speed?.speedKbps} directSpeedKbps=${speed?.directSpeedKbps} reason=${failureReason.take(500)}")
-                        val result = JSONObject()
-                            .put("schema_version", if (config.configSha256 != null) 2 else 1)
-                            .put("job_id", config.jobId)
-                            .put("link_hash", config.linkHash)
-                        if (config.configSha256 != null) {
-                            result.put("config_sha256", config.configSha256)
-                        }
-                        result
-                            .put("probe_id", store.probeId())
-                            .put("status", overall)
-                            .put("health_status", healthStatus)
-                            .put("speed_status", speedStatus)
-                            .put("health_bytes", 0L)
-                            .put("speed_kbps", speed?.speedKbps ?: JSONObject.NULL)
-                            .put("speed_bytes", speed?.bytesRead ?: 0L)
-                            .put("direct_speed_kbps", speed?.directSpeedKbps ?: JSONObject.NULL)
-                            .put("health_ttfb_ms", health?.ttfbMs ?: JSONObject.NULL)
-                            .put("speed_ttfb_ms", speed?.ttfbMs ?: JSONObject.NULL)
-                            .put("queue_wait_ms", queueWaitMs)
-                            .put("health_duration_ms", JSONObject.NULL)
-                            .put("speed_duration_ms", speedDurationMs ?: JSONObject.NULL)
-                            .put("duration_ms", duration)
-                            .put("failure_reason", if (failureReason.isBlank()) JSONObject.NULL else failureReason)
-                            .put("network", networkSnapshot)
-                            .put("submitted_at", isoTime(System.currentTimeMillis()))
-                        results.put(result)
-                        nextIndex += 1
+                        nextIndex = groupEnd
+                        val groupDuration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
+                        ProbeCrashLog.mark(this, "PROBE_PARALLEL_GROUP_FINISHED batch=${job.batchId} runId=$groupRunId completed=${group.size} nextIndex=$nextIndex durationMs=$groupDuration")
                         val updated = JSONObject(initialCheckpoint.toString())
                             .put("next_index", nextIndex).put("results", results)
                         store.saveActiveBatch(updated.toString())
+                        val lastGroupStatus = groupResults.lastOrNull()?.optString("status") ?: "INCONCLUSIVE"
                         broadcastStatus(controller.isReady(),
-                            "Batch ${job.batchId}: completed $nextIndex/${job.configs.size} configs; last=$overall")
-                        Log.i(TAG, "PROBE_BATCH_CONFIG_FINISHED batch=${job.batchId} index=$nextIndex/${job.configs.size} result=$result")
-                        ProbeCrashLog.mark(this, "PROBE_BATCH_CONFIG_FINISHED batch=${job.batchId} index=$nextIndex/${job.configs.size} result=$overall health=SKIPPED speed=$speedStatus speedKbps=${speed?.speedKbps} proxyBytes=${speed?.bytesRead} directSpeedKbps=${speed?.directSpeedKbps} durationMs=$duration")
-                        runQueuedManualTests()
+                            "Batch ${job.batchId}: completed $nextIndex/${job.configs.size} configs; last=$lastGroupStatus")
+                        Log.i(TAG, "PROBE_BATCH_GROUP_FINISHED batch=${job.batchId} nextIndex=$nextIndex/${job.configs.size} results=${groupResults}")
+                        ProbeCrashLog.mark(this, "PROBE_BATCH_GROUP_CHECKPOINTED batch=${job.batchId} runId=$groupRunId nextIndex=$nextIndex status=$lastGroupStatus")
                     }
-                    runQueuedManualTests()
                     leaseRenewalTask?.cancel(false)
                     leaseRenewalTask = null
                     if (leaseRenewalFailed.get() || !client.renewClaim(job, store.probeId())) {
@@ -426,6 +370,7 @@ class ProbeForegroundService : Service() {
                 } finally {
                     leaseRenewalTask?.cancel(true)
                     leaseRenewalTask = null
+                    stopWorkerServices()
                     testRunning.set(false)
                     ProbeCrashLog.mark(this, "PROBE_BATCH_WORKER_RELEASED batch=${job.batchId} manualQueueDepth=${pendingManualTests.size}")
                 }
@@ -441,6 +386,174 @@ class ProbeForegroundService : Service() {
             Log.e(TAG, "PROBE_QUEUE_POLL_FAILED", error)
             broadcastStatus(controller.isReady(), "GitHub queue unavailable; retrying: ${error.javaClass.simpleName}")
         }
+    }
+
+
+    private fun runParallelConfigGroup(
+        batchId: String,
+        runId: String,
+        configs: List<ProbeGitHubQueueClient.Config>,
+        networkSnapshot: JSONObject,
+        queueWaitMs: Long
+    ): List<JSONObject> {
+        require(configs.isNotEmpty() && configs.size <= WORKER_COUNT)
+        val workerIds = listOf("worker_1", "worker_2", "worker_3").take(configs.size)
+        val expectedNetwork = JSONObject(networkSnapshot.toString())
+        val received = ConcurrentHashMap<String, JSONObject>()
+        val latch = CountDownLatch(configs.size)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != ACTION_WORKER_RESULT || intent.getStringExtra(EXTRA_WORKER_RUN_ID) != runId) return
+                val workerId = intent.getStringExtra(EXTRA_WORKER_ID).orEmpty()
+                if (workerId !in workerIds) return
+                val workerIndex = workerIds.indexOf(workerId)
+                if (workerIndex < 0) return
+                val config = configs[workerIndex]
+                val parsed = runCatching { JSONObject(intent.getStringExtra(EXTRA_WORKER_PAYLOAD).orEmpty()) }.getOrNull()
+                val reportedNetwork = parsed?.optJSONObject("network")
+                val identityMatches = parsed != null &&
+                    parsed.optString("job_id") == config.jobId &&
+                    parsed.optString("link_hash") == config.linkHash &&
+                    parsed.optString("parallel_run_id") == runId &&
+                    parsed.optString("worker_id") == workerId &&
+                    (config.configSha256 == null || parsed.optString("config_sha256") == config.configSha256)
+                val networkMatches = reportedNetwork != null &&
+                    reportedNetwork.optString("network_id") == expectedNetwork.optString("network_id") &&
+                    reportedNetwork.optString("transport") == expectedNetwork.optString("transport") &&
+                    reportedNetwork.optInt("subscription_id", -1) == expectedNetwork.optInt("subscription_id", -1) &&
+                    reportedNetwork.optBoolean("process_bound") && reportedNetwork.optBoolean("vpn_bypassed")
+                val payload = if (identityMatches && networkMatches) parsed!! else {
+                    workerFailurePayload(workerId, runId, config, queueWaitMs, expectedNetwork,
+                        if (!identityMatches) "Worker result identity did not match the assigned config" else "Worker result network evidence did not match the coordinator network")
+                }
+                if (received.putIfAbsent(workerId, payload) == null) latch.countDown()
+            }
+        }
+        val filter = IntentFilter(ACTION_WORKER_RESULT)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else {
+            @Suppress("DEPRECATION")
+            registerReceiver(receiver, filter)
+        }
+        try {
+            configs.forEachIndexed { index, config ->
+                val workerId = workerIds[index]
+                val component = when (workerId) {
+                    "worker_1" -> ProbeWorkerOneService::class.java
+                    "worker_2" -> ProbeWorkerTwoService::class.java
+                    else -> ProbeWorkerThreeService::class.java
+                }
+                val request = Intent(this, component)
+                    .putExtra(EXTRA_WORKER_ID, workerId)
+                    .putExtra(EXTRA_WORKER_RUN_ID, runId)
+                    .putExtra(EXTRA_WORKER_BATCH_ID, batchId)
+                    .putExtra(EXTRA_WORKER_JOB_ID, config.jobId)
+                    .putExtra(EXTRA_WORKER_LINK_HASH, config.linkHash)
+                    .putExtra(EXTRA_WORKER_CONFIG_SHA256, config.configSha256)
+                    .putExtra(EXTRA_WORKER_PROBE_ID, ProbeSecureStore(this).probeId())
+                    .putExtra(EXTRA_WORKER_CONFIG, config.configLink)
+                    .putExtra(EXTRA_WORKER_NETWORK, expectedNetwork.toString())
+                    .putExtra(EXTRA_WORKER_QUEUE_WAIT_MS, queueWaitMs)
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(request) else startService(request)
+                    ProbeCrashLog.mark(this, "PROBE_WORKER_DISPATCHED batch=$batchId runId=$runId worker=$workerId jobId=${config.jobId}")
+                } catch (error: Exception) {
+                    val failed = workerFailurePayload(workerId, runId, config, queueWaitMs, expectedNetwork,
+                        "Worker service could not start: ${error.javaClass.simpleName}: ${error.message.orEmpty()}")
+                    if (received.putIfAbsent(workerId, failed) == null) latch.countDown()
+                    ProbeCrashLog.recordException(this, "PROBE_WORKER_START_FAILED worker=$workerId runId=$runId", error)
+                }
+            }
+            if (!latch.await(WORKER_GROUP_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                val missing = workerIds.filterNot(received::containsKey)
+                ProbeCrashLog.mark(this, "PROBE_WORKER_GROUP_TIMEOUT batch=$batchId runId=$runId missing=$missing; retaining checkpoint and retrying the whole group")
+                stopWorkerServices(cancel = true)
+                throw IllegalStateException("Parallel worker group timed out; checkpoint retained for safe retry")
+            }
+        } catch (interrupted: InterruptedException) {
+            stopWorkerServices(cancel = true)
+            throw interrupted
+        } catch (error: Exception) {
+            stopWorkerServices(cancel = true)
+            throw error
+        } finally {
+            runCatching { unregisterReceiver(receiver) }
+        }
+        return configs.mapIndexed { index, config ->
+            val workerId = workerIds[index]
+            received[workerId] ?: workerFailurePayload(workerId, runId, config, queueWaitMs, expectedNetwork,
+                "Worker did not report before the parallel-group deadline")
+        }
+    }
+
+    private fun stopWorkerServices(cancel: Boolean = false) {
+        val components = listOf(
+            ProbeWorkerOneService::class.java,
+            ProbeWorkerTwoService::class.java,
+            ProbeWorkerThreeService::class.java
+        )
+        if (cancel) {
+            components.forEach { component ->
+                runCatching { startService(Intent(this, component).setAction(ACTION_WORKER_CANCEL)) }
+                    .onFailure { ProbeCrashLog.recordException(this, "PROBE_WORKER_CANCEL_REQUEST_FAILED", it) }
+            }
+            return
+        }
+        val stopped = ConcurrentHashMap.newKeySet<String>()
+        val latch = CountDownLatch(components.size)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != ACTION_WORKER_STOPPED) return
+                val id = intent.getStringExtra(EXTRA_WORKER_ID).orEmpty()
+                if (id.isNotBlank() && stopped.add(id)) latch.countDown()
+            }
+        }
+        val filter = IntentFilter(ACTION_WORKER_STOPPED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        else {
+            @Suppress("DEPRECATION")
+            registerReceiver(receiver, filter)
+        }
+        try {
+            components.forEach { component ->
+                runCatching { startService(Intent(this, component).setAction(ACTION_WORKER_STOP)) }
+                    .onFailure { ProbeCrashLog.recordException(this, "PROBE_WORKER_STOP_REQUEST_FAILED", it) }
+            }
+            if (!latch.await(45L, TimeUnit.SECONDS)) {
+                ProbeCrashLog.mark(this, "PROBE_WORKER_STOP_UNCONFIRMED missing=" + listOf("worker_1", "worker_2", "worker_3").filterNot(stopped::contains))
+            } else {
+                ProbeCrashLog.mark(this, "PROBE_WORKERS_STOPPED allThree=true")
+            }
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            ProbeCrashLog.recordException(this, "PROBE_WORKER_STOP_WAIT_INTERRUPTED", error)
+        } finally {
+            runCatching { unregisterReceiver(receiver) }
+        }
+    }
+
+    private fun workerFailurePayload(
+        workerId: String,
+        runId: String,
+        config: ProbeGitHubQueueClient.Config,
+        queueWaitMs: Long,
+        network: JSONObject,
+        reason: String
+    ): JSONObject {
+        val payload = JSONObject()
+            .put("schema_version", if (config.configSha256 != null) 2 else 1)
+            .put("job_id", config.jobId).put("link_hash", config.linkHash)
+            .put("probe_id", ProbeSecureStore(this).probeId())
+            .put("parallel_run_id", runId).put("worker_id", workerId)
+            .put("status", "INCONCLUSIVE").put("health_status", "SKIPPED").put("speed_status", "INCONCLUSIVE")
+            .put("health_bytes", 0L).put("speed_kbps", JSONObject.NULL).put("speed_bytes", 0L)
+            .put("direct_speed_kbps", JSONObject.NULL).put("health_ttfb_ms", JSONObject.NULL)
+            .put("speed_ttfb_ms", JSONObject.NULL).put("queue_wait_ms", queueWaitMs)
+            .put("health_duration_ms", JSONObject.NULL).put("speed_duration_ms", JSONObject.NULL)
+            .put("duration_ms", 0L).put("failure_reason", reason)
+            .put("network", network).put("submitted_at", isoTime(System.currentTimeMillis()))
+        config.configSha256?.let { payload.put("config_sha256", it) }
+        return payload
     }
 
     private fun newBatchCheckpoint(job: ProbeGitHubQueueClient.Job): JSONObject {
@@ -736,6 +849,23 @@ class ProbeForegroundService : Service() {
         const val EXTRA_RESULT = "result"
         const val EXTRA_REQUEST_ID = "request_id"
         const val EXTRA_COMBINED_TEST = "combined_test"
+        const val ACTION_WORKER_RESULT = "com.gmvpn.probe.WORKER_RESULT"
+        const val ACTION_WORKER_CANCEL = "com.gmvpn.probe.WORKER_CANCEL"
+        const val ACTION_WORKER_STOP = "com.gmvpn.probe.WORKER_STOP"
+        const val ACTION_WORKER_STOPPED = "com.gmvpn.probe.WORKER_STOPPED"
+        const val EXTRA_WORKER_ID = "worker_id"
+        const val EXTRA_WORKER_RUN_ID = "worker_run_id"
+        const val EXTRA_WORKER_BATCH_ID = "worker_batch_id"
+        const val EXTRA_WORKER_JOB_ID = "worker_job_id"
+        const val EXTRA_WORKER_LINK_HASH = "worker_link_hash"
+        const val EXTRA_WORKER_CONFIG_SHA256 = "worker_config_sha256"
+        const val EXTRA_WORKER_PROBE_ID = "worker_probe_id"
+        const val EXTRA_WORKER_CONFIG = "worker_config"
+        const val EXTRA_WORKER_NETWORK = "worker_network"
+        const val EXTRA_WORKER_QUEUE_WAIT_MS = "worker_queue_wait_ms"
+        const val EXTRA_WORKER_PAYLOAD = "worker_payload"
+        private const val WORKER_COUNT = 3
+        private const val WORKER_GROUP_TIMEOUT_SECONDS = 270L
         private const val CHANNEL_ID = "gmvpn_probe_service"
         private const val NOTIFICATION_ID = 2101
         private const val TAG = "GMVPNProbeService"

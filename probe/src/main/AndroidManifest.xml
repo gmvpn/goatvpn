@@ -49,5 +49,15 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Persistent network diagnostics and proxy connectivity testing" />
         </service>
+
+        <service android:name=".ProbeWorkerOneService" android:process=":probe_core_1" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Isolated Hiddify Core download worker" />
+        </service>
+        <service android:name=".ProbeWorkerTwoService" android:process=":probe_core_2" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Isolated Hiddify Core download worker" />
+        </service>
+        <service android:name=".ProbeWorkerThreeService" android:process=":probe_core_3" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Isolated Hiddify Core download worker" />
+        </service>
     </application>
 </manifest>
