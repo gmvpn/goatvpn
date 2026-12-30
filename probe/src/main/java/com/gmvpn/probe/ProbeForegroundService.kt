@@ -324,7 +324,7 @@ class ProbeForegroundService : Service() {
             if (!testRunning.compareAndSet(false, true)) return
             val initialCheckpoint = checkpoint!!
             ProbeCrashLog.mark(this, "PROBE_BATCH_STARTED batch=${job.batchId} configs=${job.configs.size} resumeIndex=${initialCheckpoint.optInt("next_index") + 1}")
-            broadcastStatus(true, "Batch ${initialCheckpoint.optInt("next_index") + 1}/${job.configs.size}: three-worker parallel Download-only testing")
+            broadcastStatus(true, "Batch ${initialCheckpoint.optInt("next_index") + 1}/${job.configs.size}: adaptive dynamic Download-only queue")
             updateNotification("Probe batch ${job.batchId}: ${job.configs.size} configs")
             testWorker.execute {
                 var leaseRenewalTask: ScheduledFuture<*>? = null
