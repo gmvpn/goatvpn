@@ -211,6 +211,7 @@ internal class HiddifyProbeCore(
             check(profileDirectory.isDirectory || profileDirectory.mkdirs()) {
                 "Unable to create Hiddify Probe parsed-profile directory"
             }
+            val parseStartedNs = System.nanoTime()
             ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_PARSE_BEGIN profileSha256=$digest inputChars=${rawProfile.length}")
             val normalizedConfig = try {
                 coreParseConfig(rawProfile, candidateFile.absolutePath, "", "", false)
@@ -222,13 +223,15 @@ internal class HiddifyProbeCore(
             check(candidateFile.isFile && candidateFile.length() > 0L) {
                 "Hiddify profile parser did not persist the validated profile"
             }
-            ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_PARSE_SUCCEEDED profileSha256=$digest parserResponseChars=${normalizedConfig.length} bytes=${candidateFile.length()}")
+            val parseDurationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - parseStartedNs).coerceAtLeast(0L)
+            ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_PARSE_SUCCEEDED profileSha256=$digest durationMs=$parseDurationMs parserResponseChars=${normalizedConfig.length} bytes=${candidateFile.length()}")
 
             if (!hadActiveProfile) {
                 startRuntimeLocked(candidateFile.absolutePath, digest)
                 ProbeCrashLog.mark(app, "HIDDIFY_PROBE_PROFILE_STARTED profileSha256=$digest mode=initial-start")
             } else {
                 val rpc = lifecycleRpc ?: error("Hiddify Probe lifecycle gRPC client is unavailable")
+                val reloadStartedNs = System.nanoTime()
                 val reloadResponse = try {
                     rpc.hotReloadBlocking(candidateFile.absolutePath, digest)
                 } catch (rpcError: Throwable) {
@@ -245,6 +248,8 @@ internal class HiddifyProbeCore(
                     null
                 }
 
+                val reloadDurationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - reloadStartedNs).coerceAtLeast(0L)
+                ProbeCrashLog.mark(app, "HIDDIFY_PROBE_HOT_RELOAD_DURATION profileSha256=$digest durationMs=$reloadDurationMs response=${reloadResponse?.message_type ?: "rpc-uncertain-restart"}")
                 if (reloadResponse != null) {
                     when (reloadResponse.message_type) {
                         MessageType.EMPTY -> {
@@ -301,6 +306,7 @@ internal class HiddifyProbeCore(
     private fun startRuntimeLocked(configPath: String, digest: String) {
         check(isNetworkReady()) { "Probe physical network was lost before Hiddify Core Start" }
         coreStopped.set(false)
+        val startStartedNs = System.nanoTime()
         val response = lifecycleRpc?.startBlocking(configPath, digest)
             ?: error("Hiddify Probe lifecycle gRPC client is unavailable")
         check(
@@ -311,6 +317,8 @@ internal class HiddifyProbeCore(
             "Hiddify Probe Start rejected: ${response.message_type} ${response.message}"
         }
         awaitSocksReady(mixedPort, 12L, digest)
+        val startDurationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startStartedNs).coerceAtLeast(0L)
+        ProbeCrashLog.mark(app, "HIDDIFY_PROBE_CORE_START_DURATION profileSha256=$digest durationMs=$startDurationMs")
         activeSession = true
     }
 
@@ -368,8 +376,8 @@ internal class HiddifyProbeCore(
                 }
             )
             val stream = rpc.openOutboundInfoStream(scope)
-            val logStream = rpc.openLogStream(scope, LogLevel.DEBUG)
-            ProbeCrashLog.mark(app, "HIDDIFY_CORE_LOG_STREAM_STARTED id=$diagnosticId level=DEBUG")
+            val logStream = rpc.openLogStream(scope, LogLevel.WARN)
+            ProbeCrashLog.mark(app, "HIDDIFY_CORE_LOG_STREAM_STARTED id=$diagnosticId level=WARN")
             val logCollector = scope.launch(Dispatchers.IO) {
                 try {
                     logStream.begin()
