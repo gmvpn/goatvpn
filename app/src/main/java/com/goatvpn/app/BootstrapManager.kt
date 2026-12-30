@@ -1614,9 +1614,11 @@ class BootstrapManager(
         }
 
         val roleState = repository.getBootstrapState()
-        val isManagedRole =
-            candidate.id == service.activeConfigId ||
-                candidate.id == roleState.reserveConfigId
+        val isManagedRole = candidate.id in setOfNotNull(
+            service.activeConfigId,
+            roleState.activeConfigId,
+            roleState.reserveConfigId
+        )
         repository.recordTestResult(
             configId = candidate.id,
             result = result,
