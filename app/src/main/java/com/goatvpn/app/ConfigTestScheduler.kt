@@ -459,9 +459,10 @@ class ConfigTestScheduler(
                             ) {
                                 try {
                                     val assigned = bootstrapManager.discoverReserve()
-                                    if (!assigned &&
-                                        repository.getBootstrapState().reserveConfigId.isNullOrBlank()
-                                    ) {
+                                    val currentReserveId = repository.getBootstrapState().reserveConfigId
+                                    val currentReservePresent =
+                                        currentReserveId?.let { dao.getConfigById(it) != null } == true
+                                    if (!assigned && !currentReservePresent) {
                                         nextReserveDiscoveryAt =
                                             System.currentTimeMillis() + GENERAL_RETRY_DELAY_MS
                                     }
