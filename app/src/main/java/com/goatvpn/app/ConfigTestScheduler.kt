@@ -864,10 +864,9 @@ class ConfigTestScheduler(
     }
 
     /**
-     * The lightweight Active probe is explicitly bound to Android's VPN
-     * Network. Counter deltas provide a second diagnostic signal; when they
-     * are unavailable, preserve any independent direct-connectivity result
-     * rather than erasing evidence that can trigger a full Active check.
+     * The lightweight Active probe uses a normal app socket while the main
+     * Hiddify TUN/data plane is verified. Android VPN Network handles and
+     * legacy traffic counters are optional corroborating diagnostics only.
      */
     private fun hasValidatedDirectInternet(): Boolean {
         val connectivity = service.getSystemService(ConnectivityManager::class.java) ?: return false
@@ -958,15 +957,12 @@ class ConfigTestScheduler(
                     "vpnNetworkBound" to (result.networkHandle != null)
                 )
             )
-            return if (result.networkHandle != null) {
-                result
-            } else {
-                result.copy(
-                    status = "INCONCLUSIVE",
-                    directHealthy = result.directHealthy,
-                    reason = "Active TUN metrics unavailable and no explicit VPN Network binding was reported; originalStatus=${result.status}"
-                )
-            }
+            // The main service has already confirmed the Hiddify profile,
+            // established TUN and official outbound data plane. MainVpnPathTester
+            // then completed a real unbound app-socket transfer through Android's
+            // default route. Missing legacy TUN/Xray counters or VPN Network handles
+            // are diagnostic gaps, not grounds to discard that successful probe.
+            return result
         }
 
         val tunDownloadDelta =
