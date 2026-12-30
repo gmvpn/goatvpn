@@ -46,6 +46,7 @@ class ProbeForegroundService : Service() {
             Thread(runnable, "GMVPN-Probe-Lease").apply { isDaemon = true }
         }
     @Volatile private var queuePollingEnabled = false
+    private val queueControlPlaneStarting = AtomicBoolean(false)
     @Volatile private var queueTask: ScheduledFuture<*>? = null
     @Volatile private var schedulerWatchdogTask: ScheduledFuture<*>? = null
     @Volatile private var networkRetryTask: ScheduledFuture<*>? = null
@@ -138,8 +139,9 @@ class ProbeForegroundService : Service() {
     private fun ensureNetwork() {
         val controller = networkController ?: return
         if (controller.isReady()) {
-            broadcastStatus(true, "Direct Internet verified; preparing isolated Hiddify Core workers")
-            updateNotification("Direct Internet verified — initializing Hiddify Core")
+            broadcastStatus(true, "Direct Internet verified")
+            if (queuePollingEnabled) startQueuePolling()
+            updateNotification(if (queuePollingEnabled) "Connecting to GitHub control plane" else "Initializing Hiddify Core")
             ensureCoreInitialized()
             return
         }
@@ -150,6 +152,7 @@ class ProbeForegroundService : Service() {
                 networkRetryAttempt = 0
                 networkRetryTask?.cancel(false)
                 networkRetryTask = null
+                if (queuePollingEnabled) startQueuePolling()
                 ensureCoreInitialized()
             } else {
                 scheduleNetworkRetry()
@@ -205,28 +208,54 @@ class ProbeForegroundService : Service() {
         }
     }
 
+    /**
+     * Starts the GitHub control plane independently from Hiddify Core worker
+     * initialization. Queue claiming still waits for a healthy Core, while the
+     * scheduler watchdog remains alive even if every native worker is paused.
+     */
     private fun startQueuePolling() {
-        if (!queuePollingEnabled || queueTask != null) return
-        if (!ProbeGitHubQueueClient(this) { networkController?.isReady() == true }.hasCredential()) {
-            broadcastStatus(false, "GitHub Probe token is missing; configure an Issues-only token")
-            updateNotification("GitHub Probe token required")
-            return
+        if (!queuePollingEnabled || isServiceStopping) return
+        if (queueTask != null && schedulerWatchdogTask != null) return
+        if (!queueControlPlaneStarting.compareAndSet(false, true)) return
+        try {
+            queueScheduler.execute {
+                try {
+                    if (!queuePollingEnabled || isServiceStopping) return@execute
+                    val controller = networkController ?: return@execute
+                    if (!controller.isReady()) {
+                        scheduleNetworkRetry()
+                        return@execute
+                    }
+                    val client = ProbeGitHubQueueClient(this) { networkController?.isReady() == true }
+                    val validation = client.validateCredential()
+                    ProbeCrashLog.mark(this, "GITHUB_CONTROL_PLANE_READY $validation")
+
+                    if (queueTask == null) {
+                        // Polling continues while Core is initializing; the poll
+                        // method will defer claiming until workers are healthy.
+                        queueTask = queueScheduler.scheduleWithFixedDelay(
+                            { pollGitHubQueueOnce() }, 0, 30, TimeUnit.SECONDS
+                        )
+                    }
+                    if (schedulerWatchdogTask == null) {
+                        schedulerWatchdogTask = queueScheduler.scheduleWithFixedDelay(
+                            { checkBackendSchedulerOnce() }, 0, 60, TimeUnit.SECONDS
+                        )
+                    }
+                    broadcastStatus(true, "GitHub connected — scheduler watchdog 60s; Probe queue poll 30s")
+                    updateNotification("GitHub control plane connected")
+                } catch (error: Exception) {
+                    ProbeCrashLog.recordException(this, "GITHUB_CONTROL_PLANE_VALIDATION_FAILED", error)
+                    broadcastStatus(false, "GitHub connection validation failed: ${error.message ?: error.javaClass.simpleName}")
+                    updateNotification("GitHub token or permissions need attention")
+                } finally {
+                    queueControlPlaneStarting.set(false)
+                }
+            }
+        } catch (error: java.util.concurrent.RejectedExecutionException) {
+            queueControlPlaneStarting.set(false)
+            ProbeCrashLog.recordException(this, "GITHUB_CONTROL_PLANE_SCHEDULING_FAILED", error)
         }
-        // Idle queue polling stays at 30 seconds. When a job completes, the
-        // worker explicitly schedules an immediate poll so the next queued
-        // config does not wait for the next idle interval.
-        queueTask = queueScheduler.scheduleWithFixedDelay(
-            { pollGitHubQueueOnce() }, 0, 30, TimeUnit.SECONDS
-        )
-        // Backend scheduling watchdog is independent of queue depth and
-        // runs even when there are no Probe batches waiting.
-        if (schedulerWatchdogTask == null) {
-            schedulerWatchdogTask = queueScheduler.scheduleWithFixedDelay(
-                { checkBackendSchedulerOnce() }, 0, 60, TimeUnit.SECONDS
-            )
-        }
-        broadcastStatus(true, "Connected to GitHub Probe queue; backend watchdog 60s, queue poll 30s")
-        updateNotification("Connected to GitHub Probe queue")
     }
 
     private fun checkBackendSchedulerOnce() {
@@ -251,11 +280,9 @@ class ProbeForegroundService : Service() {
         try {
             if (!client.retryPendingReport()) return
             if (runner?.canRunTests() != true) {
-                queuePollingEnabled = false
-                queueTask?.cancel(false)
-                queueTask = null
-                broadcastStatus(false, "Probe queue paused: Hiddify Core shutdown is not verified; restart the Probe process before resuming")
-                updateNotification("Probe queue paused — Hiddify Core state is uncertain")
+                // Keep the GitHub control plane and scheduler watchdog alive.
+                // Only config claiming/testing is deferred until Core is safe.
+                Log.w(TAG, "PROBE_QUEUE_CLAIM_DEFERRED reason=HIDDIFY_CORE_NOT_READY")
                 return
             }
             var checkpoint = store.loadActiveBatch()?.let { runCatching { JSONObject(it) }.getOrNull() }
