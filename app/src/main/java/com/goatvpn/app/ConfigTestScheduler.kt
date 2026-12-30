@@ -63,7 +63,7 @@ class ConfigTestScheduler(
     private val activeCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
     private val reverseCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
     private val generalCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
-    private val mainVpnPathTester = MainVpnPathTester(service.applicationContext) { service.activeConfigId }
+    private val mainVpnPathTester = MainVpnPathTester { service.activeConfigId }
     private var workerShutdownJob: Job? = null
     private val testTopology = GoatTestTopologyFactory.create(
         service.applicationContext,
