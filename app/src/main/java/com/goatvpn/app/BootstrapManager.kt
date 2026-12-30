@@ -2427,7 +2427,7 @@ class BootstrapManager(
         val networkBefore = directNetworkFingerprint()
         val outcome = when {
             testType.contains("RESERVE", ignoreCase = true) -> topology.runReverse(request)
-            testType.contains("ACTIVE", ignoreCase = true) -> topology.runActive(request)
+            testType.contains("ACTIVE", ignoreCase = true) -> topology.runPriorityFull(request)
             else -> topology.runGeneral(request)
         }
         val networkAfter = directNetworkFingerprint()
