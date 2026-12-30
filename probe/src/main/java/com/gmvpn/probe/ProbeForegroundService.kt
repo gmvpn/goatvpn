@@ -45,6 +45,10 @@ class ProbeForegroundService : Service() {
         Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "GMVPN-Probe-Lease").apply { isDaemon = true }
         }
+    private val schedulerWatchdogExecutor: ScheduledExecutorService =
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "GMVPN-Probe-Scheduler-Watchdog").apply { isDaemon = true }
+        }
     @Volatile private var queuePollingEnabled = false
     private val queueControlPlaneStarting = AtomicBoolean(false)
     @Volatile private var queueTask: ScheduledFuture<*>? = null
@@ -238,7 +242,7 @@ class ProbeForegroundService : Service() {
                         )
                     }
                     if (schedulerWatchdogTask == null) {
-                        schedulerWatchdogTask = queueScheduler.scheduleWithFixedDelay(
+                        schedulerWatchdogTask = schedulerWatchdogExecutor.scheduleWithFixedDelay(
                             { checkBackendSchedulerOnce() }, 0, 60, TimeUnit.SECONDS
                         )
                     }
@@ -773,6 +777,7 @@ class ProbeForegroundService : Service() {
         queueTask = null
         schedulerWatchdogTask?.cancel(true)
         schedulerWatchdogTask = null
+        schedulerWatchdogExecutor.shutdownNow()
         ProbeCrashLog.mark(this, "SERVICE_SHUTDOWN_BEGIN ownerToken=${ProbeProcessOwnership.currentToken()} testRunning=${testRunning.get()} manualQueueDepth=${pendingManualTests.size} runnerCanRun=${runner?.canRunTests()}")
         queueScheduler.shutdownNow()
         leaseRenewalScheduler.shutdownNow()
@@ -790,6 +795,9 @@ class ProbeForegroundService : Service() {
                 }
                 while (!leaseRenewalScheduler.isTerminated) {
                     leaseRenewalScheduler.awaitTermination(1, TimeUnit.SECONDS)
+                }
+                while (!schedulerWatchdogExecutor.isTerminated) {
+                    schedulerWatchdogExecutor.awaitTermination(1, TimeUnit.SECONDS)
                 }
                 while (!testWorker.isTerminated) {
                     testWorker.awaitTermination(1, TimeUnit.SECONDS)
