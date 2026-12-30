@@ -205,7 +205,7 @@ class IndependentTestTopology(
         val epoch = currentNetworkEpoch()
         require(requests.all { it.networkEpoch == epoch }) { "THREE_WAY_STALE_NETWORK_EPOCH" }
         val reserved = reserveThreeWayWorkers()
-        try {
+        return try {
             coroutineScope {
                 val active = async { executeReserved(reserved[0], activeRequest.copy(kind = "THREE_WAY_ACTIVE")) }
                 val reverse = async { executeReserved(reserved[1], reverseRequest.copy(kind = "THREE_WAY_REVERSE")) }
