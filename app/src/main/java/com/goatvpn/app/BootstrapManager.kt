@@ -2378,11 +2378,15 @@ class BootstrapManager(
             return XrayTestResult(
                 status = "INCONCLUSIVE",
                 reason = "NETWORK_CHANGED_DURING_TEST",
-                directHealthy = networkAfter != null,
+                directHealthy = false,
                 engine = "HIDDIFY"
             )
         }
-        val directHealthy = true
+        val mainVpnRouteUnavailable = testType.contains("ACTIVE", ignoreCase = true) &&
+            outcome.status == "INCONCLUSIVE" &&
+            (outcome.reason?.startsWith("VPN_NETWORK_") == true ||
+                outcome.reason == "VPN_TRANSPORT_NOT_ACTIVE")
+        val directHealthy = !mainVpnRouteUnavailable
         return XrayTestResult(
             status = outcome.status,
             downloadSpeedKbps = outcome.downloadKbps,

@@ -372,7 +372,7 @@ class GoatVpnMaintenanceWorker(
             return XrayTestResult(
                 status = "INCONCLUSIVE",
                 reason = "NETWORK_CHANGED_DURING_GENERAL_POOL_TEST",
-                directHealthy = networkAfter != null,
+                directHealthy = false,
                 engine = "HIDDIFY"
             )
         }
@@ -1060,7 +1060,7 @@ class GoatVpnMaintenanceWorker(
             return XrayTestResult(
                 status = "INCONCLUSIVE",
                 reason = "NETWORK_CHANGED_DURING_REVERSE_TEST",
-                directHealthy = networkAfter != null,
+                directHealthy = false,
                 engine = "HIDDIFY"
             )
         }

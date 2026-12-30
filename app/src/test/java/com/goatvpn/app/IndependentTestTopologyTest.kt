@@ -107,15 +107,15 @@ class IndependentTestTopologyTest {
     @Test
     fun twoGeneralRequestsUseTwoDistinctPoolWorkersConcurrently() = runBlocking {
         val slowA = object : FakeWorker("A") {
-            override suspend fun test(request: IndependentTestTopology.TestRequest) = run {
+            override suspend fun test(request: IndependentTestTopology.TestRequest): IndependentTestTopology.TestOutcome {
                 delay(100L)
-                super.test(request)
+                return super.test(request)
             }
         }
         val slowB = object : FakeWorker("B") {
-            override suspend fun test(request: IndependentTestTopology.TestRequest) = run {
+            override suspend fun test(request: IndependentTestTopology.TestRequest): IndependentTestTopology.TestOutcome {
                 delay(100L)
-                super.test(request)
+                return super.test(request)
             }
         }
         val topology = IndependentTestTopology(
