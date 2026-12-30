@@ -335,7 +335,7 @@ class ProbeTestRunner(
         }
     }
 
-    fun shutdownAndAwait() {
+    fun shutdownAndAwait(): Boolean {
         ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_BEGIN poisoned=$corePoisoned executorShutdown=${coreExecutor.isShutdown}")
         cancelActiveDownload("runner shutdown")
         coreExecutor.shutdown()
@@ -355,14 +355,17 @@ class ProbeTestRunner(
             hiddifyProbeCore.markPoisoned("Service shutdown waiter was interrupted")
             ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_WAITER_INTERRUPTED")
         }
+        var coreStopped = false
         if (coreExecutor.isTerminated) {
-            val stopped = runCatching { PROCESS_CORE_LOCK.withLock { hiddifyProbeCore.shutdown() } }
+            coreStopped = runCatching { PROCESS_CORE_LOCK.withLock { hiddifyProbeCore.shutdown() } }
                 .onFailure { ProbeCrashLog.recordException(appContext, "RUNNER_CORE_SHUTDOWN_FAILED", it) }
                 .getOrDefault(false)
-            PROCESS_CORE_POISONED.set(!stopped)
-            ProbeCrashLog.mark(appContext, "RUNNER_CORE_SHUTDOWN_RESULT stopped=$stopped")
+            PROCESS_CORE_POISONED.set(!coreStopped)
+            ProbeCrashLog.mark(appContext, "RUNNER_CORE_SHUTDOWN_RESULT stopped=$coreStopped")
         }
-        ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_TERMINATED=${coreExecutor.isTerminated} poisoned=$corePoisoned")
+        val verified = coreExecutor.isTerminated && coreStopped
+        ProbeCrashLog.mark(appContext, "RUNNER_SHUTDOWN_TERMINATED=${coreExecutor.isTerminated} coreStopped=$coreStopped verified=$verified poisoned=$corePoisoned")
+        return verified
     }
 
     fun canRunTests(): Boolean = !corePoisoned && !coreExecutor.isShutdown

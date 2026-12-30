@@ -408,6 +408,7 @@ internal class HiddifyProbeCore(
 
                     val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
                     var lastSnapshot = ""
+                    var lastSelectedTag: String? = null
                     while (System.nanoTime() < deadlineNs) {
                         check(isNetworkReady()) { "Probe physical network binding was lost during Core DownloadTest" }
                         check(!coreStopped.get()) { "Hiddify Core stopped during DownloadTest" }
@@ -432,6 +433,7 @@ internal class HiddifyProbeCore(
                             .ifEmpty { mainItems.filter { !it.is_group } })
                             .distinctBy { it.tag }
                             .take(1)
+                        lastSelectedTag = selectedInfos.firstOrNull()?.tag ?: selectedTag
                         val selectionSource = when {
                             explicitSelection.isNotEmpty() -> "main-group.selected"
                             markedSelection.isNotEmpty() -> "main-group.is_selected"
@@ -470,11 +472,13 @@ internal class HiddifyProbeCore(
                             if (completed.download_speed <= 0L) {
                                 val detail = completed.error.takeIf { it.isNotBlank() }
                                     ?: "Core reported download_speed=${completed.download_speed} without an outbound error detail"
+                                val category = ProbeFailureClassifier.classify(detail)
                                 ProbeCrashLog.mark(
                                     app,
-                                    "HIDDIFY_CORE_OUTBOUND_FAILURE tag=${completed.tag} " +
-                                        "category=${ProbeFailureClassifier.classify(detail)} detail=${detail.take(350)}"
+                                    "HIDDIFY_CORE_OUTBOUND_FAILURE id=$diagnosticId tag=${completed.tag} " +
+                                        "category=$category detail=${detail.take(350)}"
                                 )
+                                if (category == "OUTBOUND_DIAL_TIMEOUT") diagnoseOutboundEndpoint(diagnosticId, detail)
                                 captureNativeStderr("download-test-failed tag=${completed.tag}")
                             }
                             return@runBlocking DownloadSpeedResult(
@@ -489,9 +493,34 @@ internal class HiddifyProbeCore(
                     }
                     ProbeCrashLog.mark(app, "HIDDIFY_CORE_DOWNLOAD_TEST_TIMEOUT id=$diagnosticId timeoutMs=$timeoutMillis lastSnapshot=${lastSnapshot.take(1200)}")
                     captureNativeStderr("download-test-timeout id=$diagnosticId")
+                    val clearResult = runCatching { rpc.clearSpeedTestsBlocking() }
+                    val clearResponse = clearResult.getOrNull()
+                    val clearAccepted = clearResponse?.code == ResponseCode.OK
+                    var idleVerified = false
+                    val cleanupDeadlineNs = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L)
+                    while (clearAccepted && System.nanoTime() < cleanupDeadlineNs) {
+                        val cleanupUpdate = withTimeoutOrNull(500L) { stream.responses.receive() } ?: continue
+                        val cleanupItems = cleanupUpdate.items.firstOrNull()?.items.orEmpty()
+                        val cleanupTarget = cleanupItems.firstOrNull {
+                            !it.is_group && (lastSelectedTag == null || it.tag == lastSelectedTag)
+                        }
+                        if (cleanupTarget != null && !cleanupTarget.download_testing && !cleanupTarget.download_queued) {
+                            idleVerified = true
+                            break
+                        }
+                    }
+                    ProbeCrashLog.mark(
+                        app,
+                        "HIDDIFY_CORE_DOWNLOAD_TEST_TIMEOUT_CLEANUP id=$diagnosticId clearAccepted=$clearAccepted " +
+                            "clearCode=${clearResponse?.code} clearMessage=${clearResponse?.message.orEmpty().take(200)} " +
+                            "idleVerified=$idleVerified selectedTag=${lastSelectedTag.orEmpty()} network=${networkMetadata()}"
+                    )
+                    if (!idleVerified) {
+                        markPoisoned("Timed-out DownloadTest could not be cleared and verified idle; Core must be recycled before another profile")
+                    }
                     throw java.util.concurrent.TimeoutException(
                         "Hiddify Core DownloadTest id=$diagnosticId selected outbound result was not published within " +
-                            "${timeoutMillis} ms; lastSnapshot=${lastSnapshot.take(1200)}"
+                            "${timeoutMillis} ms; cleanupIdleVerified=$idleVerified; lastSnapshot=${lastSnapshot.take(1200)}"
                     )
                 }
             } catch (error: Throwable) {
@@ -505,6 +534,36 @@ internal class HiddifyProbeCore(
                 scope.cancel()
             }
         }
+
+    private fun diagnoseOutboundEndpoint(diagnosticId: String, detail: String) {
+        val match = Regex("""dial tcp (\\[[^]]+]|[^:\\s]+):(\\d+)""").find(detail)
+        if (match == null) {
+            ProbeCrashLog.mark(app, "HIDDIFY_OUTBOUND_ENDPOINT_DIAGNOSTIC id=$diagnosticId parsed=false detail=${detail.take(250)}")
+            return
+        }
+        val host = match.groupValues[1].removePrefix("[").removeSuffix("]")
+        val port = match.groupValues[2].toIntOrNull()
+        if (port == null || port !in 1..65535) return
+        val startedNs = System.nanoTime()
+        var reachable = false
+        var failure = ""
+        try {
+            check(isNetworkReady()) { "Physical network is not verified before endpoint diagnostic" }
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(host, port), 1_800)
+                reachable = true
+            }
+            check(isNetworkReady()) { "Physical network changed during endpoint diagnostic" }
+        } catch (error: Exception) {
+            failure = "${error.javaClass.simpleName}: ${error.message.orEmpty()}".take(250)
+        }
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+        ProbeCrashLog.mark(
+            app,
+            "HIDDIFY_OUTBOUND_ENDPOINT_DIAGNOSTIC id=$diagnosticId host=$host port=$port " +
+                "tcpReachable=$reachable elapsedMs=$elapsedMs network=${networkMetadata()} failure=$failure"
+        )
+    }
 
     /** Read a bounded tail of redirected native Core stderr, with secrets redacted. */
     private fun captureNativeStderr(reason: String) {

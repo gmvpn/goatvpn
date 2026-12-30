@@ -309,32 +309,87 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
             ?: return false
         val owner = winningActiveClaim(comments, pending.batchId)?.optString("probe_id")
         if (owner != pending.probeId) {
-            // Do not deadlock this Probe forever on a report whose lease was
-            // taken over or whose Issue has already been requeued/completed.
+            // A report may already have been committed by a previous attempt.
+            // Retire local state only when GitHub proves that the issue moved on.
             val issue = request("GET", "/issues/$issueNumber", token) as? JSONObject
-            val labels = issue?.optJSONArray("labels") ?: JSONArray()
-            val labelNames = (0 until labels.length()).mapNotNull { labels.optJSONObject(it)?.optString("name") }
+            val labelNames = issueLabelNames(issue)
             val isRequeuedOrFinished = issue?.optString("state") == "closed" ||
                 labelNames.contains("probe:queued") || labelNames.contains("probe:completed")
             if (owner != null || isRequeuedOrFinished) {
                 store.clearPendingReport()
                 store.clearActiveBatch()
-                Log.w(TAG, "PROBE_STALE_PENDING_REPORT_DISCARDED issue=$issueNumber owner=$owner")
+                Log.w(TAG, "PROBE_STALE_PENDING_REPORT_DISCARDED issue=$issueNumber owner=$owner labels=$labelNames")
                 return true
             }
+            Log.w(TAG, "PROBE_PENDING_REPORT_WAITING_FOR_CLAIM issue=$issueNumber owner=none")
             return false
         }
-        val exists = (0 until comments.length()).any { list -> comments.optJSONObject(list)?.optString("body") == comment }
-        if (!exists) request("POST", "/issues/$issueNumber/comments", token, JSONObject().put("body", comment))
+
+        var reportExists = (0 until comments.length()).any { comments.optJSONObject(it)?.optString("body") == comment }
+        if (!reportExists) {
+            request("POST", "/issues/$issueNumber/comments", token, JSONObject().put("body", comment))
+            val verifiedComments = request("GET", "/issues/$issueNumber/comments?per_page=100", token) as? JSONArray
+                ?: return false
+            reportExists = (0 until verifiedComments.length()).any {
+                verifiedComments.optJSONObject(it)?.optString("body") == comment
+            }
+        }
+        if (!reportExists) {
+            Log.e(TAG, "PROBE_REPORT_COMMENT_NOT_VERIFIED issue=$issueNumber batch=${pending.batchId}")
+            return false
+        }
+        ProbeCrashLog.mark(appContext, "PROBE_REPORT_COMMENT_VERIFIED issue=$issueNumber batch=${pending.batchId}")
+
         if (!hasActiveClaim(issueNumber, pending.batchId, pending.probeId)) return false
-        request("POST", "/issues/$issueNumber/labels", token,
-            JSONObject().put("labels", JSONArray().put("probe:completed")))
+        if (!ensureIssueLabelPresent(issueNumber, "probe:completed", token)) return false
         if (!hasActiveClaim(issueNumber, pending.batchId, pending.probeId)) return false
-        request("DELETE", "/issues/$issueNumber/labels/probe%3Aclaimed", token)
+        if (!ensureIssueLabelAbsent(issueNumber, "probe:claimed", token)) return false
+
         store.clearPendingReport()
         store.clearActiveBatch()
-        Log.i(TAG, "PROBE_BATCH_RESULT_SUBMITTED issue=$issueNumber")
+        Log.i(TAG, "PROBE_BATCH_RESULT_SUBMITTED issue=$issueNumber batch=${pending.batchId}")
+        ProbeCrashLog.mark(appContext, "PROBE_BATCH_RESULT_SUBMITTED issue=$issueNumber batch=${pending.batchId} reportVerified=true completedLabel=true claimedLabelAbsent=true")
         return true
+    }
+
+    private fun issueLabelNames(issue: JSONObject?): Set<String> {
+        val labels = issue?.optJSONArray("labels") ?: JSONArray()
+        return (0 until labels.length()).mapNotNull { labels.optJSONObject(it)?.optString("name") }.toSet()
+    }
+
+    private fun ensureIssueLabelPresent(issueNumber: Int, label: String, token: String): Boolean {
+        var issue = request("GET", "/issues/$issueNumber", token) as? JSONObject ?: return false
+        if (label !in issueLabelNames(issue)) {
+            request("POST", "/issues/$issueNumber/labels", token,
+                JSONObject().put("labels", JSONArray().put(label)))
+            issue = request("GET", "/issues/$issueNumber", token) as? JSONObject ?: return false
+        }
+        val present = label in issueLabelNames(issue)
+        ProbeCrashLog.mark(appContext, "PROBE_ISSUE_LABEL_VERIFY issue=$issueNumber label=$label present=$present")
+        return present
+    }
+
+    private fun ensureIssueLabelAbsent(issueNumber: Int, label: String, token: String): Boolean {
+        val path = "/issues/$issueNumber/labels/" + java.net.URLEncoder.encode(label, "UTF-8").replace("+", "%20")
+        try {
+            request("DELETE", path, token)
+        } catch (error: GitHubApiException) {
+            if (error.statusCode != 404) {
+                // A failed DELETE can still have reached GitHub. Verify the
+                // authoritative issue state before deciding whether to retry.
+                val issueAfterFailure = runCatching {
+                    request("GET", "/issues/$issueNumber", token) as? JSONObject
+                }.getOrNull()
+                if (issueAfterFailure == null || label in issueLabelNames(issueAfterFailure)) throw error
+            } else {
+                Log.i(TAG, "PROBE_ISSUE_LABEL_ALREADY_ABSENT issue=$issueNumber label=$label")
+            }
+        }
+        val issue = request("GET", "/issues/$issueNumber", token) as? JSONObject ?: return false
+        val absent = label !in issueLabelNames(issue)
+        ProbeCrashLog.mark(appContext, "PROBE_ISSUE_LABEL_VERIFY issue=$issueNumber label=$label absent=$absent")
+        if (!absent) Log.e(TAG, "PROBE_ISSUE_LABEL_STILL_PRESENT issue=$issueNumber label=$label")
+        return absent
     }
 
     private fun md5(value: String): String = ProbeConfigIntegrity.legacyMd5(value)
@@ -352,9 +407,26 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
         if (end < 0) return null
         return runCatching { JSONObject(body.substring(from, end)) }.getOrNull()
     }
+    private class GitHubApiException(
+        val method: String,
+        val path: String,
+        val statusCode: Int,
+        val responseBody: String,
+        val requestId: String?,
+        val rateLimitRemaining: String?,
+        val retryAfter: String?
+    ) : IllegalStateException(
+        "GitHub API $method $path returned HTTP $statusCode" +
+            (requestId?.let { " requestId=$it" } ?: "") +
+            (rateLimitRemaining?.let { " rateLimitRemaining=$it" } ?: "") +
+            (retryAfter?.let { " retryAfter=$it" } ?: "") +
+            ": ${responseBody.take(700)}"
+    )
+
     private fun request(method: String, path: String, token: String, body: JSONObject? = null): Any? {
-        check(isNetworkReady()) { "Direct non-VPN Wi-Fi/mobile network is not verified; GitHub request blocked" }
+        check(isNetworkReady()) { "Direct non-VPN Wi-Fi/mobile network is not verified; GitHub request blocked before $method $path" }
         var connection: HttpURLConnection? = null
+        val startedNs = System.nanoTime()
         try {
             connection = URL("https://api.github.com/repos/$repository$path").openConnection() as HttpURLConnection
             connection.requestMethod = method
@@ -378,11 +450,35 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
                 while (true) { val count = input.read(buffer); if (count < 0) break; output.write(buffer, 0, count) }
                 output.toString("UTF-8")
             }.orEmpty()
-            check(isNetworkReady()) { "Direct non-VPN network was lost during GitHub request" }
-            if (status !in 200..299) throw IllegalStateException("GitHub API HTTP $status: ${response.take(500)}")
+            check(isNetworkReady()) { "Direct non-VPN network was lost during GitHub request $method $path" }
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+            if (status !in 200..299) {
+                val failure = GitHubApiException(
+                    method, path, status, response,
+                    connection.getHeaderField("X-GitHub-Request-Id"),
+                    connection.getHeaderField("X-RateLimit-Remaining"),
+                    connection.getHeaderField("Retry-After")
+                )
+                Log.e(TAG, "GITHUB_API_REQUEST_FAILED method=$method path=$path status=$status elapsedMs=$elapsedMs " +
+                    "requestId=${failure.requestId} rateLimitRemaining=${failure.rateLimitRemaining} retryAfter=${failure.retryAfter} body=${response.take(700)}")
+                throw failure
+            }
+            Log.d(TAG, "GITHUB_API_REQUEST_OK method=$method path=$path status=$status elapsedMs=$elapsedMs responseBytes=${response.toByteArray(StandardCharsets.UTF_8).size}")
             if (response.isBlank()) return null
             return if (response.trimStart().startsWith("[")) JSONArray(response) else JSONObject(response)
-        } finally { runCatching { connection?.disconnect() } }
+        } catch (error: GitHubApiException) {
+            throw error
+        } catch (error: Exception) {
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+            Log.e(TAG, "GITHUB_API_TRANSPORT_FAILED method=$method path=$path elapsedMs=$elapsedMs " +
+                "type=${error.javaClass.simpleName} message=${error.message.orEmpty().take(500)}", error)
+            throw IllegalStateException(
+                "GitHub API $method $path transport failed: ${error.javaClass.simpleName}: ${error.message.orEmpty().take(500)}",
+                error
+            )
+        } finally {
+            runCatching { connection?.disconnect() }
+        }
     }
 
     companion object {

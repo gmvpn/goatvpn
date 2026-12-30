@@ -129,6 +129,17 @@ abstract class ProbeCoreWorkerService : Service() {
             val downloadStarted = System.nanoTime()
             val measured = activeRunner.run("SPEED", link, TimeUnit.SECONDS.toMillis(210))
             val downloadDurationMs = ((System.nanoTime() - downloadStarted) / 1000000L).coerceAtLeast(1L)
+            if (!activeRunner.canRunTests()) {
+                ProbeCrashLog.mark(this, "PARALLEL_WORKER_CORE_RECYCLE_BEGIN worker=$workerId runId=$runId")
+                val shutdownVerified = runCatching { activeRunner.shutdownAndAwait() }.getOrDefault(false)
+                if (shutdownVerified) {
+                    if (runner === activeRunner) runner = null
+                    ProbeCrashLog.mark(this, "PARALLEL_WORKER_CORE_RECYCLE_VERIFIED worker=$workerId runId=$runId nextConfigWillSetupFreshCore=true")
+                } else {
+                    ProbeCrashLog.mark(this, "PARALLEL_WORKER_CORE_RECYCLE_UNVERIFIED worker=$workerId runId=$runId")
+                    throw IllegalStateException("Hiddify Core became unhealthy and its shutdown could not be verified; refusing another profile")
+                }
+            }
             val stable = activeController.isSameNetwork(networkStart) && sameNetwork(expected, activeController.networkMetadataJson())
             val finalResult = if (stable) measured else measured.copy(
                 status = "INCONCLUSIVE", speedStatus = "INCONCLUSIVE",
