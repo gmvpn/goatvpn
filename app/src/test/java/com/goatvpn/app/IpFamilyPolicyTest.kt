@@ -61,11 +61,8 @@ class IpFamilyPolicyTest {
     }
 
     @Test
-    fun ipv6RemainsDisabledUntilPhysicalProbeConfirmsItIsReachable() {
-        assertEquals(IpFamilyPolicy.AUTO, IpFamilyPolicy.preferredFamily(true, true))
-        assertEquals(IpFamilyPolicy.IPV4, IpFamilyPolicy.preferredFamily(true, false))
-        assertEquals(IpFamilyPolicy.IPV6, IpFamilyPolicy.preferredFamily(false, true))
-        assertEquals(IpFamilyPolicy.IPV4, IpFamilyPolicy.preferredFamily(false, false))
+    fun productionIpv6PolicyDoesNotDependOnPhysicalReachabilityProbes() {
+        assertEquals(IpFamilyPolicy.IPV4, IpFamilyPolicy.applicationDnsFamily(IpFamilyPolicy.AUTO))
     }
 
     @Test
