@@ -5,13 +5,15 @@ import org.junit.Test
 
 class ProbeVerdictTest {
     @Test
-    fun overallPreservesHealthIndependentlyOfSpeed() {
+    fun overallUsesOnlyDownloadResult() {
         assertEquals("PASS", ProbeVerdict.overall("PASS", "PASS"))
-        assertEquals("PASS", ProbeVerdict.overall("PASS", "FAIL"))
-        assertEquals("FAIL", ProbeVerdict.overall("FAIL", "PASS"))
-        assertEquals("FAIL", ProbeVerdict.overall("FAIL", "INCONCLUSIVE"))
-        assertEquals("INCONCLUSIVE", ProbeVerdict.overall("INCONCLUSIVE", "PASS"))
-        assertEquals("INCONCLUSIVE", ProbeVerdict.overall(null, "PASS"))
+        assertEquals("FAIL", ProbeVerdict.overall("PASS", "FAIL"))
+        assertEquals("PASS", ProbeVerdict.overall("FAIL", "PASS"))
+        assertEquals("INCONCLUSIVE", ProbeVerdict.overall("FAIL", "INCONCLUSIVE"))
+        assertEquals("PASS", ProbeVerdict.overall("INCONCLUSIVE", "PASS"))
+        assertEquals("PASS", ProbeVerdict.overall(null, "PASS"))
+        assertEquals("INCONCLUSIVE", ProbeVerdict.overall("PASS", null))
+        assertEquals("INCONCLUSIVE", ProbeVerdict.overall("PASS", "SKIPPED"))
     }
 
     @Test
