@@ -42,8 +42,24 @@ class DynamicResourcePressureController(context: Context) {
     private var lastCpuWallMs = 0L
     private var lastCpuTimeMs = 0L
     @Volatile private var cachedCpuRatio = 0.0
+    @Volatile private var lastSnapshot: Snapshot? = null
+    private var lastSnapshotAtMs = 0L
 
     fun snapshot(): Snapshot {
+        val now = SystemClock.elapsedRealtime()
+        synchronized(this) {
+            val cached = lastSnapshot
+            if (cached != null && now - lastSnapshotAtMs < SNAPSHOT_CACHE_MS) return cached
+        }
+        val fresh = computeSnapshot()
+        synchronized(this) {
+            lastSnapshot = fresh
+            lastSnapshotAtMs = SystemClock.elapsedRealtime()
+        }
+        return fresh
+    }
+
+    private fun computeSnapshot(): Snapshot {
         val memory = ActivityManager.MemoryInfo()
         activityManager?.getMemoryInfo(memory)
         val total = memory.totalMem.coerceAtLeast(1L)
@@ -167,5 +183,6 @@ class DynamicResourcePressureController(context: Context) {
     companion object {
         private const val MIB = 1024L * 1024L
         private const val CPU_SAMPLE_INTERVAL_MS = 2_000L
+        private const val SNAPSHOT_CACHE_MS = 1_000L
     }
 }
