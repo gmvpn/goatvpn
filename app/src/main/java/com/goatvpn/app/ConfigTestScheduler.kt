@@ -47,9 +47,7 @@ class ConfigTestScheduler(
         private const val FULL_TEST_BUSY_RETRY_MS = 30_000L
         private const val FULL_TEST_HEALTHY_RECHECK_MS = 60_000L
         private const val FULL_TEST_TRANSIENT_RETRY_MS = 60_000L
-        private const val ACTIVE_PROBE_EVIDENCE_MAX_BYTES = 4L * 1024L
-        private const val ACTIVE_PROBE_UPLOAD_EVIDENCE_MIN_BYTES = 512L
-        private const val TRAFFIC_MISMATCH_HEALTH_COOLDOWN_MS = 60_000L
+                private const val TRAFFIC_MISMATCH_HEALTH_COOLDOWN_MS = 60_000L
         
         // A traffic mismatch is meaningful only when there is real volume
         // on one side of the Xray TUN/proxy boundary.
@@ -709,7 +707,7 @@ class ConfigTestScheduler(
     }
 
     private suspend fun healthMonitorLoop() {
-        Log.i(TAG, "LIGHTWEIGHT_HEALTH_MONITOR_STARTED interval=5000ms activeVpnBytes=65536 reverseCoreBytes=524288")
+        Log.i(TAG, "LIGHTWEIGHT_HEALTH_MONITOR_STARTED interval=5000ms active=HIDDIFY_OFFICIAL_URLTEST_ACTIVE reverseCoreBytes=524288")
 
         while (running && scope.isActive) {
             try {
