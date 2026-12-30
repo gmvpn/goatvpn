@@ -1338,6 +1338,7 @@ class GoatVpnMaintenanceWorker(
     // but that measurement is never itself sufficient to assign a role.
     private fun isGeneralMeasurementUsable(result: XrayTestResult): Boolean =
         (result.isPassed || result.isSlow) &&
+            !result.isFailed &&
             !result.isInconclusive &&
             !result.isCancelled &&
             result.downloadSpeedKbps?.let {
@@ -1358,11 +1359,9 @@ class GoatVpnMaintenanceWorker(
             candidateSpeed?.let { it.isFinite() && it > 0.0 } != true
         ) return false
         if (
-            currentStatus !in setOf("PASS", "SLOW") ||
+            currentStatus != "PASS" ||
             currentSpeed?.let { it.isFinite() && it > 0.0 } != true
         ) return true
-        if (candidateStatus == "PASS" && currentStatus == "SLOW") return true
-        if (candidateStatus == "SLOW" && currentStatus == "PASS") return false
         return candidateSpeed > currentSpeed
     }
 
