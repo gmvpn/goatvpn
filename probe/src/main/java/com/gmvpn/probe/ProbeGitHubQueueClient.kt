@@ -169,7 +169,7 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
             val status = run.optString("status")
             (path.endsWith("/scheduled-backend.yml") ||
                 path.endsWith("/probe-backend-wakeup.yml")) &&
-                (status == "queued" || status == "in_progress" || status == "waiting" || status == "pending")
+                (status == "queued" || status == "in_progress" || status == "waiting" || status == "pending" || status == "requested")
         }
     }
 
