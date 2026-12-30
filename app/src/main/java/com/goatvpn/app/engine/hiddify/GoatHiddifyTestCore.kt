@@ -276,7 +276,7 @@ internal class GoatHiddifyTestCore(
                         CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES)) {
                         "Hiddify test HotReload returned unexpected state: ${response.core_state}"
                     }
-                    if (!awaitCoreStarted(12_000L)) {
+                    if (!awaitCoreStarted(12_000L, response.core_state)) {
                         throw CoreStartupTimeoutException(
                             "CoreInfoListener did not confirm STARTED after test HotReload"
                         )
@@ -314,7 +314,7 @@ internal class GoatHiddifyTestCore(
                             startResponse.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))) {
                         "Hiddify test fallback Start rejected: ${startResponse.message_type} ${startResponse.message}"
                     }
-                    if (!awaitCoreStarted(12_000L)) {
+                    if (!awaitCoreStarted(12_000L, startResponse.core_state)) {
                         throw CoreStartupTimeoutException(
                             "CoreInfoListener did not confirm STARTED after restart fallback"
                         )
@@ -332,7 +332,7 @@ internal class GoatHiddifyTestCore(
                         startResponse.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))) {
                     "Hiddify test Start rejected: ${startResponse.message_type} ${startResponse.message}"
                 }
-                if (!awaitCoreStarted(12_000L)) {
+                if (!awaitCoreStarted(12_000L, startResponse.core_state)) {
                     throw CoreStartupTimeoutException(
                         "CoreInfoListener did not confirm STARTED after test Start"
                     )
@@ -438,30 +438,38 @@ internal class GoatHiddifyTestCore(
         }
     }
 
-    /** Official CoreInfoListener readiness gate; lifecycle RPC replies alone are not sufficient. */
-    private fun awaitCoreStarted(timeoutMs: Long): Boolean = runBlocking(Dispatchers.IO) {
+    /**
+     * Prefer CoreInfoListener, but reconcile a broken streaming transport with
+     * the unary lifecycle response and the real SOCKS listener. gRPC streams can
+     * terminate without grpc-status while the Core is already STARTED.
+     */
+    private fun awaitCoreStarted(timeoutMs: Long, lifecycleState: CoreStates? = null): Boolean = runBlocking(Dispatchers.IO) {
         val rpc = lifecycleRpc ?: return@runBlocking false
         val streamScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val stream = rpc.openStatusStream(streamScope)
         try {
             stream.begin()
-            // A Core readiness timeout is an internal startup failure, not a caller
-            // cancellation. Convert only this timeout to false so HotReload can take
-            // the controlled Stop/Close/Setup/Start fallback. Parent cancellation
-            // still propagates normally through withTimeoutOrNull.
-            withTimeoutOrNull(timeoutMs) {
-                var sawStarting = false
-                while (true) {
-                    val info = stream.responses.receive()
-                    if (info.core_state == CoreStates.STARTING) sawStarting = true
-                    DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_CORE_STATUS",
-                        module = TAG, fields = mapOf("coreState" to info.core_state.name,
-                            "messageType" to info.message_type.name, "message" to info.message.take(500)))
-                    if (info.core_state == CoreStates.STARTED) return@withTimeoutOrNull true
-                    if (info.core_state == CoreStates.STOPPED && sawStarting) return@withTimeoutOrNull false
-                }
+            val streamConfirmed = try {
+                withTimeoutOrNull(timeoutMs) {
+                    var sawStarting = false
+                    while (true) {
+                        val info = stream.responses.receive()
+                        if (info.core_state == CoreStates.STARTING) sawStarting = true
+                        DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_CORE_STATUS",
+                            module = TAG, fields = mapOf("coreState" to info.core_state.name,
+                                "messageType" to info.message_type.name, "message" to info.message.take(500)))
+                        if (info.core_state == CoreStates.STARTED) return@withTimeoutOrNull true
+                        if (info.core_state == CoreStates.STOPPED && sawStarting) return@withTimeoutOrNull false
+                    }
+                    false
+                } ?: false
+            } catch (error: Exception) {
+                DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_STATUS_STREAM_FAILED_RECONCILED",
+                    level = "WARN", module = TAG, message = error.message.orEmpty(),
+                    fields = mapOf("lifecycleState" to lifecycleState?.name, "socksReady" to isSocksReady(mixedPort)))
                 false
-            } ?: false
+            }
+            streamConfirmed || (lifecycleState == CoreStates.STARTED && isSocksReady(mixedPort) && !coreStopped.get())
         } finally {
             stream.cancel()
             streamScope.cancel()

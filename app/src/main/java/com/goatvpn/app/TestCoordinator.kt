@@ -21,7 +21,8 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class TestCoordinator(
     parentScope: CoroutineScope,
-    private val preemptGlobalGate: Boolean = true
+    private val preemptGlobalGate: Boolean = true,
+    private val serializeThroughGlobalGate: Boolean = true
 ) {
     enum class Priority(val order: Int) {
         ACTIVE_RECOVERY(0),
@@ -243,7 +244,9 @@ class TestCoordinator(
 
             val actionJob = scope.launch {
                 try {
-                    val value = ProcessTestGate.run(task.priority.order) {
+                    val value = if (serializeThroughGlobalGate) {
+                        ProcessTestGate.run(task.priority.order) { task.action() }
+                    } else {
                         task.action()
                     }
                     task.result.complete(value)

@@ -59,9 +59,10 @@ class ConfigTestScheduler(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val activeCoordinator = TestCoordinator(scope, preemptGlobalGate = false)
-    private val reverseCoordinator = TestCoordinator(scope, preemptGlobalGate = false)
-    private val generalCoordinator = TestCoordinator(scope, preemptGlobalGate = false)
+    // Independent lanes must not serialize through the process-wide maintenance gate.
+    private val activeCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
+    private val reverseCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
+    private val generalCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
     private val mainVpnPathTester = MainVpnPathTester(service.applicationContext) { service.activeConfigId }
     private var workerShutdownJob: Job? = null
     private val testTopology = GoatTestTopologyFactory.create(
@@ -798,11 +799,9 @@ class ConfigTestScheduler(
             )
         }
 
+        // Hiddify does not expose legacy Xray TUN counters on every device/build.
+        // Counter availability is diagnostic evidence, not a prerequisite for probing.
         val before = service.captureActiveTunnelTrafficSnapshot()
-            ?: return inconclusive("Active TUN metrics unavailable before lightweight probe")
-        if (!before.tunDownloadCounterAvailable || !before.tunUploadCounterAvailable) {
-            return inconclusive("Active TUN counters unavailable before lightweight probe")
-        }
 
         val outcome = testTopology.runActive(
             IndependentTestTopology.TestRequest(
@@ -828,6 +827,7 @@ class ConfigTestScheduler(
 
         val after = service.captureActiveTunnelTrafficSnapshot()
         if (
+            before == null ||
             after == null ||
             !after.tunDownloadCounterAvailable ||
             !after.tunUploadCounterAvailable

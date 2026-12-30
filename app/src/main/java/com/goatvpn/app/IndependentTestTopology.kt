@@ -240,7 +240,11 @@ class IndependentTestTopology(
         while (true) {
             val reserved = topologyMutex.withLock {
                 val ordered = workers.sortedBy { it.id }
+                check(ordered.none { workerStates[it.id] == WorkerState.POISONED }) {
+                    "THREE_WAY_POOL_CONTAINS_POISONED_WORKER"
+                }
                 if (ordered.all { workerStates[it.id] in setOf(WorkerState.IDLE, WorkerState.STOPPED) }) {
+                    // Reserve A/B/C atomically before launching any of the three tests.
                     ordered.forEach { workerStates[it.id] = WorkerState.BUSY }
                     ordered
                 } else null
@@ -259,10 +263,22 @@ class IndependentTestTopology(
     }
 
     private suspend fun runDedicated(worker: CoreWorker, request: TestRequest, alreadyReserved: Boolean = false): TestOutcome {
-        if (!alreadyReserved) topologyMutex.withLock {
-            val state = workerStates[worker.id]
-            check(state == WorkerState.IDLE || state == WorkerState.STOPPED) { "WORKER_NOT_IDLE:${worker.id}:$state" }
-            workerStates[worker.id] = WorkerState.BUSY
+        if (!alreadyReserved) {
+            // Queue behind an in-flight Reverse request instead of failing BUSY.
+            while (true) {
+                val acquired = topologyMutex.withLock {
+                    when (workerStates[worker.id]) {
+                        WorkerState.IDLE, WorkerState.STOPPED -> {
+                            workerStates[worker.id] = WorkerState.BUSY
+                            true
+                        }
+                        WorkerState.POISONED -> throw IllegalStateException("WORKER_POISONED:" + worker.id)
+                        else -> false
+                    }
+                }
+                if (acquired) break
+                delay(100L)
+            }
         }
         startedWorkers.add(worker.id)
         val startedAt = clock()
