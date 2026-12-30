@@ -182,7 +182,11 @@ class ProbeForegroundService : Service() {
                 broadcastStatus(true, "Direct Internet verified — three isolated Hiddify workers available")
                 updateNotification("Probe ready — up to 3 configs in parallel")
                 runPendingTest()
-                if (queuePollingEnabled) startQueuePolling()
+                if (queuePollingEnabled) {
+                    startQueuePolling()
+                    try { queueScheduler.execute { pollGitHubQueueOnce() } }
+                    catch (_: java.util.concurrent.RejectedExecutionException) { }
+                }
             }
         } catch (error: java.util.concurrent.RejectedExecutionException) {
             coreInitializationScheduled.set(false)
@@ -232,6 +236,7 @@ class ProbeForegroundService : Service() {
                     }
                     val client = ProbeGitHubQueueClient(this) { networkController?.isReady() == true }
                     val validation = client.validateCredential()
+                    if (!queuePollingEnabled || isServiceStopping) return@execute
                     ProbeCrashLog.mark(this, "GITHUB_CONTROL_PLANE_READY $validation")
 
                     if (queueTask == null) {
