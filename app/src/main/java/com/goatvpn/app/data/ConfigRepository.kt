@@ -973,7 +973,8 @@ class ConfigRepository(context: Context) {
     suspend fun recordTestResult(
         configId: String,
         result: XrayTestResult,
-        isGeneralTest: Boolean
+        isGeneralTest: Boolean,
+        protectManagedRole: Boolean = false
     ): Boolean =
         withContext(Dispatchers.IO) {
 
@@ -1076,10 +1077,12 @@ class ConfigRepository(context: Context) {
                             inconclusive = true,
                             slowSpeed = measuredLowProxySpeed
                         )
-                        deleteAfterLocalGeneralFailureStreak(
-                            configId = configId,
-                            outcome = "INCONCLUSIVE"
-                        )
+                        if (!protectManagedRole) {
+                            deleteAfterLocalGeneralFailureStreak(
+                                configId = configId,
+                                outcome = "INCONCLUSIVE"
+                            )
+                        }
                     }
 
                     Log.d(
@@ -1192,10 +1195,12 @@ class ConfigRepository(context: Context) {
                     slowSpeed = measuredLowProxySpeed
                 )
 
-                deleteAfterLocalGeneralFailureStreak(
-                    configId = configId,
-                    outcome = status
-                )
+                if (!protectManagedRole) {
+                    deleteAfterLocalGeneralFailureStreak(
+                        configId = configId,
+                        outcome = status
+                    )
+                }
 
             } else {
 
