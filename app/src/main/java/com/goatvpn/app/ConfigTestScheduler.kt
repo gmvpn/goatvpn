@@ -719,6 +719,7 @@ class ConfigTestScheduler(
 
     private fun isFullTestHealthy(result: XrayTestResult?): Boolean {
         return result != null &&
+            result.status.equals("PASS", ignoreCase = true) &&
             !result.isFailed &&
             !result.isInconclusive &&
             !result.isCancelled &&
