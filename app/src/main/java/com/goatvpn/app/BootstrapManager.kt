@@ -50,8 +50,8 @@ class BootstrapManager(
         val config: ConfigEntity,
         val result: XrayTestResult
     ) {
-        // Match BootstrapManager.isHealthy(): a role candidate must have
-        // a conclusive measurement at or above the shared 40 KB/s floor.
+        // Managed-role ranking mirrors the shared full-PASS policy:
+        // SLOW and inconclusive measurements cannot enter Active/Reserve.
         val healthy: Boolean
             get() = result.status.equals("PASS", ignoreCase = true) &&
                 !result.isFailed &&
