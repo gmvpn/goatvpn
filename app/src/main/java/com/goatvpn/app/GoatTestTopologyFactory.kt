@@ -13,23 +13,23 @@ object GoatTestTopologyFactory {
         fun memorySnapshot(): ActivityManager.MemoryInfo =
             ActivityManager.MemoryInfo().also { info -> activityManager?.getMemoryInfo(info) }
         return IndependentTestTopology(
-        activeVpnTest = activeVpnTest,
-        reverseWorker = HiddifyProcessCoreWorker(
-            context, "REVERSE", XrayTestReverseService::class.java
-        ),
-        workers = listOf(
-            HiddifyProcessCoreWorker(context, "A", XrayTestWorkerAService::class.java),
-            HiddifyProcessCoreWorker(context, "B", XrayTestWorkerBService::class.java),
-            HiddifyProcessCoreWorker(context, "C", XrayTestWorkerCService::class.java)
-        ),
-        generalConcurrencyLimit = {
-            val memory = memorySnapshot()
-            if (memory.lowMemory || memory.availMem < 650L * 1024L * 1024L) 1 else 2
-        },
-        canRunThreeWay = {
-            val memory = memorySnapshot()
-            !memory.lowMemory && memory.availMem >= 900L * 1024L * 1024L
-        }
+            activeVpnTest = activeVpnTest,
+            reverseWorker = HiddifyProcessCoreWorker(
+                context, "REVERSE", XrayTestReverseService::class.java
+            ),
+            workers = listOf(
+                HiddifyProcessCoreWorker(context, "A", XrayTestWorkerAService::class.java),
+                HiddifyProcessCoreWorker(context, "B", XrayTestWorkerBService::class.java),
+                HiddifyProcessCoreWorker(context, "C", XrayTestWorkerCService::class.java)
+            ),
+            generalConcurrencyLimit = {
+                val memory = memorySnapshot()
+                if (memory.lowMemory || memory.availMem < 650L * 1024L * 1024L) 1 else 2
+            },
+            canRunThreeWay = {
+                val memory = memorySnapshot()
+                !memory.lowMemory && memory.availMem >= 900L * 1024L * 1024L
+            }
         )
     }
 }

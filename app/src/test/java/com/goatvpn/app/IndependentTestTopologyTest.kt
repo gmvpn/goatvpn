@@ -132,4 +132,54 @@ class IndependentTestTopologyTest {
         assertEquals(setOf("A", "B"), workerIds.toSet())
     }
 
+    @Test
+    fun threeWayIsDeferredWhenMemoryGuardRejectsIt() = runBlocking {
+        val topology = IndependentTestTopology(
+            activeVpnTest = { error("not used") },
+            reverseWorker = FakeWorker("REVERSE"),
+            workers = listOf(FakeWorker("A"), FakeWorker("B"), FakeWorker("C")),
+            canRunThreeWay = { false }
+        )
+        val result = runCatching {
+            topology.runThreeWay(request("active"), request("reverse"), request("general"))
+        }
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message?.contains("THREE_WAY_DEFERRED_LOW_MEMORY") == true)
+        assertEquals(
+            IndependentTestTopology.WorkerState.IDLE,
+            topology.workerStateSnapshot()["A"]
+        )
+    }
+
+    @Test
+    fun generalWorkerConcurrencyFollowsLiveMemoryLimit() = runBlocking {
+        val active = java.util.concurrent.atomic.AtomicInteger(0)
+        val peak = java.util.concurrent.atomic.AtomicInteger(0)
+        fun measuredWorker(id: String) = object : FakeWorker(id) {
+            override suspend fun test(request: IndependentTestTopology.TestRequest): IndependentTestTopology.TestOutcome {
+                val now = active.incrementAndGet()
+                peak.updateAndGet { previous -> maxOf(previous, now) }
+                try {
+                    delay(80L)
+                    return super.test(request)
+                } finally {
+                    active.decrementAndGet()
+                }
+            }
+        }
+        val topology = IndependentTestTopology(
+            activeVpnTest = { error("not used") },
+            reverseWorker = FakeWorker("REVERSE"),
+            workers = listOf(measuredWorker("A"), measuredWorker("B"), measuredWorker("C")),
+            generalConcurrencyLimit = { 1 }
+        )
+        coroutineScope {
+            listOf(
+                async { topology.runGeneral(request("general-memory-1")) },
+                async { topology.runGeneral(request("general-memory-2")) }
+            ).awaitAll()
+        }
+        assertEquals(1, peak.get())
+    }
+
 }
