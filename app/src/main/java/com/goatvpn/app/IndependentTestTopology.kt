@@ -22,6 +22,7 @@ class IndependentTestTopology(
     private val maxConcurrentGeneral: Int = 2,
     private val idleShutdownMs: Long = 60_000L,
     private val generalConcurrencyLimit: () -> Int = { maxConcurrentGeneral },
+    private val idleWorkerShutdownDelayMs: () -> Long = { idleShutdownMs },
     private val canRunGeneral: () -> Boolean = { true },
     private val canRunThreeWay: () -> Boolean = { true }
 ) {
@@ -241,7 +242,7 @@ class IndependentTestTopology(
         val candidates = topologyMutex.withLock {
             (workers + reverseWorker).filter {
                 it.id in startedWorkers && workerStates[it.id] == WorkerState.IDLE &&
-                    nowMs - (workerLastUsed[it.id] ?: nowMs) >= idleShutdownMs
+                    nowMs - (workerLastUsed[it.id] ?: nowMs) >= idleWorkerShutdownDelayMs().coerceAtLeast(0L)
             }.also { list -> list.forEach { workerStates[it.id] = WorkerState.BUSY } }
         }
         candidates.forEach { worker ->
@@ -257,7 +258,7 @@ class IndependentTestTopology(
         workerStates.toMap()
     }
 
-    /** Atomically reserve A, the dedicated Reverse Core, and C for comparison. */
+    /** Atomically reserve the complete A/B/C comparison pool. */
     private suspend fun reserveThreeWayWorkers(): List<CoreWorker> {
         val ordered = listOf(
             workers.first { it.id == "A" },
@@ -280,7 +281,7 @@ class IndependentTestTopology(
                     module = "IndependentTestTopology",
                     fields = mapOf("activeWorker" to reserved[0].id,
                         "reverseWorker" to reserved[1].id, "generalWorker" to reserved[2].id,
-                        "generalWorkerBAvailable" to true)
+                        "dedicatedReverseCoreAvailable" to true)
                 )
                 return reserved
             }
