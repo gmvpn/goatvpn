@@ -55,7 +55,7 @@ class MainActivity : Activity() {
             setPadding(40, 48, 40, 40)
         }
         val title = TextView(this).apply {
-            text = "GMVPN Probe — sing-box 1.14.9"
+            text = "GMVPN Probe — Hiddify Core"
             textSize = 21f
         }
         val manualTest = Button(this).apply {
@@ -90,13 +90,13 @@ class MainActivity : Activity() {
         }
 
         tokenInput = EditText(this).apply {
-            hint = "Fine-grained GitHub token (Issues: Read and write only)"
+            hint = "Fine-grained GitHub token (Issues: Read/Write + Actions: Read)"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setSingleLine(true)
             setPadding(18, 14, 18, 14)
         }
         val saveToken = Button(this).apply {
-            text = "Save encrypted GitHub Probe token"
+            text = "Save encrypted GitHub token"
             setOnClickListener {
                 val token = tokenInput.text?.toString()?.trim().orEmpty()
                 if (token.isBlank()) {
@@ -105,7 +105,7 @@ class MainActivity : Activity() {
                     runCatching { ProbeSecureStore(this@MainActivity).saveToken(token) }
                         .onSuccess {
                             tokenInput.text?.clear()
-                            status.text = "Probe token encrypted and saved in Android Keystore."
+                            status.text = "Token encrypted and saved. Account and Issues/Actions permissions will be verified when connecting."
                         }
                         .onFailure {
                             status.text = "Could not save Probe token: ${it.message}"
@@ -118,10 +118,10 @@ class MainActivity : Activity() {
             setOnClickListener { startProbeService(ProbeForegroundService.ACTION_START) }
         }
         val queue = Button(this).apply {
-            text = "Connect to GitHub job queue"
+            text = "Connect to GitHub Probe queue + backend watchdog"
             setOnClickListener {
                 if (!ProbeGitHubQueueClient(this@MainActivity).hasCredential()) {
-                    status.text = "Save the limited GitHub Probe token before connecting."
+                    status.text = "Save a GitHub token with Issues read/write and Actions read before connecting."
                 } else {
                     startProbeService(ProbeForegroundService.ACTION_QUEUE_START)
                 }
@@ -147,7 +147,7 @@ class MainActivity : Activity() {
             setOnClickListener { shareDiagnosticLog() }
         }
         val note = TextView(this).apply {
-            text = "Tests run through the pinned sing-box 1.14.9 core over a verified direct Wi-Fi or mobile network. VPN networks are excluded. If the verified network binding is lost, the result is INCONCLUSIVE."
+            text = "All proxy tests run through the pinned Hiddify Core in isolated workers over a verified direct Wi-Fi or mobile network. The GitHub queue and backend scheduler watchdog run independently of Core initialization. VPN networks are excluded; if the verified network binding is lost, the result is INCONCLUSIVE."
             textSize = 12f
             setPadding(0, 16, 0, 0)
         }
@@ -200,7 +200,7 @@ class MainActivity : Activity() {
         status.text = when (action) {
             ProbeForegroundService.ACTION_TEST_HEALTH -> "Starting Hiddify Core Health test over verified direct network…"
             ProbeForegroundService.ACTION_TEST_SPEED -> "Starting Hiddify Core Speed test over verified direct network…"
-            ProbeForegroundService.ACTION_QUEUE_START -> "Connecting to GitHub Probe queue over verified direct network…"
+            ProbeForegroundService.ACTION_QUEUE_START -> "Connecting to GitHub; verifying @gmvpn identity and Issues/Actions permissions over verified direct network…"
             ProbeForegroundService.ACTION_STOP -> "Stopping Probe…"
             else -> "Starting Probe on Wi-Fi or mobile Internet…"
         }
