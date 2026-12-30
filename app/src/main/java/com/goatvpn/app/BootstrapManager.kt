@@ -540,11 +540,17 @@ class BootstrapManager(
                     networkEpoch = epoch
                 )
             )
+            val vpnRouteUnconfirmed = measured.status == "INCONCLUSIVE" &&
+                (measured.reason?.startsWith("VPN_NETWORK_") == true ||
+                    measured.reason == "VPN_TRANSPORT_NOT_ACTIVE" ||
+                    measured.reason == "ACTIVE_CONFIG_CHANGED")
             val result = XrayTestResult(
                 status = measured.status,
                 downloadSpeedKbps = measured.downloadKbps,
                 reason = measured.reason,
-                directHealthy = directNetworkFingerprint() != null,
+                // A healthy physical path is not evidence that the tested config
+                // failed when Android could not bind the request to the VPN.
+                directHealthy = directNetworkFingerprint() != null && !vpnRouteUnconfirmed,
                 slowThresholdKbps = slowThresholdKbps,
                 engine = "HIDDIFY"
             )
@@ -552,6 +558,7 @@ class BootstrapManager(
             if (!service.verifyHiddifyActiveDataPlane()) {
                 return result.copy(
                     status = "INCONCLUSIVE",
+                    directHealthy = false,
                     reason = "Hiddify VPN HTTPS verification failed after Active Health; config was not judged"
                 )
             }
