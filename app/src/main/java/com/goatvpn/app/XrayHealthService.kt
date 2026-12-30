@@ -135,7 +135,6 @@ class XrayHealthService : Service() {
                 MSG_DIAGNOSTIC_ACTIVE, MSG_DIAGNOSTIC_RESERVE -> {
                     val requestId = message.data.getLong(KEY_REQUEST_ID, -1L)
                     val runId = message.data.getString(KEY_TEST_RUN_ID).orEmpty()
-                    val configId = message.data.getString(KEY_CONFIG_ID).orEmpty()
                     val role = if (message.what == MSG_DIAGNOSTIC_ACTIVE) "ACTIVE" else "RESERVE"
                     sendDiagnosticResult(
                         message.replyTo,
