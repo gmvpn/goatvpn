@@ -2579,6 +2579,13 @@ open class XrayTestService : VpnService() {
         slowThresholdKbps: Double,
         diagnosticRunId: String? = null
     ): TestOutcome {
+        if (testType.equals("NETWORK_PATH_DIAGNOSTICS_GENERAL", ignoreCase = true)) {
+            return TestOutcome(
+                status = "INCONCLUSIVE",
+                reason = "IPv4/IPv6 path diagnostics are disabled by GoatVPN policy",
+                slowThresholdKbps = slowThresholdKbps
+            )
+        }
 
         var dnsConfigured = false
         var hiddifyStartAttempted = false
