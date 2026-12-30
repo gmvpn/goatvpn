@@ -30,8 +30,8 @@ internal object BridgeConnectionManager {
     @Volatile private var messenger: Messenger? = null
     @Volatile private var ready = CountDownLatch(1)
     private var appContext: Context? = null
-    private var bound = false
-    private var leases = 0
+    @Volatile private var bound = false
+    @Volatile private var leases = 0
 
     private val replies = Messenger(Handler(Looper.getMainLooper()) { msg ->
         if (msg.what != BridgeService.MSG_PROTECT_RESULT) return@Handler false
@@ -42,8 +42,10 @@ internal object BridgeConnectionManager {
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
             val connected = service?.let { Messenger(it) }
-            messenger = connected
-            ready.countDown()
+            synchronized(lock) {
+                messenger = connected
+                ready.countDown()
+            }
             DiagnosticLogger.record(
                 category = "BRIDGE",
                 event = if (connected != null) "BRIDGE_CONNECTED" else "BRIDGE_CONNECTED_WITHOUT_BINDER",
@@ -55,11 +57,14 @@ internal object BridgeConnectionManager {
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            messenger = null
-            // Android normally reconnects an unexpectedly disconnected service.
-            // Replace the latch so new protect calls wait for that reconnection,
-            // rather than observing the already-open latch from the old binder.
-            ready = CountDownLatch(1)
+            synchronized(lock) {
+                messenger = null
+                // Android normally reconnects an unexpectedly disconnected service.
+                // Replace the latch so new protect calls wait for that reconnection,
+                // rather than observing the already-open latch from the old binder.
+                ready = CountDownLatch(1)
+            }
+            failPendingRequests("BRIDGE_SERVICE_DISCONNECTED")
             DiagnosticLogger.record(
                 category = "BRIDGE", event = "BRIDGE_DISCONNECTED",
                 level = "ERROR", module = "BridgeConnectionManager",
@@ -77,7 +82,25 @@ internal object BridgeConnectionManager {
         }
     }
 
+    private fun failPendingRequests(reason: String) {
+        val requests = pending.entries.toList()
+        requests.forEach { (id, future) ->
+            if (pending.remove(id, future)) future.complete(false)
+        }
+        if (requests.isNotEmpty()) {
+            DiagnosticLogger.record(
+                category = "BRIDGE",
+                event = "BRIDGE_PENDING_REQUESTS_FAILED",
+                level = "WARN",
+                module = "BridgeConnectionManager",
+                message = reason,
+                fields = mapOf("requestCount" to requests.size)
+            )
+        }
+    }
+
     private fun rebindAfterBindingFailure(reason: String) {
+        failPendingRequests(reason)
         synchronized(lock) {
             messenger = null
             ready = CountDownLatch(1)
