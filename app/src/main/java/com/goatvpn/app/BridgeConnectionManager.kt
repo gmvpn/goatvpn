@@ -59,10 +59,11 @@ internal object BridgeConnectionManager {
         override fun onServiceDisconnected(name: ComponentName?) {
             synchronized(lock) {
                 messenger = null
-                // Android normally reconnects an unexpectedly disconnected service.
-                // Replace the latch so new protect calls wait for that reconnection,
-                // rather than observing the already-open latch from the old binder.
+                // Wake callers waiting on the old binder; they will observe the
+                // replaced latch and continue waiting for the framework reconnect.
+                val previousReady = ready
                 ready = CountDownLatch(1)
+                previousReady.countDown()
             }
             failPendingRequests("BRIDGE_SERVICE_DISCONNECTED")
             DiagnosticLogger.record(
@@ -103,7 +104,9 @@ internal object BridgeConnectionManager {
         failPendingRequests(reason)
         synchronized(lock) {
             messenger = null
+            val previousReady = ready
             ready = CountDownLatch(1)
+            previousReady.countDown()
             val context = appContext
             if (context == null) {
                 ready.countDown()
