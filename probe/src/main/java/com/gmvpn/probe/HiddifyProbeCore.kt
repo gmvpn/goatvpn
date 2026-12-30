@@ -376,8 +376,8 @@ internal class HiddifyProbeCore(
                 }
             )
             val stream = rpc.openOutboundInfoStream(scope)
-            val logStream = rpc.openLogStream(scope, LogLevel.WARN)
-            ProbeCrashLog.mark(app, "HIDDIFY_CORE_LOG_STREAM_STARTED id=$diagnosticId level=WARN")
+            val logStream = rpc.openLogStream(scope, LogLevel.WARNING)
+            ProbeCrashLog.mark(app, "HIDDIFY_CORE_LOG_STREAM_STARTED id=$diagnosticId level=WARNING")
             val logCollector = scope.launch(Dispatchers.IO) {
                 try {
                     logStream.begin()
