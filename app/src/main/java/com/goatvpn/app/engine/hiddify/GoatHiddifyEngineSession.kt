@@ -107,8 +107,11 @@ internal class GoatHiddifyEngineSession(
     /**
      * Stops Core before releasing the platform adapter's retained TUN FD.
      */
-    suspend fun stopAndClose() {        lifecycleMutex.withLock {
-            if (selectedConfigId == null && !startCallReturned) return
+    suspend fun stopAndClose() {
+        lifecycleMutex.withLock {
+            // Runtime setup/start can fail before selectedConfigId is committed.
+            // Always retry the runtime teardown barrier; the runtime itself
+            // safely no-ops only when it is already NEW or CLOSED.
             runtime.stopAndClose()
             selectedConfigId = null
             startCallReturned = false
