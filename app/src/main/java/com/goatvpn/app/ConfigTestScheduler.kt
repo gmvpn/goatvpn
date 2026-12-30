@@ -386,9 +386,16 @@ class ConfigTestScheduler(
                     )
                 }
 
-                // Under critical memory/thermal/CPU pressure, stop low-priority
-                // General and Three-way work. Active/Reverse recovery and health
-                // lanes remain eligible and can take the freed resources.
+                // Constrained pressure first yields Three-way (the heaviest
+                // optimization) while allowing one General worker to continue.
+                if (!testTopology.canRunThreeWayNow()) {
+                    generalCoordinator.preemptAtPriority(
+                        TestCoordinator.Priority.OPTIMIZATION,
+                        "DYNAMIC_RESOURCE_PRESSURE"
+                    )
+                }
+                // Critical pressure also stops General. Active/Reverse health
+                // and recovery retain admission priority.
                 if (testTopology.isUnderCriticalResourcePressure()) {
                     generalCoordinator.preemptBelow(
                         TestCoordinator.Priority.ACTIVE_HEALTH,
