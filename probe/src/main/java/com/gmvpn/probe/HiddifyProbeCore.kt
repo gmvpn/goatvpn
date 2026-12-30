@@ -536,7 +536,7 @@ internal class HiddifyProbeCore(
         }
 
     private fun diagnoseOutboundEndpoint(diagnosticId: String, detail: String) {
-        val match = Regex("""dial tcp (\\[[^]]+]|[^:\\s]+):(\\d+)""").find(detail)
+        val match = Regex("""dial tcp (\[[^]]+]|[^:\s]+):(\d+)""").find(detail)
         if (match == null) {
             ProbeCrashLog.mark(app, "HIDDIFY_OUTBOUND_ENDPOINT_DIAGNOSTIC id=$diagnosticId parsed=false detail=${detail.take(250)}")
             return
