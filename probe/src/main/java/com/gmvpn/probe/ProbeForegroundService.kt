@@ -367,7 +367,8 @@ class ProbeForegroundService : Service() {
                         networkSnapshot = networkSnapshot,
                         queueWaitMs = queueWaitMs,
                         concurrency = concurrency,
-                        initialResults = initialResults
+                        initialResults = initialResults,
+                        shouldContinue = { !isServiceStopping && controller.isReady() && !leaseRenewalFailed.get() }
                     ) { updatedResults, contiguousIndex, completedIds ->
                         // Persist completed work even if the network or lease is
                         // lost; submission remains gated by the lease checks below.
@@ -378,6 +379,9 @@ class ProbeForegroundService : Service() {
                             .put("results", updatedResults)
                         store.saveActiveBatch(updated.toString())
                         broadcastStatus(controller.isReady(), "Batch ${job.batchId}: completed ${updatedResults.length()}/${job.configs.size} configs")
+                    }
+                    if (results.length() != job.configs.size) {
+                        throw IllegalStateException("Dynamic worker queue returned partial results; completed per-config checkpoints retained")
                     }
                     if (!controller.isSameNetwork(networkSnapshot)) {
                         for (i in 0 until results.length()) {
@@ -451,6 +455,7 @@ class ProbeForegroundService : Service() {
         queueWaitMs: Long,
         concurrency: Int,
         initialResults: JSONArray,
+        shouldContinue: () -> Boolean,
         onCheckpoint: (JSONArray, Int, JSONArray) -> Unit
     ): JSONArray {
         require(configs.isNotEmpty())
@@ -473,6 +478,7 @@ class ProbeForegroundService : Service() {
         if (remaining == 0) return orderedResults(configs.size, completed)
 
         val latch = CountDownLatch(remaining)
+        val aborted = AtomicBoolean(false)
         fun checkpoint() {
             val ordered = orderedResults(configs.size, completed)
             val ids = JSONArray()
@@ -484,6 +490,7 @@ class ProbeForegroundService : Service() {
         lateinit var dispatch: (String) -> Unit
         dispatch = { workerId ->
             synchronized(lock) {
+                if (aborted.get() || !shouldContinue()) return@synchronized
                 if (assignments.containsKey(workerId)) return@synchronized
                 val index = pending.pollFirst() ?: return@synchronized
                 val config = configs[index]
@@ -517,7 +524,7 @@ class ProbeForegroundService : Service() {
                         latch.countDown()
                     }
                     ProbeCrashLog.recordException(this, "PROBE_DYNAMIC_WORKER_START_FAILED worker=${workerId} runId=${runId}", error)
-                    dispatch(workerId)
+                    if (shouldContinue()) dispatch(workerId) else aborted.set(true)
                 }
             }
         }
@@ -554,7 +561,14 @@ class ProbeForegroundService : Service() {
                         latch.countDown()
                         ProbeCrashLog.mark(this@ProbeForegroundService, "PROBE_DYNAMIC_RESULT batch=${batchId} worker=${workerId} index=${assignment.index} jobId=${config.jobId} status=${payload.optString("status")} completed=${completed.size}/${configs.size}")
                     }
-                    dispatch(workerId)
+                    if (shouldContinue()) {
+                        dispatch(workerId)
+                    } else {
+                        aborted.set(true)
+                        pending.clear()
+                        stopWorkerServices(cancel = true)
+                        while (latch.count > 0L) latch.countDown()
+                    }
                 }
             }
         }
@@ -573,6 +587,7 @@ class ProbeForegroundService : Service() {
                 stopWorkerServices(cancel = true)
                 throw IllegalStateException("Dynamic worker queue timed out; completed per-config checkpoints retained")
             }
+            if (aborted.get()) throw IllegalStateException("Dynamic worker queue paused after service, network, or lease state changed; per-config checkpoints retained")
         } catch (interrupted: InterruptedException) {
             stopWorkerServices(cancel = true)
             throw interrupted
