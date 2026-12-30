@@ -781,7 +781,8 @@ class GoatVpnService : VpnService() {
     /**
      * Verify the production Core with Hiddify's official UrlTestActive RPC.
      * A Java socket explicitly bound to Android's VPN Network can fail with
-     * EPERM on Android 12 and is invalid when GoatVPN is excluded from per-app routing.
+     * EPERM on Android 12. The official Hiddify UrlTestActive is the outbound
+     * proof; VPN Network handles are optional diagnostics, not readiness gates.
      */
     private suspend fun verifyActiveCoreDataPlane(configId: String, outboundAlreadyVerified: Boolean = false): Boolean {
         val session = hiddifyEngineSession
@@ -793,16 +794,21 @@ class GoatVpnService : VpnService() {
         val tunEstablished = adapter?.isTunEstablished == true
         val profileMatches = session?.currentProfileId() == configId
         val startedAt = SystemClock.elapsedRealtime()
-        if (vpnNetwork == null || !tunEstablished || !profileMatches) {
+        // The retained TUN descriptor and Hiddify profile identity are the
+        // authoritative local readiness signals. ConnectivityManager may omit
+        // the VPN Network handle on some Android/OEM builds; that is diagnostic
+        // only because the official Hiddify UrlTestActive verifies the outbound.
+        if (!tunEstablished || !profileMatches) {
             DiagnosticLogger.record(category = "ACTIVE", event = "ACTIVE_CORE_SMOKE_TEST_FAILED",
                 level = "ERROR", module = "GoatVpnService",
-                message = "VPN network, TUN ownership or active profile identity is not ready",
+                message = "TUN ownership or active profile identity is not ready",
                 fields = mapOf("configId" to configId, "vpnNetworkAvailable" to (vpnNetwork != null),
                     "tunEstablished" to tunEstablished, "profileMatches" to profileMatches,
                     "reason" to "PRECONDITION_FAILED"))
             return false
         }
-        val verified = outboundAlreadyVerified || runCatching { session.verifyActiveOutbound() }.getOrDefault(false)
+        val verified = outboundAlreadyVerified ||
+            runCatching { session?.verifyActiveOutbound() == true }.getOrDefault(false)
         DiagnosticLogger.record(
             category = "ACTIVE",
             event = if (verified) "ACTIVE_CORE_SMOKE_TEST_PASSED" else "ACTIVE_CORE_SMOKE_TEST_FAILED",
@@ -810,7 +816,7 @@ class GoatVpnService : VpnService() {
             module = "GoatVpnService",
             fields = mapOf("configId" to configId, "engine" to "HIDDIFY",
                 "verification" to if (outboundAlreadyVerified) "HOT_RELOAD_OUTBOUND_ALREADY_VERIFIED" else "OFFICIAL_URL_TEST_ACTIVE",
-                "vpnNetworkHandle" to vpnNetwork.networkHandle,
+                "vpnNetworkHandle" to vpnNetwork?.networkHandle,
                 "tunEstablished" to tunEstablished, "profileMatches" to profileMatches,
                 "elapsedMs" to (SystemClock.elapsedRealtime() - startedAt), "verified" to verified)
         )
