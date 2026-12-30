@@ -827,6 +827,10 @@ class ConfigTestScheduler(
                             persistBlockedHealthStateLocked()
                         }
                         Log.w(TAG, "RESERVE_LIGHTWEIGHT_SKIPPED configMissing=true id=$expectedId")
+                        generalCoordinator.preemptBelow(
+                            TestCoordinator.Priority.RESERVE_DISCOVERY,
+                            "REVERSE_ROLE_CONFIG_MISSING"
+                        )
                         submitTask(
                             key = "RESERVE_MISSING_$expectedId",
                             priority = TestCoordinator.Priority.RESERVE_DISCOVERY
