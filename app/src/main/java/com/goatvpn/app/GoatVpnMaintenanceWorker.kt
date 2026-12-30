@@ -243,7 +243,7 @@ class GoatVpnMaintenanceWorker(
 
                 // Persist the next stage before acknowledging completion of
                 // the General queue item, so process death cannot lose it.
-                if (isHealthy(result)) {
+                if (isGeneralMeasurementUsable(result)) {
                     dao.enqueueMaintenanceTask(
                         MaintenanceQueueEntity(
                             configId = config.id,
@@ -261,19 +261,19 @@ class GoatVpnMaintenanceWorker(
                 )
                 DiagnosticLogger.record(
                     category = "GENERAL", event = "BACKGROUND_GENERAL_RESULT",
-                    level = if (isHealthy(result)) "INFO" else "WARN",
+                    level = if (isGeneralMeasurementUsable(result)) "INFO" else "WARN",
                     module = "GoatVpnMaintenanceWorker", message = result.reason.orEmpty(),
                     fields = mapOf(
                         "configId" to task.configId,
                         "status" to result.status,
                         "speedKbps" to result.downloadSpeedKbps,
                         "directHealthy" to result.directHealthy,
-                        "healthy" to isHealthy(result),
+                        "healthy" to isGeneralMeasurementUsable(result),
                         "attempt" to task.attempts + 1
                     )
                 )
 
-                if (isHealthy(result)) {
+                if (isGeneralMeasurementUsable(result)) {
                     // The durable Optimization row was inserted before
                     // the General task was acknowledged above.
                     optimizeOfflineThreeWay(
@@ -704,8 +704,8 @@ class GoatVpnMaintenanceWorker(
         val reserveSpeed = reserve?.downloadSpeedKbps?.takeIf { it.isFinite() && it > 0.0 }
 
         val activeHealthy = active != null &&
-            activeResultNow in setOf("PASS", "SLOW") &&
-            activeSpeed != null
+            activeResultNow == "PASS" &&
+            activeSpeed?.let { it.isFinite() && it >= TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS } == true
 
         val reserveHealthy = reserveResult?.let { isHealthy(it) } == true &&
             reserveSpeed != null
@@ -1324,8 +1324,22 @@ class GoatVpnMaintenanceWorker(
         return ordered.map { it.config }
     }
 
+    // Managed Active/Reserve roles require a full PASS, never SLOW.
     private fun isHealthy(result: XrayTestResult): Boolean =
+        result.status.equals("PASS", ignoreCase = true) &&
+            !result.isFailed &&
+            !result.isInconclusive &&
+            !result.isCancelled &&
+            result.downloadSpeedKbps?.let {
+                it.isFinite() && it >= TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS
+            } == true
+
+    // General observations may use SLOW to schedule a full Three-way check,
+    // but that measurement is never itself sufficient to assign a role.
+    private fun isGeneralMeasurementUsable(result: XrayTestResult): Boolean =
         (result.isPassed || result.isSlow) &&
+            !result.isInconclusive &&
+            !result.isCancelled &&
             result.downloadSpeedKbps?.let {
                 it.isFinite() && it >= TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS
             } == true
@@ -1340,7 +1354,7 @@ class GoatVpnMaintenanceWorker(
         currentSpeed: Double?
     ): Boolean {
         if (
-            candidateStatus !in setOf("PASS", "SLOW") ||
+            candidateStatus != "PASS" ||
             candidateSpeed?.let { it.isFinite() && it > 0.0 } != true
         ) return false
         if (
