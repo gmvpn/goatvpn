@@ -1012,6 +1012,10 @@ class ConfigTestScheduler(
         scope.launch {
             var fullResult: XrayTestResult? = null
             try {
+                generalCoordinator.preemptBelow(
+                    TestCoordinator.Priority.ACTIVE_HEALTH,
+                    "ACTIVE_FULL_HEALTH_PRIORITY"
+                )
                 fullResult = activeCoordinator.execute(
                     name = "ACTIVE_HEALTH_FULL_$activeId",
                     priority = TestCoordinator.Priority.ACTIVE_HEALTH
@@ -1109,6 +1113,10 @@ class ConfigTestScheduler(
             var fullResult: XrayTestResult? = null
             var currentReserveId: String? = reserveId
             try {
+                generalCoordinator.preemptBelow(
+                    TestCoordinator.Priority.RESERVE_HEALTH,
+                    "REVERSE_FULL_HEALTH_PRIORITY"
+                )
                 fullResult = reverseCoordinator.execute(
                     name = "RESERVE_HEALTH_FULL_$reserveId",
                     priority = TestCoordinator.Priority.RESERVE_HEALTH
