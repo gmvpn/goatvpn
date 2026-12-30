@@ -1,6 +1,5 @@
 package com.goatvpn.app
 
-import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.HttpURLConnection
@@ -18,12 +17,8 @@ import java.net.URL
  * this class is called.
  */
 class MainVpnPathTester(
-    context: Context,
     private val activeConfigId: () -> String?
 ) {
-    private val appContext = context.applicationContext
-
-    @Suppress("UNUSED_PARAMETER")
     suspend fun test(
         request: IndependentTestTopology.TestRequest
     ): IndependentTestTopology.TestOutcome = withContext(Dispatchers.IO) {
