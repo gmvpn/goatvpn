@@ -1536,16 +1536,12 @@ class BootstrapManager(
             )
             return listOf(GeneralScanResult(networkUnavailable = true))
         }
-        val roleState = repository.getBootstrapState()
-        val managedRoleIds = setOfNotNull(
-            service.activeConfigId,
-            roleState.activeConfigId,
-            roleState.reserveConfigId
-        )
+        // Managed Active/Reserve configs are intentionally eligible for
+        // General measurements too. Lightweight health uses separate lanes and
+        // must not make a role config invisible to the General inventory.
         val cutoff = System.currentTimeMillis() - GENERAL_RETEST_INTERVAL_MS
         val candidates = dao.getGeneralTestCandidates(cutoff)
             .asSequence()
-            .filter { it.id !in managedRoleIds }
             .filter { repository.isSupportedConfig(it.config) }
             .filter { !ConfigFullTestRegistry.isInFlight(it.id) }
             .filter { generalCandidateReservations.add(it.id) }
