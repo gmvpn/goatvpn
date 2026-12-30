@@ -253,14 +253,4 @@ internal object IpFamilyPolicy {
         else -> throw IllegalArgumentException("Unsupported IP family: $family")
     }
 
-    /**
-     * IPv6 is disabled unless its physical-network probe succeeds.
-     * Once IPv6 is verified, retain dual-stack when IPv4 also works;
-     * on IPv6-only networks prefer IPv6 while keeping IPv4 as fallback.
-     */
-    fun preferredFamily(ipv4Reachable: Boolean, ipv6Reachable: Boolean): String = when {
-        !ipv6Reachable -> IPV4
-        ipv4Reachable -> AUTO
-        else -> IPV6
-    }
 }
