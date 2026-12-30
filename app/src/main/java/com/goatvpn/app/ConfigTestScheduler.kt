@@ -63,11 +63,11 @@ class ConfigTestScheduler(
     private val activeCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
     private val reverseCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
     private val generalCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
-    private val mainVpnPathTester = MainVpnPathTester { service.activeConfigId }
+    private val hiddifyActiveHealthTester = HiddifyActiveHealthTester(service)
     private var workerShutdownJob: Job? = null
     private val testTopology = GoatTestTopologyFactory.create(
         service.applicationContext,
-        mainVpnPathTester::test
+        hiddifyActiveHealthTester::test
     )
     private val bootstrapManager = BootstrapManager(
         service = service,
@@ -926,17 +926,16 @@ class ConfigTestScheduler(
             bytesRead = 0
         )
 
-        // This verifies the actual Hiddify profile, established TUN and official
-        // outbound data plane before measuring an ordinary app socket.
-        if (!service.awaitActiveTunnelReady()) {
-            return inconclusive("HIDDIFY_MAIN_TUN_OR_OFFICIAL_OUTBOUND_NOT_READY")
-        }
         if (service.activeConfigId != expectedActiveId) {
             return inconclusive(
                 "ACTIVE_CHANGED_BEFORE_LIGHTWEIGHT_PROBE:expected=$expectedActiveId current=${service.activeConfigId}"
             )
         }
 
+        // GoatVPN itself is excluded from its own TUN. Do not use a normal
+        // app socket or pretend its direct-network transfer proves VPN health.
+        // This lane checks the retained TUN, active profile and official
+        // Hiddify UrlTestActive outbound through the production Core.
         val outcome = testTopology.runActive(
             IndependentTestTopology.TestRequest(
                 configId = expectedActiveId,
@@ -951,9 +950,6 @@ class ConfigTestScheduler(
                 "ACTIVE_CHANGED_DURING_LIGHTWEIGHT_PROBE:expected=$expectedActiveId current=${service.activeConfigId}"
             )
         }
-        if (service.isMainCoreRunning() != true) {
-            return inconclusive("HIDDIFY_MAIN_CORE_STOPPED_DURING_LIGHTWEIGHT_PROBE")
-        }
 
         val directHealthy = hasValidatedDirectInternet()
         val result = HealthProbeResult(
@@ -961,9 +957,9 @@ class ConfigTestScheduler(
             configId = expectedActiveId,
             status = outcome.status,
             directHealthy = directHealthy,
-            successfulTarget = if (outcome.status == "PASS") "MAIN_VPN_DEFAULT_APP_SOCKET" else null,
+            successfulTarget = if (outcome.status == "PASS") "HIDDIFY_OFFICIAL_URLTEST_ACTIVE" else null,
             reason = outcome.reason,
-            bytesRead = if (outcome.status == "PASS") 64 * 1024 else 0,
+            bytesRead = 0,
             networkHandle = null
         )
 
@@ -976,10 +972,10 @@ class ConfigTestScheduler(
             fields = mapOf(
                 "activeId" to expectedActiveId,
                 "status" to outcome.status,
-                "downloadKbps" to outcome.downloadKbps,
-                "routeEvidence" to "HIDDIFY_TUN_READY+OFFICIAL_OUTBOUND+UNBOUND_DEFAULT_APP_SOCKET",
+                "routeEvidence" to "HIDDIFY_TUN_DESCRIPTOR+PROFILE_ID+OFFICIAL_URLTEST_ACTIVE",
                 "legacyTunCountersRequired" to false,
                 "vpnNetworkHandleRequired" to false,
+                "appSocketDownloadUsed" to false,
                 "directHealthy" to directHealthy
             )
         )
