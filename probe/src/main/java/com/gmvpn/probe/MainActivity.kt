@@ -100,7 +100,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 val token = tokenInput.text?.toString()?.trim().orEmpty()
                 if (token.isBlank()) {
-                    status.text = "Enter the limited Issues-only token first."
+                    status.text = "Enter a GitHub token with Issues read/write and Actions read."
                 } else {
                     runCatching { ProbeSecureStore(this@MainActivity).saveToken(token) }
                         .onSuccess {
