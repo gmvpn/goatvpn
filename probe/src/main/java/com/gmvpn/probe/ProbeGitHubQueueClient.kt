@@ -29,6 +29,40 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
     private val repository = "gmvpn/gmvpn-backend"
     fun hasCredential(): Boolean = runCatching { !store.loadToken().isNullOrBlank() }.getOrDefault(false)
 
+    /** Validates the exact account and permissions required by the backend wake-up path. */
+    fun validateCredential(): String {
+        val token = store.loadToken()?.takeIf { it.isNotBlank() }
+            ?: throw IllegalStateException("GitHub token is missing")
+        val user = request("GET", "https://api.github.com/user", token) as? JSONObject
+            ?: throw IllegalStateException("GitHub identity response is invalid")
+        val login = user.optString("login")
+        if (!login.equals("gmvpn", ignoreCase = true)) {
+            throw IllegalStateException(
+                "This token belongs to @$login. Backend wake-up Issues must be created by @gmvpn."
+            )
+        }
+
+        // Actions: Read is required to distinguish a completed run from stale scheduler metadata.
+        request("GET", "https://api.github.com/repos/$repository/actions/runs?per_page=1", token)
+            as? JSONObject ?: throw IllegalStateException("GitHub Actions read permission is unavailable")
+        request("GET", "/issues?state=open&per_page=1", token)
+
+        // Prove Issues: Write by creating and immediately closing an unmarked Issue.
+        // The wake-up workflow ignores it because it has neither supported marker.
+        val probeIssue = request(
+            "POST", "/issues", token,
+            JSONObject()
+                .put("title", "GMVPN Probe token permission check")
+                .put("body", "GMVPN_PROBE_TOKEN_PERMISSION_CHECK — temporary issue; safe to close.")
+        ) as? JSONObject ?: throw IllegalStateException("GitHub Issues write permission is unavailable")
+        val issueNumber = probeIssue.optInt("number", -1)
+        if (issueNumber <= 0) throw IllegalStateException("GitHub did not return the permission-check Issue number")
+        request("PATCH", "/issues/$issueNumber", token,
+            JSONObject().put("state", "closed").put("state_reason", "not_planned"))
+        ProbeCrashLog.mark(appContext, "GITHUB_TOKEN_VALIDATED login=$login permissions=issues_read_write,actions_read")
+        return "GitHub token verified: @$login; Issues read/write and Actions read are available."
+    }
+
     /**
      * Independent backend watchdog. The Probe device checks the authoritative
      * scheduler Issue and creates a one-shot force request when the due time
@@ -44,23 +78,29 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
         val statusIssue = (0 until statusItems.length())
             .mapNotNull { statusItems.optJSONObject(it) }
             .firstOrNull { it.optJSONObject("pull_request") == null }
-            ?: return "watchdog_status_missing"
+            ?: return ensureSchedulerStatusRefresh(token, "missing")
 
         val body = statusIssue.optString("body")
         val marker = "<!-- GMVPN_SCHEDULER_STATUS "
         val markerStart = body.indexOf(marker)
-        if (markerStart < 0) return "watchdog_status_invalid"
+        if (markerStart < 0) return ensureSchedulerStatusRefresh(token, "marker_missing")
         val jsonStart = markerStart + marker.length
         val jsonEnd = body.indexOf(" -->", jsonStart)
-        if (jsonEnd < 0) return "watchdog_status_invalid"
+        if (jsonEnd < 0) return ensureSchedulerStatusRefresh(token, "marker_unterminated")
         val status = runCatching { JSONObject(body.substring(jsonStart, jsonEnd)) }
-            .getOrNull() ?: return "watchdog_status_invalid"
+            .getOrNull() ?: return ensureSchedulerStatusRefresh(token, "json_invalid")
 
         val now = System.currentTimeMillis()
         val runStatus = status.optString("run_status", "idle").lowercase(Locale.US)
         val startedAt = parseEpoch(status.optString("last_run_started_at"))
+        val activeBackendRun = hasActiveBackendWorkflow(token)
+        if (activeBackendRun) return "watchdog_backend_actively_running"
+
+        // A stale status field is not authoritative. Cross-check the actual
+        // Actions run list; if no backend workflow is active, recover a run
+        // marker older than two minutes instead of waiting six hours.
         val staleRunning = runStatus == "running" &&
-            startedAt > 0L && now - startedAt >= TimeUnit.HOURS.toMillis(6L)
+            (startedAt <= 0L || now - startedAt >= TimeUnit.MINUTES.toMillis(2L))
         val nextRunAt = parseEpoch(status.optString("next_run_at"))
         val due = staleRunning || (
             runStatus != "running" && (nextRunAt <= 0L || now >= nextRunAt)
@@ -114,6 +154,59 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
         )
         Log.w(TAG, "BACKEND_SCHEDULER_WATCHDOG_WAKE_REQUESTED request=" + requestId + " staleRunning=" + staleRunning)
         return "watchdog_wake_requested"
+    }
+
+    private fun hasActiveBackendWorkflow(token: String): Boolean {
+        val response = request(
+            "GET",
+            "https://api.github.com/repos/$repository/actions/runs?per_page=50",
+            token
+        ) as? JSONObject ?: throw IllegalStateException("GitHub Actions run list is unavailable")
+        val runs = response.optJSONArray("workflow_runs") ?: JSONArray()
+        return (0 until runs.length()).any { index ->
+            val run = runs.optJSONObject(index) ?: return@any false
+            val path = run.optString("path")
+            val status = run.optString("status")
+            path.endsWith("/scheduled-backend.yml") &&
+                (status == "queued" || status == "in_progress" || status == "waiting" || status == "pending")
+        }
+    }
+
+    /** Repairs missing or corrupt scheduler metadata through the existing wake-up workflow. */
+    private fun ensureSchedulerStatusRefresh(token: String, reason: String): String {
+        val now = System.currentTimeMillis()
+        val openRequests = request(
+            "GET",
+            "/issues?state=open&labels=gmvpn%3Aforce-run-request&per_page=100",
+            token
+        ) as? JSONArray ?: return "watchdog_status_refresh_unavailable"
+        val marker = "<!-- GMVPN_SCHEDULER_STATUS_REFRESH "
+        val pending = (0 until openRequests.length()).mapNotNull { openRequests.optJSONObject(it) }
+            .filter { it.optJSONObject("pull_request") == null }
+            .filter { it.optString("body").contains(marker) }
+        val recent = pending.firstOrNull { issue ->
+            val created = parseEpoch(issue.optString("created_at"))
+            created <= 0L || now - created < TimeUnit.MINUTES.toMillis(30L)
+        }
+        if (recent != null) return "watchdog_status_refresh_pending"
+        pending.forEach { issue ->
+            request("PATCH", "/issues/" + issue.optInt("number"), token,
+                JSONObject().put("state", "closed").put("state_reason", "not_planned"))
+        }
+
+        val requestId = java.util.UUID.randomUUID().toString()
+        val refreshBody = "Probe requests scheduler status recovery (reason=$reason).\n\n" +
+            marker + JSONObject()
+                .put("schema_version", 1)
+                .put("request_id", requestId)
+                .put("requested_at", isoTime(now)) + " -->"
+        request("POST", "/issues", token,
+            JSONObject()
+                .put("title", "GMVPN Scheduler Status Refresh | " + requestId.take(12))
+                .put("body", refreshBody)
+                .put("labels", JSONArray().put("gmvpn:force-run-request")))
+        ProbeCrashLog.mark(appContext, "SCHEDULER_STATUS_REFRESH_REQUESTED reason=$reason request=$requestId")
+        return "watchdog_status_refresh_requested"
     }
 
     fun pollAndClaim(): Job? {
@@ -428,7 +521,9 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
         var connection: HttpURLConnection? = null
         val startedNs = System.nanoTime()
         try {
-            connection = URL("https://api.github.com/repos/$repository$path").openConnection() as HttpURLConnection
+            val requestUrl = if (path.startsWith("https://")) path
+                else "https://api.github.com/repos/$repository$path"
+            connection = URL(requestUrl).openConnection() as HttpURLConnection
             connection.requestMethod = method
             connection.connectTimeout = 12_000
             connection.readTimeout = 15_000
