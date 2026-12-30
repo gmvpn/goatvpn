@@ -93,6 +93,7 @@ class IndependentTestTopology(
     fun currentNetworkEpoch(): Long = networkEpoch.get()
     fun onNetworkChanged(): Long = networkEpoch.incrementAndGet()
     fun isUnderCriticalResourcePressure(): Boolean = isCriticalResourcePressure()
+    fun canRunThreeWayNow(): Boolean = canRunThreeWay()
 
     /**
      * Active Lightweight uses the live main VPN/TUN path. It owns no test Core
