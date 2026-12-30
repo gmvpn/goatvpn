@@ -1227,13 +1227,19 @@ class ConfigTestScheduler(
 
     private suspend fun queueGeneralScan() {
         val roleSnapshot = repository.getBootstrapState()
-        if (service.activeConfigId.isNullOrBlank() || roleSnapshot.reserveConfigId.isNullOrBlank()) {
+        val activeId = service.activeConfigId
+        val activePresent = activeId?.let { dao.getConfigById(it) != null } == true
+        val reservePresent = roleSnapshot.reserveConfigId?.let { dao.getConfigById(it) != null } == true
+        if (!activePresent || !reservePresent) {
             generalScanPending = true
             DiagnosticLogger.record(
                 category = "GENERAL",
                 event = "GENERAL_SCAN_DEFERRED_ROLE_RECOVERY",
                 module = "ConfigTestScheduler",
-                fields = mapOf("activeId" to service.activeConfigId, "reserveId" to roleSnapshot.reserveConfigId)
+                fields = mapOf(
+                    "activeId" to activeId, "activePresent" to activePresent,
+                    "reserveId" to roleSnapshot.reserveConfigId, "reservePresent" to reservePresent
+                )
             )
             return
         }
