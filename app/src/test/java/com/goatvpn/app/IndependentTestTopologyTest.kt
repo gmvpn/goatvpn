@@ -131,6 +131,18 @@ class IndependentTestTopologyTest {
     }
 
     @Test
+    fun reverseLightweightClassificationIsPreservedForCoreShortCircuit() {
+        assertEquals(
+            "REVERSE_LIGHT",
+            IndependentTestTopology.normalizeReverseKind("REVERSE_LIGHT")
+        )
+        assertEquals(
+            "RESERVE",
+            IndependentTestTopology.normalizeReverseKind("")
+        )
+    }
+
+    @Test
     fun reverseLightUrlTestCanBeValidWithoutThroughput() {
         val outcome = IndependentTestTopology.TestOutcome(
             configId = "reverse-light",
