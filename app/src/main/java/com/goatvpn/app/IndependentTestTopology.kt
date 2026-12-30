@@ -23,6 +23,7 @@ class IndependentTestTopology(
     private val idleShutdownMs: Long = 60_000L,
     private val generalConcurrencyLimit: () -> Int = { maxConcurrentGeneral },
     private val idleWorkerShutdownDelayMs: () -> Long = { idleShutdownMs },
+    private val isCriticalResourcePressure: () -> Boolean = { false },
     private val canRunGeneral: () -> Boolean = { true },
     private val canRunThreeWay: () -> Boolean = { true }
 ) {
@@ -73,7 +74,9 @@ class IndependentTestTopology(
     private val generalAdmissionMutex = Mutex()
     private var activeGeneralCount = 0
     private val startedWorkers = ConcurrentHashMap.newKeySet<String>()
-    private val workerStates = (workers + reverseWorker).associate { it.id to WorkerState.IDLE }.toMutableMap()
+    private val workerStates = java.util.concurrent.ConcurrentHashMap(
+        (workers + reverseWorker).associate { it.id to WorkerState.IDLE }
+    )
     private val workerLastUsed = (workers + reverseWorker).associate { it.id to clock() }.toMutableMap()
     private val networkEpoch = AtomicLong(0L)
 
@@ -89,6 +92,7 @@ class IndependentTestTopology(
 
     fun currentNetworkEpoch(): Long = networkEpoch.get()
     fun onNetworkChanged(): Long = networkEpoch.incrementAndGet()
+    fun isUnderCriticalResourcePressure(): Boolean = isCriticalResourcePressure()
 
     /**
      * Active Lightweight uses the live main VPN/TUN path. It owns no test Core
@@ -239,10 +243,11 @@ class IndependentTestTopology(
     }
 
     suspend fun shutdownIdleWorkers(nowMs: Long = clock()) {
+        val idleTimeoutMs = idleWorkerShutdownDelayMs().coerceAtLeast(0L)
         val candidates = topologyMutex.withLock {
             (workers + reverseWorker).filter {
                 it.id in startedWorkers && workerStates[it.id] == WorkerState.IDLE &&
-                    nowMs - (workerLastUsed[it.id] ?: nowMs) >= idleWorkerShutdownDelayMs().coerceAtLeast(0L)
+                    nowMs - (workerLastUsed[it.id] ?: nowMs) >= idleTimeoutMs
             }.also { list -> list.forEach { workerStates[it.id] = WorkerState.BUSY } }
         }
         candidates.forEach { worker ->
@@ -254,9 +259,7 @@ class IndependentTestTopology(
         }
     }
 
-    fun workerStateSnapshot(): Map<String, WorkerState> = synchronized(workerStates) {
-        workerStates.toMap()
-    }
+    fun workerStateSnapshot(): Map<String, WorkerState> = workerStates.toMap()
 
     /** Atomically reserve the complete A/B/C comparison pool. */
     private suspend fun reserveThreeWayWorkers(): List<CoreWorker> {
