@@ -21,8 +21,8 @@ import org.json.JSONObject
 /**
  * Standalone manual proxy speed test UI.
  *
- * The actual test is delegated to the existing Probe service pipeline, which
- * runs Health and Download through the embedded sing-box SOCKS runtime.
+ * The actual test is delegated to the Probe service pipeline and measured
+ * through the pinned Hiddify Core runtime in an isolated worker.
  */
 class ManualTestActivity : Activity() {
     private lateinit var configInput: EditText
@@ -68,7 +68,7 @@ class ManualTestActivity : Activity() {
             setPadding(0, 0, 0, 18)
         }
         val description = TextView(this).apply {
-            text = "Paste a VLESS, VMess, Trojan, Shadowsocks or Hysteria2 share URL. The proxy download is measured through its selected engine; more than 50% of the target body is accepted as PASS."
+            text = "Paste a VLESS, VMess, Trojan, Shadowsocks or Hysteria2 share URL. Proxy download is measured with the pinned Hiddify Core DownloadTest over the verified direct network."
             textSize = 14f
             setPadding(0, 0, 0, 16)
         }
