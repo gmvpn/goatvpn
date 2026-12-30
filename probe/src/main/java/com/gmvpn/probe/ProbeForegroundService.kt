@@ -369,9 +369,8 @@ class ProbeForegroundService : Service() {
                         concurrency = concurrency,
                         initialResults = initialResults
                     ) { updatedResults, contiguousIndex, completedIds ->
-                        if (isServiceStopping || !controller.isReady() || leaseRenewalFailed.get()) {
-                            throw IllegalStateException("Batch ownership, service, or direct network changed during checkpoint")
-                        }
+                        // Persist completed work even if the network or lease is
+                        // lost; submission remains gated by the lease checks below.
                         val updated = JSONObject(initialCheckpoint.toString())
                             .put("next_index", contiguousIndex)
                             .put("completed_job_ids", completedIds)
