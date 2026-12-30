@@ -717,16 +717,16 @@ class ConfigTestScheduler(
         activeProbeFailureStreak
     }
 
-    private fun isFullTestHealthy(result: XrayTestResult?): Boolean {
-        return result != null &&
-            result.status.equals("PASS", ignoreCase = true) &&
-            !result.isFailed &&
-            !result.isInconclusive &&
-            !result.isCancelled &&
-            result.downloadSpeedKbps?.let {
-                it.isFinite() && it >= MINIMUM_ACTIVE_SPEED_KBPS
-            } == true
-    }
+    private fun isFullTestHealthy(result: XrayTestResult?): Boolean =
+        result?.let {
+            TestSpeedPolicy.isFullRolePass(
+                status = it.status,
+                downloadSpeedKbps = it.downloadSpeedKbps,
+                failed = it.isFailed,
+                inconclusive = it.isInconclusive,
+                cancelled = it.isCancelled
+            )
+        } == true
 
     private fun isTestServiceBusy(result: XrayTestResult?): Boolean =
         result?.isInconclusive == true &&
