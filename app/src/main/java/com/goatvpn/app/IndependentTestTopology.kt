@@ -145,12 +145,18 @@ class IndependentTestTopology(
     }
 
     /**
-     * Reverse Lightweight has its own dedicated Core, separate from A/B/C.
-     * It can therefore run while General or Three-way uses the pool.
+     * Reverse/Reserve health and recovery use their own dedicated Core,
+     * separate from A/B/C. This lane can run while General or Three-way uses
+     * the pool, and preserves the caller's test classification for diagnostics.
      */
     suspend fun runReverse(request: TestRequest): TestOutcome {
         requireCurrentEpoch(request)
-        val result = runDedicated(reverseWorker, request.copy(kind = "REVERSE"))
+        val reverseKind = when {
+            request.kind.equals("REVERSE_LIGHT", ignoreCase = true) -> "RESERVE_LIGHT"
+            request.kind.isBlank() -> "RESERVE"
+            else -> request.kind
+        }
+        val result = runDedicated(reverseWorker, request.copy(kind = reverseKind))
         return if (currentNetworkEpoch() == request.networkEpoch) result
             else result.copy(status = "INCONCLUSIVE", downloadKbps = null, reason = "NETWORK_EPOCH_CHANGED")
     }
