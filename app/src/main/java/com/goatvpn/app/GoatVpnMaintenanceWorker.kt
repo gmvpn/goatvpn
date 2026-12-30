@@ -59,6 +59,22 @@ class GoatVpnMaintenanceWorker(
         val testClient = XrayTestClient(applicationContext, onResult = { ready ->
             Log.i(TAG, "MAINTENANCE_TEST_SERVICE_READY=$ready")
         })
+        // VPN-off General and Three-Way work still uses the isolated A/B/C
+        // pool and the dedicated Reverse Core; it never falls back to the
+        // legacy single test service.
+        val testTopology = GoatTestTopologyFactory.create(applicationContext) { request ->
+            val now = System.currentTimeMillis()
+            IndependentTestTopology.TestOutcome(
+                configId = request.configId,
+                status = "INCONCLUSIVE",
+                downloadKbps = null,
+                reason = "MAIN_VPN_PATH_UNAVAILABLE_DURING_VPN_OFF_MAINTENANCE",
+                networkEpoch = request.networkEpoch,
+                workerId = "MAIN_VPN",
+                startedAtMs = now,
+                completedAtMs = now
+            )
+        }
 
         try {
             // Subscription sync runs only for vacant pool slots or a deletion-eligible replacement.
@@ -135,7 +151,7 @@ class GoatVpnMaintenanceWorker(
                     candidateId = task.configId,
                     dao = dao,
                     repository = repository,
-                    testClient = testClient
+                    testTopology = testTopology
                 )
                 dao.removeMaintenanceTask(task.configId, OPTIMIZATION_TASK)
             }
@@ -202,14 +218,7 @@ class GoatVpnMaintenanceWorker(
                 val result = ProcessTestGate.run(
                     TestCoordinator.Priority.GENERAL.order
                 ) {
-                    testClient.testConfigDetailedAwait(
-                        shareLink = config.config,
-                        testType = "GENERAL",
-                        isRetry = false,
-                        slowThresholdKbps = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS,
-                        coordinationConfigId = config.id,
-                        coordinationLockKey = config.id
-                    )
+                    testGeneralViaIndependentPool(config, testTopology)
                 }
 
                 if (result.isCancelled) {
@@ -270,7 +279,7 @@ class GoatVpnMaintenanceWorker(
                         candidateId = config.id,
                         dao = dao,
                         repository = repository,
-                        testClient = testClient
+                        testTopology = testTopology
                     )
 
                     dao.removeMaintenanceTask(
@@ -318,6 +327,8 @@ class GoatVpnMaintenanceWorker(
             return Result.retry()
         } finally {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                runCatching { testTopology.shutdownAllWorkers() }
+                    .onFailure { Log.e(TAG, "MAINTENANCE_TEST_TOPOLOGY_SHUTDOWN_FAILED", it) }
                 testClient.disconnectAndAwaitIdle()
                 DiagnosticLogger.record(
                     category = "WORKER", event = "MAINTENANCE_TEST_CLIENT_DISCONNECTED",
@@ -325,6 +336,56 @@ class GoatVpnMaintenanceWorker(
                 )
             }
         }
+    }
+
+    private suspend fun testGeneralViaIndependentPool(
+        config: com.goatvpn.app.data.ConfigEntity,
+        topology: IndependentTestTopology
+    ): XrayTestResult {
+        if (GoatVpnService.isVpnServiceActive()) {
+            throw CancellationException("Foreground VPN started before General pool test")
+        }
+        ensureTimeForTest()
+        val networkBefore = directNetworkFingerprint()
+            ?: return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "DIRECT_NETWORK_UNKNOWN_BEFORE_GENERAL_POOL_TEST",
+                directHealthy = false,
+                engine = "HIDDIFY"
+            )
+        val epoch = topology.currentNetworkEpoch()
+        val outcome = topology.runGeneral(
+            IndependentTestTopology.TestRequest(
+                configId = config.id,
+                config = config.config,
+                kind = "GENERAL_OFFLINE",
+                networkEpoch = epoch
+            )
+        )
+        val networkAfter = directNetworkFingerprint()
+        if (GoatVpnService.isVpnServiceActive()) {
+            throw CancellationException("Foreground VPN started during General pool test")
+        }
+        if (networkAfter == null || networkAfter != networkBefore) {
+            topology.onNetworkChanged()
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "NETWORK_CHANGED_DURING_GENERAL_POOL_TEST",
+                directHealthy = networkAfter != null,
+                engine = "HIDDIFY"
+            )
+        }
+        return XrayTestResult(
+            status = outcome.status,
+            downloadSpeedKbps = outcome.downloadKbps,
+            pingMs = outcome.latencyMs,
+            reason = outcome.reason,
+            directHealthy = true,
+            slowThresholdKbps = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS,
+            engine = "HIDDIFY",
+            target1TransferElapsedMs =
+                (outcome.completedAtMs - outcome.startedAtMs).coerceAtLeast(0L)
+        )
     }
 
     /**
@@ -336,7 +397,7 @@ class GoatVpnMaintenanceWorker(
         candidateId: String,
         dao: ConfigDao,
         repository: ConfigRepository,
-        testClient: XrayTestClient
+        testTopology: IndependentTestTopology
     ): Boolean {
         if (GoatVpnService.isVpnServiceActive()) {
             throw CancellationException("Foreground VPN started before offline optimization")
@@ -359,61 +420,60 @@ class GoatVpnMaintenanceWorker(
             Log.w(TAG, "OFFLINE_OPTIMIZATION_DEFERRED directNetworkUnknown=true")
             throw CancellationException("Direct network unavailable before offline optimization")
         }
-        val measured = mutableListOf<Pair<com.goatvpn.app.data.ConfigEntity, XrayTestResult>>()
-
-        for ((index, config) in configs.withIndex()) {
-            if (GoatVpnService.isVpnServiceActive()) {
-                throw CancellationException("Foreground VPN started during offline optimization")
-            }
-
-            val comparisonTestType = when (index) {
-                0 -> "ACTIVE_COMPARISON_OFFLINE"
-                1 -> "RESERVE_COMPARISON_OFFLINE"
-                else -> "OPTIMIZATION_OFFLINE"
-            }
-            val result = testRoleConfig(
-                config = config,
-                type = comparisonTestType,
-                priority = TestCoordinator.Priority.OPTIMIZATION.order,
-                testClient = testClient,
-                dao = dao,
-                fixedThresholdKbps = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS,
-                throughGate = false
+        val epoch = testTopology.currentNetworkEpoch()
+        val comparison = testTopology.runThreeWay(
+            activeRequest = IndependentTestTopology.TestRequest(
+                configId = configs[0].id, config = configs[0].config,
+                kind = "ACTIVE_COMPARISON_OFFLINE", networkEpoch = epoch
+            ),
+            reverseRequest = IndependentTestTopology.TestRequest(
+                configId = configs[1].id, config = configs[1].config,
+                kind = "RESERVE_COMPARISON_OFFLINE", networkEpoch = epoch
+            ),
+            generalRequest = IndependentTestTopology.TestRequest(
+                configId = configs[2].id, config = configs[2].config,
+                kind = "GENERAL_OPTIMIZATION_OFFLINE", networkEpoch = epoch
             )
+        )
+        if (!comparison.valid) {
+            throw CancellationException(
+                "Offline Three-Way comparison invalid: active=${comparison.active.status}/${comparison.active.workerId} " +
+                    "reverse=${comparison.reverse.status}/${comparison.reverse.workerId} " +
+                    "general=${comparison.general.status}/${comparison.general.workerId} " +
+                    "epoch=${comparison.networkEpoch}"
+            )
+        }
 
-            if (result.isCancelled) throw CancellationException(result.reason)
-            if (result.directHealthy != true || isNetworkUnknown(result)) {
-                Log.w(
-                    TAG,
-                    "OFFLINE_OPTIMIZATION_INVALID directHealthUnconfirmed=true " +
-                        "id=${config.id} status=${result.status} directHealthy=${result.directHealthy}"
+        val outcomes = listOf(comparison.active, comparison.reverse, comparison.general)
+        val measured = configs.mapIndexed { index, config ->
+            val outcome = outcomes[index]
+            val result = XrayTestResult(
+                status = outcome.status,
+                downloadSpeedKbps = outcome.downloadKbps,
+                pingMs = outcome.latencyMs,
+                reason = outcome.reason,
+                directHealthy = true,
+                slowThresholdKbps = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS,
+                engine = "HIDDIFY",
+                target1TransferElapsedMs =
+                    (outcome.completedAtMs - outcome.startedAtMs).coerceAtLeast(0L)
+            )
+            DiagnosticLogger.record(
+                category = "OPTIMIZATION",
+                event = "OFFLINE_THREE_WAY_WORKER_RESULT",
+                level = if (isHealthy(result)) "INFO" else "WARN",
+                module = "GoatVpnMaintenanceWorker",
+                fields = mapOf(
+                    "configId" to config.id,
+                    "role" to listOf("ACTIVE", "REVERSE", "GENERAL")[index],
+                    "workerId" to outcome.workerId,
+                    "status" to outcome.status,
+                    "speedKbps" to outcome.downloadKbps,
+                    "networkEpoch" to outcome.networkEpoch,
+                    "valid" to outcome.valid
                 )
-                throw CancellationException("Direct network health unavailable during offline optimization")
-            }
-
-            val networkAfterCurrentTest = directNetworkFingerprint()
-            if (
-                networkAfterCurrentTest == null ||
-                networkAfterCurrentTest != networkBefore
-            ) {
-                Log.w(
-                    TAG,
-                    "OFFLINE_OPTIMIZATION_INVALID networkChangedDuringSequence=true " +
-                        "config=${config.id} before=$networkBefore after=$networkAfterCurrentTest"
-                )
-                throw CancellationException("Direct network changed during offline optimization")
-            }
-
-            measured.add(config to result)
-
-            if (!isHealthy(result)) {
-                Log.w(
-                    TAG,
-                    "OFFLINE_OPTIMIZATION_MEASUREMENT_UNHEALTHY " +
-                        "role=${listOf("ACTIVE", "RESERVE", "GENERAL")[index]} " +
-                        "id=${config.id} status=${result.status}; continueComparison=true"
-                )
-            }
+            )
+            config to result
         }
 
         val networkAfter = directNetworkFingerprint()
