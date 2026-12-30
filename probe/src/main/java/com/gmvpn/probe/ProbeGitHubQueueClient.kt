@@ -70,6 +70,9 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
      */
     fun checkBackendSchedulerAndWake(): String {
         val token = store.loadToken() ?: return "watchdog_skipped_no_token"
+        // Never enqueue a recovery request while the real backend workflow is active,
+        // even if its scheduler-status Issue is temporarily missing or malformed.
+        if (hasActiveBackendWorkflow(token)) return "watchdog_backend_actively_running"
         val statusItems = request(
             "GET",
             "/issues?state=open&labels=gmvpn%3Ascheduler-status&per_page=10",
@@ -93,8 +96,6 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
         val now = System.currentTimeMillis()
         val runStatus = status.optString("run_status", "idle").lowercase(Locale.US)
         val startedAt = parseEpoch(status.optString("last_run_started_at"))
-        val activeBackendRun = hasActiveBackendWorkflow(token)
-        if (activeBackendRun) return "watchdog_backend_actively_running"
 
         // A stale status field is not authoritative. Cross-check the actual
         // Actions run list; if no backend workflow is active, recover a run
