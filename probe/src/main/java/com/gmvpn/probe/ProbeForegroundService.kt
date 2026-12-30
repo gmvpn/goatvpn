@@ -342,7 +342,7 @@ class ProbeForegroundService : Service() {
                         }
                         groupResults.forEachIndexed { index, result ->
                             results.put(result)
-                            ProbeCrashLog.mark(this, "PROBE_PARALLEL_WORKER_RESULT batch=${job.batchId} runId=$groupRunId worker=${result.optString(\"worker_id\")} jobId=${group[index].jobId} status=${result.optString(\"status\")} bytes=${result.optLong(\"speed_bytes\")}")
+                            ProbeCrashLog.mark(this, "PROBE_PARALLEL_WORKER_RESULT batch=${job.batchId} runId=$groupRunId worker=${result.optString("worker_id")} jobId=${group[index].jobId} status=${result.optString("status")} bytes=${result.optLong("speed_bytes")}")
                         }
                         nextIndex = groupEnd
                         val groupDuration = ((System.nanoTime() - started) / 1_000_000L).coerceAtLeast(1L)
