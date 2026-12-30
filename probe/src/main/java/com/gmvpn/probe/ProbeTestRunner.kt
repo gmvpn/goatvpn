@@ -237,8 +237,10 @@ class ProbeTestRunner(
         try {
             Log.i(TAG, "PROBE_COMBINED_TEST_START")
             ProbeCrashLog.mark(appContext, "CORE_TEST_START id=$diagnosticId combined=true")
+            val coreStartStartedNs = System.nanoTime()
             core = startCore(shareLink)
-            ProbeCrashLog.mark(appContext, "CORE_TEST_READY id=$diagnosticId engine=${core.engine} port=${core.port}")
+            val coreStartDurationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - coreStartStartedNs).coerceAtLeast(0L)
+            ProbeCrashLog.mark(appContext, "CORE_TEST_READY id=$diagnosticId engine=${core.engine} port=${core.port} profileSwitchDurationMs=$coreStartDurationMs")
             requireNetworkReady()
             ProbeCrashLog.mark(appContext, "HEALTH_STAGE_STARTED id=$diagnosticId port=${core.port}")
             // An endpoint/HTTP Health failure is diagnostic, not a reason to
@@ -394,8 +396,10 @@ class ProbeTestRunner(
         try {
             Log.i(TAG, "PROBE_TEST_START type=$normalizedType")
             ProbeCrashLog.mark(appContext, "CORE_TEST_START id=$diagnosticId type=$normalizedType combined=false")
+            val coreStartStartedNs = System.nanoTime()
             core = startCore(shareLink)
-            ProbeCrashLog.mark(appContext, "CORE_TEST_READY id=$diagnosticId engine=${core.engine} port=${core.port}")
+            val coreStartDurationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - coreStartStartedNs).coerceAtLeast(0L)
+            ProbeCrashLog.mark(appContext, "CORE_TEST_READY id=$diagnosticId engine=${core.engine} port=${core.port} profileSwitchDurationMs=$coreStartDurationMs")
             requireNetworkReady()
             result = if (normalizedType == "HEALTH") {
                 runHealth(core.port, diagnosticId)
@@ -543,6 +547,7 @@ class ProbeTestRunner(
         )
 
         var coreRpcFailure: String? = null
+        val coreDownloadStartedNs = System.nanoTime()
         val coreResult = try {
             check(core.hiddifyRuntime != null) {
                 "Hiddify Core runtime session is unavailable for official DownloadTest"
@@ -581,6 +586,8 @@ class ProbeTestRunner(
             null
         }
 
+        val coreDownloadDurationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - coreDownloadStartedNs).coerceAtLeast(0L)
+        ProbeCrashLog.mark(appContext, "SPEED_CORE_DOWNLOAD_DURATION id=$diagnosticId durationMs=$coreDownloadDurationMs result=${if (coreResult == null) "no-result" else "result"} failure=${coreRpcFailure?.take(240)}")
         if (coreResult != null && coreResult.bytesPerSecond > 0L) {
             val speedKbps = coreResult.bytesPerSecond / 1000.0
             ProbeCrashLog.mark(
