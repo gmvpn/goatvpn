@@ -521,8 +521,8 @@ class GoatVpnService : VpnService() {
         val candidates = physicalNetworkCandidates(manager)
 
         for (network in candidates) {
-            // AUTO resolves both A and AAAA; Hiddify's Happy Eyeballs dialer
-            // chooses the usable path without a separate family reachability test.
+            // Apply the caller's configured bootstrap family. No public
+            // IPv4/IPv6 reachability test is performed before resolution.
             val resolverFamily = family
             val result = PhysicalDnsResolver.resolve(hostname, resolverFamily, network)
             val addresses = result.addresses.filter { address ->
@@ -569,8 +569,8 @@ class GoatVpnService : VpnService() {
             val manager = getSystemService(Context.CONNECTIVITY_SERVICE)
                 as ConnectivityManager
             for (network in physicalNetworkCandidates(manager)) {
-                // IPv4-only diagnostic mode: never hand an IPv6 resolver
-                // endpoint to Hiddify's bootstrap resolver.
+                // The production Hiddify profile is IPv4-only; prefer an
+                // IPv4 system resolver and retain a deterministic fallback.
                 val servers = manager.getLinkProperties(network)?.dnsServers.orEmpty()
                     .filter { it is Inet4Address || it is Inet6Address }
                     .sortedBy { if (it is Inet4Address) 0 else 1 }
