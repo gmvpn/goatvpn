@@ -108,7 +108,8 @@ class GoatVpnMaintenanceWorker(
             val rolesHealthy = maintainActiveAndReserve(
                 dao = dao,
                 repository = repository,
-                testClient = testClient
+                testClient = testClient,
+                testTopology = testTopology
             )
 
             if (GoatVpnService.isVpnServiceActive()) {
@@ -603,7 +604,8 @@ class GoatVpnMaintenanceWorker(
     private suspend fun maintainActiveAndReserve(
         dao: ConfigDao,
         repository: ConfigRepository,
-        testClient: XrayTestClient
+        testClient: XrayTestClient,
+        testTopology: IndependentTestTopology
     ): Boolean {
         var state = repository.getBootstrapState()
         var active = state.activeConfigId?.let { dao.getConfigById(it) }
@@ -677,7 +679,8 @@ class GoatVpnMaintenanceWorker(
                 type = "RESERVE_OFFLINE",
                 priority = TestCoordinator.Priority.RESERVE_HEALTH.order,
                 testClient = testClient,
-                dao = dao
+                dao = dao,
+                testTopology = testTopology
             )
 
             if (isNetworkUnknown(reserveResult)) {
@@ -782,7 +785,8 @@ class GoatVpnMaintenanceWorker(
                 excludedIds = setOfNotNull(failedActiveId, rejectedReserveId),
                 dao = dao,
                 repository = repository,
-                testClient = testClient
+                testClient = testClient,
+                testTopology = testTopology
             )
         }
 
@@ -826,7 +830,8 @@ class GoatVpnMaintenanceWorker(
         excludedIds: Set<String>,
         dao: ConfigDao,
         repository: ConfigRepository,
-        testClient: XrayTestClient
+        testClient: XrayTestClient,
+        testTopology: IndependentTestTopology
     ): Boolean {
         var activeFailed = false
         var activeRecovered = false
@@ -895,7 +900,8 @@ class GoatVpnMaintenanceWorker(
                     testClient = testClient,
                     dao = dao,
                     fixedThresholdKbps = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS,
-                    throughGate = false
+                    throughGate = false,
+                    testTopology = testTopology
                 )
 
                 if (candidateResult.isCancelled) {
@@ -1011,12 +1017,64 @@ class GoatVpnMaintenanceWorker(
                     excludedIds = excludedIds + activeId,
                     dao = dao,
                     repository = repository,
-                    testClient = testClient
+                    testClient = testClient,
+                    testTopology = testTopology
                 )
             }
         }
 
         return discovered
+    }
+
+    private suspend fun testViaDedicatedReverseCore(
+        config: com.goatvpn.app.data.ConfigEntity,
+        type: String,
+        topology: IndependentTestTopology
+    ): XrayTestResult {
+        if (GoatVpnService.isVpnServiceActive()) {
+            throw CancellationException("Foreground VPN started before dedicated Reverse test")
+        }
+        ensureTimeForTest()
+        val networkBefore = directNetworkFingerprint()
+            ?: return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "DIRECT_NETWORK_UNKNOWN_BEFORE_REVERSE_TEST",
+                directHealthy = false,
+                engine = "HIDDIFY"
+            )
+        val epoch = topology.currentNetworkEpoch()
+        val outcome = topology.runReverse(
+            IndependentTestTopology.TestRequest(
+                configId = config.id,
+                config = config.config,
+                kind = type,
+                networkEpoch = epoch
+            )
+        )
+        val networkAfter = directNetworkFingerprint()
+        if (GoatVpnService.isVpnServiceActive()) {
+            throw CancellationException("Foreground VPN started during dedicated Reverse test")
+        }
+        if (networkAfter == null || networkAfter != networkBefore) {
+            topology.onNetworkChanged()
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "NETWORK_CHANGED_DURING_REVERSE_TEST",
+                directHealthy = networkAfter != null,
+                engine = "HIDDIFY"
+            )
+        }
+        return XrayTestResult(
+            status = outcome.status,
+            downloadSpeedKbps = outcome.downloadKbps,
+            pingMs = outcome.latencyMs,
+            reason = outcome.reason,
+            directHealthy = true,
+            slowThresholdKbps = TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS,
+            engine = "HIDDIFY",
+            target1TransferElapsedMs =
+                (outcome.completedAtMs - outcome.startedAtMs).coerceAtLeast(0L)
+        )
     }
 
     private suspend fun testRoleConfig(
@@ -1026,14 +1084,17 @@ class GoatVpnMaintenanceWorker(
         testClient: XrayTestClient,
         dao: ConfigDao,
         fixedThresholdKbps: Double? = null,
-        throughGate: Boolean = true
+        throughGate: Boolean = true,
+        testTopology: IndependentTestTopology? = null
     ): XrayTestResult {
         if (GoatVpnService.isVpnServiceActive()) {
             throw CancellationException("Foreground VPN service started during background maintenance")
         }
         ensureTimeForTest()
         val threshold = fixedThresholdKbps ?: dynamicSlowThreshold(config, dao)
-        val ready = testClient.connectAndAwaitReady()
+        val useDedicatedReverse = testTopology != null &&
+            type.startsWith("RESERVE", ignoreCase = true)
+        val ready = useDedicatedReverse || testClient.connectAndAwaitReady()
         if (!ready) {
             return XrayTestResult(
                 status = "INCONCLUSIVE",
@@ -1058,14 +1119,18 @@ class GoatVpnMaintenanceWorker(
 
             ensureTimeForTest()
 
-            val result = testClient.testConfigDetailedAwait(
-                shareLink = config.config,
-                testType = type,
-                isRetry = false,
-                slowThresholdKbps = threshold,
-                coordinationConfigId = config.id,
-                coordinationLockKey = config.id
-            )
+            val result = if (useDedicatedReverse) {
+                testViaDedicatedReverseCore(config, type, testTopology!!)
+            } else {
+                testClient.testConfigDetailedAwait(
+                    shareLink = config.config,
+                    testType = type,
+                    isRetry = false,
+                    slowThresholdKbps = threshold,
+                    coordinationConfigId = config.id,
+                    coordinationLockKey = config.id
+                )
+            }
 
             if (GoatVpnService.isVpnServiceActive()) {
                 throw CancellationException(
