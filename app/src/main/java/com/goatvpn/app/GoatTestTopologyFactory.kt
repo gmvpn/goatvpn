@@ -20,6 +20,7 @@ object GoatTestTopologyFactory {
                 HiddifyProcessCoreWorker(context, "C", XrayTestWorkerCService::class.java)
             ),
             generalConcurrencyLimit = { pressure.snapshot().generalConcurrency },
+            idleWorkerShutdownDelayMs = { pressure.snapshot().idleWorkerShutdownMs },
             canRunGeneral = { pressure.snapshot().allowGeneral },
             canRunThreeWay = { pressure.snapshot().allowThreeWay }
         )
