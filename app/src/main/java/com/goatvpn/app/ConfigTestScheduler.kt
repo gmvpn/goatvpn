@@ -357,9 +357,13 @@ class ConfigTestScheduler(
                 val activeId = service.activeConfigId
                 val state = repository.getBootstrapState()
                 val reserveId = state.reserveConfigId
+                val activeRolePresent =
+                    activeId?.let { dao.getConfigById(it) != null } == true
+                val reserveRolePresent =
+                    reserveId?.let { dao.getConfigById(it) != null } == true
                 val priorityMode = when {
-                    activeId.isNullOrBlank() -> "ACTIVE_RECOVERY"
-                    reserveId.isNullOrBlank() -> "REVERSE_RECOVERY"
+                    !activeRolePresent -> "ACTIVE_RECOVERY"
+                    !reserveRolePresent -> "REVERSE_RECOVERY"
                     else -> "NORMAL"
                 }
                 if (lastRolePriorityMode != priorityMode) {
@@ -398,7 +402,7 @@ class ConfigTestScheduler(
                 }
 
                 when {
-                    activeId.isNullOrBlank() -> {
+                    !activeRolePresent -> {
                         // Active Recovery is the highest role-level priority.
                         // Stop queued/running lower-priority work in every lane.
                         generalCoordinator.preemptBelow(
@@ -414,12 +418,31 @@ class ConfigTestScheduler(
                             "ACTIVE_ROLE_EMPTY"
                         )
                         generalScanPending = false
-                        if (now >= nextInitialBootstrapAt && !isScheduled("INITIAL_BOOTSTRAP")) {
-                            startBootstrapWithoutActive("NO_ACTIVE_CONFIG")
+                        if (now >= nextInitialBootstrapAt) {
+                            if (activeId.isNullOrBlank()) {
+                                if (!isScheduled("INITIAL_BOOTSTRAP")) {
+                                    startBootstrapWithoutActive("NO_ACTIVE_CONFIG")
+                                }
+                            } else if (!isScheduled("ACTIVE_ROLE_MISSING_RECOVERY")) {
+                                nextInitialBootstrapAt = now + GENERAL_RETRY_DELAY_MS
+                                submitTask(
+                                    key = "ACTIVE_ROLE_MISSING_RECOVERY",
+                                    priority = TestCoordinator.Priority.ACTIVE_RECOVERY
+                                ) {
+                                    val recovered = bootstrapManager.recoverActive(
+                                        failedActiveId = activeId,
+                                        reason = "ACTIVE_ROLE_CONFIG_MISSING"
+                                    )
+                                    if (!recovered) {
+                                        nextInitialBootstrapAt =
+                                            System.currentTimeMillis() + GENERAL_RETRY_DELAY_MS
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    reserveId.isNullOrBlank() -> {
+                    !reserveRolePresent -> {
                         // Active is valid but Reverse is empty. Reverse Recovery
                         // outranks all General scans and Three-way comparisons.
                         generalCoordinator.preemptBelow(
@@ -516,15 +539,20 @@ class ConfigTestScheduler(
      */
     private suspend fun queueThreeWayComparison(generalCandidateId: String, trigger: String): Boolean {
         val roleSnapshot = repository.getBootstrapState()
-        if (service.activeConfigId.isNullOrBlank() || roleSnapshot.reserveConfigId.isNullOrBlank()) {
+        val activeId = service.activeConfigId
+        val activePresent = activeId?.let { dao.getConfigById(it) != null } == true
+        val reservePresent = roleSnapshot.reserveConfigId?.let { dao.getConfigById(it) != null } == true
+        if (!activePresent || !reservePresent) {
             DiagnosticLogger.record(
                 category = "OPTIMIZATION",
                 event = "THREE_WAY_REJECTED_ROLE_RECOVERY_PENDING",
                 level = "WARN",
                 module = "ConfigTestScheduler",
                 fields = mapOf(
-                    "activeId" to service.activeConfigId,
+                    "activeId" to activeId,
+                    "activePresent" to activePresent,
                     "reserveId" to roleSnapshot.reserveConfigId,
+                    "reservePresent" to reservePresent,
                     "generalCandidateId" to generalCandidateId
                 )
             )
@@ -535,13 +563,19 @@ class ConfigTestScheduler(
             priority = TestCoordinator.Priority.OPTIMIZATION
         ) {
             val state = repository.getBootstrapState()
-            if (service.activeConfigId.isNullOrBlank() || state.reserveConfigId.isNullOrBlank()) {
+            val activeId = service.activeConfigId
+            val activePresent = activeId?.let { dao.getConfigById(it) != null } == true
+            val reservePresent = state.reserveConfigId?.let { dao.getConfigById(it) != null } == true
+            if (!activePresent || !reservePresent) {
                 DiagnosticLogger.record(
                     category = "OPTIMIZATION",
                     event = "THREE_WAY_ABORTED_ROLE_RECOVERY_PENDING",
                     level = "WARN",
                     module = "ConfigTestScheduler",
-                    fields = mapOf("activeId" to service.activeConfigId, "reserveId" to state.reserveConfigId)
+                    fields = mapOf(
+                        "activeId" to activeId, "activePresent" to activePresent,
+                        "reserveId" to state.reserveConfigId, "reservePresent" to reservePresent
+                    )
                 )
                 return@submitTask
             }
