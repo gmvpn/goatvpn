@@ -160,6 +160,42 @@ class TestCoordinator(
         }
     }
 
+    /**
+     * Cross-lane emergency arbitration. Unlike cancelQueuedBelow(), this also
+     * interrupts an already running lower-priority General/Three-way action.
+     * Worker owners must still confirm native shutdown before reuse.
+     */
+    fun preemptBelow(priority: Priority, reason: String = "ROLE_RECOVERY_PRIORITY") {
+        synchronized(lock) {
+            val removed = queue.filter { it.priority.order > priority.order }
+            queue.removeAll(removed.toSet())
+            removed.forEach {
+                it.result.cancel(CancellationException("$reason:${priority.name}"))
+            }
+            val current = runningTask
+            val preempted = current != null && current.priority.order > priority.order
+            if (preempted) {
+                current?.cancelRequested = true
+                runningAction?.cancel(CancellationException("$reason:${priority.name}"))
+            }
+            DiagnosticLogger.record(
+                category = "SCHEDULER",
+                event = "CROSS_LANE_PRIORITY_PREEMPTION",
+                level = if (preempted || removed.isNotEmpty()) "WARN" else "INFO",
+                module = "TestCoordinator",
+                fields = mapOf(
+                    "priority" to priority.name,
+                    "reason" to reason,
+                    "runningTask" to current?.name,
+                    "runningPriority" to current?.priority?.name,
+                    "runningPreempted" to preempted,
+                    "queuedTasksRemoved" to removed.size
+                )
+            )
+            scheduleDrainLocked()
+        }
+    }
+
     fun shutdown() {
         synchronized(lock) {
             queue.forEach {
