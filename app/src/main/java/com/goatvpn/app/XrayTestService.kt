@@ -4258,6 +4258,9 @@ open class XrayTestService : VpnService() {
         synchronized(testStateLock) {
             testCancelled.set(true)
         }
+        activeTestTimeoutTask.getAndSet(null)?.cancel(false)
+        activeTestDeadlineNanos = 0L
+        testTimeoutScheduler.shutdownNow()
         hiddifyTestCore.cancelStart()
         activeDownloadConnection.getAndSet(null)?.disconnect()
 
