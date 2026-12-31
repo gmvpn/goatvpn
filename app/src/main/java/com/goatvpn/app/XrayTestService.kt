@@ -2629,7 +2629,7 @@ open class XrayTestService : VpnService() {
         activeTestDeadlineNanos = deadlineNanos
         activeTestTimeoutTask.getAndSet(
             testTimeoutScheduler.schedule({
-                if (activeTestDeadlineNanos == deadlineNanos && !testFinishing.get()) {
+                if (activeTestDeadlineNanos == deadlineNanos) {
                     testCoreTimeoutReached.set(true)
                     DiagnosticLogger.record(
                         category = "TEST",
@@ -3317,8 +3317,6 @@ open class XrayTestService : VpnService() {
             )
 
         } finally {
-            activeTestTimeoutTask.getAndSet(null)?.cancel(false)
-
             markTestFinishing()
 
             if (!stageFinished) {
@@ -3377,6 +3375,8 @@ open class XrayTestService : VpnService() {
             }
 
             Log.i(TAG, "========================================")
+            // Include Core/session teardown in the per-config wall-clock budget.
+            activeTestTimeoutTask.getAndSet(null)?.cancel(false)
         }
     }
 
