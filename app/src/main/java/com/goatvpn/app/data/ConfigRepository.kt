@@ -1087,7 +1087,10 @@ class ConfigRepository(context: Context) {
                     logGeneralTestStatistics()
                 }
 
-                return@withContext false
+                // General INCONCLUSIVE is a persisted attempt, not a PASS.
+                // Return true here means persistence succeeded; callers must
+                // use the stored status to decide health separately.
+                return@withContext isGeneralTest
             }
 
             // ------------------------------------------
