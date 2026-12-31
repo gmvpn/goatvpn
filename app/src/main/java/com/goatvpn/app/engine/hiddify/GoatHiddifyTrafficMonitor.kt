@@ -74,7 +74,6 @@ internal class GoatHiddifyTrafficMonitor(
                         // A live stream owned by an active VPN session is therefore
                         // authoritative; keep the raw flag diagnostic-only.
                         val rawTrafficAvailableFlag = info.traffic_available
-                        val available = true
 
                         receivedCount++
                         if (receivedCount > 1) reconnectDelayMs = MIN_RECONNECT_DELAY_MS
@@ -97,19 +96,18 @@ internal class GoatHiddifyTrafficMonitor(
                             )
                         }
 
-                        if (available) {
-                            onTraffic(
-                                downloadRate,
-                                uploadRate,
-                                downloadDelta,
-                                uploadDelta,
-                                downloadTotal,
-                                uploadTotal,
-                                true
-                            )
-                        } else {
-                            onTraffic(0L, 0L, 0L, 0L, downloadTotal, uploadTotal, false)
-                        }
+                        // The live stream itself is the availability signal for
+                        // this active session; do not gate valid counters on the
+                        // unset traffic_available bit in the pinned Core build.
+                        onTraffic(
+                            downloadRate,
+                            uploadRate,
+                            downloadDelta,
+                            uploadDelta,
+                            downloadTotal,
+                            uploadTotal,
+                            true
+                        )
 
                         previousDownloadTotal = downloadTotal
                         previousUploadTotal = uploadTotal
