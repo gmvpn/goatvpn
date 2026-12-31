@@ -2,6 +2,7 @@ package com.goatvpn.app
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.content.ComponentCallbacks2
 import android.net.NetworkCapabilities
 import android.util.Log
 import com.goatvpn.app.data.ConfigDao
@@ -298,6 +299,35 @@ class ConfigTestScheduler(
         }
     }
 
+    /**
+     * Android system memory pressure is distinct from the app's predictive
+     * resource heuristic. Drop queued maintenance first; only RUNNING_CRITICAL
+     * (or worse) may interrupt a running General/Three-way Core worker.
+     */
+    fun onSystemMemoryPressure(level: Int) {
+        if (!running) return
+        val reason = "ANDROID_TRIM_MEMORY_LEVEL_$level"
+        generalCoordinator.cancelQueuedBelow(TestCoordinator.Priority.RESERVE_HEALTH)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+            generalCoordinator.preemptBelow(
+                TestCoordinator.Priority.RESERVE_HEALTH,
+                reason
+            )
+        }
+        DiagnosticLogger.record(
+            category = "RESOURCE",
+            event = "ANDROID_SYSTEM_MEMORY_PRESSURE_HANDLED",
+            level = if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) "WARN" else "INFO",
+            module = "ConfigTestScheduler",
+            fields = mapOf(
+                "trimLevel" to level,
+                "runningLowPriorityMayBeCancelled" to
+                    (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL),
+                "policy" to "QUEUED_GENERAL_FIRST_ACTIVE_AND_RESERVE_PRESERVED"
+            )
+        )
+    }
+
     fun stop() {
         // Also shut down before start() if service destruction races scheduler
         // initialization. All shutdown operations below are idempotent.
@@ -386,20 +416,16 @@ class ConfigTestScheduler(
                     )
                 }
 
-                // Constrained pressure first yields Three-way (the heaviest
-                // optimization) while allowing one General worker to continue.
-                if (!testTopology.canRunThreeWayNow()) {
-                    generalCoordinator.preemptAtPriority(
-                        TestCoordinator.Priority.OPTIMIZATION,
-                        "DYNAMIC_RESOURCE_PRESSURE"
-                    )
-                }
-                // Critical pressure also stops General. Active/Reverse health
-                // and recovery retain admission priority.
-                if (testTopology.isUnderCriticalResourcePressure()) {
-                    generalCoordinator.preemptBelow(
-                        TestCoordinator.Priority.ACTIVE_HEALTH,
-                        "CRITICAL_RESOURCE_PRESSURE"
+                // App-observed pressure changes admission and queued work only.
+                // Never interrupt a running Core merely because our own heuristic
+                // reports CONSTRAINED/CRITICAL; Android's actual trim callbacks
+                // are the only resource-pressure signal allowed to preempt running
+                // low-priority workers.
+                if (!testTopology.canRunThreeWayNow() ||
+                    testTopology.isUnderCriticalResourcePressure()
+                ) {
+                    generalCoordinator.cancelQueuedBelow(
+                        TestCoordinator.Priority.RESERVE_HEALTH
                     )
                 }
 
