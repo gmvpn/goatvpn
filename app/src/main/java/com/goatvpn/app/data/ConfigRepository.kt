@@ -1017,9 +1017,9 @@ class ConfigRepository(context: Context) {
                 )
 
                 if (isGeneralTest) {
-                    // Every completed General attempt is persisted, including
-                    // network-INCONCLUSIVE outcomes. This advances lastGeneralTestAt
-                    // so the same candidate cannot occupy a worker repeatedly.
+                    // Every completed non-cancelled General attempt is persisted,
+                    // including network-INCONCLUSIVE and unknown/unsupported outcomes.
+                    // This advances lastGeneralTestAt and prevents worker starvation.
                     dao.updateGeneralTestStatus(
                         id = configId,
                         status = "INCONCLUSIVE"
