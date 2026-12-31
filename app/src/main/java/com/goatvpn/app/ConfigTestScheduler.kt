@@ -1470,7 +1470,9 @@ class ConfigTestScheduler(
         key: String,
         priority: TestCoordinator.Priority
     ): TestCoordinator = when {
-        key == "INITIAL_BOOTSTRAP" -> generalCoordinator
+        // Initial bootstrap is Active-role work. Keep it out of the General
+        // coordinator so it cannot preempt an in-flight General/Three-way task.
+        key == "INITIAL_BOOTSTRAP" -> activeCoordinator
         priority == TestCoordinator.Priority.RESERVE_HEALTH ||
             priority == TestCoordinator.Priority.RESERVE_DISCOVERY -> reverseCoordinator
         priority == TestCoordinator.Priority.GENERAL ||
