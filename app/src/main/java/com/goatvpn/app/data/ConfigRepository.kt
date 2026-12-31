@@ -997,46 +997,6 @@ class ConfigRepository(context: Context) {
             val measuredLowProxySpeed = measuredProxySpeed?.let {
                 it.isFinite() && it < MINIMUM_ACTIVE_SPEED_KBPS
             } == true
-            val proxyBelowAcceptanceFloor = measuredProxySpeed?.let {
-                !it.isFinite() || it < MINIMUM_ACTIVE_SPEED_KBPS
-            } ?: true
-            val directBelowFailureFloor = measuredDirectSpeed?.let {
-                !it.isFinite() || it < MINIMUM_DIRECT_SPEED_FOR_FAILURE_KBPS
-            } ?: false
-            val directBaselineUnavailable = measuredDirectSpeed == null
-
-            if (
-                !result.isPassed &&
-                !result.isInconclusive &&
-                proxyBelowAcceptanceFloor &&
-                (directBelowFailureFloor || directBaselineUnavailable)
-            ) {
-                Log.w(
-                    TAG,
-                    "TEST_RESULT_NOT_PERSISTED_WITHOUT_VALID_DIRECT_BASELINE id=$configId " +
-                        "status=${result.status} proxySpeed=$measuredProxySpeed " +
-                        "directSpeed=$measuredDirectSpeed " +
-                        "proxyFloor=${MINIMUM_ACTIVE_SPEED_KBPS}KB/s " +
-                        "directFloor=${MINIMUM_DIRECT_SPEED_FOR_FAILURE_KBPS}KB/s " +
-                        "recorded=false countersChanged=false"
-                )
-                DiagnosticLogger.record(
-                    category = if (isGeneralTest) "GENERAL" else "TEST",
-                    event = if (directBaselineUnavailable) "TEST_RESULT_IGNORED_DIRECT_BASELINE_UNAVAILABLE"
-                        else "TEST_RESULT_IGNORED_DIRECT_TOO_SLOW",
-                    level = "WARN",
-                    module = "ConfigRepository",
-                    fields = mapOf(
-                        "configId" to configId,
-                        "status" to result.status,
-                        "proxySpeedKbps" to measuredProxySpeed,
-                        "directSpeedKbps" to measuredDirectSpeed,
-                        "recorded" to false,
-                        "countersChanged" to false
-                    )
-                )
-                return@withContext false
-            }
 
             // ------------------------------------------
             // INCONCLUSIVE
@@ -1054,46 +1014,33 @@ class ConfigRepository(context: Context) {
                 )
 
                 if (isGeneralTest) {
-                    // Network INCONCLUSIVE is evidence against a config only
-                    // when direct connectivity is independently confirmed.
-                    // A sing-box test-engine gate is status-only and never
-                    // increments failure counters or deletes the config.
-                    if (result.directHealthy == true || engineTestUnavailable) {
-                        dao.updateGeneralTestStatus(
-                            id = configId,
-                            status = "INCONCLUSIVE"
+                    // Every completed General attempt is persisted, including
+                    // network-INCONCLUSIVE outcomes. This advances lastGeneralTestAt
+                    // so the same candidate cannot occupy a worker repeatedly.
+                    dao.updateGeneralTestStatus(
+                        id = configId,
+                        status = "INCONCLUSIVE"
+                    )
+                    dao.updateGeneralTestResult(
+                        id = configId,
+                        testedAt = testedAt,
+                        passed = false,
+                        inconclusive = true,
+                        slowSpeed = measuredLowProxySpeed
+                    )
+                    // An inconclusive network path is not evidence that the
+                    // config itself is bad, so it never increments deletion streaks.
+                    if (result.directHealthy == true && !protectManagedRole) {
+                        deleteAfterLocalGeneralFailureStreak(
+                            configId = configId,
+                            outcome = "INCONCLUSIVE"
                         )
                     }
-
-                    // Record a sing-box test-engine gate as INCONCLUSIVE so a
-                    // stale Xray PASS cannot keep the candidate promotable. This
-                    // does not increment failure streaks or delete the config.
-                    // Network-level inconclusive results remain retry-eligible.
-                    if (result.directHealthy == true) {
-                        dao.updateGeneralTestResult(
-                            id = configId,
-                            testedAt = testedAt,
-                            passed = false,
-                            inconclusive = true,
-                            slowSpeed = measuredLowProxySpeed
-                        )
-                        if (!protectManagedRole) {
-                            deleteAfterLocalGeneralFailureStreak(
-                                configId = configId,
-                                outcome = "INCONCLUSIVE"
-                            )
-                        }
-                    }
-
                     Log.d(
                         TAG,
-                        if (result.directHealthy == true) {
-                            "GENERAL_INCONCLUSIVE_CONFIG_SUSPECT id=$configId " +
-                                "generalFailureStreakUpdated=true"
-                        } else {
-                            "GENERAL_NETWORK_UNKNOWN_RANKING_PRESERVED id=$configId " +
-                                "directHealthy=${result.directHealthy} failureCountUnchanged=true"
-                        }
+                        "GENERAL_INCONCLUSIVE_ATTEMPT_PERSISTED id=$configId " +
+                            "directHealthy=${result.directHealthy} " +
+                            "attemptTimestampAdvanced=true configFailureNotInferred=true"
                     )
 
                 } else {
@@ -1132,7 +1079,7 @@ class ConfigRepository(context: Context) {
                         "general" to isGeneralTest,
                         "directHealthy" to result.directHealthy,
                         "failureCounterChanged" to (isGeneralTest && result.directHealthy == true && !engineTestUnavailable),
-                        "outcomeStored" to (result.directHealthy == true || engineTestUnavailable),
+                        "outcomeStored" to true,
                         "engineTestUnavailable" to engineTestUnavailable
                     )
                 )
