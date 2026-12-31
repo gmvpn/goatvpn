@@ -9,6 +9,7 @@ import com.goatvpn.app.data.ConfigDao
 import com.goatvpn.app.data.ConfigEntity
 import com.goatvpn.app.data.ConfigRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -2490,8 +2491,8 @@ class BootstrapManager(
             level = if (reachable) "DEBUG" else "WARN",
             module = "BootstrapManager",
             fields = mapOf(
-                "androidValidated" to (directNetworkFingerprint() != null),
-                "https204Probe" to reachable,
+                "physicalNetworkPresent" to (directNetworkFingerprint() != null),
+                "androidValidatedOrHttps204" to reachable,
                 "cacheWindowMs" to PHYSICAL_INTERNET_CACHE_MS
             )
         )
