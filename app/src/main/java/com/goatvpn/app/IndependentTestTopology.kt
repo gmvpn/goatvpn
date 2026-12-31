@@ -12,7 +12,8 @@ import java.util.concurrent.atomic.AtomicLong
 /**
  * Independent execution topology. Every CoreWorker MUST own a separate Android
  * process, Hiddify runtime, port pair and private data directory.
- * Active health checks use the injected main-VPN path, never a test Core.
+ * Active lightweight health uses the main-VPN path; full Active recovery uses
+ * its dedicated test Core, separate from Reverse and the A/B/C pool.
  */
 class IndependentTestTopology(
     private val activeVpnTest: suspend (TestRequest) -> TestOutcome,
