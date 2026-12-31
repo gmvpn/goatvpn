@@ -45,6 +45,8 @@ class BootstrapManager(
         val result: XrayTestResult
     )
 
+    private enum class PhysicalInternetState { ONLINE, DEGRADED, OFFLINE }
+
     // Reserve candidate IDs before dispatch so concurrent General batches cannot
     // accidentally send the same config to two worker processes.
     private val generalCandidateReservations = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -53,7 +55,7 @@ class BootstrapManager(
     @Volatile
     private var physicalInternetProbeAtMs = 0L
     @Volatile
-    private var physicalInternetProbeResult: Boolean? = null
+    private var physicalInternetProbeResult: PhysicalInternetState? = null
 
     private data class RankedMeasurement(
         val config: ConfigEntity,
@@ -524,7 +526,8 @@ class BootstrapManager(
 
         // Config-specific UNKNOWN outcomes are not evidence that the phone is
         // offline. Check Android's physical network and independent HTTPS probes.
-        if (!hasPhysicalInternetAccess()) {
+        val initialInternetState = physicalInternetState()
+        if (initialInternetState == PhysicalInternetState.OFFLINE) {
             DiagnosticLogger.record(
                 category = "ACTIVE",
                 event = "ACTIVE_RECOVERY_DEFERRED_DIRECT_INTERNET_UNAVAILABLE",
@@ -533,7 +536,8 @@ class BootstrapManager(
                 fields = mapOf(
                     "failedActiveId" to failedActiveId,
                     "reason" to reason,
-                    "candidateTestsStarted" to false
+                    "candidateTestsStarted" to false,
+                    "physicalInternetState" to initialInternetState.name
                 )
             )
             return false
@@ -633,7 +637,8 @@ class BootstrapManager(
             if (result.isCancelled) throw CancellationException(result.reason)
             if (isNetworkUnavailable(result)) {
                 consecutiveNetworkUnknownCandidates++
-                val physicalInternetAvailable = hasPhysicalInternetAccess()
+                val internetState = physicalInternetState()
+                val physicalInternetAvailable = internetState != PhysicalInternetState.OFFLINE
                 DiagnosticLogger.record(
                     category = "ACTIVE",
                     event = if (physicalInternetAvailable)
@@ -648,6 +653,7 @@ class BootstrapManager(
                         "position" to index + 1,
                         "unknownCount" to consecutiveNetworkUnknownCandidates,
                         "physicalInternetAvailable" to physicalInternetAvailable,
+                        "physicalInternetState" to internetState.name,
                         "configFailureCountUnchanged" to true,
                         "nextAction" to if (physicalInternetAvailable)
                             "TEST_NEXT_CANDIDATE" else "WAIT_FOR_NETWORK"
@@ -684,6 +690,25 @@ class BootstrapManager(
             }
         }
 
+        val finalInternetState = physicalInternetState()
+        if (
+            finalInternetState == PhysicalInternetState.DEGRADED &&
+            consecutiveNetworkUnknownCandidates > 0
+        ) {
+            DiagnosticLogger.record(
+                category = "ACTIVE",
+                event = "ACTIVE_RECOVERY_DEFERRED_PHYSICAL_NETWORK_DEGRADED",
+                level = "WARN",
+                module = "BootstrapManager",
+                fields = mapOf(
+                    "failedActiveId" to failedActiveId,
+                    "networkUnknownAttempts" to consecutiveNetworkUnknownCandidates,
+                    "subscriptionRotationSkipped" to true,
+                    "reason" to "NETWORK_PRESENT_BUT_NOT_VALIDATED_AND_NO_HTTPS_204"
+                )
+            )
+            return false
+        }
         Log.w(
             TAG,
             "ACTIVE_RECOVERY_LOCAL_POOL_EXHAUSTED failedActive=$failedActiveId " +
@@ -2212,8 +2237,8 @@ class BootstrapManager(
             networkEpoch = epoch
         )
         val networkBefore = directNetworkFingerprint()
-        val physicalInternetBefore = hasPhysicalInternetAccess()
-        if (!physicalInternetBefore) {
+        val physicalInternetBefore = physicalInternetState()
+        if (physicalInternetBefore == PhysicalInternetState.OFFLINE) {
             return XrayTestResult(
                 status = "INCONCLUSIVE",
                 reason = "PHYSICAL_INTERNET_UNAVAILABLE",
@@ -2230,8 +2255,8 @@ class BootstrapManager(
             else -> topology.runGeneral(request)
         }
         val networkAfter = directNetworkFingerprint()
-        val physicalInternetAfter = hasPhysicalInternetAccess()
-        if (!physicalInternetAfter) {
+        val physicalInternetAfter = physicalInternetState()
+        if (physicalInternetAfter == PhysicalInternetState.OFFLINE) {
             topology.onNetworkChanged()
             return XrayTestResult(
                 status = "INCONCLUSIVE",
@@ -2249,9 +2274,23 @@ class BootstrapManager(
                 engine = "HIDDIFY"
             )
         }
-        // A stable validated non-VPN Network fingerprint before/after this
-        // isolated Core test is the direct-path baseline. Active throughput
-        // itself is measured by the dedicated Hiddify worker, not app sockets.
+        // A successful Core test itself proves reachability on a degraded
+        // physical link. A failed result on an unvalidated link is UNKNOWN,
+        // never a config-specific failure.
+        if (
+            (physicalInternetBefore == PhysicalInternetState.DEGRADED ||
+                physicalInternetAfter == PhysicalInternetState.DEGRADED) &&
+            outcome.status != "PASS" && outcome.status != "SLOW"
+        ) {
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "PHYSICAL_INTERNET_DEGRADED:${outcome.reason.orEmpty()}",
+                directHealthy = false,
+                engine = "HIDDIFY"
+            )
+        }
+        // A stable non-VPN Network fingerprint plus successful physical-path
+        // evidence is the direct-path baseline.
         val directHealthy = true
         return XrayTestResult(
             status = outcome.status,
@@ -2427,16 +2466,16 @@ class BootstrapManager(
      * Android Network, never routed through GoatVPN. Results are cached briefly
      * to avoid repeating HTTP probes for every candidate.
      */
-    private suspend fun hasPhysicalInternetAccess(): Boolean {
+    private suspend fun physicalInternetState(): PhysicalInternetState {
         val now = System.currentTimeMillis()
         val cached = physicalInternetProbeResult
         if (cached != null && now - physicalInternetProbeAtMs < PHYSICAL_INTERNET_CACHE_MS) {
             return cached
         }
 
-        val reachable = withContext(Dispatchers.IO) {
+        val state = withContext(Dispatchers.IO) {
             val manager = service.getSystemService(ConnectivityManager::class.java)
-                ?: return@withContext false
+                ?: return@withContext PhysicalInternetState.OFFLINE
             val physicalNetworks = manager.allNetworks.mapNotNull { network ->
                 val capabilities = manager.getNetworkCapabilities(network)
                     ?: return@mapNotNull null
@@ -2447,7 +2486,7 @@ class BootstrapManager(
                 network to capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
             }.sortedByDescending { it.second }
 
-            if (physicalNetworks.isEmpty()) return@withContext false
+            if (physicalNetworks.isEmpty()) return@withContext PhysicalInternetState.OFFLINE
             val androidValidated = physicalNetworks.any { it.second }
             val endpoints = listOf(
                 "https://connectivitycheck.gstatic.com/generate_204",
@@ -2481,24 +2520,26 @@ class BootstrapManager(
                 }
                 if (httpsProbePassed) break
             }
-            // Either Android's validated verdict or a direct HTTPS 204 is enough.
-            androidValidated || httpsProbePassed
+            when {
+                androidValidated || httpsProbePassed -> PhysicalInternetState.ONLINE
+                else -> PhysicalInternetState.DEGRADED
+            }
         }
 
         physicalInternetProbeAtMs = System.currentTimeMillis()
-        physicalInternetProbeResult = reachable
+        physicalInternetProbeResult = state
         DiagnosticLogger.record(
             category = "NETWORK",
-            event = if (reachable) "PHYSICAL_INTERNET_ONLINE" else "PHYSICAL_INTERNET_OFFLINE",
-            level = if (reachable) "DEBUG" else "WARN",
+            event = "PHYSICAL_INTERNET_${state.name}",
+            level = if (state == PhysicalInternetState.ONLINE) "DEBUG" else "WARN",
             module = "BootstrapManager",
             fields = mapOf(
-                "physicalNetworkPresent" to (directNetworkFingerprint() != null),
-                "androidValidatedOrHttps204" to reachable,
+                "physicalNetworkPresent" to (state != PhysicalInternetState.OFFLINE),
+                "androidValidatedOrHttps204" to (state == PhysicalInternetState.ONLINE),
                 "cacheWindowMs" to PHYSICAL_INTERNET_CACHE_MS
             )
         )
-        return reachable
+        return state
     }
 
     private fun directNetworkFingerprint(): String? {
