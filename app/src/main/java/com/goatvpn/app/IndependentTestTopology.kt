@@ -448,12 +448,14 @@ class IndependentTestTopology(
                 request.networkEpoch, worker.id, clock(), clock()
             )
         } finally {
-            topologyMutex.withLock {
-                // Only a worker still owned by this call transitions to IDLE.
-                // STOPPED/POISONED outcomes from failure reconciliation are preserved.
-                if (workerStates[worker.id] == WorkerState.BUSY) {
-                    workerStates[worker.id] = WorkerState.IDLE
-                    workerLastUsed[worker.id] = clock()
+            withContext(NonCancellable) {
+                topologyMutex.withLock {
+                    // Only a worker still owned by this call transitions to IDLE.
+                    // STOPPED/POISONED outcomes from failure reconciliation are preserved.
+                    if (workerStates[worker.id] == WorkerState.BUSY) {
+                        workerStates[worker.id] = WorkerState.IDLE
+                        workerLastUsed[worker.id] = clock()
+                    }
                 }
             }
         }
@@ -502,20 +504,21 @@ class IndependentTestTopology(
      * A failed/cancelled RPC must not silently return a potentially live Core
      * to the pool. Reuse it only after the service confirms native shutdown.
      */
-    private suspend fun reconcileWorkerAfterFailure(worker: CoreWorker, reason: String) {
-        val stopped = shutdownWorkerConfirmed(worker)
-        if (stopped) startedWorkers.remove(worker.id)
-        topologyMutex.withLock {
-            workerStates[worker.id] = if (stopped) WorkerState.STOPPED else WorkerState.POISONED
+    private suspend fun reconcileWorkerAfterFailure(worker: CoreWorker, reason: String) =
+        withContext(NonCancellable) {
+            val stopped = shutdownWorkerConfirmed(worker)
+            if (stopped) startedWorkers.remove(worker.id)
+            topologyMutex.withLock {
+                workerStates[worker.id] = if (stopped) WorkerState.STOPPED else WorkerState.POISONED
+            }
+            DiagnosticLogger.record(
+                category = "SCHEDULER",
+                event = "WORKER_FAILURE_SHUTDOWN_RECONCILED",
+                level = if (stopped) "WARN" else "ERROR",
+                module = "IndependentTestTopology",
+                fields = mapOf("workerId" to worker.id, "shutdownConfirmed" to stopped, "reason" to reason)
+            )
         }
-        DiagnosticLogger.record(
-            category = "SCHEDULER",
-            event = "WORKER_FAILURE_SHUTDOWN_RECONCILED",
-            level = if (stopped) "WARN" else "ERROR",
-            module = "IndependentTestTopology",
-            fields = mapOf("workerId" to worker.id, "shutdownConfirmed" to stopped, "reason" to reason)
-        )
-    }
 
     private suspend fun requireCurrentEpoch(request: TestRequest) {
         check(request.networkEpoch == currentNetworkEpoch()) { "STALE_NETWORK_EPOCH" }
