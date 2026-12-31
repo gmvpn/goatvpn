@@ -42,8 +42,30 @@ class HiddifyProcessCoreWorker(
     }
 
     override suspend fun shutdown(): Boolean {
-        val stopped = client.shutdownCoreAwait()
-        if (stopped) client.disconnect()
+        val stopped = try {
+            client.shutdownCoreAwait()
+        } catch (error: Throwable) {
+            DiagnosticLogger.error(
+                category = "SCHEDULER",
+                event = "HIDDIFY_WORKER_SHUTDOWN_REQUEST_FAILED",
+                module = "HiddifyProcessCoreWorker",
+                error = error,
+                fields = mapOf("workerId" to id)
+            )
+            false
+        } finally {
+            // Always release a stale binding. If shutdown was not confirmed the
+            // topology remains POISONED and must reconnect + retry before reuse.
+            client.disconnect()
+        }
+        DiagnosticLogger.record(
+            category = "SCHEDULER",
+            event = "HIDDIFY_WORKER_SHUTDOWN_CONFIRMED",
+            level = if (stopped) "INFO" else "ERROR",
+            module = "HiddifyProcessCoreWorker",
+            fields = mapOf("workerId" to id, "confirmed" to stopped,
+                "clientDisconnected" to true)
+        )
         return stopped
     }
 
