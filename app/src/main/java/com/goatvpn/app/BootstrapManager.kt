@@ -509,6 +509,9 @@ class BootstrapManager(
      * Emergency path: validate Reserve first, then search the General Pool.
      * A failed previous Active is never promoted to Reserve.
      */
+    suspend fun isPhysicalInternetOnlineForRecovery(): Boolean =
+        physicalInternetState() == PhysicalInternetState.ONLINE
+
     suspend fun recoverActive(
         failedActiveId: String?,
         reason: String
