@@ -1149,9 +1149,9 @@ class ConfigRepository(context: Context) {
                         inconclusive = true,
                         slowSpeed = measuredLowProxySpeed
                     )
-                    // An inconclusive network path is recorded separately from
-                    // hard FAILs. When direct internet is healthy, it may still
-                    // contribute to the dedicated inconclusive streak policy.
+                    // With confirmed direct internet, INCONCLUSIVE is a failed
+                    // config test for the failure streak. Offline attempts are
+                    // invalidated by BootstrapManager before reaching this method.
                     if (result.directHealthy == true && !protectManagedRole) {
                         deleteAfterLocalGeneralFailureStreak(
                             configId = configId,
@@ -1162,7 +1162,7 @@ class ConfigRepository(context: Context) {
                         TAG,
                         "GENERAL_INCONCLUSIVE_ATTEMPT_PERSISTED id=$configId " +
                             "directHealthy=${result.directHealthy} " +
-                            "attemptTimestampAdvanced=true configFailureNotInferred=true"
+                            "attemptTimestampAdvanced=true configFailureCounted=${result.directHealthy == true}"
                     )
 
                 } else {
