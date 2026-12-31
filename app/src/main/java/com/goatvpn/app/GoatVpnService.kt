@@ -1480,34 +1480,51 @@ class GoatVpnService : VpnService() {
             return
         }
 
-        hiddifyTrafficMonitor = GoatHiddifyTrafficMonitor(session) {
-                downloadSpeedBytesPerSecond,
-                uploadSpeedBytesPerSecond,
-                downloadDeltaBytes,
-                uploadDeltaBytes,
-                downloadTotalBytes,
-                uploadTotalBytes,
-                trafficAvailable ->
+        var lastCoreTelemetryLogAt = 0L
+        hiddifyTrafficMonitor = GoatHiddifyTrafficMonitor(session) { stats ->
             if (isHiddifyEngineActive()) {
                 synchronized(this) {
                     // Hiddify SystemInfo totals are cumulative bytes, not rates.
-                    totalUsage = downloadTotalBytes + uploadTotalBytes
+                    totalUsage = stats.downloadTotalBytes + stats.uploadTotalBytes
                 }
-                if (trafficAvailable) {
-                    serviceScope.launch {
-                        addHealthTraffic(
-                            downloadBytes = downloadDeltaBytes,
-                            uploadBytes = uploadDeltaBytes,
-                            tunDownloadBytes = 0L,
-                            tunUploadBytes = 0L,
-                            tunDownloadCounterAvailable = false,
-                            tunUploadCounterAvailable = false
-                        )
-                    }
+                serviceScope.launch {
+                    addHealthTraffic(
+                        downloadBytes = stats.downloadDeltaBytes,
+                        uploadBytes = stats.uploadDeltaBytes,
+                        tunDownloadBytes = 0L,
+                        tunUploadBytes = 0L,
+                        tunDownloadCounterAvailable = false,
+                        tunUploadCounterAvailable = false
+                    )
                 }
                 // The UI's speed fields are bytes/second; usage is the Core's
                 // cumulative downlink_total + uplink_total.
-                broadcastStats(downloadSpeedBytesPerSecond, uploadSpeedBytesPerSecond)
+                broadcastStats(
+                    stats.downloadSpeedBytesPerSecond,
+                    stats.uploadSpeedBytesPerSecond
+                )
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastCoreTelemetryLogAt >= 30_000L) {
+                    lastCoreTelemetryLogAt = now
+                    DiagnosticLogger.record(
+                        category = "ENGINE",
+                        event = "HIDDIFY_CORE_SYSTEM_STATS",
+                        module = "GoatVpnService",
+                        fields = mapOf(
+                            "memoryBytes" to stats.memoryBytes,
+                            "goroutines" to stats.goroutines,
+                            "connectionsIn" to stats.connectionsIn,
+                            "connectionsOut" to stats.connectionsOut,
+                            "downloadSpeedBytesPerSecond" to stats.downloadSpeedBytesPerSecond,
+                            "uploadSpeedBytesPerSecond" to stats.uploadSpeedBytesPerSecond,
+                            "downloadTotalBytes" to stats.downloadTotalBytes,
+                            "uploadTotalBytes" to stats.uploadTotalBytes,
+                            "currentOutbound" to stats.currentOutbound,
+                            "currentProfile" to stats.currentProfile,
+                            "protoTrafficAvailableFlag" to stats.rawTrafficAvailableFlag
+                        )
+                    )
+                }
             }
         }.also { it.start() }
         DiagnosticLogger.record(
