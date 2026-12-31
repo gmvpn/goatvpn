@@ -74,6 +74,7 @@ internal class GoatHiddifyTestCore(
     @Volatile private var statusMonitorScope: CoroutineScope? = null
     @Volatile private var statusMonitorJob: Job? = null
     @Volatile private var statusStream: HiddifyCoreStatusStream? = null
+    private val statusMonitorClosing = AtomicBoolean(false)
     private val statusSequence = AtomicLong(0L)
     @Volatile private var lastCoreState: CoreStates? = null
     @Volatile private var lastCoreMessage: String = ""
@@ -178,33 +179,57 @@ internal class GoatHiddifyTestCore(
 
     private fun startStatusMonitorLocked(rpc: HiddifyCoreLifecycleRpc) {
         stopStatusMonitorLocked()
+        statusMonitorClosing.set(false)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val stream = rpc.openStatusStream(scope)
         val firstStatus = CompletableDeferred<Unit>()
         statusMonitorScope = scope
-        statusStream = stream
         statusMonitorJob = scope.launch {
-            try {
-                stream.begin()
-                for (info in stream.responses) {
-                    lastCoreState = info.core_state
-                    lastCoreMessage = info.message
-                    val sequence = statusSequence.incrementAndGet()
-                    DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_CORE_STATUS",
-                        module = TAG, fields = mapOf("coreState" to info.core_state.name,
-                            "messageType" to info.message_type.name, "message" to info.message.take(500),
-                            "statusSequence" to sequence))
-                    firstStatus.complete(Unit)
+            // CoreInfoListener can end while Core is being stopped or when the
+            // local HTTP/2 transport is reset. Keep it alive for the whole warm
+            // test-Core lifetime; an ended stream is not itself a Core failure.
+            while (isActive && !statusMonitorClosing.get()) {
+                var stream: HiddifyCoreStatusStream? = null
+                try {
+                    val currentStream = rpc.openStatusStream(scope)
+                    stream = currentStream
+                    statusStream = currentStream
+                    currentStream.begin()
+                    for (info in currentStream.responses) {
+                        if (statusMonitorClosing.get()) break
+                        lastCoreState = info.core_state
+                        lastCoreMessage = info.message
+                        val sequence = statusSequence.incrementAndGet()
+                        DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_CORE_STATUS",
+                            module = TAG, fields = mapOf("coreState" to info.core_state.name,
+                                "messageType" to info.message_type.name, "message" to info.message.take(500),
+                                "statusSequence" to sequence))
+                        firstStatus.complete(Unit)
+                    }
+                    if (!statusMonitorClosing.get() && isActive) {
+                        DiagnosticLogger.record(category = "ENGINE",
+                            event = "HIDDIFY_TEST_STATUS_STREAM_ENDED_RECONNECTING",
+                            level = "WARN", module = TAG,
+                            fields = mapOf("lastCoreState" to lastCoreState?.name,
+                                "statusSequence" to statusSequence.get()))
+                    }
+                } catch (error: Throwable) {
+                    if (statusMonitorClosing.get() || !isActive ||
+                        error is java.util.concurrent.CancellationException) break
+                    DiagnosticLogger.record(category = "ENGINE",
+                        event = "HIDDIFY_TEST_STATUS_MONITOR_RECONNECTING",
+                        level = "WARN", module = TAG,
+                        message = (error.message ?: error.javaClass.simpleName).take(500),
+                        fields = mapOf("lastCoreState" to lastCoreState?.name,
+                            "statusSequence" to statusSequence.get()))
+                } finally {
+                    runCatching { stream?.cancel() }
+                    if (statusStream === stream) statusStream = null
                 }
-                if (!firstStatus.isCompleted) firstStatus.completeExceptionally(
+                if (!statusMonitorClosing.get() && isActive) delay(750L)
+            }
+            if (!firstStatus.isCompleted) {
+                firstStatus.completeExceptionally(
                     IllegalStateException("CoreInfoListener closed before initial status"))
-            } catch (error: Throwable) {
-                if (!firstStatus.isCompleted) firstStatus.completeExceptionally(error)
-                if (error !is java.util.concurrent.CancellationException) {
-                    DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_STATUS_MONITOR_FAILED",
-                        module = TAG, error = error,
-                        fields = mapOf("lastCoreState" to lastCoreState?.name, "statusSequence" to statusSequence.get()))
-                }
             }
         }
         try {
@@ -219,6 +244,7 @@ internal class GoatHiddifyTestCore(
     }
 
     private fun stopStatusMonitorLocked() {
+        statusMonitorClosing.set(true)
         runCatching { statusStream?.cancel() }
         statusMonitorJob?.cancel()
         statusMonitorScope?.cancel()
@@ -654,6 +680,9 @@ internal class GoatHiddifyTestCore(
             boundNetworkHandle = null
             return !poisoned
         }
+        // Stop the listener before asking Core to stop. A server-stream close
+        // caused by STOPPING is expected and must not be reported as transport failure.
+        stopStatusMonitorLocked()
         runCatching { coreCancelStart() }
         var stopOk = false
         try {
@@ -666,7 +695,6 @@ internal class GoatHiddifyTestCore(
             DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_STOP_FAILED", module = TAG, error = error)
         }
         val listenerClosedBeforeClose = awaitSocksClosed(mixedPort, 15L)
-        stopStatusMonitorLocked()
         // Core Close is the final native teardown barrier; invoke it even if Stop leaves a listener behind.
         val coreCloseOk = runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }
             .onFailure { DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_CLOSE_FAILED", module = TAG, error = it) }.isSuccess
