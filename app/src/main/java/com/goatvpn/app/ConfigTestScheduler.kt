@@ -458,18 +458,16 @@ class ConfigTestScheduler(
                 when {
                     !activeRolePresent -> {
                         // Active Recovery is the highest role-level priority.
-                        // Stop queued/running lower-priority work in every lane.
-                        generalCoordinator.preemptBelow(
-                            TestCoordinator.Priority.ACTIVE_RECOVERY,
-                            "ACTIVE_ROLE_EMPTY"
+                        // Discard queued lower-priority work, but let any Core
+                        // already testing a config finish its own bounded run.
+                        generalCoordinator.cancelQueuedBelow(
+                            TestCoordinator.Priority.ACTIVE_RECOVERY
                         )
-                        reverseCoordinator.preemptBelow(
-                            TestCoordinator.Priority.ACTIVE_RECOVERY,
-                            "ACTIVE_ROLE_EMPTY"
+                        reverseCoordinator.cancelQueuedBelow(
+                            TestCoordinator.Priority.ACTIVE_RECOVERY
                         )
-                        activeCoordinator.preemptBelow(
-                            TestCoordinator.Priority.ACTIVE_RECOVERY,
-                            "ACTIVE_ROLE_EMPTY"
+                        activeCoordinator.cancelQueuedBelow(
+                            TestCoordinator.Priority.ACTIVE_RECOVERY
                         )
                         generalScanPending = false
                         if (now >= nextInitialBootstrapAt) {
@@ -499,9 +497,8 @@ class ConfigTestScheduler(
                     !reserveRolePresent -> {
                         // Active is valid but Reverse is empty. Reverse Recovery
                         // outranks all General scans and Three-way comparisons.
-                        generalCoordinator.preemptBelow(
-                            TestCoordinator.Priority.RESERVE_DISCOVERY,
-                            "REVERSE_ROLE_EMPTY"
+                        generalCoordinator.cancelQueuedBelow(
+                            TestCoordinator.Priority.RESERVE_DISCOVERY
                         )
                         generalScanPending = false
                         if (now >= nextReserveDiscoveryAt && !reserveDiscoveryScheduled) {
@@ -923,9 +920,8 @@ class ConfigTestScheduler(
                             persistBlockedHealthStateLocked()
                         }
                         Log.w(TAG, "RESERVE_LIGHTWEIGHT_SKIPPED configMissing=true id=$expectedId")
-                        generalCoordinator.preemptBelow(
-                            TestCoordinator.Priority.RESERVE_DISCOVERY,
-                            "REVERSE_ROLE_CONFIG_MISSING"
+                        generalCoordinator.cancelQueuedBelow(
+                            TestCoordinator.Priority.RESERVE_DISCOVERY
                         )
                         submitTask(
                             key = "RESERVE_MISSING_$expectedId",
@@ -1126,9 +1122,8 @@ class ConfigTestScheduler(
         scope.launch {
             var fullResult: XrayTestResult? = null
             try {
-                generalCoordinator.preemptBelow(
-                    TestCoordinator.Priority.ACTIVE_HEALTH,
-                    "ACTIVE_FULL_HEALTH_PRIORITY"
+                generalCoordinator.cancelQueuedBelow(
+                    TestCoordinator.Priority.ACTIVE_HEALTH
                 )
                 fullResult = activeCoordinator.execute(
                     name = "ACTIVE_HEALTH_FULL_$activeId",
@@ -1224,9 +1219,8 @@ class ConfigTestScheduler(
             var fullResult: XrayTestResult? = null
             var currentReserveId: String? = reserveId
             try {
-                generalCoordinator.preemptBelow(
-                    TestCoordinator.Priority.RESERVE_HEALTH,
-                    "REVERSE_FULL_HEALTH_PRIORITY"
+                generalCoordinator.cancelQueuedBelow(
+                    TestCoordinator.Priority.RESERVE_HEALTH
                 )
                 fullResult = reverseCoordinator.execute(
                     name = "RESERVE_HEALTH_FULL_$reserveId",
