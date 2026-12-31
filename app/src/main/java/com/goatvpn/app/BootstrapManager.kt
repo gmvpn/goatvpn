@@ -2228,39 +2228,45 @@ class BootstrapManager(
         val result = testConfigWithBoundedRetryGuarded(
             config, testType, fixedThreshold, preferActiveRecoveryLane
         )
-        if (result.isCancelled || result.isPassed || result.isSlow) {
-            result
-        } else {
-            physicalInternetProbeResult = null
-            physicalInternetProbeAtMs = 0L
-            val directState = physicalInternetState()
-            if (directState == PhysicalInternetState.OFFLINE) {
-                val invalidated = result.copy(
-                    status = "INCONCLUSIVE",
-                    directHealthy = false,
-                    reason = "DIRECT_INTERNET_OFFLINE_TEST_INVALIDATED:" + result.reason.orEmpty(),
-                    engine = result.engine ?: "HIDDIFY"
+        validateUnsuccessfulTest(config.id, testType, result)
+    }
+
+    private suspend fun validateUnsuccessfulTest(
+        configId: String,
+        testType: String,
+        result: XrayTestResult
+    ): XrayTestResult {
+        if (result.isCancelled || result.isPassed || result.isSlow) return result
+
+        physicalInternetProbeResult = null
+        physicalInternetProbeAtMs = 0L
+        val directState = physicalInternetState()
+        if (directState != PhysicalInternetState.ONLINE) {
+            val invalidated = result.copy(
+                status = "INCONCLUSIVE",
+                directHealthy = false,
+                reason = "DIRECT_INTERNET_OFFLINE_TEST_INVALIDATED:" + result.reason.orEmpty(),
+                engine = result.engine ?: "HIDDIFY"
+            )
+            DiagnosticLogger.record(
+                category = "NETWORK",
+                event = "UNSUCCESSFUL_TEST_INVALIDATED_DIRECT_INTERNET_OFFLINE",
+                level = "WARN",
+                module = "BootstrapManager",
+                message = result.reason.orEmpty(),
+                fields = mapOf(
+                    "configId" to configId,
+                    "testType" to testType,
+                    "originalStatus" to result.status,
+                    "directInternetState" to directState.name,
+                    "persisted" to false,
+                    "failureCounterChanged" to false
                 )
-                DiagnosticLogger.record(
-                    category = "NETWORK",
-                    event = "UNSUCCESSFUL_TEST_INVALIDATED_DIRECT_INTERNET_OFFLINE",
-                    level = "WARN",
-                    module = "BootstrapManager",
-                    message = result.reason.orEmpty(),
-                    fields = mapOf(
-                        "configId" to config.id,
-                        "testType" to testType,
-                        "originalStatus" to result.status,
-                        "directInternetState" to directState.name,
-                        "persisted" to false,
-                        "failureCounterChanged" to false
-                    )
-                )
-                invalidated
-            } else {
-                result.copy(directHealthy = true)
-            }
+            )
+            return invalidated
         }
+
+        return result.copy(directHealthy = true)
     }
 
     private fun isDirectInternetOfflineInvalidated(result: XrayTestResult): Boolean =
@@ -2355,10 +2361,12 @@ class BootstrapManager(
     ): XrayTestResult {
         val threshold = fixedThreshold ?: slowThreshold(config)
         if (testTopology != null) {
-            val first = testViaIndependentLane(config, testType, preferActiveRecoveryLane)
+            val firstRaw = testViaIndependentLane(config, testType, preferActiveRecoveryLane)
+            val first = validateUnsuccessfulTest(config.id, testType, firstRaw)
             if (
                 first.isPassed || first.isSlow || first.isCancelled ||
-                isNetworkUnavailable(first) || !isRetryableTransportFailure(first)
+                isDirectInternetOfflineInvalidated(first) ||
+                !isRetryableTransportFailure(first)
             ) return first
             Log.w(TAG, "INDEPENDENT_LANE_RETRY id=${config.id} type=$testType status=${first.status} reason=${first.reason}")
             delay(RETRY_DELAY_MS)
@@ -2386,14 +2394,15 @@ class BootstrapManager(
             coordinationLockKey = coordinationLockKey
         )
 
+        val checkedFirst = validateUnsuccessfulTest(config.id, testType, first)
         if (
-            first.isPassed ||
-            first.isSlow ||
-            first.isCancelled ||
-            isNetworkUnavailable(first) ||
-            !isRetryableTransportFailure(first)
+            checkedFirst.isPassed ||
+            checkedFirst.isSlow ||
+            checkedFirst.isCancelled ||
+            isDirectInternetOfflineInvalidated(checkedFirst) ||
+            !isRetryableTransportFailure(checkedFirst)
         ) {
-            return first
+            return checkedFirst
         }
 
         Log.w(
