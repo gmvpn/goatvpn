@@ -993,7 +993,6 @@ class ConfigRepository(context: Context) {
             )
 
             val measuredProxySpeed = result.downloadSpeedKbps
-            val measuredDirectSpeed = result.directSpeedKbps
             val measuredLowProxySpeed = measuredProxySpeed?.let {
                 it.isFinite() && it < MINIMUM_ACTIVE_SPEED_KBPS
             } == true
