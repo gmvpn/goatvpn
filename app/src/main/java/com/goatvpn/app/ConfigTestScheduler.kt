@@ -330,6 +330,11 @@ class ConfigTestScheduler(
             level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE
         systemMemoryConstrained = constrained
         systemMemoryCritical = severe
+        currentResourcePressureMode = when {
+            severe -> "SYSTEM_CRITICAL"
+            constrained -> "SYSTEM_CONSTRAINED"
+            else -> "NORMAL"
+        }
         val reason = "ANDROID_TRIM_MEMORY_LEVEL_$level"
         generalCoordinator.cancelQueuedBelow(TestCoordinator.Priority.RESERVE_HEALTH)
         if (severe) {
