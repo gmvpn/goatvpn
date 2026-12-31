@@ -2191,40 +2191,14 @@ open class XrayTestService : VpnService() {
         } catch (e: TestCancelledException) {
             throw e
 
-        } catch (e: TestCoreTimeoutException) {
-            // The watchdog interrupts the worker to release blocking I/O. Clear
-            // that interrupt so Core cleanup can run and this completed attempt
-            // is returned as INCONCLUSIVE rather than discarded as CANCELLED.
-            Thread.interrupted()
-            DiagnosticLogger.record(
-                category = "TEST",
-                event = "HIDDIFY_TEST_CORE_CONFIG_TIMEOUT_RESULT",
-                level = "WARN",
-                module = "XrayTestService",
-                fields = mapOf(
-                    "testId" to testId,
-                    "testType" to testType,
-                    "status" to "INCONCLUSIVE",
-                    "persistable" to true
-                )
-            )
-            return TestOutcome(
-                status = "INCONCLUSIVE",
-                reason = "TEST_CORE_CONFIG_TIMEOUT: maximum per-config Core duration exceeded",
-                directSpeedKbps = measuredDirectSpeed,
-                proxyBytesRead = measuredProxyBytes,
-                slowThresholdKbps = slowThresholdKbps
-            )
-
         } catch (e: Exception) {
 
             if (
-                (testCancelled.get() || Thread.currentThread().isInterrupted) &&
-                !testCoreTimeoutReached.get()
+                testCancelled.get() ||
+                Thread.currentThread().isInterrupted
             ) {
                 throw TestCancelledException()
             }
-            if (testCoreTimeoutReached.get()) Thread.interrupted()
 
             val reason =
                 "${e.javaClass.simpleName}: ${e.message ?: "Unknown active speed error"}"
@@ -3257,14 +3231,40 @@ open class XrayTestService : VpnService() {
         } catch (e: TestCancelledException) {
             throw e
 
+        } catch (e: TestCoreTimeoutException) {
+            // The watchdog interrupts the worker to release blocking I/O. Clear
+            // that interrupt so Core cleanup can run and this completed attempt
+            // is returned as INCONCLUSIVE rather than discarded as CANCELLED.
+            Thread.interrupted()
+            DiagnosticLogger.record(
+                category = "TEST",
+                event = "HIDDIFY_TEST_CORE_CONFIG_TIMEOUT_RESULT",
+                level = "WARN",
+                module = "XrayTestService",
+                fields = mapOf(
+                    "testId" to testId,
+                    "testType" to testType,
+                    "status" to "INCONCLUSIVE",
+                    "persistable" to true
+                )
+            )
+            return TestOutcome(
+                status = "INCONCLUSIVE",
+                reason = "TEST_CORE_CONFIG_TIMEOUT: maximum per-config Core duration exceeded",
+                directSpeedKbps = measuredDirectSpeed,
+                proxyBytesRead = measuredProxyBytes,
+                slowThresholdKbps = slowThresholdKbps
+            )
+
         } catch (e: Exception) {
 
             if (
-                testCancelled.get() ||
-                Thread.currentThread().isInterrupted
+                (testCancelled.get() || Thread.currentThread().isInterrupted) &&
+                !testCoreTimeoutReached.get()
             ) {
                 throw TestCancelledException()
             }
+            if (testCoreTimeoutReached.get()) Thread.interrupted()
 
             Log.e(
                 TAG,
