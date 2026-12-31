@@ -3298,16 +3298,24 @@ open class XrayTestService : VpnService() {
                 e
             )
 
-            val status = when (currentStage) {
-                "CONFIG_CONVERSION" -> "FAIL"
-                else -> "INCONCLUSIVE"
+            val timedOut = testCoreTimeoutReached.get()
+            val status = if (timedOut) {
+                "INCONCLUSIVE"
+            } else {
+                when (currentStage) {
+                    "CONFIG_CONVERSION" -> "FAIL"
+                    else -> "INCONCLUSIVE"
+                }
             }
 
             return TestOutcome(
                 status = status,
                 directSpeedKbps = measuredDirectSpeed,
-                reason =
-                    "$currentStage: ${e.message ?: "Unknown test error"}",
+                reason = if (timedOut) {
+                    "TEST_CORE_CONFIG_TIMEOUT: maximum per-config Core duration exceeded"
+                } else {
+                    "$currentStage: ${e.message ?: "Unknown test error"}"
+                },
                 directHealthy = null,
                 proxyBytesRead = measuredProxyBytes,
                 slowThresholdKbps = slowThresholdKbps,
