@@ -1001,7 +1001,11 @@ class ConfigRepository(context: Context) {
             // INCONCLUSIVE
             // ------------------------------------------
 
-            if (result.isInconclusive) {
+            val completedNonConclusiveOutcome =
+                result.isInconclusive ||
+                    (!result.isPassed && !result.isSlow && !result.isFailed && !result.isCancelled)
+
+            if (completedNonConclusiveOutcome) {
                 val engineTestUnavailable =
                     result.reason?.startsWith("SING_BOX_TEST_ENGINE_REQUIRED") == true
 
