@@ -1339,7 +1339,6 @@ class ConfigTestScheduler(
         if (pressureMode == "CRITICAL" || pressureMode == "SYSTEM_CRITICAL") {
             return
         }
-        val maxCandidates = if (pressureMode == "NORMAL") 2 else 1
         val roleSnapshot = repository.getBootstrapState()
         val activeId = service.activeConfigId
         val activePresent = activeId?.let { dao.getConfigById(it) != null } == true
@@ -1361,9 +1360,17 @@ class ConfigTestScheduler(
             key = "GENERAL_SCAN",
             priority = TestCoordinator.Priority.GENERAL
         ) {
-            // Select two different configs before dispatching either one. Each
-            // coroutine reaches IndependentTestTopology.runGeneral and obtains
-            // its own Core process (A first, then B).
+            // Re-evaluate pressure at dispatch time: this orchestration task may
+            // have been queued just before Android or the resource controller
+            // entered a constrained state.
+            val dispatchPressure = currentResourcePressureMode
+            if (dispatchPressure == "CRITICAL" || dispatchPressure == "SYSTEM_CRITICAL") {
+                generalScanPending = true
+                return@submitTask
+            }
+            val maxCandidates = if (dispatchPressure == "NORMAL") 2 else 1
+            // Select distinct configs before dispatching; constrained mode uses
+            // one General Core, normal mode may use two independent workers.
             val results = bootstrapManager.testNextGeneralCandidates(maxCandidates = maxCandidates)
             var queuedThreeWay = false
             results.filter { it.configId != null && !it.networkUnavailable }.forEach { result ->
