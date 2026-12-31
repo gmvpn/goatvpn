@@ -3,6 +3,8 @@ package com.goatvpn.app
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.util.Log
+import java.net.HttpURLConnection
+import java.net.URL
 import com.goatvpn.app.data.ConfigDao
 import com.goatvpn.app.data.ConfigEntity
 import com.goatvpn.app.data.ConfigRepository
@@ -45,6 +47,11 @@ class BootstrapManager(
     // accidentally send the same config to two worker processes.
     private val generalCandidateReservations = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val reserveDiscoveryInProgress = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    @Volatile
+    private var physicalInternetProbeAtMs = 0L
+    @Volatile
+    private var physicalInternetProbeResult: Boolean? = null
 
     private data class RankedMeasurement(
         val config: ConfigEntity,
@@ -114,223 +121,17 @@ class BootstrapManager(
      * Initial connection: the first healthy candidate becomes Active immediately.
      * Reserve discovery is a separate lower-priority operation after this returns.
      */
+    /**
+     * Initial connection and emergency recovery share one exhaustive path:
+     * validate the saved Reserve, scan every local candidate, then rotate the
+     * subscription pool for additional unseen configs before giving up.
+     */
     suspend fun bootstrapInitialConnection(): Boolean {
         if (!service.activeConfigId.isNullOrBlank()) return true
-
-        DiagnosticLogger.record(
-            category = "BOOTSTRAP", event = "INITIAL_BOOTSTRAP_STARTED",
-            module = "BootstrapManager", fields = mapOf(
-                "poolCount" to dao.getConfigCount(),
-                "savedActiveId" to repository.getBootstrapState().activeConfigId,
-                "savedReserveId" to repository.getBootstrapState().reserveConfigId
-            )
+        return recoverActive(
+            failedActiveId = null,
+            reason = "INITIAL_BOOTSTRAP"
         )
-        Log.i(TAG, "INITIAL_BOOTSTRAP_STARTED")
-
-        // A persisted Reserve is the first recovery candidate when no Active
-        // could be restored. An inconclusive direct path must not discard it.
-        val excludedIds = mutableSetOf<String>()
-        val savedReserveId = repository.getBootstrapState().reserveConfigId
-        var preservedReserve: ConfigEntity? = null
-        var consecutiveNetworkUnknownCandidates = 0
-
-        if (!savedReserveId.isNullOrBlank()) {
-            val savedReserve = dao.getConfigById(savedReserveId)
-
-            if (savedReserve == null) {
-                repository.setBootstrapRoles(
-                    activeConfigId = null,
-                    reserveConfigId = null
-                )
-                excludedIds.add(savedReserveId)
-                Log.w(TAG, "INITIAL_RESERVE_MISSING id=${savedReserveId}; roleCleared=true")
-            } else {
-                Log.i(TAG, "INITIAL_RESERVE_RECOVERY_START id=${savedReserveId}")
-
-                val reserveResult = testConfigWithBoundedRetry(
-                    savedReserve,
-                    testType = TEST_TYPE_RESERVE_RECOVERY,
-                    fixedThreshold = null
-                )
-
-                if (reserveResult.isCancelled) {
-                    throw CancellationException(reserveResult.reason)
-                }
-
-                if (isNetworkUnavailable(reserveResult)) {
-                    // Preserve the previously validated Reserve and give a
-                    // different General candidate a chance to pass via VPN.
-                    preservedReserve = savedReserve
-                    excludedIds.add(savedReserveId)
-                    consecutiveNetworkUnknownCandidates++
-                    Log.w(
-                        TAG,
-                        "INITIAL_RESERVE_NETWORK_UNKNOWN_CONTINUE " +
-                            "id=${savedReserveId} attempts=$consecutiveNetworkUnknownCandidates " +
-                            "limit=$MAX_CONSECUTIVE_NETWORK_UNKNOWN_BOOTSTRAP_TESTS " +
-                            "reservePreserved=true reason=${reserveResult.reason}"
-                    )
-                } else {
-                    persistLocalOutcome(savedReserveId, reserveResult)
-
-                    if (isFullRolePass(reserveResult)) {
-                        val promoted = switchAndVerify(
-                            candidate = dao.getConfigById(savedReserveId) ?: savedReserve,
-                            reserveAfterSwitch = null,
-                            fallbackActive = null
-                        )
-
-                        if (promoted != SwitchOutcome.FAILED) {
-                            repository.setBootstrapRoles(
-                                activeConfigId = savedReserveId,
-                                reserveConfigId = null
-                            )
-                            Log.i(TAG, "INITIAL_SAVED_RESERVE_PROMOTED active=${savedReserveId}")
-                            return true
-                        }
-
-                        // The Reserve failed core startup or post-switch verification.
-                        // Do not select it again in the General fallback pass.
-                        excludedIds.add(savedReserveId)
-                        if (repository.getBootstrapState().reserveConfigId == savedReserveId) {
-                            repository.setBootstrapRoles(
-                                activeConfigId = null,
-                                reserveConfigId = null
-                            )
-                        }
-                        Log.w(TAG, "INITIAL_RESERVE_REJECTED id=${savedReserveId}; tryingGeneralPool=true")
-                    } else {
-                        repository.setBootstrapRoles(
-                            activeConfigId = null,
-                            reserveConfigId = null
-                        )
-                        excludedIds.add(savedReserveId)
-                        Log.w(
-                            TAG,
-                            "INITIAL_RESERVE_UNHEALTHY id=${savedReserveId} " +
-                                "status=${reserveResult.status}; tryingGeneralPool=true"
-                        )
-                    }
-                }
-            }
-        }
-
-        val poolSnapshot = dao.getAllConfigs()
-        val hasLocalOutcomeHistory = poolSnapshot.any { config ->
-            dao.getLastTwoLocalTestOutcomes(config.id).isNotEmpty()
-        }
-        val hasPriorLocalTesting = hasLocalOutcomeHistory || poolSnapshot.any {
-            it.lastTestedAt != null ||
-                it.lastGeneralTestAt != null ||
-                it.lastGeneralValidAt != null
-        }
-        if (!hasPriorLocalTesting) {
-            val refresh = repository.refreshSubscriptionRankingMetadata()
-            if (refresh.isFailure) {
-                Log.w(TAG, "INITIAL_SUBSCRIPTION_RANK_REFRESH_FAILED", refresh.exceptionOrNull())
-            }
-        }
-        val candidates = if (hasPriorLocalTesting) {
-            rankedCandidates(excludedIds = excludedIds, includeFailed = true)
-        } else {
-            rankedInitialSubscriptionCandidates(excludedIds)
-        }
-        Log.i(
-            TAG,
-            "INITIAL_CANDIDATE_RANKING_SOURCE source=${if (hasPriorLocalTesting) "LOCAL" else "SUBSCRIPTION"} " +
-                "count=${candidates.size}"
-        )
-
-        for ((index, candidate) in candidates.withIndex()) {
-            if (service.activeConfigId == candidate.id) {
-                Log.w(TAG, "INITIAL_BOOTSTRAP_SKIP_ALREADY_ACTIVE id=${candidate.id}")
-                continue
-            }
-
-            Log.i(
-                TAG,
-                "INITIAL_BOOTSTRAP_CANDIDATE_START " +
-                    "position=${index + 1} id=${candidate.id} " +
-                    "networkUnknownAttempts=$consecutiveNetworkUnknownCandidates"
-            )
-
-            val test = testConfigWithBoundedRetry(
-                candidate,
-                testType = TEST_TYPE_BOOTSTRAP,
-                fixedThreshold = null
-            )
-            DiagnosticLogger.record(
-                category = "BOOTSTRAP", event = "BOOTSTRAP_CANDIDATE_RESULT",
-                level = if (test.isFailed || test.isInconclusive) "WARN" else "INFO",
-                module = "BootstrapManager", message = test.reason.orEmpty(),
-                fields = mapOf(
-                    "candidateId" to candidate.id,
-                    "position" to index + 1,
-                    "status" to test.status,
-                    "speedKbps" to test.downloadSpeedKbps,
-                    "directHealthy" to test.directHealthy,
-                    "healthy" to isFullRolePass(test),
-                    "cancelled" to test.isCancelled
-                )
-            )
-
-            if (test.isCancelled) throw CancellationException(test.reason)
-            if (isNetworkUnavailable(test)) {
-                consecutiveNetworkUnknownCandidates++
-                Log.w(
-                    TAG,
-                    "INITIAL_BOOTSTRAP_CANDIDATE_NETWORK_UNKNOWN " +
-                        "id=${candidate.id} attempts=$consecutiveNetworkUnknownCandidates " +
-                        "limit=$MAX_CONSECUTIVE_NETWORK_UNKNOWN_BOOTSTRAP_TESTS " +
-                        "configFailureCountUnchanged=true reason=${test.reason}"
-                )
-                if (
-                    consecutiveNetworkUnknownCandidates >=
-                    MAX_CONSECUTIVE_NETWORK_UNKNOWN_BOOTSTRAP_TESTS
-                ) {
-                    Log.w(TAG, "INITIAL_BOOTSTRAP_PAUSED networkUnknownLimitReached=true")
-                    return false
-                }
-                continue
-            }
-
-            // A conclusive candidate result resets the consecutive uncertainty
-            // streak; INCONCLUSIVE network outcomes are never persisted as FAIL.
-            consecutiveNetworkUnknownCandidates = 0
-            persistLocalOutcome(candidate.id, test)
-            if (!isFullRolePass(test)) {
-                Log.w(
-                    TAG,
-                    "INITIAL_BOOTSTRAP_CANDIDATE_REJECTED " +
-                        "id=${candidate.id} status=${test.status}"
-                )
-                continue
-            }
-
-            val switched = switchAndVerify(
-                candidate = dao.getConfigById(candidate.id) ?: candidate,
-                reserveAfterSwitch = preservedReserve,
-                fallbackActive = null
-            )
-
-            if (switched != SwitchOutcome.FAILED) {
-                Log.i(TAG, "INITIAL_ACTIVE_SELECTED id=${candidate.id}")
-                DiagnosticLogger.record(
-                    category = "BOOTSTRAP", event = "INITIAL_ACTIVE_SELECTED",
-                    module = "BootstrapManager",
-                    fields = mapOf("activeId" to candidate.id, "reserveId" to preservedReserve?.id)
-                )
-                repository.setBootstrapRoles(candidate.id, preservedReserve?.id)
-                return true
-            }
-        }
-
-        Log.e(
-            TAG,
-            "INITIAL_BOOTSTRAP_EXHAUSTED noHealthyCandidate=true " +
-                "networkUnknownAttempts=$consecutiveNetworkUnknownCandidates"
-        )
-        return false
     }
 
     suspend fun checkActiveHealth(
@@ -718,6 +519,23 @@ class BootstrapManager(
             fields = mapOf("failedActiveId" to failedActiveId, "reason" to reason)
         )
 
+        // Config-specific UNKNOWN outcomes are not evidence that the phone is
+        // offline. Check Android's physical network and independent HTTPS probes.
+        if (!hasPhysicalInternetAccess()) {
+            DiagnosticLogger.record(
+                category = "ACTIVE",
+                event = "ACTIVE_RECOVERY_DEFERRED_DIRECT_INTERNET_UNAVAILABLE",
+                level = "WARN",
+                module = "BootstrapManager",
+                fields = mapOf(
+                    "failedActiveId" to failedActiveId,
+                    "reason" to reason,
+                    "candidateTestsStarted" to false
+                )
+            )
+            return false
+        }
+
         val currentState = repository.getBootstrapState()
         val reserve = currentState.reserveConfigId?.let { dao.getConfigById(it) }
         val excludedReserveIds = mutableSetOf<String>()
@@ -812,21 +630,34 @@ class BootstrapManager(
             if (result.isCancelled) throw CancellationException(result.reason)
             if (isNetworkUnavailable(result)) {
                 consecutiveNetworkUnknownCandidates++
+                val physicalInternetAvailable = hasPhysicalInternetAccess()
+                DiagnosticLogger.record(
+                    category = "ACTIVE",
+                    event = if (physicalInternetAvailable)
+                        "ACTIVE_RECOVERY_CONFIG_UNKNOWN_CONTINUE"
+                    else
+                        "ACTIVE_RECOVERY_PAUSED_PHYSICAL_INTERNET_UNAVAILABLE",
+                    level = "WARN",
+                    module = "BootstrapManager",
+                    message = result.reason.orEmpty(),
+                    fields = mapOf(
+                        "configId" to candidate.id,
+                        "position" to index + 1,
+                        "unknownCount" to consecutiveNetworkUnknownCandidates,
+                        "physicalInternetAvailable" to physicalInternetAvailable,
+                        "configFailureCountUnchanged" to true,
+                        "nextAction" to if (physicalInternetAvailable)
+                            "TEST_NEXT_CANDIDATE" else "WAIT_FOR_NETWORK"
+                    )
+                )
                 Log.w(
                     TAG,
                     "ACTIVE_RECOVERY_CANDIDATE_NETWORK_UNKNOWN " +
                         "position=${index + 1} id=${candidate.id} " +
-                        "attempts=$consecutiveNetworkUnknownCandidates " +
-                        "limit=$MAX_CONSECUTIVE_NETWORK_UNKNOWN_BOOTSTRAP_TESTS " +
-                        "configFailureCountUnchanged=true reason=${result.reason}"
+                        "physicalInternetAvailable=$physicalInternetAvailable " +
+                        "continueToNextCandidate=$physicalInternetAvailable reason=${result.reason}"
                 )
-                if (
-                    consecutiveNetworkUnknownCandidates >=
-                    MAX_CONSECUTIVE_NETWORK_UNKNOWN_BOOTSTRAP_TESTS
-                ) {
-                    Log.w(TAG, "ACTIVE_RECOVERY_PAUSED networkUnknownLimitReached=true")
-                    return false
-                }
+                if (!physicalInternetAvailable) return false
                 continue
             }
 
@@ -850,10 +681,52 @@ class BootstrapManager(
             }
         }
 
-        Log.e(
+        Log.w(
             TAG,
-            "ACTIVE_RECOVERY_EXHAUSTED failedActive=$failedActiveId " +
+            "ACTIVE_RECOVERY_LOCAL_POOL_EXHAUSTED failedActive=$failedActiveId " +
                 "networkUnknownAttempts=$consecutiveNetworkUnknownCandidates"
+        )
+        val rotation = repository.rotateRecoverySubscriptionPool(
+            protectedRoleIds = setOfNotNull(service.activeConfigId, preservedReserve?.id)
+        )
+        val inserted = rotation.getOrElse { error ->
+            DiagnosticLogger.record(
+                category = "SUBSCRIPTION",
+                event = "ACTIVE_RECOVERY_SUBSCRIPTION_ROTATION_FAILED",
+                level = "WARN",
+                module = "BootstrapManager",
+                message = error.message.orEmpty(),
+                fields = mapOf("failedActiveId" to failedActiveId, "reason" to reason)
+            )
+            0
+        }
+        if (inserted > 0) {
+            DiagnosticLogger.record(
+                category = "ACTIVE",
+                event = "ACTIVE_RECOVERY_NEXT_SUBSCRIPTION_BATCH",
+                module = "BootstrapManager",
+                fields = mapOf(
+                    "insertedConfigs" to inserted,
+                    "reservePreserved" to preservedReserve?.id,
+                    "nextAction" to "FULL_TEST_NEW_BATCH"
+                )
+            )
+            return recoverActive(
+                failedActiveId = null,
+                reason = "${reason}_SUBSCRIPTION_BATCH_ROTATED"
+            )
+        }
+
+        DiagnosticLogger.record(
+            category = "ACTIVE",
+            event = "ACTIVE_RECOVERY_ALL_SUBSCRIPTION_CANDIDATES_EXHAUSTED",
+            level = "WARN",
+            module = "BootstrapManager",
+            fields = mapOf(
+                "failedActiveId" to failedActiveId,
+                "networkUnknownAttempts" to consecutiveNetworkUnknownCandidates,
+                "newSubscriptionConfigs" to 0
+            )
         )
         return false
     }
@@ -2336,6 +2209,15 @@ class BootstrapManager(
             networkEpoch = epoch
         )
         val networkBefore = directNetworkFingerprint()
+        val physicalInternetBefore = hasPhysicalInternetAccess()
+        if (!physicalInternetBefore) {
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "PHYSICAL_INTERNET_UNAVAILABLE",
+                directHealthy = false,
+                engine = "HIDDIFY"
+            )
+        }
         val outcome = when {
             preferActiveRecoveryLane -> topology.runPriorityFull(request)
             testType.contains("RESERVE", ignoreCase = true) -> topology.runReverse(request)
@@ -2345,6 +2227,16 @@ class BootstrapManager(
             else -> topology.runGeneral(request)
         }
         val networkAfter = directNetworkFingerprint()
+        val physicalInternetAfter = hasPhysicalInternetAccess()
+        if (!physicalInternetAfter) {
+            topology.onNetworkChanged()
+            return XrayTestResult(
+                status = "INCONCLUSIVE",
+                reason = "PHYSICAL_INTERNET_LOST_DURING_TEST",
+                directHealthy = false,
+                engine = "HIDDIFY"
+            )
+        }
         if (networkBefore == null || networkAfter == null || networkAfter != networkBefore) {
             topology.onNetworkChanged()
             return XrayTestResult(
@@ -2526,6 +2418,86 @@ class BootstrapManager(
         return BASE_SLOW_THRESHOLD_KBPS
     }
 
+    /**
+     * Independent physical-internet check. Android VALIDATED is the primary
+     * system signal; HTTPS 204 probes are also bound directly to each non-VPN
+     * Android Network, never routed through GoatVPN. Results are cached briefly
+     * to avoid repeating HTTP probes for every candidate.
+     */
+    private suspend fun hasPhysicalInternetAccess(): Boolean {
+        val now = System.currentTimeMillis()
+        val cached = physicalInternetProbeResult
+        if (cached != null && now - physicalInternetProbeAtMs < PHYSICAL_INTERNET_CACHE_MS) {
+            return cached
+        }
+
+        val reachable = withContext(Dispatchers.IO) {
+            val manager = service.getSystemService(ConnectivityManager::class.java)
+                ?: return@withContext false
+            val physicalNetworks = manager.allNetworks.mapNotNull { network ->
+                val capabilities = manager.getNetworkCapabilities(network)
+                    ?: return@mapNotNull null
+                if (
+                    !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                    !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                ) return@mapNotNull null
+                network to capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            }.sortedByDescending { it.second }
+
+            if (physicalNetworks.isEmpty()) return@withContext false
+            val androidValidated = physicalNetworks.any { it.second }
+            val endpoints = listOf(
+                "https://connectivitycheck.gstatic.com/generate_204",
+                "https://cp.cloudflare.com/generate_204",
+                "https://www.google.com/generate_204"
+            )
+            var httpsProbePassed = false
+            for ((network, _) in physicalNetworks) {
+                for (endpoint in endpoints) {
+                    val connection = try {
+                        network.openConnection(URL(endpoint)) as? HttpURLConnection
+                    } catch (_: Exception) {
+                        null
+                    } ?: continue
+                    try {
+                        connection.requestMethod = "GET"
+                        connection.instanceFollowRedirects = false
+                        connection.connectTimeout = PHYSICAL_INTERNET_PROBE_TIMEOUT_MS
+                        connection.readTimeout = PHYSICAL_INTERNET_PROBE_TIMEOUT_MS
+                        connection.useCaches = false
+                        connection.setRequestProperty("Cache-Control", "no-cache")
+                        if (connection.responseCode == 204) {
+                            httpsProbePassed = true
+                            break
+                        }
+                    } catch (_: Exception) {
+                        // A blocked endpoint is not proof that the whole phone is offline.
+                    } finally {
+                        connection.disconnect()
+                    }
+                }
+                if (httpsProbePassed) break
+            }
+            // Either Android's validated verdict or a direct HTTPS 204 is enough.
+            androidValidated || httpsProbePassed
+        }
+
+        physicalInternetProbeAtMs = System.currentTimeMillis()
+        physicalInternetProbeResult = reachable
+        DiagnosticLogger.record(
+            category = "NETWORK",
+            event = if (reachable) "PHYSICAL_INTERNET_ONLINE" else "PHYSICAL_INTERNET_OFFLINE",
+            level = if (reachable) "DEBUG" else "WARN",
+            module = "BootstrapManager",
+            fields = mapOf(
+                "androidValidated" to (directNetworkFingerprint() != null),
+                "https204Probe" to reachable,
+                "cacheWindowMs" to PHYSICAL_INTERNET_CACHE_MS
+            )
+        )
+        return reachable
+    }
+
     private fun directNetworkFingerprint(): String? {
         return try {
             val manager = service.getSystemService(ConnectivityManager::class.java)
@@ -2536,7 +2508,6 @@ class BootstrapManager(
                         ?: return@mapNotNull null
                     if (
                         !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
-                        !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) ||
                         !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                     ) return@mapNotNull null
 
@@ -2586,6 +2557,7 @@ class BootstrapManager(
         private const val SPEED_SAMPLE_MAX_AGE_MS = 3_600_000L
         private const val RECENCY_HALF_LIFE_MS = 24L * 60L * 60L * 1_000L
         private const val RETRY_DELAY_MS = 1_000L
-        private const val MAX_CONSECUTIVE_NETWORK_UNKNOWN_BOOTSTRAP_TESTS = 2
+        private const val PHYSICAL_INTERNET_CACHE_MS = 3_000L
+        private const val PHYSICAL_INTERNET_PROBE_TIMEOUT_MS = 1_800
     }
 }
