@@ -253,8 +253,7 @@ interface ConfigDao {
             lastOverallTestStatus = :status,
             consecutiveFailures = CASE
                 WHEN :status IN ('PASS', 'SLOW') THEN 0
-                WHEN :status = 'FAIL' THEN consecutiveFailures + 1
-                ELSE consecutiveFailures
+                ELSE consecutiveFailures + 1
             END
         WHERE id = :id
     """)
