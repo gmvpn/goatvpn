@@ -34,6 +34,7 @@ class IndependentTestTopologyTest {
                 workerId = "MAIN_VPN", startedAtMs = 10L, completedAtMs = 20L
             )
         },
+        activeRecoveryWorker = FakeWorker("ACTIVE_RECOVERY"),
         reverseWorker = FakeWorker("REVERSE"),
         workers = listOf(FakeWorker("A"), FakeWorker("B"), FakeWorker("C"))
     )
