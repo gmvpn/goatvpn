@@ -15,6 +15,11 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 
+internal fun backendCycleNeedsResume(runStatus: String, operationStatus: String): Boolean {
+    return runStatus.trim().equals("yielded", ignoreCase = true) ||
+        operationStatus.trim().equals("cycle_yielded_pending_resume", ignoreCase = true)
+}
+
 class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () -> Boolean = { true }) {
     data class Config(
         val jobId: String,
@@ -96,6 +101,8 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
 
         val now = System.currentTimeMillis()
         val runStatus = status.optString("run_status", "idle").lowercase(Locale.US)
+        val operationStatus = status.optString("operation_status", "").lowercase(Locale.US)
+        val resumePending = backendCycleNeedsResume(runStatus, operationStatus)
         val startedAt = parseEpoch(status.optString("last_run_started_at"))
 
         // A stale status field is not authoritative. Cross-check the actual
@@ -104,7 +111,10 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
         val staleRunning = runStatus == "running" &&
             (startedAt <= 0L || now - startedAt >= TimeUnit.MINUTES.toMillis(2L))
         val nextRunAt = parseEpoch(status.optString("next_run_at"))
-        val due = staleRunning || (
+        // A yielded cycle is not a completed cycle: wake immediately after the
+        // previous Actions workflow is terminal, even though its ordinary
+        // next_run_at may still be 15 minutes in the future.
+        val due = resumePending || staleRunning || (
             runStatus != "running" && (nextRunAt <= 0L || now >= nextRunAt)
         )
         if (!due) return "watchdog_not_due"
@@ -154,7 +164,7 @@ class ProbeGitHubQueueClient(context: Context, private val isNetworkReady: () ->
                 .put("body", requestBody)
                 .put("labels", JSONArray().put("gmvpn:force-run-request"))
         )
-        Log.w(TAG, "BACKEND_SCHEDULER_WATCHDOG_WAKE_REQUESTED request=" + requestId + " staleRunning=" + staleRunning)
+        Log.w(TAG, "BACKEND_SCHEDULER_WATCHDOG_WAKE_REQUESTED request=" + requestId + " staleRunning=" + staleRunning + " resumePending=" + resumePending + " runStatus=" + runStatus)
         return "watchdog_wake_requested"
     }
 
