@@ -1558,10 +1558,7 @@ class BootstrapManager(
         )
 
         if (result.isCancelled) throw CancellationException(result.reason)
-        if (isNetworkUnavailable(result)) {
-            Log.w(TAG, "GENERAL_SCAN_PAUSED networkUnavailable=true id=${candidate.id}")
-            return GeneralScanResult(configId = candidate.id, networkUnavailable = true)
-        }
+        val networkUnavailable = isNetworkUnavailable(result)
 
         val roleState = repository.getBootstrapState()
         val isManagedRole = candidate.id in setOfNotNull(
@@ -1569,14 +1566,27 @@ class BootstrapManager(
             roleState.activeConfigId,
             roleState.reserveConfigId
         )
-        repository.recordTestResult(
+        val persisted = repository.recordTestResult(
             configId = candidate.id,
             result = result,
             isGeneralTest = true,
             protectManagedRole = isManagedRole
         )
         val healthy = isHealthy(result)
-        Log.i(TAG, "GENERAL_SCAN_RESULT id=${candidate.id} status=${result.status} healthy=$healthy")
+        DiagnosticLogger.record(
+            category = "GENERAL",
+            event = "GENERAL_SCAN_RESULT_PERSISTENCE",
+            level = if (persisted) "INFO" else "WARN",
+            module = "BootstrapManager",
+            fields = mapOf(
+                "configId" to candidate.id,
+                "status" to result.status,
+                "persisted" to persisted,
+                "networkUnavailable" to networkUnavailable,
+                "cancelled" to false
+            )
+        )
+        Log.i(TAG, "GENERAL_SCAN_RESULT id=${candidate.id} status=${result.status} healthy=$healthy persisted=$persisted")
         DiagnosticLogger.record(
             category = "GENERAL", event = "GENERAL_SCAN_RESULT",
             level = if (healthy) "INFO" else "WARN",
@@ -1586,10 +1596,12 @@ class BootstrapManager(
                 "speedKbps" to result.downloadSpeedKbps,
                 "directHealthy" to result.directHealthy, "healthy" to healthy,
                 "managedRoleCandidate" to isManagedRole,
-                "roleDeletionProtected" to isManagedRole
+                "roleDeletionProtected" to isManagedRole,
+                "persisted" to persisted,
+                "networkUnavailable" to networkUnavailable
             )
         )
-        return GeneralScanResult(candidate.id, healthy)
+        return GeneralScanResult(candidate.id, healthy, networkUnavailable = networkUnavailable)
     }
 
     suspend fun findBestGeneralCandidateForPeriodicComparison(): String? {
