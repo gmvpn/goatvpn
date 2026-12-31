@@ -117,6 +117,7 @@ class ConfigTestScheduler(
     private var nextThreeWayCheckAt = 0L
     private var nextWorkerMaintenanceAt = 0L
     private var lastRolePriorityMode: String? = null
+    private var lastResourcePressureMode: String? = null
     private var lastActiveHealthAt = 0L
     private var lastTrafficMismatchHealthAt = 0L
 
@@ -170,6 +171,7 @@ class ConfigTestScheduler(
         nextGeneralAt = now
         nextThreeWayCheckAt = now + 15_000L
         nextWorkerMaintenanceAt = now + 5_000L
+        lastResourcePressureMode = null
         generalScanPending = true
 
         resetTrafficWindow()
@@ -421,11 +423,30 @@ class ConfigTestScheduler(
                 // reports CONSTRAINED/CRITICAL; Android's actual trim callbacks
                 // are the only resource-pressure signal allowed to preempt running
                 // low-priority workers.
-                if (!testTopology.canRunThreeWayNow() ||
-                    testTopology.isUnderCriticalResourcePressure()
-                ) {
-                    generalCoordinator.cancelQueuedBelow(
-                        TestCoordinator.Priority.RESERVE_HEALTH
+                val resourcePressureMode = when {
+                    testTopology.isUnderCriticalResourcePressure() -> "CRITICAL"
+                    !testTopology.canRunThreeWayNow() -> "CONSTRAINED"
+                    else -> "NORMAL"
+                }
+                if (resourcePressureMode != lastResourcePressureMode) {
+                    val previousMode = lastResourcePressureMode
+                    lastResourcePressureMode = resourcePressureMode
+                    if (resourcePressureMode != "NORMAL") {
+                        generalCoordinator.cancelQueuedBelow(
+                            TestCoordinator.Priority.RESERVE_HEALTH
+                        )
+                    }
+                    DiagnosticLogger.record(
+                        category = "RESOURCE",
+                        event = "APP_RESOURCE_PRESSURE_MODE_CHANGED",
+                        level = if (resourcePressureMode == "CRITICAL") "WARN" else "INFO",
+                        module = "ConfigTestScheduler",
+                        fields = mapOf(
+                            "previousMode" to previousMode,
+                            "currentMode" to resourcePressureMode,
+                            "runningCoreInterrupted" to false,
+                            "queuedLowPriorityCancelled" to (resourcePressureMode != "NORMAL")
+                        )
                     )
                 }
 
