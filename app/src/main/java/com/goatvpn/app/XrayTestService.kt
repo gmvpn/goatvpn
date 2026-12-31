@@ -34,6 +34,8 @@ import java.net.SocketException
 import java.net.SocketTimeoutException
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -72,6 +74,11 @@ open class XrayTestService : VpnService() {
 
     private val activeWorker = AtomicReference<Thread?>(null)
     @Volatile private var activeTestDeadlineNanos: Long = 0L
+    private val testTimeoutScheduler = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "GoatVPN-TestCore-Deadline").apply { isDaemon = true }
+    }
+    private val activeTestTimeoutTask = AtomicReference<ScheduledFuture<*>?>(null)
+    private val testCoreTimeoutReached = AtomicBoolean(false)
 
     private val activeDownloadConnection =
         AtomicReference<java.net.HttpURLConnection?>(null)
@@ -157,29 +164,21 @@ open class XrayTestService : VpnService() {
     private class TestCancelledException :
         InterruptedException("Test cancelled by a higher-priority task")
 
+    private class TestCoreTimeoutException :
+        IllegalStateException("TEST_CORE_CONFIG_TIMEOUT: Core exceeded its per-config deadline")
+
     private fun ensureTestNotCancelled() {
+        val deadline = activeTestDeadlineNanos
+        if (testCoreTimeoutReached.get() ||
+            (deadline > 0L && System.nanoTime() >= deadline)
+        ) {
+            throw TestCoreTimeoutException()
+        }
         if (
             testCancelled.get() ||
             Thread.currentThread().isInterrupted
         ) {
             throw TestCancelledException()
-        }
-        val deadline = activeTestDeadlineNanos
-        if (deadline > 0L && System.nanoTime() >= deadline) {
-            DiagnosticLogger.record(
-                category = "TEST",
-                event = "HIDDIFY_TEST_CORE_CONFIG_TIMEOUT",
-                level = "WARN",
-                module = "XrayTestService",
-                fields = mapOf(
-                    "testType" to activeTestType,
-                    "maximumDurationMs" to MAX_CONFIG_CORE_TEST_DURATION_MS,
-                    "timeoutPolicy" to "INCONCLUSIVE_NOT_CANCELLED"
-                )
-            )
-            throw IllegalStateException(
-                "TEST_CORE_CONFIG_TIMEOUT: Core exceeded ${MAX_CONFIG_CORE_TEST_DURATION_MS}ms on one config"
-            )
         }
         val selectedNetwork = activeHiddifyTestNetwork.get()
         if (selectedNetwork != null && !hiddifyTestCore.isBoundTo(selectedNetwork)) {
@@ -2184,14 +2183,40 @@ open class XrayTestService : VpnService() {
         } catch (e: TestCancelledException) {
             throw e
 
+        } catch (e: TestCoreTimeoutException) {
+            // The watchdog interrupts the worker to release blocking I/O. Clear
+            // that interrupt so Core cleanup can run and this completed attempt
+            // is returned as INCONCLUSIVE rather than discarded as CANCELLED.
+            Thread.interrupted()
+            DiagnosticLogger.record(
+                category = "TEST",
+                event = "HIDDIFY_TEST_CORE_CONFIG_TIMEOUT_RESULT",
+                level = "WARN",
+                module = "XrayTestService",
+                fields = mapOf(
+                    "testId" to testId,
+                    "testType" to testType,
+                    "status" to "INCONCLUSIVE",
+                    "persistable" to true
+                )
+            )
+            return TestOutcome(
+                status = "INCONCLUSIVE",
+                reason = "TEST_CORE_CONFIG_TIMEOUT: maximum per-config Core duration exceeded",
+                directSpeedKbps = measuredDirectSpeed,
+                proxyBytesRead = measuredProxyBytes,
+                slowThresholdKbps = slowThresholdKbps
+            )
+
         } catch (e: Exception) {
 
             if (
-                testCancelled.get() ||
-                Thread.currentThread().isInterrupted
+                (testCancelled.get() || Thread.currentThread().isInterrupted) &&
+                !testCoreTimeoutReached.get()
             ) {
                 throw TestCancelledException()
             }
+            if (testCoreTimeoutReached.get()) Thread.interrupted()
 
             val reason =
                 "${e.javaClass.simpleName}: ${e.message ?: "Unknown active speed error"}"
@@ -2616,8 +2641,34 @@ open class XrayTestService : VpnService() {
         var currentStage = "INITIALIZATION"
 
         val testStartTime = System.nanoTime()
-        activeTestDeadlineNanos =
+        testCoreTimeoutReached.set(false)
+        val deadlineNanos =
             testStartTime + TimeUnit.MILLISECONDS.toNanos(MAX_CONFIG_CORE_TEST_DURATION_MS)
+        activeTestDeadlineNanos = deadlineNanos
+        activeTestTimeoutTask.getAndSet(
+            testTimeoutScheduler.schedule({
+                if (activeTestDeadlineNanos == deadlineNanos && !testFinishing.get()) {
+                    testCoreTimeoutReached.set(true)
+                    DiagnosticLogger.record(
+                        category = "TEST",
+                        event = "HIDDIFY_TEST_CORE_CONFIG_WATCHDOG_FIRED",
+                        level = "WARN",
+                        module = "XrayTestService",
+                        fields = mapOf(
+                            "testId" to testId,
+                            "testType" to testType,
+                            "maximumDurationMs" to MAX_CONFIG_CORE_TEST_DURATION_MS,
+                            "action" to "CANCEL_START_DISCONNECT_DOWNLOAD_INTERRUPT_WORKER"
+                        )
+                    )
+                    runCatching { hiddifyTestCore.cancelStart() }
+                    activeDownloadConnection.getAndSet(null)?.let {
+                        runCatching { it.disconnect() }
+                    }
+                    activeWorker.get()?.interrupt()
+                }
+            }, MAX_CONFIG_CORE_TEST_DURATION_MS, TimeUnit.MILLISECONDS)
+        )?.cancel(false)
         DiagnosticLogger.record(
             category = "TEST",
             event = "HIDDIFY_TEST_CORE_CONFIG_DEADLINE_STARTED",
@@ -3232,6 +3283,7 @@ open class XrayTestService : VpnService() {
             )
 
         } finally {
+            activeTestTimeoutTask.getAndSet(null)?.cancel(false)
 
             markTestFinishing()
 
@@ -4118,6 +4170,8 @@ open class XrayTestService : VpnService() {
             )
         } finally {
             activeTestDeadlineNanos = 0L
+            testCoreTimeoutReached.set(false)
+            activeTestTimeoutTask.getAndSet(null)?.cancel(false)
             restartPoisonedProcessIfNeeded()
         }
     }
