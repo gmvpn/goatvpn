@@ -35,6 +35,7 @@ internal class GoatHiddifyTrafficMonitor(
     fun start() {
         if (!running.compareAndSet(false, true)) return
         scope.launch {
+            var reconnectDelayMs = MIN_RECONNECT_DELAY_MS
             while (isActive && running.get()) {
                 var stream: com.gmvpn.engine.hiddify.HiddifySystemInfoStream? = null
                 try {
@@ -44,6 +45,7 @@ internal class GoatHiddifyTrafficMonitor(
                     var previousUploadTotal: Long? = null
                     var previousSampleAt = SystemClock.elapsedRealtime()
                     var receivedSample = false
+                    var receivedCount = 0
 
                     for (info in stream.responses) {
                         if (!running.get()) break
@@ -68,6 +70,8 @@ internal class GoatHiddifyTrafficMonitor(
                             .takeIf { it > 0L } ?: derivedUploadRate
                         val available = info.traffic_available
 
+                        receivedCount++
+                        if (receivedCount > 1) reconnectDelayMs = MIN_RECONNECT_DELAY_MS
                         if (!receivedSample) {
                             Log.i(
                                 TAG,
@@ -115,7 +119,10 @@ internal class GoatHiddifyTrafficMonitor(
                 } finally {
                     runCatching { stream?.cancel() }
                 }
-                if (running.get() && isActive) delay(RECONNECT_DELAY_MS)
+                if (running.get() && isActive) {
+                    delay(reconnectDelayMs)
+                    reconnectDelayMs = (reconnectDelayMs * 2L).coerceAtMost(MAX_RECONNECT_DELAY_MS)
+                }
             }
         }
     }
@@ -127,6 +134,7 @@ internal class GoatHiddifyTrafficMonitor(
 
     private companion object {
         const val TAG = "GoatHiddifyTraffic"
-        const val RECONNECT_DELAY_MS = 2_000L
+        const val MIN_RECONNECT_DELAY_MS = 2_000L
+        const val MAX_RECONNECT_DELAY_MS = 30_000L
     }
 }
