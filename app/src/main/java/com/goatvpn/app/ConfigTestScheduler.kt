@@ -74,7 +74,13 @@ class ConfigTestScheduler(
         dao = dao,
         repository = repository,
         testClient = testClient,
-        testTopology = testTopology
+        testTopology = testTopology,
+        onActiveRecoveryRequested = { reason ->
+            generalCoordinator.preemptBelow(
+                TestCoordinator.Priority.ACTIVE_RECOVERY,
+                reason
+            )
+        }
     )
     private val healthStatePrefs = service.applicationContext.getSharedPreferences(
         "goatvpn_health_monitor",
