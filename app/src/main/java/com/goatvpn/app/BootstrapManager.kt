@@ -727,7 +727,8 @@ class BootstrapManager(
             val reserveResult = testConfigWithBoundedRetry(
                 reserve,
                 testType = TEST_TYPE_RESERVE_RECOVERY,
-                fixedThreshold = null
+                fixedThreshold = null,
+                preferActiveRecoveryLane = true
             )
 
             if (reserveResult.isCancelled) throw CancellationException(reserveResult.reason)
@@ -2310,17 +2311,21 @@ class BootstrapManager(
     private suspend fun testConfigWithBoundedRetry(
         config: ConfigEntity,
         testType: String,
-        fixedThreshold: Double?
+        fixedThreshold: Double?,
+        preferActiveRecoveryLane: Boolean = false
     ): XrayTestResult = ConfigFullTestRegistry.withGuard(
         config.id,
         "FULL_CONFIG:$testType"
     ) {
-        testConfigWithBoundedRetryGuarded(config, testType, fixedThreshold)
+        testConfigWithBoundedRetryGuarded(
+            config, testType, fixedThreshold, preferActiveRecoveryLane
+        )
     }
 
     private suspend fun testViaIndependentLane(
         config: ConfigEntity,
-        testType: String
+        testType: String,
+        preferActiveRecoveryLane: Boolean = false
     ): XrayTestResult {
         val topology = testTopology ?: throw IllegalStateException("Independent test topology is unavailable")
         val epoch = topology.currentNetworkEpoch()
@@ -2332,6 +2337,7 @@ class BootstrapManager(
         )
         val networkBefore = directNetworkFingerprint()
         val outcome = when {
+            preferActiveRecoveryLane -> topology.runPriorityFull(request)
             testType.contains("RESERVE", ignoreCase = true) -> topology.runReverse(request)
             testType.contains("ACTIVE", ignoreCase = true) ||
                 testType.contains("BOOTSTRAP", ignoreCase = true) ->
@@ -2367,18 +2373,19 @@ class BootstrapManager(
     private suspend fun testConfigWithBoundedRetryGuarded(
         config: ConfigEntity,
         testType: String,
-        fixedThreshold: Double?
+        fixedThreshold: Double?,
+        preferActiveRecoveryLane: Boolean = false
     ): XrayTestResult {
         val threshold = fixedThreshold ?: slowThreshold(config)
         if (testTopology != null) {
-            val first = testViaIndependentLane(config, testType)
+            val first = testViaIndependentLane(config, testType, preferActiveRecoveryLane)
             if (
                 first.isPassed || first.isSlow || first.isCancelled ||
                 isNetworkUnavailable(first) || !isRetryableTransportFailure(first)
             ) return first
             Log.w(TAG, "INDEPENDENT_LANE_RETRY id=${config.id} type=$testType status=${first.status} reason=${first.reason}")
             delay(RETRY_DELAY_MS)
-            return testViaIndependentLane(config, "${testType}_RETRY")
+            return testViaIndependentLane(config, "${testType}_RETRY", preferActiveRecoveryLane)
         }
         val coordinationLockKey = if (service.activeConfigId == config.id) {
             ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
