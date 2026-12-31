@@ -22,8 +22,9 @@ import kotlinx.coroutines.launch
  * Foreground test scheduler.
  *
  * Active, Reverse and General work use independent coordinators and Core paths.
- * Active health uses an ordinary app socket through the verified main Hiddify TUN;
- * Reverse probes use a dedicated Core. General and Three-way share workers A/B/C.
+ * Active lightweight health uses the verified main Hiddify TUN; full Active health
+ * and recovery use a dedicated Core. Reverse uses its own Core; General and
+ * Three-way share workers A/B/C.
  */
 class ConfigTestScheduler(
     private val service: GoatVpnService,
