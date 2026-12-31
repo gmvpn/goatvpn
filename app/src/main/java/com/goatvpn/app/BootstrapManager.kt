@@ -28,7 +28,8 @@ class BootstrapManager(
     private val dao: ConfigDao,
     private val repository: ConfigRepository,
     private val testClient: XrayTestClient,
-    private val testTopology: IndependentTestTopology? = null
+    private val testTopology: IndependentTestTopology? = null,
+    private val onActiveRecoveryRequested: (String) -> Unit = {}
 ) {
     data class GeneralScanResult(
         val configId: String? = null,
@@ -510,6 +511,7 @@ class BootstrapManager(
         failedActiveId: String?,
         reason: String
     ): Boolean {
+        onActiveRecoveryRequested("ACTIVE_RECOVERY:$reason")
         Log.e(
             TAG,
             "ACTIVE_RECOVERY_STARTED failedActive=$failedActiveId reason=$reason"
