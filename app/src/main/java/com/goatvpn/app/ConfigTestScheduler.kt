@@ -40,7 +40,7 @@ class ConfigTestScheduler(
         private const val TRAFFIC_MONITOR_INTERVAL_MS = 5_000L
         private const val TRAFFIC_WINDOW_MS = 5_000L
         private const val RESERVE_DISCOVERY_RETRY_MS = 180_000L
-        private const val INITIAL_BOOTSTRAP_RETRY_MS = 180_000L
+        private const val INITIAL_BOOTSTRAP_RETRY_MS = 10_000L
         private const val GENERAL_INTERVAL_MS = 3_600_000L
         private const val GENERAL_RETRY_DELAY_MS = 10_000L
         private const val THREE_WAY_COMPARISON_KEY = "THREE_WAY_PERIODIC_COMPARISON"
@@ -495,9 +495,20 @@ class ConfigTestScheduler(
 
                 when {
                     !activeRolePresent -> {
-                        // Active Recovery is the highest role-level priority.
-                        // Discard queued lower-priority work, but let any Core
-                        // already testing a config finish its own bounded run.
+                        // Active Recovery owns the only useful work while Active is
+                        // absent. Cancel queued maintenance and preempt an in-flight
+                        // General/Three-way task; its worker is reconciled before reuse.
+                        if (nextInitialBootstrapAt > now + INITIAL_BOOTSTRAP_RETRY_MS) {
+                            nextInitialBootstrapAt = now
+                            healthStatePrefs.edit()
+                                .remove("initial_bootstrap_retry_at_ms")
+                                .remove("initial_bootstrap_started_at_ms")
+                                .apply()
+                        }
+                        generalCoordinator.preemptBelow(
+                            TestCoordinator.Priority.ACTIVE_RECOVERY,
+                            "ACTIVE_ROLE_UNAVAILABLE"
+                        )
                         generalCoordinator.cancelQueuedBelow(
                             TestCoordinator.Priority.ACTIVE_RECOVERY
                         )
