@@ -236,6 +236,32 @@ class IndependentTestTopologyTest {
         )
     }
     @Test
+    fun cancellationStillRunsNativeWorkerShutdownBeforeReleasingLane() = runBlocking {
+        val shutdownCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val reverse = object : FakeWorker("REVERSE") {
+            override suspend fun test(request: IndependentTestTopology.TestRequest): IndependentTestTopology.TestOutcome {
+                throw kotlinx.coroutines.CancellationException("simulated preemption")
+            }
+            override suspend fun shutdown(): Boolean {
+                shutdownCalls.incrementAndGet()
+                delay(10L)
+                return true
+            }
+        }
+        val topology = IndependentTestTopology(
+            activeVpnTest = { error("not used") },
+            activeRecoveryWorker = FakeWorker("ACTIVE_RECOVERY"),
+            reverseWorker = reverse,
+            workers = listOf(FakeWorker("A"), FakeWorker("B"), FakeWorker("C"))
+        )
+
+        val result = runCatching { topology.runReverse(request("cancelled")) }
+        assertTrue(result.isFailure)
+        assertEquals(1, shutdownCalls.get())
+        assertEquals(IndependentTestTopology.WorkerState.STOPPED, topology.workerStateSnapshot()["REVERSE"])
+    }
+
+    @Test
     fun poisonedReverseWorkerIsReconciledAndReusedAfterConfirmedShutdown() = runBlocking {
         val testCalls = java.util.concurrent.atomic.AtomicInteger(0)
         val shutdownCalls = java.util.concurrent.atomic.AtomicInteger(0)
