@@ -7,6 +7,8 @@ import com.goatvpn.app.BuildConfig
 import com.goatvpn.app.DiagnosticLogger
 import com.gmvpn.engine.hiddify.HiddifyGrpcEndpoint
 import com.gmvpn.engine.hiddify.HiddifySettingsPayload
+import com.gmvpn.engine.hiddify.HiddifySystemInfoStream
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -116,6 +118,14 @@ internal class GoatHiddifyEngineSession(
             selectedConfigId = null
             startCallReturned = false
         }
+    }
+
+    /** Read live traffic rates/totals from the active Core's official gRPC stream. */
+    fun openSystemInfoStream(scope: CoroutineScope): HiddifySystemInfoStream {
+        check(selectedConfigId != null && startCallReturned) {
+            "Hiddify session is not started"
+        }
+        return runtime.openSystemInfoStream(scope)
     }
 
     fun currentProfileId(): String? = selectedConfigId
