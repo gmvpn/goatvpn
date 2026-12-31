@@ -37,6 +37,14 @@ class ProbeSpeedPolicyTest {
         assertEquals(4.0, ProbeSpeedPolicy.throughputKbps(100_000L, 25_000L)!!, 0.0001)
     }
 
+    @Test fun yieldedBackendCycleRequestsImmediateResumeEvenBeforeNextRunAt() {
+        assertTrue(backendCycleNeedsResume("yielded", "cycle_yielded_pending_resume"))
+        assertTrue(backendCycleNeedsResume("yielded", ""))
+        assertTrue(backendCycleNeedsResume("idle", "cycle_yielded_pending_resume"))
+        assertFalse(backendCycleNeedsResume("completed", "completed"))
+        assertFalse(backendCycleNeedsResume("running", "running"))
+    }
+
     @Test fun emptyOrInvalidMeasurementHasNoSpeed() {
         assertNull(ProbeSpeedPolicy.throughputKbps(0L, 5_000L))
         assertNull(ProbeSpeedPolicy.throughputKbps(100L, 0L))
