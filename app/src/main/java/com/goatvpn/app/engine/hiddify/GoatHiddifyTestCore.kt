@@ -373,11 +373,7 @@ internal class GoatHiddifyTestCore(
                     rpc = lifecycleRpc ?: error("Hiddify test lifecycle RPC unavailable after fallback setup")
                     val statusBeforeStart = statusSequence.get()
                     statusBeforeStartForSession = statusBeforeStart
-                    val statusBeforeStart = statusSequence.get()
-                statusBeforeStartForSession = statusBeforeStart
-                val startResponse = rpc.startBlocking(configFile.absolutePath, digest)
-                lifecycleStateForSession = startResponse.core_state
-                recordLifecycleResponse("HIDDIFY_TEST_START_RESPONSE", startResponse, digest, testKind)
+                    val startResponse = rpc.startBlocking(configFile.absolutePath, digest)
                     lifecycleStateForSession = startResponse.core_state
                     recordLifecycleResponse("HIDDIFY_TEST_RESTART_FALLBACK_START_RESPONSE", startResponse, digest, testKind)
                     check(startResponse.message_type == MessageType.EMPTY ||
@@ -397,7 +393,11 @@ internal class GoatHiddifyTestCore(
                             "networkHandle" to network.networkHandle, "tunEnabled" to false))
                 }
             } else {
+                val statusBeforeStart = statusSequence.get()
+                statusBeforeStartForSession = statusBeforeStart
                 val startResponse = rpc.startBlocking(configFile.absolutePath, digest)
+                lifecycleStateForSession = startResponse.core_state
+                recordLifecycleResponse("HIDDIFY_TEST_START_RESPONSE", startResponse, digest, testKind)
                 check(startResponse.message_type == MessageType.EMPTY ||
                     (startResponse.message_type == MessageType.ALREADY_STARTED &&
                         startResponse.core_state in setOf(CoreStates.STARTING, CoreStates.STARTED, CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES))) {
