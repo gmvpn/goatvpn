@@ -55,6 +55,7 @@
             android:process=":hiddify_test"
             android:exported="false" />
         <service android:name=".XrayTestReverseService" android:process=":hiddify_reverse" android:exported="false" />
+        <service android:name=".XrayTestActiveRecoveryService" android:process=":hiddify_active_recovery" android:exported="false" />
         <service android:name=".XrayTestWorkerAService" android:process=":hiddify_worker_a" android:exported="false" />
         <service android:name=".XrayTestWorkerBService" android:process=":hiddify_worker_b" android:exported="false" />
         <service android:name=".XrayTestWorkerCService" android:process=":hiddify_worker_c" android:exported="false" />
