@@ -1552,9 +1552,9 @@ class BootstrapManager(
     }
 
     /**
-     * Avoid expensive three-way retests unless the latest Full Test snapshots
-     * for both managed roles are recent and the General result outranks at
-     * least one of them. optimizeThreeWay() then re-measures all three atomically.
+     * A valid latest General result that beats the latest Active or Reverse
+     * result triggers an atomic three-way remeasurement. Role snapshot age is
+     * not a gate; Active promotion still applies its independent 10% margin.
      */
     suspend fun shouldOptimizeThreeWay(generalCandidateId: String): Boolean {
         fun reject(reason: String, fields: Map<String, Any?> = emptyMap()): Boolean {
@@ -1743,6 +1743,19 @@ class BootstrapManager(
             topology.onNetworkChanged()
             Log.w(TAG, "OPTIMIZATION_INVALID directNetworkChangedOrUnknown=true before=$networkBefore after=$networkAfter")
             return abort("FINAL_DIRECT_NETWORK_CHANGED_OR_UNKNOWN", mapOf("networkBefore" to networkBefore, "networkAfter" to networkAfter))
+        }
+        if (outcomes.any { it.status != "PASS" && it.status != "SLOW" }) {
+            physicalInternetProbeResult = null
+            physicalInternetProbeAtMs = 0L
+            val directStateAfterUnsuccessful = physicalInternetState()
+            if (directStateAfterUnsuccessful != PhysicalInternetState.ONLINE) {
+                topology.onNetworkChanged()
+                return abort(
+                    "THREE_WAY_UNSUCCESSFUL_TESTS_INVALIDATED_DIRECT_INTERNET_UNAVAILABLE",
+                    mapOf("directInternetState" to directStateAfterUnsuccessful.name,
+                        "persisted" to false, "failureCounterChanged" to false)
+                )
+            }
         }
 
         // Persist only after every measurement and the final network identity
