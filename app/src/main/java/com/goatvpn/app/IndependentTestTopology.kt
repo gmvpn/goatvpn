@@ -366,19 +366,51 @@ class IndependentTestTopology(
 
     private suspend fun runDedicated(worker: CoreWorker, request: TestRequest, alreadyReserved: Boolean = false): TestOutcome {
         if (!alreadyReserved) {
-            // Queue behind an in-flight Reverse request instead of failing BUSY.
+            // Queue behind an in-flight Reverse request. A poisoned worker gets
+            // one explicit teardown/rebind attempt before it is permanently rejected.
+            var poisonRecoveryAttempted = false
             while (true) {
+                var needsPoisonRecovery = false
                 val acquired = topologyMutex.withLock {
                     when (workerStates[worker.id]) {
                         WorkerState.IDLE, WorkerState.STOPPED -> {
                             workerStates[worker.id] = WorkerState.BUSY
                             true
                         }
-                        WorkerState.POISONED -> throw IllegalStateException("WORKER_POISONED:" + worker.id)
+                        WorkerState.POISONED -> {
+                            needsPoisonRecovery = true
+                            false
+                        }
                         else -> false
                     }
                 }
                 if (acquired) break
+                if (needsPoisonRecovery) {
+                    if (poisonRecoveryAttempted) {
+                        throw IllegalStateException("WORKER_POISONED:" + worker.id)
+                    }
+                    poisonRecoveryAttempted = true
+                    val recovered = runCatching { worker.shutdown() }.getOrDefault(false)
+                    topologyMutex.withLock {
+                        if (recovered) {
+                            startedWorkers.remove(worker.id)
+                            workerStates[worker.id] = WorkerState.STOPPED
+                            workerLastUsed[worker.id] = clock()
+                        } else {
+                            workerStates[worker.id] = WorkerState.POISONED
+                        }
+                    }
+                    DiagnosticLogger.record(
+                        category = "SCHEDULER",
+                        event = "POISONED_WORKER_RECOVERY_ATTEMPT",
+                        level = if (recovered) "WARN" else "ERROR",
+                        module = "IndependentTestTopology",
+                        fields = mapOf("workerId" to worker.id, "shutdownConfirmed" to recovered,
+                            "recoveryAttempt" to 1, "nextAction" to if (recovered) "RETRY_WORKER" else "KEEP_POISONED")
+                    )
+                    if (!recovered) throw IllegalStateException("WORKER_POISONED:" + worker.id)
+                    continue
+                }
                 delay(100L)
             }
         }
