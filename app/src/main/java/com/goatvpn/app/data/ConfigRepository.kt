@@ -1027,8 +1027,9 @@ class ConfigRepository(context: Context) {
                         inconclusive = true,
                         slowSpeed = measuredLowProxySpeed
                     )
-                    // An inconclusive network path is not evidence that the
-                    // config itself is bad, so it never increments deletion streaks.
+                    // An inconclusive network path is recorded separately from
+                    // hard FAILs. When direct internet is healthy, it may still
+                    // contribute to the dedicated inconclusive streak policy.
                     if (result.directHealthy == true && !protectManagedRole) {
                         deleteAfterLocalGeneralFailureStreak(
                             configId = configId,
@@ -1077,7 +1078,8 @@ class ConfigRepository(context: Context) {
                         "configId" to configId,
                         "general" to isGeneralTest,
                         "directHealthy" to result.directHealthy,
-                        "failureCounterChanged" to (isGeneralTest && result.directHealthy == true && !engineTestUnavailable),
+                        "failureCounterChanged" to false,
+                        "inconclusiveCounterChanged" to isGeneralTest,
                         "outcomeStored" to true,
                         "engineTestUnavailable" to engineTestUnavailable
                     )
