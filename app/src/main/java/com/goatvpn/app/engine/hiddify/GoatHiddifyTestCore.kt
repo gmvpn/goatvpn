@@ -494,6 +494,7 @@ internal class GoatHiddifyTestCore(
                         "lastCoreState" to lastCoreState?.name, "socksReady" to isSocksReady(mixedPort)))
             }
             runCatching { coreCancelStart() }
+            stopStatusMonitorLocked()
             val stopOk = runCatching {
                 val response = lifecycleRpc?.stopBlocking()
                     ?: error("Hiddify test lifecycle gRPC client is unavailable")
@@ -502,10 +503,9 @@ internal class GoatHiddifyTestCore(
                     "Hiddify test Stop rejected: ${response.message_type} ${response.message}"
                 }
             }.isSuccess
-            val listenerClosedBeforeClose = awaitSocksClosed(mixedPort, 5L)
-            stopStatusMonitorLocked()
+            val listenerClosedBeforeClose = !isSocksReady(mixedPort)
             val coreCloseOk = runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }.isSuccess
-            val listenerClosedAfterClose = awaitSocksClosed(mixedPort, 5L)
+            val listenerClosedAfterClose = awaitSocksClosed(mixedPort, 3L)
             val platformCloseOk = coreCloseOk && runCatching { platform?.close() }.isSuccess
             val resourcesReleased = coreCloseOk && listenerClosedAfterClose && platformCloseOk
             if (resourcesReleased) {
@@ -696,11 +696,13 @@ internal class GoatHiddifyTestCore(
         } catch (error: Throwable) {
             DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_STOP_FAILED", module = TAG, error = error)
         }
-        val listenerClosedBeforeClose = awaitSocksClosed(mixedPort, 15L)
-        // Core Close is the final native teardown barrier; invoke it even if Stop leaves a listener behind.
+        // Stop may leave the SOCKS listener open until native Close runs.
+        // Do not wait 15 seconds here: worker shutdown has a 12-second deadline.
+        val listenerClosedBeforeClose = !isSocksReady(mixedPort)
+        // Core Close is the final native teardown barrier; invoke it immediately.
         val coreCloseOk = runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }
             .onFailure { DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_CLOSE_FAILED", module = TAG, error = it) }.isSuccess
-        val listenerClosedAfterClose = awaitSocksClosed(mixedPort, 5L)
+        val listenerClosedAfterClose = awaitSocksClosed(mixedPort, 3L)
         val platformCloseOk = coreCloseOk && runCatching { platform?.close() }
             .onFailure { DiagnosticLogger.error(category = "ENGINE", event = "HIDDIFY_TEST_PLATFORM_CLOSE_FAILED", module = TAG, error = it) }.isSuccess
         val closingProfileSha256 = currentProfileSha256
