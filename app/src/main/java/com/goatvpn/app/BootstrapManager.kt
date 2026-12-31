@@ -1464,6 +1464,27 @@ class BootstrapManager(
 
         if (result.isCancelled) throw CancellationException(result.reason)
         val networkUnavailable = isNetworkUnavailable(result)
+        if (isDirectInternetOfflineInvalidated(result)) {
+            DiagnosticLogger.record(
+                category = "GENERAL",
+                event = "GENERAL_TEST_INVALIDATED_NOT_PERSISTED",
+                level = "WARN",
+                module = "BootstrapManager",
+                message = result.reason.orEmpty(),
+                fields = mapOf(
+                    "configId" to candidate.id,
+                    "status" to result.status,
+                    "lastGeneralTestAtAdvanced" to false,
+                    "failureCounterChanged" to false
+                )
+            )
+            return GeneralScanResult(
+                configId = candidate.id,
+                healthyCandidate = false,
+                networkUnavailable = true,
+                deferred = true
+            )
+        }
 
         val roleState = repository.getBootstrapState()
         val isManagedRole = candidate.id in setOfNotNull(
@@ -1560,30 +1581,9 @@ class BootstrapManager(
         val general = dao.getConfigById(generalCandidateId)
             ?: return reject("GENERAL_CONFIG_NOT_FOUND")
 
-        val now = System.currentTimeMillis()
-        fun hasFreshFullTest(config: ConfigEntity): Boolean {
-            val testedAt = config.lastTestedAt ?: return false
-            val status = config.lastOverallTestStatus?.uppercase()
-            val speed = config.downloadSpeedKbps
-            return now - testedAt in 0..GENERAL_RETEST_INTERVAL_MS &&
-                status == "PASS" &&
-                speed != null && speed.isFinite() && speed >= MINIMUM_ACTIVE_SPEED_KBPS
-        }
-        val activeFresh = hasFreshFullTest(active)
-        val reserveFresh = hasFreshFullTest(reserve)
-        if (!activeFresh || !reserveFresh) {
-            return reject(
-                "MANAGED_ROLE_FULL_TEST_NOT_FRESH_OR_HEALTHY",
-                mapOf("activeId" to activeId, "activeFresh" to activeFresh,
-                    "activeStatus" to active.lastOverallTestStatus,
-                    "activeSpeedKbps" to active.downloadSpeedKbps,
-                    "activeTestedAt" to active.lastTestedAt,
-                    "reserveId" to reserveId, "reserveFresh" to reserveFresh,
-                    "reserveStatus" to reserve.lastOverallTestStatus,
-                    "reserveSpeedKbps" to reserve.downloadSpeedKbps,
-                    "reserveTestedAt" to reserve.lastTestedAt)
-            )
-        }
+        // Compare General against the latest persisted Active and Reverse
+        // full-test snapshots regardless of their age. The General result itself
+        // must still be the latest completed, valid General measurement.
 
         val activeSnapshot = XrayTestResult(
             status = active.lastOverallTestStatus ?: "INCONCLUSIVE",
@@ -2221,10 +2221,46 @@ class BootstrapManager(
         config.id,
         "FULL_CONFIG:$testType"
     ) {
-        testConfigWithBoundedRetryGuarded(
+        val result = testConfigWithBoundedRetryGuarded(
             config, testType, fixedThreshold, preferActiveRecoveryLane
         )
+        if (result.isCancelled || result.isPassed || result.isSlow) {
+            result
+        } else {
+            physicalInternetProbeResult = null
+            physicalInternetProbeAtMs = 0L
+            val directState = physicalInternetState()
+            if (directState == PhysicalInternetState.OFFLINE) {
+                val invalidated = result.copy(
+                    status = "INCONCLUSIVE",
+                    directHealthy = false,
+                    reason = "DIRECT_INTERNET_OFFLINE_TEST_INVALIDATED:" + result.reason.orEmpty(),
+                    engine = result.engine ?: "HIDDIFY"
+                )
+                DiagnosticLogger.record(
+                    category = "NETWORK",
+                    event = "UNSUCCESSFUL_TEST_INVALIDATED_DIRECT_INTERNET_OFFLINE",
+                    level = "WARN",
+                    module = "BootstrapManager",
+                    message = result.reason.orEmpty(),
+                    fields = mapOf(
+                        "configId" to config.id,
+                        "testType" to testType,
+                        "originalStatus" to result.status,
+                        "directInternetState" to directState.name,
+                        "persisted" to false,
+                        "failureCounterChanged" to false
+                    )
+                )
+                invalidated
+            } else {
+                result.copy(directHealthy = true)
+            }
+        }
     }
+
+    private fun isDirectInternetOfflineInvalidated(result: XrayTestResult): Boolean =
+        result.reason?.startsWith("DIRECT_INTERNET_OFFLINE_TEST_INVALIDATED:") == true
 
     private suspend fun testViaIndependentLane(
         config: ConfigEntity,
@@ -2406,6 +2442,10 @@ class BootstrapManager(
         configId: String,
         result: XrayTestResult
     ) {
+        if (isDirectInternetOfflineInvalidated(result)) {
+            Log.w(TAG, "TEST_OUTCOME_INVALIDATED_DIRECT_INTERNET_OFFLINE id=$configId")
+            return
+        }
         val singBoxTestUnavailable =
             result.reason?.startsWith("SING_BOX_TEST_ENGINE_REQUIRED") == true
         if (result.isInconclusive && result.directHealthy != true && !singBoxTestUnavailable) {
