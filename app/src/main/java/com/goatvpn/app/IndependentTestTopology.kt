@@ -1,11 +1,14 @@
 package com.goatvpn.app
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -245,7 +248,7 @@ class IndependentTestTopology(
                 idle
             }
             candidates.forEach { worker ->
-                val stopped = runCatching { worker.shutdown() }.getOrDefault(false)
+                val stopped = shutdownWorkerConfirmed(worker)
                 if (stopped) startedWorkers.remove(worker.id)
                 topologyMutex.withLock {
                     workerStates[worker.id] = if (stopped) WorkerState.STOPPED else WorkerState.POISONED
@@ -285,7 +288,7 @@ class IndependentTestTopology(
             }.also { list -> list.forEach { workerStates[it.id] = WorkerState.BUSY } }
         }
         candidates.forEach { worker ->
-            val stopped = runCatching { worker.shutdown() }.getOrDefault(false)
+            val stopped = shutdownWorkerConfirmed(worker)
             if (stopped) startedWorkers.remove(worker.id)
             topologyMutex.withLock {
                 workerStates[worker.id] = if (stopped) WorkerState.STOPPED else WorkerState.POISONED
@@ -390,7 +393,7 @@ class IndependentTestTopology(
                         throw IllegalStateException("WORKER_POISONED:" + worker.id)
                     }
                     poisonRecoveryAttempted = true
-                    val recovered = runCatching { worker.shutdown() }.getOrDefault(false)
+                    val recovered = shutdownWorkerConfirmed(worker)
                     topologyMutex.withLock {
                         if (recovered) {
                             startedWorkers.remove(worker.id)
@@ -487,11 +490,20 @@ class IndependentTestTopology(
     }
 
     /**
+     * Native Core teardown is a safety barrier and must outlive cancellation of
+     * the test request that triggered it. Bound the cleanup independently.
+     */
+    private suspend fun shutdownWorkerConfirmed(worker: CoreWorker): Boolean =
+        withContext(NonCancellable) {
+            withTimeoutOrNull(12_000L) { worker.shutdown() } ?: false
+        }
+
+    /**
      * A failed/cancelled RPC must not silently return a potentially live Core
      * to the pool. Reuse it only after the service confirms native shutdown.
      */
     private suspend fun reconcileWorkerAfterFailure(worker: CoreWorker, reason: String) {
-        val stopped = runCatching { worker.shutdown() }.getOrDefault(false)
+        val stopped = shutdownWorkerConfirmed(worker)
         if (stopped) startedWorkers.remove(worker.id)
         topologyMutex.withLock {
             workerStates[worker.id] = if (stopped) WorkerState.STOPPED else WorkerState.POISONED
