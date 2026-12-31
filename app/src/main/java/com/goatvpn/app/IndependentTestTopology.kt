@@ -90,7 +90,7 @@ class IndependentTestTopology(
         require(reverseWorker.id !in workers.map { it.id }) {
             "Reverse worker must not be shared with the General pool"
         }
-        require(activeRecoveryWorker.id !in allWorkers.map { it.id }) {
+        require(activeRecoveryWorker.id !in (workers + reverseWorker).map { it.id }) {
             "Active recovery worker must have its own isolated process and Core"
         }
     }
@@ -236,8 +236,7 @@ class IndependentTestTopology(
         val deadline = clock() + timeoutMs
         while (true) {
             val candidates = topologyMutex.withLock {
-                val all = workers + reverseWorker
-                val idle = all.filter {
+                val idle = allWorkers.filter {
                     it.id in startedWorkers &&
                         workerStates[it.id] in setOf(WorkerState.IDLE, WorkerState.STOPPED, WorkerState.POISONED)
                 }
