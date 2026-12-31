@@ -12,6 +12,22 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal data class GoatHiddifySystemStats(
+    val downloadSpeedBytesPerSecond: Long,
+    val uploadSpeedBytesPerSecond: Long,
+    val downloadDeltaBytes: Long,
+    val uploadDeltaBytes: Long,
+    val downloadTotalBytes: Long,
+    val uploadTotalBytes: Long,
+    val memoryBytes: Long,
+    val goroutines: Int,
+    val connectionsIn: Int,
+    val connectionsOut: Int,
+    val currentOutbound: String,
+    val currentProfile: String,
+    val rawTrafficAvailableFlag: Boolean
+)
+
 /**
  * Reads the official Hiddify Core GetSystemInfoStream, matching Hiddify Next's
  * StatsNotifier data source. Rates are bytes/second; totals and deltas are bytes.
@@ -19,15 +35,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 internal class GoatHiddifyTrafficMonitor(
     private val session: GoatHiddifyEngineSession,
-    private val onTraffic: (
-        downloadSpeedBytesPerSecond: Long,
-        uploadSpeedBytesPerSecond: Long,
-        downloadDeltaBytes: Long,
-        uploadDeltaBytes: Long,
-        downloadTotalBytes: Long,
-        uploadTotalBytes: Long,
-        trafficAvailable: Boolean
-    ) -> Unit
+    private val onTraffic: (GoatHiddifySystemStats) -> Unit
 ) {
     private val running = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -100,13 +108,21 @@ internal class GoatHiddifyTrafficMonitor(
                         // this active session; do not gate valid counters on the
                         // unset traffic_available bit in the pinned Core build.
                         onTraffic(
-                            downloadRate,
-                            uploadRate,
-                            downloadDelta,
-                            uploadDelta,
-                            downloadTotal,
-                            uploadTotal,
-                            true
+                            GoatHiddifySystemStats(
+                                downloadSpeedBytesPerSecond = downloadRate,
+                                uploadSpeedBytesPerSecond = uploadRate,
+                                downloadDeltaBytes = downloadDelta,
+                                uploadDeltaBytes = uploadDelta,
+                                downloadTotalBytes = downloadTotal,
+                                uploadTotalBytes = uploadTotal,
+                                memoryBytes = info.memory.coerceAtLeast(0L),
+                                goroutines = info.goroutines.coerceAtLeast(0),
+                                connectionsIn = info.connections_in.coerceAtLeast(0),
+                                connectionsOut = info.connections_out.coerceAtLeast(0),
+                                currentOutbound = info.current_outbound,
+                                currentProfile = info.current_profile,
+                                rawTrafficAvailableFlag = rawTrafficAvailableFlag
+                            )
                         )
 
                         previousDownloadTotal = downloadTotal
