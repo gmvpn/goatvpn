@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicLong
  */
 class IndependentTestTopology(
     private val activeVpnTest: suspend (TestRequest) -> TestOutcome,
+    private val activeRecoveryWorker: CoreWorker,
     private val reverseWorker: CoreWorker,
     private val workers: List<CoreWorker>,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -74,10 +75,11 @@ class IndependentTestTopology(
     private val generalAdmissionMutex = Mutex()
     private var activeGeneralCount = 0
     private val startedWorkers = ConcurrentHashMap.newKeySet<String>()
+    private val allWorkers = workers + reverseWorker + activeRecoveryWorker
     private val workerStates = java.util.concurrent.ConcurrentHashMap(
-        (workers + reverseWorker).associate { it.id to WorkerState.IDLE }
+        allWorkers.associate { it.id to WorkerState.IDLE }
     )
-    private val workerLastUsed = (workers + reverseWorker).associate { it.id to clock() }.toMutableMap()
+    private val workerLastUsed = allWorkers.associate { it.id to clock() }.toMutableMap()
     private val networkEpoch = AtomicLong(0L)
 
     init {
@@ -87,6 +89,9 @@ class IndependentTestTopology(
         }
         require(reverseWorker.id !in workers.map { it.id }) {
             "Reverse worker must not be shared with the General pool"
+        }
+        require(activeRecoveryWorker.id !in allWorkers.map { it.id }) {
+            "Active recovery worker must have its own isolated process and Core"
         }
     }
 
@@ -126,16 +131,13 @@ class IndependentTestTopology(
     }
 
     /**
-     * Full Active tests use an isolated Hiddify worker from A/B/C. The
-     * production app package is excluded from its own VPN TUN, so a normal
-     * app socket cannot measure the Active config's proxied throughput.
-     * This lane bypasses General's concurrency budget because Active health
-     * and recovery have higher scheduling priority.
+     * Full Active health/recovery uses a permanently reserved Hiddify process.
+     * It never waits for the A/B/C General pool, including while Three-way
+     * owns all three workers. This lane bypasses General's concurrency budget.
      */
     suspend fun runPriorityFull(request: TestRequest): TestOutcome {
         requireCurrentEpoch(request)
-        val worker = reserveFirstAvailable()
-        return runDedicated(worker, request, alreadyReserved = true).let { result ->
+        return runDedicated(activeRecoveryWorker, request).let { result ->
             if (currentNetworkEpoch() == request.networkEpoch) result
             else result.copy(
                 status = "INCONCLUSIVE",
@@ -257,12 +259,12 @@ class IndependentTestTopology(
                 )
             }
             val busy = topologyMutex.withLock {
-                (workers + reverseWorker).any { workerStates[it.id] == WorkerState.BUSY }
+                allWorkers.any { workerStates[it.id] == WorkerState.BUSY }
             }
             if (!busy) return
             if (clock() >= deadline) {
                 topologyMutex.withLock {
-                    (workers + reverseWorker).forEach { worker ->
+                    allWorkers.forEach { worker ->
                         if (workerStates[worker.id] == WorkerState.BUSY) {
                             workerStates[worker.id] = WorkerState.POISONED
                         }
@@ -277,7 +279,7 @@ class IndependentTestTopology(
     suspend fun shutdownIdleWorkers(nowMs: Long = clock()) {
         val idleTimeoutMs = idleWorkerShutdownDelayMs().coerceAtLeast(0L)
         val candidates = topologyMutex.withLock {
-            (workers + reverseWorker).filter {
+            allWorkers.filter {
                 it.id in startedWorkers && workerStates[it.id] == WorkerState.IDLE &&
                     nowMs - (workerLastUsed[it.id] ?: nowMs) >= idleTimeoutMs
             }.also { list -> list.forEach { workerStates[it.id] = WorkerState.BUSY } }
