@@ -1304,10 +1304,16 @@ class XrayTestClient(
                     )
                 }
             }
+            val lightweightWithoutDownload =
+                testType.uppercase().contains("LIGHT") && result.downloadSpeedKbps == null
             DiagnosticLogger.record(
                 category = "ENGINE",
-                event = if (engineVerified) "ENGINE_COMPATIBILITY_VERIFIED" else "ENGINE_COMPATIBILITY_NOT_VERIFIED",
-                level = if (engineVerified) "INFO" else "WARN",
+                event = when {
+                    engineVerified -> "ENGINE_COMPATIBILITY_VERIFIED"
+                    lightweightWithoutDownload -> "ENGINE_COMPATIBILITY_PENDING_FULL_TEST"
+                    else -> "ENGINE_COMPATIBILITY_TEST_NOT_VERIFIED"
+                },
+                level = if (engineVerified || lightweightWithoutDownload) "INFO" else "WARN",
                 module = "XrayTestClient",
                 message = result.reason.orEmpty(),
                 fields = mapOf(
@@ -1316,6 +1322,7 @@ class XrayTestClient(
                     "testType" to testType,
                     "status" to result.status,
                     "engineVerified" to engineVerified,
+                    "compatibilityEvidenceExpected" to !lightweightWithoutDownload,
                     "downloadSpeedKbps" to result.downloadSpeedKbps,
                     "directHealthy" to result.directHealthy,
                     "selectionReason" to routePlan.reason
