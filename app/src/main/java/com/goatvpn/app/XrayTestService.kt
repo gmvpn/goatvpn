@@ -217,7 +217,15 @@ open class XrayTestService : VpnService() {
         val finalOutcome = synchronized(testStateLock) {
             testFinishing.set(true)
 
-            if (
+            if (testCoreTimeoutReached.get()) {
+                // A watchdog deadline is a completed, persistable test outcome,
+                // never a user/system cancellation.
+                Thread.interrupted()
+                outcome.copy(
+                    status = "INCONCLUSIVE",
+                    reason = "TEST_CORE_CONFIG_TIMEOUT: maximum per-config Core duration exceeded"
+                )
+            } else if (
                 testCancelled.get() ||
                 Thread.currentThread().isInterrupted
             ) {
