@@ -548,7 +548,7 @@ internal class GoatHiddifyTestCore(
                         "lastCoreState" to lastCoreState?.name, "socksReady" to isSocksReady(mixedPort)))
             }
             runCatching { coreCancelStart() }
-            stopStatusMonitorLocked()
+            val monitorStopped = stopStatusMonitorLocked()
             val stopOk = runCatching {
                 val response = lifecycleRpc?.stopBlocking()
                     ?: error("Hiddify test lifecycle gRPC client is unavailable")
