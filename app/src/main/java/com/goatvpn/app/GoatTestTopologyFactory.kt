@@ -11,6 +11,9 @@ object GoatTestTopologyFactory {
         val pressure = DynamicResourcePressureController(context)
         return IndependentTestTopology(
             activeVpnTest = activeVpnTest,
+            activeRecoveryWorker = HiddifyProcessCoreWorker(
+                context, "ACTIVE_RECOVERY", XrayTestActiveRecoveryService::class.java
+            ),
             reverseWorker = HiddifyProcessCoreWorker(
                 context, "REVERSE", XrayTestReverseService::class.java
             ),
