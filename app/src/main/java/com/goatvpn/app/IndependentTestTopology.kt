@@ -250,8 +250,10 @@ class IndependentTestTopology(
             candidates.forEach { worker ->
                 val stopped = shutdownWorkerConfirmed(worker)
                 if (stopped) startedWorkers.remove(worker.id)
-                topologyMutex.withLock {
-                    workerStates[worker.id] = if (stopped) WorkerState.STOPPED else WorkerState.POISONED
+                withContext(NonCancellable) {
+                    topologyMutex.withLock {
+                        workerStates[worker.id] = if (stopped) WorkerState.STOPPED else WorkerState.POISONED
+                    }
                 }
                 DiagnosticLogger.record(
                     category = "SCHEDULER", event = "WORKER_SHUTDOWN_RESULT",
@@ -290,8 +292,10 @@ class IndependentTestTopology(
         candidates.forEach { worker ->
             val stopped = shutdownWorkerConfirmed(worker)
             if (stopped) startedWorkers.remove(worker.id)
-            topologyMutex.withLock {
-                workerStates[worker.id] = if (stopped) WorkerState.STOPPED else WorkerState.POISONED
+            withContext(NonCancellable) {
+                topologyMutex.withLock {
+                    workerStates[worker.id] = if (stopped) WorkerState.STOPPED else WorkerState.POISONED
+                }
             }
         }
     }
@@ -394,13 +398,15 @@ class IndependentTestTopology(
                     }
                     poisonRecoveryAttempted = true
                     val recovered = shutdownWorkerConfirmed(worker)
-                    topologyMutex.withLock {
-                        if (recovered) {
-                            startedWorkers.remove(worker.id)
-                            workerStates[worker.id] = WorkerState.STOPPED
-                            workerLastUsed[worker.id] = clock()
-                        } else {
-                            workerStates[worker.id] = WorkerState.POISONED
+                    withContext(NonCancellable) {
+                        topologyMutex.withLock {
+                            if (recovered) {
+                                startedWorkers.remove(worker.id)
+                                workerStates[worker.id] = WorkerState.STOPPED
+                                workerLastUsed[worker.id] = clock()
+                            } else {
+                                workerStates[worker.id] = WorkerState.POISONED
+                            }
                         }
                     }
                     DiagnosticLogger.record(
