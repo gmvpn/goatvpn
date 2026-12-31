@@ -119,6 +119,7 @@ class ConfigTestScheduler(
     @Volatile private var reserveDiscoveryScheduled = false
 
     private var nextInitialBootstrapAt = 0L
+    private var lastRecoveryInternetOnline: Boolean? = null
     private var nextReserveDiscoveryAt = 0L
     private var nextGeneralAt = 0L
     private var nextThreeWayCheckAt = 0L
@@ -501,6 +502,24 @@ class ConfigTestScheduler(
 
                 when {
                     !activeRolePresent -> {
+                        // A physical-network OFFLINE -> ONLINE transition bypasses
+                        // the retry timer so recovery resumes as soon as connectivity returns.
+                        val internetOnline = bootstrapManager.isPhysicalInternetOnlineForRecovery()
+                        val previousInternetOnline = lastRecoveryInternetOnline
+                        lastRecoveryInternetOnline = internetOnline
+                        if (previousInternetOnline == false && internetOnline) {
+                            nextInitialBootstrapAt = now
+                            healthStatePrefs.edit()
+                                .remove("initial_bootstrap_retry_at_ms")
+                                .remove("initial_bootstrap_started_at_ms")
+                                .apply()
+                            DiagnosticLogger.record(
+                                category = "NETWORK",
+                                event = "ACTIVE_RECOVERY_NETWORK_RESTORED",
+                                module = "ConfigTestScheduler",
+                                fields = mapOf("retryBackoffBypassed" to true)
+                            )
+                        }
                         // Active Recovery owns the only useful work while Active is
                         // absent. Cancel queued maintenance and preempt an in-flight
                         // General/Three-way task; its worker is reconciled before reuse.
