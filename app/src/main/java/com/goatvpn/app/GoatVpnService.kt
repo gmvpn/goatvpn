@@ -1468,8 +1468,9 @@ class GoatVpnService : VpnService() {
         connectionStartTime = SystemClock.elapsedRealtime()
         serviceScope.launch { resetHealthTrafficCounters() }
 
-        val profileId = hiddifyEngineSession?.currentProfileId()
-        if (profileId == null || !isHiddifyEngineActive()) {
+        val session = hiddifyEngineSession
+        val profileId = session?.currentProfileId()
+        if (profileId == null || session == null || !isHiddifyEngineActive()) {
             DiagnosticLogger.record(
                 category = "ENGINE", event = "HIDDIFY_TRAFFIC_MONITOR_NOT_STARTED",
                 level = "WARN", module = "GoatVpnService",
@@ -1478,26 +1479,46 @@ class GoatVpnService : VpnService() {
             return
         }
 
-        hiddifyTrafficMonitor = GoatHiddifyTrafficMonitor(this) { downloadBytes, uploadBytes ->
+        hiddifyTrafficMonitor = GoatHiddifyTrafficMonitor(session) {
+                downloadSpeedBytesPerSecond,
+                uploadSpeedBytesPerSecond,
+                downloadDeltaBytes,
+                uploadDeltaBytes,
+                downloadTotalBytes,
+                uploadTotalBytes,
+                trafficAvailable ->
             if (isHiddifyEngineActive()) {
-                synchronized(this) { totalUsage += downloadBytes + uploadBytes }
-                serviceScope.launch {
-                    addHealthTraffic(
-                        downloadBytes = downloadBytes,
-                        uploadBytes = uploadBytes,
-                        tunDownloadBytes = 0L,
-                        tunUploadBytes = 0L,
-                        tunDownloadCounterAvailable = false,
-                        tunUploadCounterAvailable = false
-                    )
+                synchronized(this) {
+                    // Hiddify SystemInfo totals are cumulative bytes, not rates.
+                    totalUsage = downloadTotalBytes + uploadTotalBytes
                 }
-                broadcastStats(downloadBytes, uploadBytes)
+                if (trafficAvailable) {
+                    serviceScope.launch {
+                        addHealthTraffic(
+                            downloadBytes = downloadDeltaBytes,
+                            uploadBytes = uploadDeltaBytes,
+                            tunDownloadBytes = 0L,
+                            tunUploadBytes = 0L,
+                            tunDownloadCounterAvailable = false,
+                            tunUploadCounterAvailable = false
+                        )
+                    }
+                }
+                // The UI's speed fields are bytes/second; usage is the Core's
+                // cumulative downlink_total + uplink_total.
+                broadcastStats(downloadSpeedBytesPerSecond, uploadSpeedBytesPerSecond)
             }
         }.also { it.start() }
         DiagnosticLogger.record(
             category = "ENGINE", event = "HIDDIFY_TRAFFIC_MONITOR_STARTED",
             module = "GoatVpnService",
-            fields = mapOf("api" to "CLASH_WEBSOCKET", "endpoint" to "127.0.0.1:16756/traffic", "profileId" to profileId)
+            fields = mapOf(
+                "api" to "GRPC_GET_SYSTEM_INFO_STREAM",
+                "profileId" to profileId,
+                "ratesUnit" to "BYTES_PER_SECOND",
+                "totalsUnit" to "BYTES",
+                "tunCounters" to "NOT_EXPOSED_BY_CORE"
+            )
         )
     }
 
