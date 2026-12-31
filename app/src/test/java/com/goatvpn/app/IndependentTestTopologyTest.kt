@@ -236,6 +236,35 @@ class IndependentTestTopologyTest {
         )
     }
     @Test
+    fun poisonedReverseWorkerIsReconciledAndReusedAfterConfirmedShutdown() = runBlocking {
+        val testCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val shutdownCalls = java.util.concurrent.atomic.AtomicInteger(0)
+        val reverse = object : FakeWorker("REVERSE") {
+            override suspend fun test(request: IndependentTestTopology.TestRequest): IndependentTestTopology.TestOutcome {
+                if (testCalls.incrementAndGet() == 1) error("simulated transient worker failure")
+                return super.test(request)
+            }
+            override suspend fun shutdown(): Boolean = shutdownCalls.incrementAndGet() >= 2
+        }
+        val topology = IndependentTestTopology(
+            activeVpnTest = { error("not used") },
+            activeRecoveryWorker = FakeWorker("ACTIVE_RECOVERY"),
+            reverseWorker = reverse,
+            workers = listOf(FakeWorker("A"), FakeWorker("B"), FakeWorker("C"))
+        )
+
+        val first = topology.runReverse(request("first"))
+        assertEquals("INCONCLUSIVE", first.status)
+        assertEquals(IndependentTestTopology.WorkerState.POISONED, topology.workerStateSnapshot()["REVERSE"])
+
+        val second = topology.runReverse(request("second"))
+        assertEquals("PASS", second.status)
+        assertEquals(2, testCalls.get())
+        assertEquals(2, shutdownCalls.get())
+        assertEquals(IndependentTestTopology.WorkerState.IDLE, topology.workerStateSnapshot()["REVERSE"])
+    }
+
+    @Test
     fun twoGeneralRequestsUseTwoDistinctPoolWorkersConcurrently() = runBlocking {
         val slowA = object : FakeWorker("A") {
             override suspend fun test(request: IndependentTestTopology.TestRequest): IndependentTestTopology.TestOutcome {
