@@ -60,6 +60,8 @@ open class XrayTestService : VpnService() {
     private val hiddifyTestCore by lazy { GoatHiddifyTestCore(this, testCoreName, testSocksPort, testHttpPort) }
 
     private val testRunning = AtomicBoolean(false)
+    // Prevent a new test from racing an idle-Core shutdown request.
+    private val coreShutdownInFlight = AtomicBoolean(false)
     private val testCancelled = AtomicBoolean(false)
     private val testFinishing = AtomicBoolean(false)
     // If native Core shutdown cannot be confirmed, keep the test slot poisoned.
@@ -3454,15 +3456,50 @@ open class XrayTestService : VpnService() {
 
                 MSG_SHUTDOWN_CORE -> {
                     val replyTo = msg.replyTo
-                    if (testRunning.get()) {
+                    if (!coreShutdownInFlight.compareAndSet(false, true)) {
                         val reply = Message.obtain(null, MSG_CORE_SHUTDOWN_RESULT)
                         reply.data = Bundle().apply { putBoolean(EXTRA_SUCCESS, false) }
                         runCatching { replyTo?.send(reply) }
                         return
                     }
                     Thread({
-                        val closed = runCatching { hiddifyTestCore.close() }.getOrDefault(false)
-                        testCoreShutdownUnconfirmed.set(!closed)
+                        var closed = false
+                        var testIdle = false
+                        try {
+                            // A worker may request shutdown in the small interval
+                            // between Core session release and test-slot release.
+                            // Wait for the current test's serialized cleanup instead
+                            // of reporting a false shutdown failure immediately.
+                            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5L)
+                            while (testRunning.get() && System.nanoTime() < deadline) {
+                                try {
+                                    Thread.sleep(50L)
+                                } catch (_: InterruptedException) {
+                                    Thread.currentThread().interrupt()
+                                    break
+                                }
+                            }
+                            testIdle = synchronized(testStateLock) {
+                                !testRunning.get()
+                            }
+                            if (testIdle) {
+                                closed = runCatching { hiddifyTestCore.close() }
+                                    .onFailure {
+                                        DiagnosticLogger.error(category = "ENGINE",
+                                            event = "HIDDIFY_IDLE_CORE_SHUTDOWN_FAILED",
+                                            module = "XrayTestService", error = it)
+                                    }
+                                    .getOrDefault(false)
+                            } else {
+                                DiagnosticLogger.record(category = "SCHEDULER",
+                                    event = "HIDDIFY_IDLE_CORE_SHUTDOWN_WAIT_TIMEOUT",
+                                    level = "ERROR", module = "XrayTestService",
+                                    fields = mapOf("testRunning" to true, "waitMs" to 5_000L))
+                            }
+                        } finally {
+                            testCoreShutdownUnconfirmed.set(!closed)
+                            coreShutdownInFlight.set(false)
+                        }
                         val reply = Message.obtain(null, MSG_CORE_SHUTDOWN_RESULT)
                         reply.data = Bundle().apply { putBoolean(EXTRA_SUCCESS, closed) }
                         runCatching { replyTo?.send(reply) }
@@ -3715,7 +3752,10 @@ open class XrayTestService : VpnService() {
                         return
                     }
 
-                    if (!testRunning.compareAndSet(false, true)) {
+                    val testSlotAcquired = synchronized(testStateLock) {
+                        !coreShutdownInFlight.get() && testRunning.compareAndSet(false, true)
+                    }
+                    if (!testSlotAcquired) {
 
                         sendTestResult(
                             replyTo,
@@ -3902,7 +3942,10 @@ open class XrayTestService : VpnService() {
                         return
                     }
 
-                    if (!testRunning.compareAndSet(false, true)) {
+                    val testSlotAcquired = synchronized(testStateLock) {
+                        !coreShutdownInFlight.get() && testRunning.compareAndSet(false, true)
+                    }
+                    if (!testSlotAcquired) {
 
                         sendTestResult(
                             replyTo,
@@ -4038,7 +4081,10 @@ open class XrayTestService : VpnService() {
                         return
                     }
 
-                    if (!testRunning.compareAndSet(false, true)) {
+                    val testSlotAcquired = synchronized(testStateLock) {
+                        !coreShutdownInFlight.get() && testRunning.compareAndSet(false, true)
+                    }
+                    if (!testSlotAcquired) {
 
                         sendTestResult(
                             replyTo,
