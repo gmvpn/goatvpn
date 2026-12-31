@@ -1200,7 +1200,7 @@ class ConfigRepository(context: Context) {
                         "configId" to configId,
                         "general" to isGeneralTest,
                         "directHealthy" to result.directHealthy,
-                        "failureCounterChanged" to false,
+                        "failureCounterChanged" to isGeneralTest,
                         "inconclusiveCounterChanged" to isGeneralTest,
                         "outcomeStored" to true,
                         "engineTestUnavailable" to engineTestUnavailable
