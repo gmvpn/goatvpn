@@ -6,6 +6,7 @@ import com.hiddify.core.api.v2.hcore.CoreInfoResponse
 import com.hiddify.core.api.v2.hcore.GrpcCoreClient
 import com.hiddify.core.api.v2.hcore.StartRequest
 import com.hiddify.core.api.v2.hcore.SpeedTestRequest
+import com.hiddify.core.api.v2.hcore.SystemInfo
 import com.hiddify.core.api.v2.hcore.OutboundGroupList
 import com.hiddify.core.api.v2.hcore.LogLevel
 import com.hiddify.core.api.v2.hcore.LogMessage
@@ -121,6 +122,13 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
         return HiddifyCoreLogStream(call, requests, responses, level)
     }
 
+    /** Official Hiddify system counters and rates, streamed by the connected Core. */
+    fun openSystemInfoStream(scope: CoroutineScope): HiddifySystemInfoStream {
+        val call: GrpcStreamingCall<Empty, SystemInfo> = streamingCore.GetSystemInfoStream()
+        val (requests, responses) = call.executeIn(scope)
+        return HiddifySystemInfoStream(call, requests, responses)
+    }
+
     fun openStatusStream(scope: CoroutineScope): HiddifyCoreStatusStream {
         // This is a long-lived stream; use the client with no read timeout.
         val call: GrpcStreamingCall<Empty, CoreInfoResponse> = streamingCore.CoreInfoListener()
@@ -141,6 +149,21 @@ class HiddifyCoreLogStream internal constructor(
     }
 
     fun cancel() { call.cancel() }
+}
+
+class HiddifySystemInfoStream internal constructor(
+    private val call: GrpcStreamingCall<Empty, SystemInfo>,
+    private val requests: SendChannel<Empty>,
+    val responses: ReceiveChannel<SystemInfo>,
+) {
+    suspend fun begin() {
+        requests.send(Empty())
+        requests.close()
+    }
+
+    fun cancel() {
+        call.cancel()
+    }
 }
 
 class HiddifyCoreStatusStream internal constructor(
