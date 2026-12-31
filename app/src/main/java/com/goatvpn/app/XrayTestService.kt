@@ -71,6 +71,7 @@ open class XrayTestService : VpnService() {
     private var activeTestType: String? = null
 
     private val activeWorker = AtomicReference<Thread?>(null)
+    @Volatile private var activeTestDeadlineNanos: Long = 0L
 
     private val activeDownloadConnection =
         AtomicReference<java.net.HttpURLConnection?>(null)
@@ -146,6 +147,9 @@ open class XrayTestService : VpnService() {
 
         // مهلت انتقال بدنه برای دانلودهای 512KB
         private const val PROXY_TRANSFER_TIMEOUT_MS = 20_000L
+        // Absolute wall-clock budget for one config/Core test, in addition to
+        // the existing per-request connect/response/body limits.
+        private const val MAX_CONFIG_CORE_TEST_DURATION_MS = 180_000L
 
 
     }
@@ -159,6 +163,23 @@ open class XrayTestService : VpnService() {
             Thread.currentThread().isInterrupted
         ) {
             throw TestCancelledException()
+        }
+        val deadline = activeTestDeadlineNanos
+        if (deadline > 0L && System.nanoTime() >= deadline) {
+            DiagnosticLogger.record(
+                category = "TEST",
+                event = "HIDDIFY_TEST_CORE_CONFIG_TIMEOUT",
+                level = "WARN",
+                module = "XrayTestService",
+                fields = mapOf(
+                    "testType" to activeTestType,
+                    "maximumDurationMs" to MAX_CONFIG_CORE_TEST_DURATION_MS,
+                    "timeoutPolicy" to "INCONCLUSIVE_NOT_CANCELLED"
+                )
+            )
+            throw IllegalStateException(
+                "TEST_CORE_CONFIG_TIMEOUT: Core exceeded ${MAX_CONFIG_CORE_TEST_DURATION_MS}ms on one config"
+            )
         }
         val selectedNetwork = activeHiddifyTestNetwork.get()
         if (selectedNetwork != null && !hiddifyTestCore.isBoundTo(selectedNetwork)) {
@@ -2595,6 +2616,18 @@ open class XrayTestService : VpnService() {
         var currentStage = "INITIALIZATION"
 
         val testStartTime = System.nanoTime()
+        activeTestDeadlineNanos =
+            testStartTime + TimeUnit.MILLISECONDS.toNanos(MAX_CONFIG_CORE_TEST_DURATION_MS)
+        DiagnosticLogger.record(
+            category = "TEST",
+            event = "HIDDIFY_TEST_CORE_CONFIG_DEADLINE_STARTED",
+            module = "XrayTestService",
+            fields = mapOf(
+                "testId" to testId,
+                "testType" to testType,
+                "maximumDurationMs" to MAX_CONFIG_CORE_TEST_DURATION_MS
+            )
+        )
 
         var stageStartTime = testStartTime
         var stageFinished = false
@@ -4084,6 +4117,7 @@ open class XrayTestService : VpnService() {
                 fields = mapOf("status" to outcome.status)
             )
         } finally {
+            activeTestDeadlineNanos = 0L
             restartPoisonedProcessIfNeeded()
         }
     }
