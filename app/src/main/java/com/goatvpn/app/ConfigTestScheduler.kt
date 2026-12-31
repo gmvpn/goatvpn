@@ -118,6 +118,9 @@ class ConfigTestScheduler(
     private var nextWorkerMaintenanceAt = 0L
     private var lastRolePriorityMode: String? = null
     private var lastResourcePressureMode: String? = null
+    @Volatile private var currentResourcePressureMode = "NORMAL"
+    @Volatile private var systemMemoryConstrained = false
+    @Volatile private var systemMemoryCritical = false
     private var lastActiveHealthAt = 0L
     private var lastTrafficMismatchHealthAt = 0L
 
@@ -172,6 +175,9 @@ class ConfigTestScheduler(
         nextThreeWayCheckAt = now + 15_000L
         nextWorkerMaintenanceAt = now + 5_000L
         lastResourcePressureMode = null
+        currentResourcePressureMode = "NORMAL"
+        systemMemoryConstrained = false
+        systemMemoryCritical = false
         generalScanPending = true
 
         resetTrafficWindow()
@@ -308,9 +314,27 @@ class ConfigTestScheduler(
      */
     fun onSystemMemoryPressure(level: Int) {
         if (!running) return
+        // UI_HIDDEN (20) and ordinary background transitions are not memory
+        // pressure. Android's trim constants are not monotonically ordered.
+        val constrained = when (level) {
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW,
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL,
+            ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+            ComponentCallbacks2.TRIM_MEMORY_MODERATE,
+            ComponentCallbacks2.TRIM_MEMORY_COMPLETE -> true
+            ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE -> false
+            else -> return
+        }
+        val severe = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level == ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
+            level == ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        systemMemoryConstrained = constrained
+        systemMemoryCritical = severe
         val reason = "ANDROID_TRIM_MEMORY_LEVEL_$level"
         generalCoordinator.cancelQueuedBelow(TestCoordinator.Priority.RESERVE_HEALTH)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) {
+        if (severe) {
+            // Only a real Android critical/moderate/complete trim may interrupt
+            // an already running low-priority Core. Active/Reserve health stays.
             generalCoordinator.preemptBelow(
                 TestCoordinator.Priority.RESERVE_HEALTH,
                 reason
@@ -319,12 +343,13 @@ class ConfigTestScheduler(
         DiagnosticLogger.record(
             category = "RESOURCE",
             event = "ANDROID_SYSTEM_MEMORY_PRESSURE_HANDLED",
-            level = if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL) "WARN" else "INFO",
+            level = if (severe) "WARN" else "INFO",
             module = "ConfigTestScheduler",
             fields = mapOf(
                 "trimLevel" to level,
-                "runningLowPriorityMayBeCancelled" to
-                    (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL),
+                "systemMemoryConstrained" to constrained,
+                "systemMemoryCritical" to severe,
+                "runningLowPriorityMayBeCancelled" to severe,
                 "policy" to "QUEUED_GENERAL_FIRST_ACTIVE_AND_RESERVE_PRESERVED"
             )
         )
@@ -423,11 +448,18 @@ class ConfigTestScheduler(
                 // reports CONSTRAINED/CRITICAL; Android's actual trim callbacks
                 // are the only resource-pressure signal allowed to preempt running
                 // low-priority workers.
-                val resourcePressureMode = when {
+                val predictivePressureMode = when {
                     testTopology.isUnderCriticalResourcePressure() -> "CRITICAL"
                     !testTopology.canRunThreeWayNow() -> "CONSTRAINED"
                     else -> "NORMAL"
                 }
+                val resourcePressureMode = when {
+                    systemMemoryCritical -> "SYSTEM_CRITICAL"
+                    systemMemoryConstrained -> "SYSTEM_CONSTRAINED"
+                    predictivePressureMode != "NORMAL" -> predictivePressureMode
+                    else -> "NORMAL"
+                }
+                currentResourcePressureMode = resourcePressureMode
                 if (resourcePressureMode != lastResourcePressureMode) {
                     val previousMode = lastResourcePressureMode
                     lastResourcePressureMode = resourcePressureMode
@@ -531,7 +563,9 @@ class ConfigTestScheduler(
 
                     else -> {
                         // Both managed roles are populated: normal cadence resumes.
-                        if (now >= nextThreeWayCheckAt) {
+                        if (now >= nextThreeWayCheckAt &&
+                            resourcePressureMode == "NORMAL"
+                        ) {
                             nextThreeWayCheckAt = now + 15_000L
                             if (!isScheduled("THREE_WAY_CANDIDATE_RECHECK") &&
                                 !isScheduled(THREE_WAY_COMPARISON_KEY)
@@ -571,7 +605,10 @@ class ConfigTestScheduler(
                             nextGeneralAt = now + GENERAL_INTERVAL_MS
                             generalScanPending = true
                         }
-                        if (generalScanPending && !reserveDiscoveryScheduled) {
+                        if (generalScanPending && !reserveDiscoveryScheduled &&
+                            resourcePressureMode != "CRITICAL" &&
+                            resourcePressureMode != "SYSTEM_CRITICAL"
+                        ) {
                             queueGeneralScan()
                         }
                     }
@@ -590,6 +627,19 @@ class ConfigTestScheduler(
      * completed General test has beaten at least one recent managed-role test.
      */
     private suspend fun queueThreeWayComparison(generalCandidateId: String, trigger: String): Boolean {
+        if (currentResourcePressureMode != "NORMAL") {
+            DiagnosticLogger.record(
+                category = "OPTIMIZATION",
+                event = "THREE_WAY_DEFERRED_RESOURCE_PRESSURE",
+                level = "INFO",
+                module = "ConfigTestScheduler",
+                fields = mapOf(
+                    "candidateId" to generalCandidateId,
+                    "resourcePressureMode" to currentResourcePressureMode
+                )
+            )
+            return false
+        }
         val roleSnapshot = repository.getBootstrapState()
         val activeId = service.activeConfigId
         val activePresent = activeId?.let { dao.getConfigById(it) != null } == true
@@ -1285,6 +1335,11 @@ class ConfigTestScheduler(
     }
 
     private suspend fun queueGeneralScan() {
+        val pressureMode = currentResourcePressureMode
+        if (pressureMode == "CRITICAL" || pressureMode == "SYSTEM_CRITICAL") {
+            return
+        }
+        val maxCandidates = if (pressureMode == "NORMAL") 2 else 1
         val roleSnapshot = repository.getBootstrapState()
         val activeId = service.activeConfigId
         val activePresent = activeId?.let { dao.getConfigById(it) != null } == true
@@ -1309,7 +1364,7 @@ class ConfigTestScheduler(
             // Select two different configs before dispatching either one. Each
             // coroutine reaches IndependentTestTopology.runGeneral and obtains
             // its own Core process (A first, then B).
-            val results = bootstrapManager.testNextGeneralCandidates(maxCandidates = 2)
+            val results = bootstrapManager.testNextGeneralCandidates(maxCandidates = maxCandidates)
             var queuedThreeWay = false
             results.filter { it.configId != null && !it.networkUnavailable }.forEach { result ->
                 if (!result.healthyCandidate) return@forEach
