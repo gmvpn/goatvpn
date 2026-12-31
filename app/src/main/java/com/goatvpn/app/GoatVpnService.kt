@@ -9,6 +9,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.net.VpnService
 import android.net.ConnectivityManager
@@ -1525,6 +1526,16 @@ class GoatVpnService : VpnService() {
     // ---------------------------------------------------------
     // شروع سرویس
     // ---------------------------------------------------------
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        configTestScheduler?.onSystemMemoryPressure(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        configTestScheduler?.onSystemMemoryPressure(ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
+    }
 
     override fun onStartCommand(
         intent: Intent?,
