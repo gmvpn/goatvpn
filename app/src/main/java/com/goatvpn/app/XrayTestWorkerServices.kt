@@ -30,3 +30,10 @@ class XrayTestWorkerCService : XrayTestService() {
     override val testSocksPort = 12337
     override val testHttpPort = 16760
 }
+
+/** Dedicated Active health/recovery Core; never borrowed by General or Three-way. */
+class XrayTestActiveRecoveryService : XrayTestService() {
+    override val testCoreName = "hiddify-active-recovery"
+    override val testSocksPort = 12340
+    override val testHttpPort = 16763
+}
