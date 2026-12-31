@@ -1502,11 +1502,15 @@ class ConfigTestScheduler(
         trafficWindowTunUploadCounterAvailable =
             trafficWindowTunUploadCounterAvailable || traffic.tunUploadCounterAvailable
 
-        // User demand is established from the TUN side, not from proxy
-        // traffic alone. No user-side traffic means IDLE/LOW_DEMAND, not failure.
+        // Hiddify Next's official SystemInfo stream exposes Core traffic
+        // totals/rates, not an independent Android TUN byte counter. When the
+        // TUN counter is unavailable, use Core deltas for activity/idle tracking
+        // only; never compare them against themselves or infer a pipeline gap.
         if (
             traffic.tunDownloadBytes > 0L ||
-            traffic.tunUploadBytes > 0L
+            traffic.tunUploadBytes > 0L ||
+            ((!traffic.tunDownloadCounterAvailable && !traffic.tunUploadCounterAvailable) &&
+                (traffic.downloadBytes > 0L || traffic.uploadBytes > 0L))
         ) {
             lastTrafficAt = now
         }
@@ -1546,7 +1550,11 @@ class ConfigTestScheduler(
 
         val suspicious = uploadForwardingGap || downloadDeliveryGap
         val classification = when {
-            !tunCountersAvailable -> "TUN_COUNTERS_UNAVAILABLE"
+            !tunCountersAvailable -> if (proxyActivity >= MIN_DIRECTIONAL_ACTIVITY_BYTES) {
+                "CORE_STATS_ONLY"
+            } else {
+                "CORE_STATS_IDLE_OR_UNAVAILABLE"
+            }
             suspicious -> "PIPELINE_MISMATCH"
             tunActivity < MIN_DIRECTIONAL_ACTIVITY_BYTES &&
                 proxyActivity < MIN_DIRECTIONAL_ACTIVITY_BYTES -> "IDLE_OR_LOW_DEMAND"
