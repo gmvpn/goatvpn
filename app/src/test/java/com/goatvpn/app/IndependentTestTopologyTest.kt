@@ -65,6 +65,7 @@ class IndependentTestTopologyTest {
                     workerId = "MAIN_VPN", startedAtMs = 10L, completedAtMs = 20L
                 )
             },
+            activeRecoveryWorker = FakeWorker("ACTIVE_RECOVERY"),
             reverseWorker = FakeWorker("REVERSE"),
             workers = listOf(FakeWorker("A"), FakeWorker("B"), FakeWorker("C"))
         )
@@ -92,6 +93,7 @@ class IndependentTestTopologyTest {
         }
         val topology = IndependentTestTopology(
             activeVpnTest = { error("not used") },
+            activeRecoveryWorker = FakeWorker("ACTIVE_RECOVERY"),
             reverseWorker = reverseWorker,
             workers = listOf(FakeWorker("A"), FakeWorker("B"), FakeWorker("C"))
         )
@@ -109,6 +111,61 @@ class IndependentTestTopologyTest {
             val result = comparison.await()
             assertTrue(result.valid)
             assertEquals("B", result.reverse.workerId)
+        }
+    }
+
+    @Test
+    fun activeRecoveryUsesDedicatedCoreWhileThreeWayOwnsAllPoolWorkers() = runBlocking {
+        val threeWayEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseThreeWay = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val activeRecoveryEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val enteredPoolWorkers = java.util.concurrent.atomic.AtomicInteger(0)
+
+        fun blockingPoolWorker(id: String) = object : FakeWorker(id) {
+            override suspend fun test(
+                request: IndependentTestTopology.TestRequest
+            ): IndependentTestTopology.TestOutcome {
+                if (enteredPoolWorkers.incrementAndGet() == 3) threeWayEntered.complete(Unit)
+                releaseThreeWay.await()
+                return super.test(request)
+            }
+        }
+        val recoveryWorker = object : FakeWorker("ACTIVE_RECOVERY") {
+            override suspend fun test(
+                request: IndependentTestTopology.TestRequest
+            ): IndependentTestTopology.TestOutcome {
+                activeRecoveryEntered.complete(Unit)
+                return super.test(request)
+            }
+        }
+        val topology = IndependentTestTopology(
+            activeVpnTest = { error("not used") },
+            activeRecoveryWorker = recoveryWorker,
+            reverseWorker = FakeWorker("REVERSE"),
+            workers = listOf(
+                blockingPoolWorker("A"),
+                blockingPoolWorker("B"),
+                blockingPoolWorker("C")
+            )
+        )
+
+        coroutineScope {
+            val comparison = async {
+                topology.runThreeWay(
+                    request("three-way-active"),
+                    request("three-way-reverse"),
+                    request("three-way-general")
+                )
+            }
+            threeWayEntered.await()
+            try {
+                val recovery = async { topology.runPriorityFull(request("recovery")) }
+                activeRecoveryEntered.await()
+                assertEquals("ACTIVE_RECOVERY", recovery.await().workerId)
+            } finally {
+                releaseThreeWay.complete(Unit)
+            }
+            assertTrue(comparison.await().valid)
         }
     }
 
@@ -164,6 +221,7 @@ class IndependentTestTopologyTest {
         }
         val topology = IndependentTestTopology(
             activeVpnTest = { error("not used") },
+            activeRecoveryWorker = FakeWorker("ACTIVE_RECOVERY"),
             reverseWorker = FakeWorker("REVERSE"),
             workers = listOf(poisoned, FakeWorker("B"), FakeWorker("C")),
             clock = { 0L },
@@ -192,6 +250,7 @@ class IndependentTestTopologyTest {
         }
         val topology = IndependentTestTopology(
             activeVpnTest = { error("not used") },
+            activeRecoveryWorker = FakeWorker("ACTIVE_RECOVERY"),
             reverseWorker = FakeWorker("REVERSE"),
             workers = listOf(slowA, slowB, FakeWorker("C"))
         )
@@ -208,6 +267,7 @@ class IndependentTestTopologyTest {
     fun threeWayIsDeferredWhenMemoryGuardRejectsIt() = runBlocking {
         val topology = IndependentTestTopology(
             activeVpnTest = { error("not used") },
+            activeRecoveryWorker = FakeWorker("ACTIVE_RECOVERY"),
             reverseWorker = FakeWorker("REVERSE"),
             workers = listOf(FakeWorker("A"), FakeWorker("B"), FakeWorker("C")),
             canRunThreeWay = { false }
@@ -241,6 +301,7 @@ class IndependentTestTopologyTest {
         }
         val topology = IndependentTestTopology(
             activeVpnTest = { error("not used") },
+            activeRecoveryWorker = FakeWorker("ACTIVE_RECOVERY"),
             reverseWorker = FakeWorker("REVERSE"),
             workers = listOf(measuredWorker("A"), measuredWorker("B"), measuredWorker("C")),
             generalConcurrencyLimit = { 1 }
