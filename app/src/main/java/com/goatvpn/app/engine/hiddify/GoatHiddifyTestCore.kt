@@ -171,11 +171,23 @@ internal class GoatHiddifyTestCore(
         } catch (error: Throwable) {
             val monitorStopped = stopStatusMonitorLocked()
             runCatching { clearCoreStoppedListener() }
-            runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }
-            runCatching { platform?.close() }
+            val coreCloseOk = runCatching { coreClose(MODE_GRPC_BACKGROUND_INSECURE) }.isSuccess
+            val platformCloseOk = coreCloseOk && runCatching { platform?.close() }.isSuccess
             platform = null
             lifecycleRpc = null
             setupComplete = false
+            poisoned = !(monitorStopped && coreCloseOk && platformCloseOk)
+            if (poisoned) {
+                DiagnosticLogger.record(
+                    category = "ENGINE",
+                    event = "HIDDIFY_TEST_SETUP_CLEANUP_UNCONFIRMED",
+                    level = "ERROR",
+                    module = TAG,
+                    fields = mapOf("statusMonitorStopped" to monitorStopped,
+                        "coreCloseConfirmed" to coreCloseOk,
+                        "platformCloseConfirmed" to platformCloseOk)
+                )
+            }
             throw error
         }
     }
