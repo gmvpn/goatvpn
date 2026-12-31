@@ -515,6 +515,124 @@ class ConfigRepository(context: Context) {
     }
 
     /**
+     * Active recovery can exhaust the local 50-config window while the feed
+     * contains more entries. Rotate only after a full pass: retain managed roles,
+     * replace the non-role window with unseen feed entries, and persist the
+     * feed generation + visited IDs across process restarts.
+     */
+    suspend fun rotateRecoverySubscriptionPool(
+        protectedRoleIds: Set<String> = emptySet()
+    ): Result<Int> {
+        DiagnosticLogger.initialize(appContext)
+        return FILL_MUTEX.withLock {
+            withContext(Dispatchers.IO) {
+                try {
+                    when (val response = ApiClient.fetchSubscription(appContext)) {
+                        is ApiClient.SubscriptionFetchResult.Error -> {
+                            DiagnosticLogger.record(
+                                category = "SUBSCRIPTION",
+                                event = "RECOVERY_SUBSCRIPTION_ROTATION_FETCH_FAILED",
+                                level = "WARN",
+                                module = "ConfigRepository",
+                                message = response.message
+                            )
+                            Result.failure(Exception(response.message))
+                        }
+                        is ApiClient.SubscriptionFetchResult.Success -> {
+                            val entries = parseSubscriptionEntries(response.text)
+                            val feedFingerprint = MessageDigest.getInstance("SHA-256")
+                                .digest(entries.joinToString("\\n") { it.id }.toByteArray(Charsets.UTF_8))
+                                .joinToString("") { byte ->
+                                    (byte.toInt() and 0xff).toString(16).padStart(2, '0')
+                                }
+                            val prefs = appContext.getSharedPreferences(
+                                "goatvpn_recovery_subscription_rotation",
+                                Context.MODE_PRIVATE
+                            )
+                            val previousFingerprint = prefs.getString("feed_fingerprint", null)
+                            val seenIds = if (previousFingerprint == feedFingerprint) {
+                                prefs.getStringSet("seen_config_ids", emptySet())
+                                    .orEmpty().toMutableSet()
+                            } else {
+                                mutableSetOf()
+                            }
+                            val currentBefore = dao.getAllConfigs()
+                            // This method is called only after every current pool entry
+                            // has been attempted, so mark the entire window as visited.
+                            seenIds.addAll(currentBefore.map { it.id })
+
+                            var selectedIds: Set<String> = emptySet()
+                            database.withTransaction {
+                                val latestRoles = dao.getBootstrapState()
+                                val protected = protectedRoleIds + setOfNotNull(
+                                    latestRoles?.activeConfigId,
+                                    latestRoles?.reserveConfigId
+                                )
+                                val current = dao.getAllConfigs()
+                                val capacity = (MAX_CONFIGS - protected.size).coerceAtLeast(0)
+                                val nextEntries = entries
+                                    .asSequence()
+                                    .filter { it.id !in seenIds }
+                                    .filter { it.id !in protected }
+                                    .take(capacity)
+                                    .toList()
+
+                                if (nextEntries.isNotEmpty()) {
+                                    current.filter { it.id !in protected }
+                                        .forEach { dao.deleteConfig(it.id) }
+                                    dao.insertConfigs(
+                                        nextEntries.map { entry ->
+                                            ConfigEntity(
+                                                id = entry.id,
+                                                config = entry.config,
+                                                protocol = entry.protocol,
+                                                backendRank = entry.rank
+                                            )
+                                        }
+                                    )
+                                    selectedIds = nextEntries.map { it.id }.toSet()
+                                }
+                            }
+
+                            seenIds.addAll(selectedIds)
+                            prefs.edit()
+                                .putString("feed_fingerprint", feedFingerprint)
+                                .putStringSet("seen_config_ids", seenIds)
+                                .putLong("last_rotation_at_ms", System.currentTimeMillis())
+                                .apply()
+
+                            DiagnosticLogger.record(
+                                category = "SUBSCRIPTION",
+                                event = "RECOVERY_SUBSCRIPTION_POOL_ROTATED",
+                                module = "ConfigRepository",
+                                fields = mapOf(
+                                    "feedEntryCount" to entries.size,
+                                    "visitedEntryCount" to seenIds.size,
+                                    "insertedEntryCount" to selectedIds.size,
+                                    "poolCountAfter" to dao.getConfigCount(),
+                                    "protectedRoleCount" to protectedRoleIds.size,
+                                    "feedGenerationChanged" to (previousFingerprint != feedFingerprint),
+                                    "nextAction" to if (selectedIds.isEmpty())
+                                        "NO_UNSEEN_SUBSCRIPTION_CONFIGS" else "TEST_NEXT_BATCH"
+                                )
+                            )
+                            Result.success(selectedIds.size)
+                        }
+                    }
+                } catch (error: Exception) {
+                    DiagnosticLogger.error(
+                        category = "SUBSCRIPTION",
+                        event = "RECOVERY_SUBSCRIPTION_POOL_ROTATION_FAILED",
+                        module = "ConfigRepository",
+                        error = error
+                    )
+                    Result.failure(error)
+                }
+            }
+        }
+    }
+
+    /**
      * Refreshes subscription order only. Health metrics, local history and
      * Active/Reserve assignments are intentionally left untouched.
      */
