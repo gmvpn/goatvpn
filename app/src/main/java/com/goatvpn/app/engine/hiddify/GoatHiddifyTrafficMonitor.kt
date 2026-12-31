@@ -68,14 +68,22 @@ internal class GoatHiddifyTrafficMonitor(
                             .takeIf { it > 0L } ?: derivedDownloadRate
                         val uploadRate = info.uplink.coerceAtLeast(0L)
                             .takeIf { it > 0L } ?: derivedUploadRate
-                        val available = info.traffic_available
+                        // In the pinned Core commit used by this APK (0a0d403a),
+                        // readStatus populates totals/rates while leaving the
+                        // proto traffic_available flag at its default false.
+                        // A live stream owned by an active VPN session is therefore
+                        // authoritative; keep the raw flag diagnostic-only.
+                        val rawTrafficAvailableFlag = info.traffic_available
+                        val available = true
 
                         receivedCount++
                         if (receivedCount > 1) reconnectDelayMs = MIN_RECONNECT_DELAY_MS
                         if (!receivedSample) {
                             Log.i(
                                 TAG,
-                                "HIDDIFY_SYSTEM_INFO_STREAM_READY trafficAvailable=$available " +
+                                "HIDDIFY_SYSTEM_INFO_STREAM_READY streamAvailable=true " +
+                                    "protoTrafficAvailable=$rawTrafficAvailableFlag " +
+                                    "profile=${info.current_profile} outbound=${info.current_outbound} " +
                                     "downloadTotal=$downloadTotal uploadTotal=$uploadTotal"
                             )
                             receivedSample = true
