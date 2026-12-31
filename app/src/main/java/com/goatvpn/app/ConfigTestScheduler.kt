@@ -48,7 +48,7 @@ class ConfigTestScheduler(
         private const val REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES = 1
         private const val FULL_TEST_BUSY_RETRY_MS = 30_000L
         private const val FULL_TEST_HEALTHY_RECHECK_MS = 60_000L
-        private const val FULL_TEST_TRANSIENT_RETRY_MS = 60_000L
+        private const val FULL_TEST_TRANSIENT_RETRY_MS = 10_000L
                 private const val TRAFFIC_MISMATCH_HEALTH_COOLDOWN_MS = 60_000L
         
         // A traffic mismatch is meaningful only when there is real volume
