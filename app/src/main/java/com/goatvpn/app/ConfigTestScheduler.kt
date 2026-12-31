@@ -471,7 +471,7 @@ class ConfigTestScheduler(
                     DiagnosticLogger.record(
                         category = "RESOURCE",
                         event = "APP_RESOURCE_PRESSURE_MODE_CHANGED",
-                        level = if (resourcePressureMode == "CRITICAL") "WARN" else "INFO",
+                        level = if (resourcePressureMode.contains("CRITICAL")) "WARN" else "INFO",
                         module = "ConfigTestScheduler",
                         fields = mapOf(
                             "previousMode" to previousMode,
