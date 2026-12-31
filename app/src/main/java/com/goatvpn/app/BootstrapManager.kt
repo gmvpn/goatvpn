@@ -1164,6 +1164,10 @@ class BootstrapManager(
         if (result.isCancelled) throw CancellationException(result.reason)
 
         val stateAfter = repository.getBootstrapState()
+        if (isDirectInternetOfflineInvalidated(result)) {
+            Log.w(TAG, "RESERVE_FULL_TEST_INVALIDATED_DIRECT_INTERNET_OFFLINE id=$expectedReserveId")
+            return result
+        }
         if (stateAfter.reserveConfigId != expectedReserveId) {
             Log.w(
                 TAG,
