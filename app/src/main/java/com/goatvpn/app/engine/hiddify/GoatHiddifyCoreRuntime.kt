@@ -17,6 +17,7 @@ import com.hiddify.core.stop as coreStop
 import com.gmvpn.engine.hiddify.HiddifyCoreLifecycleRpc
 import com.gmvpn.engine.hiddify.HiddifyOutboundSelection
 import com.gmvpn.engine.hiddify.HiddifyCoreStatusStream
+import com.gmvpn.engine.hiddify.HiddifySystemInfoStream
 import com.gmvpn.engine.hiddify.HiddifyCoreSettingsRpc
 import com.hiddify.core.api.v2.hcore.CoreInfoResponse
 import com.hiddify.core.api.v2.hcore.CoreStates
@@ -487,6 +488,11 @@ internal class GoatHiddifyCoreRuntime(
      * cancelStart interrupts an in-flight native Start; Close is the final
      * teardown barrier before Android TUN resources may be released.
      */
+    /** Subscribe to Hiddify Core's official live traffic/system counters. */
+    fun openSystemInfoStream(scope: CoroutineScope): HiddifySystemInfoStream =
+        (lifecycleRpc ?: error("Hiddify Core lifecycle RPC is unavailable"))
+            .openSystemInfoStream(scope)
+
     suspend fun stopAndClose() {
         val previousState = state
         if (previousState == State.NEW || previousState == State.CLOSED) return
