@@ -3229,6 +3229,32 @@ open class XrayTestService : VpnService() {
             return outcome
 
         } catch (e: TestCancelledException) {
+            if (testCoreTimeoutReached.get()) {
+                // Some blocking helpers translate thread interruption to the
+                // cancellation exception. A watchdog timeout remains a completed
+                // INCONCLUSIVE attempt and must be persisted.
+                Thread.interrupted()
+                DiagnosticLogger.record(
+                    category = "TEST",
+                    event = "HIDDIFY_TEST_CORE_CONFIG_TIMEOUT_RESULT",
+                    level = "WARN",
+                    module = "XrayTestService",
+                    fields = mapOf(
+                        "testId" to testId,
+                        "testType" to testType,
+                        "status" to "INCONCLUSIVE",
+                        "persistable" to true,
+                        "translatedFromCancellation" to true
+                    )
+                )
+                return TestOutcome(
+                    status = "INCONCLUSIVE",
+                    reason = "TEST_CORE_CONFIG_TIMEOUT: maximum per-config Core duration exceeded",
+                    directSpeedKbps = measuredDirectSpeed,
+                    proxyBytesRead = measuredProxyBytes,
+                    slowThresholdKbps = slowThresholdKbps
+                )
+            }
             throw e
 
         } catch (e: TestCoreTimeoutException) {
