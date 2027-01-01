@@ -51,7 +51,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 internal class GoatHiddifyCoreRuntime(
     private val platform: GoatHiddifyPlatformInterface,
-    private val closeMode: Int = GoatHiddifySetupOptions.MODE_OLD,
+    private val closeMode: Int = GoatHiddifySetupOptions.MODE_GRPC_BACKGROUND_INSECURE,
     private val onCoreStopped: (messageType: Int, message: String) -> Unit = { _, _ -> },
 ) {
     private enum class State { NEW, SET_UP, STARTING, STARTED, RELOADING, FAILED, STOPPING, CLOSED }
