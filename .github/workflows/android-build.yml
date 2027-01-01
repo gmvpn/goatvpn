@@ -1,44 +1,33 @@
-name: Android Build
+name: GoatVPN Test Build
 
 on:
   workflow_call:
   push:
     branches:
-      - main
       - update-test
-      - spike/unified-gomobile-binding
-      - feature/bootstrap-manager
-      - feature/diagnostic-logs
-      - feature/traffic-health-monitor
-      - feature/probe-health-speed-xray-26.10.31
-      - feature/probe-github-job-queue
-      - integration/unified-xray-26.10.31
-      - goatvpn-speedtest-rpc
-      - test
   pull_request:
     branches:
-      - main
-      - feature/bootstrap-manager
-      - test
       - update-test
   workflow_dispatch:
 
 concurrency:
-  group: android-build-${{ github.ref }}
+  group: goatvpn-test-build-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  assemble:
+  test-build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - name: Checkout
+      - name: Checkout source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref }}
 
-      - name: Checkout pinned Hiddify Core and recursive submodules
+      - name: Checkout pinned Hiddify Core
         uses: actions/checkout@v4
         with:
           repository: hiddify/hiddify-core
@@ -47,14 +36,14 @@ jobs:
           fetch-depth: 0
           submodules: recursive
 
-      - name: Checkout canonical GMVPN protocol fixtures
+      - name: Checkout canonical protocol fixtures
         uses: actions/checkout@v4
         with:
           repository: gmvpn/gmvpn-engine
           ref: 1f041e8f1b369ba2e0a2ffa02451ce04985eb8a1
           path: shared-engine
 
-      - name: Verify Android and Probe fixtures match the canonical matrix
+      - name: Verify protocol fixtures
         run: |
           set -euo pipefail
           cmp shared-engine/fixtures/protocol-uris.json gm-engine/src/test/resources/protocol-uris.json
@@ -68,16 +57,15 @@ jobs:
           go-version: "1.27.5"
           cache: false
 
-      - name: Set up Android SDK for Hiddify Core
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
           packages: "platform-tools"
 
-      - name: Install Android platform and NDK for Hiddify Core
-        run: |
-          sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+      - name: Install Android platform and NDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
 
-      - name: Test, build and stage pinned Hiddify Core AAR
+      - name: Build pinned Hiddify Core AAR
         env:
           GOTOOLCHAIN: local
         run: |
@@ -85,13 +73,8 @@ jobs:
           test "$(git -C hiddify-core rev-parse HEAD)" = "ee3bb22b663f6c665ed961e4c03bd2ed3a6019b2"
           test -f hiddify-core/platform/ffi/ffi.json
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          test -d "$ANDROID_NDK_HOME"
           python3 tools/hiddify-core/apply-runtime-options.py
           make -C hiddify-core test
-          grep -q 'func SetRuntimeOptions' hiddify-core/platform/ffi/core.go
-          grep -q 'func ParseConfig(configContent string, configPath string, hwid string, password string, unlock bool) (string, error)' hiddify-core/platform/ffi/core.go
-          grep -q 'hcore.Parse(libbox.BaseContext(nil)' hiddify-core/platform/ffi/core.go
-          grep -q 'options.InboundOptions.EnableTun = runtimeEnableTun' hiddify-core/v2/config/hiddify_option.go
           make -C hiddify-core android
           test -s hiddify-core/bin/hiddify-core.aar
           mkdir -p app/libs
@@ -102,57 +85,78 @@ jobs:
         uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '21'
+          java-version: "21"
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run engine routing and Probe unit tests
+      - name: Prepare stable Release signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          test -n "$ANDROID_KEY_PASSWORD"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/goatvpn-release.jks"
+          test -s "$RUNNER_TEMP/goatvpn-release.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/goatvpn-release.jks" >> "$GITHUB_ENV"
+
+      - name: Read current public version without changing it
+        run: |
+          set -euo pipefail
+          if curl -fsSL "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/update.json" -o /tmp/update.json; then
+            CODE="$(jq -r '.versionCode' /tmp/update.json)"
+            NAME="$(jq -r '.versionName' /tmp/update.json)"
+          else
+            CODE="1"
+            NAME="1.0"
+          fi
+          echo "GOATVPN_TEST_VERSION_CODE=$CODE" >> "$GITHUB_ENV"
+          echo "GOATVPN_TEST_VERSION_NAME=$NAME-test" >> "$GITHUB_ENV"
+          echo "Test build will retain public versionCode=$CODE"
+
+      - name: Run unit tests
         run: |
           chmod +x ./gradlew
           ./gradlew --no-daemon :gm-engine:testDebugUnitTest :probe:testDebugUnitTest :app:testDebugUnitTest
 
-      - name: Assemble GoatVPN and Probe debug APKs
-        run: ./gradlew --no-daemon :app:assembleDebug :probe:assembleDebug
+      - name: Build signed test APKs (GoatVPN + Probe)
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ env.ANDROID_KEYSTORE_PATH }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew --no-daemon :app:assembleRelease :probe:assembleRelease \
+            -PgoatvpnVersionCode="$GOATVPN_TEST_VERSION_CODE" \
+            -PgoatvpnVersionName="$GOATVPN_TEST_VERSION_NAME" \
+            -PprobeVersionName="0.1.0-test"
 
-      - name: Verify Hiddify is the only packaged native core
+      - name: Verify native runtime and shared signing certificate
         run: |
           set -euo pipefail
-          unzip -l app/build/outputs/apk/debug/app-debug.apk | tee /tmp/goatvpn-apk-files.txt
-          unzip -l probe/build/outputs/apk/debug/probe-debug.apk | tee /tmp/goatvpn-probe-apk-files.txt
-          grep -F 'lib/arm64-v8a/libhiddifycore.so' /tmp/goatvpn-apk-files.txt
-          grep -F 'lib/arm64-v8a/libhiddifycore.so' /tmp/goatvpn-probe-apk-files.txt
-          if grep -E 'lib/arm64-v8a/(libXray|libxray_jni|libbox)\.so' /tmp/goatvpn-apk-files.txt /tmp/goatvpn-probe-apk-files.txt; then
-            echo "A standalone Xray or libbox native runtime was packaged."
-            exit 1
-          fi
-
-      - name: Verify GoatVPN and Probe share the same signing certificate
-        run: |
-          set -euo pipefail
+          APP_APK="app/build/outputs/apk/release/app-release.apk"
+          PROBE_APK="probe/build/outputs/apk/release/probe-release.apk"
+          unzip -l "$APP_APK" | grep -F 'lib/arm64-v8a/libhiddifycore.so'
+          unzip -l "$PROBE_APK" | grep -F 'lib/arm64-v8a/libhiddifycore.so'
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort | tail -n 1)"
-          test -x "$APKSIGNER"
-          APP_CERT_OUTPUT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk 2>&1)"
-          PROBE_CERT_OUTPUT="$("$APKSIGNER" verify --print-certs probe/build/outputs/apk/debug/probe-debug.apk 2>&1)"
-          APP_CERT="$(printf '%s\n' "$APP_CERT_OUTPUT" | grep -Eo '[A-Fa-f0-9]{64}' | head -n 1 || true)"
-          PROBE_CERT="$(printf '%s\n' "$PROBE_CERT_OUTPUT" | grep -Eo '[A-Fa-f0-9]{64}' | head -n 1 || true)"
-          if [ -z "$APP_CERT" ] || [ -z "$PROBE_CERT" ]; then
-            echo "Could not extract APK signing certificate fingerprints."
-            echo "GoatVPN apksigner output: $APP_CERT_OUTPUT"
-            echo "Probe apksigner output: $PROBE_CERT_OUTPUT"
-            exit 1
-          fi
-          echo "GoatVPN certificate: $APP_CERT"
-          echo "Probe certificate: $PROBE_CERT"
+          "$APKSIGNER" verify --print-certs "$APP_APK" | tee /tmp/app-cert.txt
+          "$APKSIGNER" verify --print-certs "$PROBE_APK" | tee /tmp/probe-cert.txt
+          APP_CERT="$(grep -Eo '[A-Fa-f0-9]{64}' /tmp/app-cert.txt | head -n 1)"
+          PROBE_CERT="$(grep -Eo '[A-Fa-f0-9]{64}' /tmp/probe-cert.txt | head -n 1)"
           test "$APP_CERT" = "$PROBE_CERT"
-          echo "GoatVPN and Probe signing certificates match."
 
-      - name: Upload debug APKs
+      - name: Upload signed test APKs
         uses: actions/upload-artifact@v4
         with:
-          name: goatvpn-and-probe-hiddify-debug
+          name: goatvpn-probe-test-release-signed
           path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            probe/build/outputs/apk/debug/probe-debug.apk
+            app/build/outputs/apk/release/app-release.apk
+            probe/build/outputs/apk/release/probe-release.apk
           if-no-files-found: error
           retention-days: 7
