@@ -4,6 +4,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 import android.net.VpnService
 import android.net.ConnectivityManager
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Settings as SettingsIcon
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.*
@@ -69,7 +72,8 @@ import android.util.Log
 private data class AppInfo(
     val name: String,
     val packageName: String,
-    val icon: Drawable
+    val icon: Drawable,
+    val isSystem: Boolean
 )
 
 class MainActivity : ComponentActivity() {
@@ -99,7 +103,8 @@ fun GoatVPNApp() {
     var darkMode by remember { mutableStateOf(true) }
     var showPerApp by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
-    var showNetworkSettings by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var returnToSettingsAfterSubpage by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var vpnStatus by remember {
         mutableStateOf(GoatVpnService.getCurrentStatus())
@@ -208,17 +213,21 @@ fun GoatVPNApp() {
     var perAppMode by remember {
         mutableStateOf((preferences.getString("per_app_mode", "EXCLUDE") ?: "EXCLUDE").uppercase(java.util.Locale.ROOT))
     }
-    var systemProxyEnabled by remember {
-        mutableStateOf(preferences.getBoolean("system_proxy_enabled", false))
-    }
-
     BackHandler {
-        if (showNetworkSettings) {
-            showNetworkSettings = false
+        if (showPerApp) {
+            showPerApp = false
+            if (returnToSettingsAfterSubpage) {
+                showSettings = true
+                returnToSettingsAfterSubpage = false
+            }
         } else if (showDiagnostics) {
             showDiagnostics = false
-        } else if (showPerApp) {
-            showPerApp = false
+            if (returnToSettingsAfterSubpage) {
+                showSettings = true
+                returnToSettingsAfterSubpage = false
+            }
+        } else if (showSettings) {
+            showSettings = false
         } else {
             val now = System.currentTimeMillis()
             if (now - lastBackPressedAt < 2000L) {
@@ -268,43 +277,60 @@ fun GoatVPNApp() {
                             )
                         }
                         showPerApp = false
+                        if (returnToSettingsAfterSubpage) {
+                            showSettings = true
+                            returnToSettingsAfterSubpage = false
+                        }
                     },
                     onBack = {
                         perAppMode = preferences.getString("per_app_mode", "EXCLUDE") ?: "EXCLUDE"
                         showPerApp = false
+                        if (returnToSettingsAfterSubpage) {
+                            showSettings = true
+                            returnToSettingsAfterSubpage = false
+                        }
                     }
                 )
             } else if (showDiagnostics) {
                 DiagnosticsScreen(
-                    onBack = { showDiagnostics = false }
+                    onBack = {
+                        showDiagnostics = false
+                        if (returnToSettingsAfterSubpage) {
+                            showSettings = true
+                            returnToSettingsAfterSubpage = false
+                        }
+                    }
+                )
+            } else if (showSettings) {
+                GoatVpnSettingsScreen(
+                    preferences = preferences,
+                    onBack = { showSettings = false },
+                    onPerApp = {
+                        returnToSettingsAfterSubpage = true
+                        showSettings = false
+                        showPerApp = true
+                    },
+                    onLogs = {
+                        returnToSettingsAfterSubpage = true
+                        showSettings = false
+                        showDiagnostics = true
+                    },
+                    onSave = {
+                        if (GoatVpnService.isVpnServiceActive()) {
+                            ContextCompat.startForegroundService(
+                                context,
+                                Intent(context, GoatVpnService::class.java)
+                                    .setAction(GoatVpnService.ACTION_APPLY_HIDDIFY_SETTINGS)
+                            )
+                        }
+                        Toast.makeText(context, "Settings saved and sent to Hiddify Core.", Toast.LENGTH_SHORT).show()
+                    }
                 )
             } else {
                 HomeScreen(
                     darkMode = darkMode,
                     onThemeChange = { darkMode = !darkMode },
-                    systemProxyEnabled = systemProxyEnabled,
-                    systemProxyAvailable = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q,
-                    onSystemProxyChange = { enabled ->
-                        systemProxyEnabled = enabled
-                        preferences.edit().putBoolean("system_proxy_enabled", enabled).apply()
-                        if (GoatVpnService.isVpnServiceActive()) {
-                            ContextCompat.startForegroundService(
-                                context,
-                                Intent(context, GoatVpnService::class.java)
-                                    .setAction(GoatVpnService.ACTION_REAPPLY_TUN_SETTINGS)
-                                    .putExtra("reason", "SYSTEM_PROXY_SETTING_CHANGED")
-                            )
-                        }
-                    },
-                    onPerAppClick = {
-                        showPerApp = true
-                    },
-                    onDiagnosticsClick = {
-                        showDiagnostics = true
-                    },
-                    onNetworkSettingsClick = {
-                        showNetworkSettings = true
-                    },
+                    onSettingsClick = { showSettings = true },
                     message = message,
                     vpnStatus = vpnStatus,
                     downloadSpeed = downloadSpeed,
@@ -551,28 +577,6 @@ fun GoatVPNApp() {
                         }
                     }
                 )
-                if (showNetworkSettings) {
-                    NetworkSettingsDialog(
-                        preferences = preferences,
-                        onDismiss = { showNetworkSettings = false },
-                        onSave = {
-                            showNetworkSettings = false
-                            if (GoatVpnService.isVpnServiceActive()) {
-                                ContextCompat.startForegroundService(
-                                    context,
-                                    Intent(context, GoatVpnService::class.java)
-                                        .setAction(GoatVpnService.ACTION_APPLY_HIDDIFY_SETTINGS)
-                                )
-                            }
-                            Toast.makeText(
-                                context,
-                                "Network settings saved. They will apply when Core is ready.",
-                                Toast.LENGTH_SHORT
-                            ).show()
-                        }
-                    )
-                }
-
             }
 
             if (showBackgroundMaintenanceInfo) {
@@ -676,51 +680,93 @@ fun PerAppScreen(
 ) {
     val context = LocalContext.current
 
-    var installedApps by remember {
-        mutableStateOf<List<AppInfo>>(emptyList())
+    var installedApps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
+    var appsLoading by remember { mutableStateOf(true) }
+    var hideSystemApps by remember { mutableStateOf(true) }
+    var region by remember {
+        mutableStateOf(context.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
+            .getString("per_app_region", "other") ?: "other")
     }
+    var autoPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var manualAdded by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var manualRemoved by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var autoLoading by remember { mutableStateOf(false) }
+    var autoMessage by remember { mutableStateOf<String?>(null) }
+    var draftSelectedPackages by remember(selectedPackages) { mutableStateOf(selectedPackages.toSet()) }
+    val prefs = remember(context) { context.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE) }
+    val scope = rememberCoroutineScope()
 
-    var appsLoading by remember {
-        mutableStateOf(true)
-    }
-
-    // دریافت اطلاعات اپ‌ها در پس‌زمینه تا UI منتظر PackageManager نماند
+    // Query all installed packages like Hiddify; system apps can be hidden independently.
     LaunchedEffect(context) {
         appsLoading = true
-
         installedApps = withContext(Dispatchers.IO) {
-            val intent = Intent(Intent.ACTION_MAIN).apply {
-                addCategory(Intent.CATEGORY_LAUNCHER)
-            }
-
-            context.packageManager
-                .queryIntentActivities(intent, 0)
+            context.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+                .filter { it.packageName != context.packageName }
                 .mapNotNull { info ->
-                    val packageName = info.activityInfo.packageName
-
-                    if (packageName == context.packageName) {
-                        null
-                    } else {
-                        try {
-                            AppInfo(
-                                name = info.loadLabel(context.packageManager).toString(),
-                                packageName = packageName,
-                                icon = info.loadIcon(context.packageManager)
-                            )
-                        } catch (_: Exception) {
-                            null
-                        }
-                    }
+                    runCatching {
+                        AppInfo(
+                            name = context.packageManager.getApplicationLabel(info).toString(),
+                            packageName = info.packageName,
+                            icon = context.packageManager.getApplicationIcon(info),
+                            isSystem = (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+                        )
+                    }.getOrNull()
                 }
                 .distinctBy { it.packageName }
                 .sortedBy { it.name.lowercase() }
         }
-
         appsLoading = false
     }
 
-    var draftSelectedPackages by remember(selectedPackages) {
-        mutableStateOf(selectedPackages.toSet())
+    fun autoKey(suffix: String) = "per_app_" + suffix + "_" + mode.lowercase() + "_" + region
+
+    suspend fun refreshAutoSelection(selectedRegion: String, selectedMode: String, installed: Set<String>) {
+        autoLoading = true
+        autoMessage = null
+        try {
+            val fetched = withContext(Dispatchers.IO) {
+                val prefix = if (selectedMode == "INCLUDE") "proxy" else "direct"
+                val url = java.net.URL("https://raw.githubusercontent.com/hiddify/Android-GFW-Apps/refs/heads/master/" + prefix + "_" + selectedRegion)
+                val connection = url.openConnection()
+                connection.connectTimeout = 12_000
+                connection.readTimeout = 12_000
+                val lines = connection.getInputStream().bufferedReader().use { it.readLines() }
+                val patterns = lines.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                patterns.flatMap { pattern ->
+                    if (pattern.endsWith(".*")) installed.filter { it.startsWith(pattern.dropLast(1)) }
+                    else listOf(pattern).filter { it in installed }
+                }.toSet()
+            }
+            if (fetched.isEmpty()) {
+                autoMessage = "No automatic app list is available for this region and mode."
+            } else {
+                autoPackages = fetched
+                draftSelectedPackages = (fetched + manualAdded - manualRemoved).toSet()
+                prefs.edit()
+                    .putStringSet(autoKey("auto"), fetched)
+                    .putLong(autoKey("updated_at"), System.currentTimeMillis())
+                    .apply()
+                autoMessage = "Automatic list updated: " + fetched.size + " apps."
+            }
+        } catch (error: Exception) {
+            autoMessage = "Automatic list could not be downloaded: " + (error.message ?: "network error")
+        } finally {
+            autoLoading = false
+        }
+    }
+
+    LaunchedEffect(mode, region, installedApps) {
+        if (installedApps.isEmpty()) return@LaunchedEffect
+        autoPackages = prefs.getStringSet(autoKey("auto"), emptySet())?.toSet() ?: emptySet()
+        manualAdded = prefs.getStringSet(autoKey("manual_add"), emptySet())?.toSet() ?: emptySet()
+        manualRemoved = prefs.getStringSet(autoKey("manual_remove"), emptySet())?.toSet() ?: emptySet()
+        if (autoPackages.isNotEmpty()) {
+            draftSelectedPackages = (autoPackages + manualAdded - manualRemoved).toSet()
+        }
+        val lastUpdate = prefs.getLong(autoKey("updated_at"), 0L)
+        if (System.currentTimeMillis() - lastUpdate > 24L * 60L * 60L * 1000L) {
+            refreshAutoSelection(region, mode, installedApps.map { it.packageName }.toSet())
+        }
     }
 
     var searchQuery by remember {
@@ -731,9 +777,11 @@ fun PerAppScreen(
     val filteredApps = remember(
         installedApps,
         searchQuery,
-        draftSelectedPackages
+        draftSelectedPackages,
+        hideSystemApps
     ) {
         installedApps
+            .filter { !hideSystemApps || !it.isSystem }
             .filter {
                 it.name.contains(searchQuery, ignoreCase = true) ||
                     it.packageName.contains(searchQuery, ignoreCase = true)
@@ -772,6 +820,43 @@ fun PerAppScreen(
             )
         }
 
+        var regionMenuExpanded by remember { mutableStateOf(false) }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text("AUTO SELECTION REGION", fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
+                Box {
+                    TextButton(onClick = { regionMenuExpanded = true }) {
+                        Text(mapOf("other" to "Other", "ir" to "Iran", "cn" to "China", "ru" to "Russia", "af" to "Afghanistan", "id" to "Indonesia")[region] ?: region)
+                    }
+                    DropdownMenu(expanded = regionMenuExpanded, onDismissRequest = { regionMenuExpanded = false }) {
+                        listOf("other" to "Other", "ir" to "Iran", "cn" to "China", "ru" to "Russia", "af" to "Afghanistan", "id" to "Indonesia").forEach { (key, label) ->
+                            DropdownMenuItem(text = { Text(label) }, onClick = {
+                                region = key
+                                prefs.edit().putString("per_app_region", key).apply()
+                                regionMenuExpanded = false
+                            })
+                        }
+                    }
+                }
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Button(
+                    enabled = !autoLoading && installedApps.isNotEmpty(),
+                    onClick = { scope.launch { refreshAutoSelection(region, mode, installedApps.map { it.packageName }.toSet()) } }
+                ) { Text(if (autoLoading) "UPDATING..." else "AUTO SELECT") }
+                TextButton(onClick = { hideSystemApps = !hideSystemApps }) {
+                    Text(if (hideSystemApps) "Show system apps" else "Hide system apps")
+                }
+            }
+        }
+        autoMessage?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
@@ -799,6 +884,8 @@ fun PerAppScreen(
             TextButton(
                 onClick = {
                     draftSelectedPackages = emptySet()
+                    manualAdded = emptySet()
+                    manualRemoved = autoPackages
                 }
             ) {
                 Text("Clear Selection")
@@ -837,12 +924,14 @@ fun PerAppScreen(
                                 value = isSelected,
                                 role = Role.Checkbox,
                                 onValueChange = { checked ->
+                                    if (app.packageName in autoPackages) {
+                                        manualRemoved = if (checked) manualRemoved - app.packageName else manualRemoved + app.packageName
+                                    } else {
+                                        manualAdded = if (checked) manualAdded + app.packageName else manualAdded - app.packageName
+                                    }
                                     draftSelectedPackages =
-                                        if (checked) {
-                                            draftSelectedPackages + app.packageName
-                                        } else {
-                                            draftSelectedPackages - app.packageName
-                                        }
+                                        if (checked) draftSelectedPackages + app.packageName
+                                        else draftSelectedPackages - app.packageName
                                 }
                             )
                             .padding(horizontal = 4.dp),
@@ -861,10 +950,12 @@ fun PerAppScreen(
                         Spacer(modifier = Modifier.width(12.dp))
 
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                app.name,
-                                fontWeight = FontWeight.Medium
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(app.name, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                                if (app.packageName in autoPackages && app.packageName !in manualRemoved) {
+                                    Text("AUTO", color = MaterialTheme.colorScheme.primary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
 
                             Text(
                                 app.packageName,
@@ -925,6 +1016,12 @@ fun PerAppScreen(
 
         Button(
             onClick = {
+                prefs.edit()
+                    .putString("per_app_region", region)
+                    .putStringSet(autoKey("manual_add"), manualAdded)
+                    .putStringSet(autoKey("manual_remove"), manualRemoved)
+                    .putStringSet(autoKey("auto"), autoPackages)
+                    .apply()
                 onSelectionSave(draftSelectedPackages)
             },
             modifier = Modifier
@@ -941,12 +1038,7 @@ fun PerAppScreen(
 fun HomeScreen(
     darkMode: Boolean,
     onThemeChange: () -> Unit,
-    systemProxyEnabled: Boolean,
-    systemProxyAvailable: Boolean,
-    onSystemProxyChange: (Boolean) -> Unit,
-    onPerAppClick: () -> Unit,
-    onDiagnosticsClick: () -> Unit,
-    onNetworkSettingsClick: () -> Unit,
+    onSettingsClick: () -> Unit,
     message: String,
     vpnStatus: String,
     downloadSpeed: Long,
@@ -1029,48 +1121,13 @@ fun HomeScreen(
                     )
                 }
 
-                TextButton(onClick = onNetworkSettingsClick) {
-                    Text("NETWORK")
-                }
-
-                TextButton(onClick = onDiagnosticsClick) {
-                    Text("LOGS")
-                }
-
-                Button(
-                    onClick = onPerAppClick,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Text("PER-APP")
-                }
-            }
-        }
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = cardColor),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("SYSTEM HTTP PROXY", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                    Text(
-                        if (systemProxyAvailable) {
-                            "Use the active profile's HTTP proxy for Android system apps. Reconnect to apply."
-                        } else {
-                            "Requires Android 10 or later."
-                        },
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                IconButton(onClick = onSettingsClick) {
+                    Icon(
+                        imageVector = Icons.Filled.SettingsIcon,
+                        contentDescription = "Settings",
+                        tint = MaterialTheme.colorScheme.onSurface
                     )
                 }
-                Switch(
-                    checked = systemProxyEnabled,
-                    onCheckedChange = onSystemProxyChange,
-                    enabled = systemProxyAvailable,
-                )
             }
         }
 

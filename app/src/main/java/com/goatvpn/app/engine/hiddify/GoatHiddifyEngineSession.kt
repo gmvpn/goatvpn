@@ -85,6 +85,30 @@ internal class GoatHiddifyEngineSession(
                         directDnsAddress = networkSettings.directDnsAddress,
                         directDnsDomainStrategy = networkSettings.directDnsDomainStrategy,
                         enableFakeDns = networkSettings.enableFakeDns,
+                        region = networkSettings.region,
+                        defaultProxy = networkSettings.defaultProxy,
+                        blockQuic = networkSettings.blockQuic,
+                        defaultOutbound = networkSettings.defaultOutbound,
+                        strictProxyFilter = networkSettings.strictProxyFilter,
+                        networkBonding = networkSettings.networkBonding,
+                        independentDnsCache = networkSettings.independentDnsCache,
+                        resolveDestination = networkSettings.resolveDestination,
+                        strictRoute = networkSettings.strictRoute,
+                        tunImplementation = networkSettings.tunImplementation,
+                        mtu = networkSettings.mtu,
+                        autoRedirect = networkSettings.autoRedirect,
+                        routeExcludeAddress = networkSettings.routeExcludeAddress,
+                        findProcess = networkSettings.findProcess,
+                        logLevel = networkSettings.logLevel,
+                        enableTlsFragment = networkSettings.enableTlsFragment,
+                        fragmentPackets = networkSettings.fragmentPackets,
+                        fragmentSize = networkSettings.fragmentSize,
+                        fragmentSleep = networkSettings.fragmentSleep,
+                        fragmentMaxDelayMs = networkSettings.fragmentMaxDelayMs,
+                        mixedSniCase = networkSettings.mixedSniCase,
+                        spoofSni = networkSettings.spoofSni,
+                        spoofMethod = networkSettings.spoofMethod,
+                        spoofTtl = networkSettings.spoofTtl,
                     ),
                 )
                 runtime.start(profile)
@@ -147,6 +171,7 @@ internal class GoatHiddifyEngineSession(
 
     suspend fun applyCurrentSettings() = lifecycleMutex.withLock {
         check(selectedConfigId != null && startCallReturned) { "Hiddify session is not started" }
+        val preferences = appContext.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
         val systemProxyEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             preferences.getBoolean("system_proxy_enabled", false)
         val networkSettings = GoatHiddifyNetworkSettings.load(appContext)
@@ -162,6 +187,30 @@ internal class GoatHiddifyEngineSession(
                 directDnsAddress = networkSettings.directDnsAddress,
                 directDnsDomainStrategy = networkSettings.directDnsDomainStrategy,
                 enableFakeDns = networkSettings.enableFakeDns,
+                region = networkSettings.region,
+                defaultProxy = networkSettings.defaultProxy,
+                blockQuic = networkSettings.blockQuic,
+                defaultOutbound = networkSettings.defaultOutbound,
+                strictProxyFilter = networkSettings.strictProxyFilter,
+                networkBonding = networkSettings.networkBonding,
+                independentDnsCache = networkSettings.independentDnsCache,
+                resolveDestination = networkSettings.resolveDestination,
+                strictRoute = networkSettings.strictRoute,
+                tunImplementation = networkSettings.tunImplementation,
+                mtu = networkSettings.mtu,
+                autoRedirect = networkSettings.autoRedirect,
+                routeExcludeAddress = networkSettings.routeExcludeAddress,
+                findProcess = networkSettings.findProcess,
+                logLevel = networkSettings.logLevel,
+                enableTlsFragment = networkSettings.enableTlsFragment,
+                fragmentPackets = networkSettings.fragmentPackets,
+                fragmentSize = networkSettings.fragmentSize,
+                fragmentSleep = networkSettings.fragmentSleep,
+                fragmentMaxDelayMs = networkSettings.fragmentMaxDelayMs,
+                mixedSniCase = networkSettings.mixedSniCase,
+                spoofSni = networkSettings.spoofSni,
+                spoofMethod = networkSettings.spoofMethod,
+                spoofTtl = networkSettings.spoofTtl,
             )
         )
     }

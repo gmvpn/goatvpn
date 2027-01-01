@@ -49,4 +49,60 @@ class HiddifySettingsPayloadTest {
         assertEquals("debug", json.getString("log-level"))
         assertEquals("tcp://8.8.8.8", json.getString("remote-dns-address"))
     }
+    @Test
+    fun vpnPayloadAppliesEveryUserOwnedCoreOption() {
+        val json = JSONObject(HiddifySettingsPayload.vpn(
+            clashApiPort = 16756,
+            debug = false,
+            region = "ir",
+            defaultProxy = "first",
+            blockQuic = false,
+            defaultOutbound = "direct",
+            strictProxyFilter = true,
+            networkBonding = true,
+            independentDnsCache = false,
+            resolveDestination = false,
+            strictRoute = false,
+            tunImplementation = "gvisor",
+            mtu = 1400,
+            routeExcludeAddress = listOf("10.0.0.0/8"),
+            findProcess = true,
+            logLevel = "info",
+            enableTlsFragment = true,
+            fragmentPackets = "sni",
+            fragmentSize = "20-80",
+            fragmentSleep = "10-30",
+            fragmentMaxDelayMs = 120,
+            mixedSniCase = true,
+            spoofSni = "example.com",
+            spoofMethod = "fake-ttl",
+            spoofTtl = 3
+        ))
+        assertEquals("ir", json.getString("region"))
+        assertEquals("first", json.getString("default-proxy"))
+        assertFalse(json.getBoolean("block-quic"))
+        assertEquals("direct", json.getString("default-outbound"))
+        assertTrue(json.getBoolean("strict-proxy-filter"))
+        assertTrue(json.getBoolean("network-bonding"))
+        assertFalse(json.getBoolean("independent-dns-cache"))
+        assertFalse(json.getBoolean("resolve-destination"))
+        assertFalse(json.getBoolean("strict-route"))
+        assertEquals("gvisor", json.getString("tun-implementation"))
+        assertEquals(1400, json.getInt("mtu"))
+        assertEquals("10.0.0.0/8", json.getJSONArray("route-exclude-address").getString(0))
+        assertTrue(json.getBoolean("find-process"))
+        assertEquals("info", json.getString("log-level"))
+        val tls = json.getJSONObject("tls-tricks")
+        assertTrue(tls.getBoolean("enable-fragment"))
+        assertEquals("sni", tls.getString("fragment-packets"))
+        assertEquals("20-80", tls.getString("fragment-size"))
+        assertEquals("10-30", tls.getString("fragment-sleep"))
+        assertEquals(120, tls.getInt("fragment-max-delay"))
+        assertTrue(tls.getBoolean("mixed-sni-case"))
+        assertEquals("example.com", tls.getString("spoof-sni"))
+        assertEquals("fake-ttl", tls.getString("spoof-method"))
+        assertEquals(3, tls.getInt("spoof-ttl"))
+        assertFalse("Padding is intentionally disabled because the pinned Core does not apply it", tls.getBoolean("enable-padding"))
+    }
+
 }

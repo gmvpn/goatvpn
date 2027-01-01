@@ -22,7 +22,7 @@ class HiddifySettingsPayloadTest {
                 directDnsDomainStrategy = "prefer_ipv4",
                 enableFakeDns = true
             )
-        ).getJSONObject("settings")
+        )
 
         assertEquals("prefer_ipv6", payload.getString("ipv6-mode"))
         assertEquals("https://dns.google/dns-query", payload.getString("remote-dns-address"))
