@@ -1,0 +1,219 @@
+name: GoatVPN Public Update Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version_code:
+        description: "New monotonically increasing Android versionCode"
+        required: true
+        type: string
+      version_name:
+        description: "User-visible versionName, for example 1.1.0"
+        required: true
+        type: string
+      mandatory:
+        description: "Require users to install this update before connecting"
+        required: true
+        type: choice
+        options:
+          - "false"
+          - "true"
+      release_notes:
+        description: "Short English release notes"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: goatvpn-public-update-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout update-test source
+        uses: actions/checkout@v4
+        with:
+          ref: update-test
+
+      - name: Checkout pinned Hiddify Core
+        uses: actions/checkout@v4
+        with:
+          repository: hiddify/hiddify-core
+          ref: ee3bb22b663f6c665ed961e4c03bd2ed3a6019b2
+          path: hiddify-core
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Checkout canonical protocol fixtures
+        uses: actions/checkout@v4
+        with:
+          repository: gmvpn/gmvpn-engine
+          ref: 1f041e8f1b369ba2e0a2ffa02451ce04985eb8a1
+          path: shared-engine
+
+      - name: Validate release version is newer than public version
+        env:
+          RELEASE_VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          if curl -fsSL "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/update.json" -o /tmp/current-update.json; then
+            CURRENT_CODE="$(jq -r '.versionCode' /tmp/current-update.json)"
+          else
+            CURRENT_CODE=0
+          fi
+          if [ "$RELEASE_VERSION_CODE" -le "$CURRENT_CODE" ]; then
+            echo "versionCode must be greater than current public versionCode=$CURRENT_CODE"
+            exit 1
+          fi
+
+      - name: Verify protocol fixtures
+        run: |
+          set -euo pipefail
+          cmp shared-engine/fixtures/protocol-uris.json gm-engine/src/test/resources/protocol-uris.json
+          cmp shared-engine/fixtures/protocol-uris.json probe/src/test/resources/protocol-uris.json
+          cmp shared-engine/fixtures/extended-protocol-matrix.json gm-engine/src/test/resources/extended-protocol-matrix.json
+          cmp shared-engine/fixtures/extended-protocol-matrix.json probe/src/test/resources/extended-protocol-matrix.json
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.5"
+          cache: false
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
+
+      - name: Install Android platform and NDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0" "ndk;28.2.13676358"
+
+      - name: Build pinned Hiddify Core AAR
+        env:
+          GOTOOLCHAIN: local
+        run: |
+          set -euo pipefail
+          test "$(git -C hiddify-core rev-parse HEAD)" = "ee3bb22b663f6c665ed961e4c03bd2ed3a6019b2"
+          test -f hiddify-core/platform/ffi/ffi.json
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          python3 tools/hiddify-core/apply-runtime-options.py
+          make -C hiddify-core test
+          make -C hiddify-core android
+          test -s hiddify-core/bin/hiddify-core.aar
+          mkdir -p app/libs
+          cp hiddify-core/bin/hiddify-core.aar app/libs/hiddify-core.aar
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare stable Release signing key
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$ANDROID_KEYSTORE_BASE64"
+          test -n "$ANDROID_KEYSTORE_PASSWORD"
+          test -n "$ANDROID_KEY_ALIAS"
+          test -n "$ANDROID_KEY_PASSWORD"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/goatvpn-release.jks"
+          test -s "$RUNNER_TEMP/goatvpn-release.jks"
+          echo "ANDROID_KEYSTORE_PATH=$RUNNER_TEMP/goatvpn-release.jks" >> "$GITHUB_ENV"
+
+      - name: Run unit tests
+        run: |
+          chmod +x ./gradlew
+          ./gradlew --no-daemon :gm-engine:testDebugUnitTest :app:testDebugUnitTest
+
+      - name: Build signed GoatVPN release APK
+        env:
+          ANDROID_KEYSTORE_PATH: ${{ env.ANDROID_KEYSTORE_PATH }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew --no-daemon :app:assembleRelease \
+            -PgoatvpnVersionCode="${{ inputs.version_code }}" \
+            -PgoatvpnVersionName="${{ inputs.version_name }}"
+
+      - name: Verify signed APK and Hiddify runtime
+        run: |
+          set -euo pipefail
+          APK="app/build/outputs/apk/release/app-release.apk"
+          unzip -l "$APK" | grep -F 'lib/arm64-v8a/libhiddifycore.so'
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort | tail -n 1)"
+          "$APKSIGNER" verify --print-certs "$APK" | tee /tmp/release-cert.txt
+          grep -q 'Signer #1 certificate SHA-256 digest' /tmp/release-cert.txt
+          sha256sum "$APK" | tee /tmp/apk-sha256.txt
+          test "$(stat -c%s "$APK")" -lt 95000000
+
+      - name: Upload release APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: goatvpn-public-release-${{ inputs.version_name }}
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish APK and update manifest to public update repository
+        uses: actions/github-script@v7
+        env:
+          RELEASE_VERSION_CODE: ${{ inputs.version_code }}
+          RELEASE_VERSION_NAME: ${{ inputs.version_name }}
+          RELEASE_MANDATORY: ${{ inputs.mandatory }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          APK_PATH: app/build/outputs/apk/release/app-release.apk
+        with:
+          github-token: ${{ secrets.UPDATE_REPO_TOKEN }}
+          script: |
+            const fs = require('fs');
+            const crypto = require('crypto');
+            const owner = 'gmvpn';
+            const repo = '-goatvpn-updates';
+            const apkPath = process.env.APK_PATH;
+            const apk = fs.readFileSync(apkPath);
+            const sha256 = crypto.createHash('sha256').update(apk).digest('hex');
+            const versionCode = Number(process.env.RELEASE_VERSION_CODE);
+            const versionName = process.env.RELEASE_VERSION_NAME;
+            const mandatory = process.env.RELEASE_MANDATORY === 'true';
+            const downloadUrl = `https://raw.githubusercontent.com/${owner}/${repo}/main/GoatVPN.apk?v=${versionCode}`;
+            async function putFile(path, content, message) {
+              let sha;
+              try {
+                const existing = await github.rest.repos.getContent({ owner, repo, path, ref: 'main' });
+                if (!Array.isArray(existing.data)) sha = existing.data.sha;
+              } catch (error) {
+                if (error.status !== 404) throw error;
+              }
+              return github.rest.repos.createOrUpdateFileContents({
+                owner, repo, path, message, content, ...(sha ? { sha } : {})
+              });
+            }
+            await putFile('GoatVPN.apk', apk.toString('base64'),
+              `Publish GoatVPN ${versionName} APK`);
+            const manifest = {
+              versionCode,
+              versionName,
+              mandatory,
+              sha256,
+              downloadUrl,
+              releaseNotes: process.env.RELEASE_NOTES || '',
+              publishedAt: new Date().toISOString()
+            };
+            await putFile('update.json', Buffer.from(JSON.stringify(manifest, null, 2)).toString('base64'),
+              `Publish GoatVPN update manifest ${versionName}`);
+            core.notice(`Published GoatVPN ${versionName} (versionCode ${versionCode}); mandatory=${mandatory}; sha256=${sha256}`);
