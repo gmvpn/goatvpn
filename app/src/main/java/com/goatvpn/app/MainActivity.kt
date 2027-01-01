@@ -1204,7 +1204,7 @@ fun HomeScreen(
         Spacer(modifier = Modifier.weight(1f))
 
         Text(
-            "GOATVPN  •  VERSION 1.0",
+            "GOATVPN  •  VERSION ${BuildConfig.VERSION_NAME}",
             fontSize = 10.sp,
             letterSpacing = 1.sp,
             color = MaterialTheme.colorScheme.onSurfaceVariant
