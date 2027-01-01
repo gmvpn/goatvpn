@@ -2,5 +2,5 @@
   "versionCode": 2,
   "versionName": "1.0.0",
   "mandatory": false,
-  "releaseNotes": "Fix Hiddify UrlTest unavailable-delay handling, reduce redundant scheduler diagnostics, and verify APK signatures across apksigner output formats."
+  "releaseNotes": "Fix Hiddify UrlTest unavailable-delay handling, reduce redundant scheduler diagnostics, and support the signed APK size within GitHub's file limit."
 }
