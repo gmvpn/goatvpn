@@ -46,10 +46,15 @@ internal object AppUpdateManager {
     private const val KEY_MANDATORY = "update_mandatory"
     private const val MANIFEST_URL =
         "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/update.json"
-    private val http = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .callTimeout(25, TimeUnit.SECONDS)
+    private val manifestHttp = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .build()
+    private val downloadHttp = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.MINUTES)
         .build()
 
     fun isMandatoryUpdate(context: Context): Boolean {
@@ -69,7 +74,7 @@ internal object AppUpdateManager {
         val request = Request.Builder().url(MANIFEST_URL)
             .header("Cache-Control", "no-cache")
             .build()
-        http.newCall(request).execute().use { response ->
+        manifestHttp.newCall(request).execute().use { response ->
             check(response.isSuccessful) { "Update manifest HTTP ${response.code}" }
             val body = response.body?.string() ?: error("Empty update manifest")
             val json = JSONObject(body)
@@ -132,7 +137,7 @@ internal object AppUpdateManager {
         withContext(Dispatchers.IO) {
             val request = Request.Builder().url(update.downloadUrl).build()
             val apk = File(context.cacheDir, "goatvpn-update.apk")
-            http.newCall(request).execute().use { response ->
+            downloadHttp.newCall(request).execute().use { response ->
                 check(response.isSuccessful) { "APK download HTTP ${response.code}" }
                 val body = response.body ?: error("Empty APK download")
                 body.byteStream().use { input ->
