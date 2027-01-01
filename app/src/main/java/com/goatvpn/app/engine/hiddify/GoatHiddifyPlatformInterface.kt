@@ -221,26 +221,30 @@ class GoatHiddifyPlatformInterface(
                 Log.w(TAG, "Removed GoatVPN itself from the per-app selection")
             }
 
-            // A non-empty app selection supersedes profile include/exclude rules.
-            // EXCLUDE is the product default; INCLUDE routes only selected apps.
-            if (selectedPackages.isNotEmpty()) {
-                if (perAppMode == "INCLUDE") {
-                    var allowedApplicationCount = 0
-                    selectedPackages.forEach { packageName ->
-                        runCatching { builder.addAllowedApplication(packageName) }
-                            .onSuccess { allowedApplicationCount++ }
-                            .onFailure { Log.w(TAG, "Ignoring unavailable included package: $packageName", it) }
-                    }
-                    check(allowedApplicationCount > 0) {
-                        "Per-app INCLUDE mode has no installed selected apps; refusing unrestricted VPN routing"
-                    }
-                } else {
-                    (selectedPackages + context.packageName).forEach { packageName ->
-                        runCatching { builder.addDisallowedApplication(packageName) }
-                            .onFailure { Log.w(TAG, "Ignoring unavailable excluded package: $packageName", it) }
-                    }
+            // User routing policy supersedes profile include/exclude rules.
+            // Android interprets an empty allowed-app list as all apps, so an
+            // empty INCLUDE selection must fail closed instead of widening scope.
+            check(perAppMode == "INCLUDE" || perAppMode == "EXCLUDE") {
+                "Unsupported per-app routing mode: $perAppMode"
+            }
+            if (perAppMode == "INCLUDE") {
+                check(selectedPackages.isNotEmpty()) {
+                    "Per-app INCLUDE mode has no selected apps; refusing unrestricted VPN routing"
                 }
-                Log.i(TAG, "Per-app routing applied mode=$perAppMode selected=${selectedPackages.size}")
+                var allowedApplicationCount = 0
+                selectedPackages.forEach { packageName ->
+                    runCatching { builder.addAllowedApplication(packageName) }
+                        .onSuccess { allowedApplicationCount++ }
+                        .onFailure { Log.w(TAG, "Ignoring unavailable included package: $packageName", it) }
+                }
+                check(allowedApplicationCount > 0) {
+                    "Per-app INCLUDE mode has no installed selected apps; refusing unrestricted VPN routing"
+                }
+            } else if (selectedPackages.isNotEmpty()) {
+                (selectedPackages + context.packageName).forEach { packageName ->
+                    runCatching { builder.addDisallowedApplication(packageName) }
+                        .onFailure { Log.w(TAG, "Ignoring unavailable excluded package: $packageName", it) }
+                }
             } else if (options.includePackage.isNotEmpty()) {
                 // Match Hiddify Android: the VPN app itself must never be added
                 // to the allowed list, otherwise its Core sockets can loop into TUN.
@@ -266,6 +270,7 @@ class GoatHiddifyPlatformInterface(
                         .onFailure { Log.w(TAG, "Ignoring unavailable profile exclude package: $packageName", it) }
                 }
             }
+            Log.i(TAG, "Per-app routing applied mode=$perAppMode selected=${selectedPackages.size}")
         }
 
         val systemProxyEnabled = context.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
