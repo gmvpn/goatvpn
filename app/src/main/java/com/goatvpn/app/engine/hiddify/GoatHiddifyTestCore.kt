@@ -111,6 +111,7 @@ internal class GoatHiddifyTestCore(
     @Volatile private var platform: GoatHiddifyPlatformInterface? = null
     @Volatile private var tempDirectory: File? = null
     @Volatile private var lifecycleRpc: HiddifyCoreLifecycleRpc? = null
+    @Volatile private var grpcListenAddress: String? = null
     @Volatile private var statusMonitorScope: CoroutineScope? = null
     @Volatile private var statusMonitorJob: Job? = null
     @Volatile private var statusStream: HiddifyCoreStatusStream? = null
@@ -183,6 +184,7 @@ internal class GoatHiddifyTestCore(
             mode = MODE_GRPC_BACKGROUND_INSECURE,
             listen = HiddifyGrpcEndpoint.listenAddress(grpcPort),
         )
+        grpcListenAddress = options.listen
         tempDirectory = File(options.tempDir)
         runCatching { coreRedirectStderr(java.io.File(options.workingDir, "stderr.log").absolutePath) }
             .onFailure { Log.w(TAG, "Unable to redirect Hiddify test Core stderr", it) }
@@ -220,6 +222,7 @@ internal class GoatHiddifyTestCore(
             val platformCloseOk = coreCloseOk && runCatching { platform?.close() }.isSuccess
             platform = null
             lifecycleRpc = null
+            grpcListenAddress = null
             setupComplete = false
             poisoned = !(monitorStopped && coreCloseOk && platformCloseOk)
             if (poisoned) {
@@ -235,6 +238,34 @@ internal class GoatHiddifyTestCore(
             }
             throw error
         }
+    }
+
+    private fun applyCurrentNetworkSettingsLocked() {
+        val listen = grpcListenAddress ?: error("Hiddify test Core gRPC endpoint is unavailable")
+        val networkSettings = GoatHiddifyNetworkSettings.load(app)
+        val settings = HiddifySettingsPayload.proxy(
+            mixedPort = mixedPort,
+            clashApiPort = clashApiPort,
+            debug = BuildConfig.DEBUG,
+            ipv6Mode = networkSettings.ipv6Mode,
+            remoteDnsAddress = networkSettings.remoteDnsAddress,
+            remoteDnsOnly = networkSettings.remoteDnsOnly,
+            remoteDnsDomainStrategy = networkSettings.remoteDnsDomainStrategy,
+            directDnsAddress = networkSettings.directDnsAddress,
+            directDnsDomainStrategy = networkSettings.directDnsDomainStrategy,
+            enableFakeDns = networkSettings.enableFakeDns,
+        )
+        HiddifyCoreSettingsRpc.apply(listen, settings)
+        DiagnosticLogger.record(
+            category = "ENGINE",
+            event = "HIDDIFY_TEST_CORE_NETWORK_SETTINGS_REFRESHED",
+            module = TAG,
+            fields = mapOf(
+                "ipv6Mode" to networkSettings.ipv6Mode,
+                "remoteDnsOnly" to networkSettings.remoteDnsOnly,
+                "fakeDns" to networkSettings.enableFakeDns
+            )
+        )
     }
 
     private fun startStatusMonitorLocked(rpc: HiddifyCoreLifecycleRpc) {
@@ -381,8 +412,10 @@ internal class GoatHiddifyTestCore(
             "Unable to bind isolated Hiddify test process to selected physical Network"
         }
         boundNetworkHandle = network.networkHandle
+        val coreWasAlreadySetup = setupComplete
         try {
             setupLocked()
+            if (coreWasAlreadySetup) applyCurrentNetworkSettingsLocked()
         } catch (error: Throwable) {
             connectivityManager.bindProcessToNetwork(null)
             throw error
@@ -611,6 +644,7 @@ internal class GoatHiddifyTestCore(
                 runCatching { clearCoreStoppedListener() }
                 platform = null
                 lifecycleRpc = null
+            grpcListenAddress = null
                 setupComplete = false
                 currentProfileSha256 = null
                 currentConfigPath = null
@@ -842,6 +876,7 @@ internal class GoatHiddifyTestCore(
             runCatching { clearCoreStoppedListener() }
             platform = null
             lifecycleRpc = null
+            grpcListenAddress = null
             activeSession = false
             setupComplete = false
             currentConfigPath?.let { runCatching { File(it).delete() } }

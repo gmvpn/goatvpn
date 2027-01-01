@@ -71,7 +71,7 @@ internal class GoatHiddifyEngineSession(
                 val preferences = appContext.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
                 val systemProxyEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                     preferences.getBoolean("system_proxy_enabled", false)
-                val networkSettings = GoatHiddifyNetworkSettings.load(preferences)
+                val networkSettings = GoatHiddifyNetworkSettings.load(appContext)
                 runtime.setup(
                     setupOptions,
                     HiddifySettingsPayload.vpn(
@@ -149,7 +149,7 @@ internal class GoatHiddifyEngineSession(
         check(selectedConfigId != null && startCallReturned) { "Hiddify session is not started" }
         val systemProxyEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
             preferences.getBoolean("system_proxy_enabled", false)
-        val networkSettings = GoatHiddifyNetworkSettings.load(preferences)
+        val networkSettings = GoatHiddifyNetworkSettings.load(appContext)
         runtime.applySettings(
             HiddifySettingsPayload.vpn(
                 clashApiPort = 16756,

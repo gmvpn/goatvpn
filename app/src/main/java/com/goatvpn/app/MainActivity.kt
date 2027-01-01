@@ -1455,7 +1455,7 @@ private fun NetworkSettingsDialog(
                         directDnsAddress = directDnsAddress.trim(),
                         directDnsDomainStrategy = directDnsStrategy,
                         enableFakeDns = fakeDns
-                    ).save(preferences)
+                    ).save(context, preferences)
                 }.onSuccess { onSave() }
                     .onFailure {
                         Toast.makeText(context, "Invalid network settings: ${it.message}", Toast.LENGTH_LONG).show()
