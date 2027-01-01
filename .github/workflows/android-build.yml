@@ -117,9 +117,18 @@ jobs:
         run: |
           set -euo pipefail
           HTTP_CODE="$(curl -sS -L --retry 3 --retry-all-errors -o /tmp/update.json -w '%{http_code}' "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/update.json")"
-          test "$HTTP_CODE" = "200" || { echo "Cannot read public update manifest (HTTP $HTTP_CODE); refusing unsafe fallback version."; exit 1; }
-          CODE="$(jq -er '.versionCode | select(type == "number" and . > 0)' /tmp/update.json)"
-          NAME="$(jq -er '.versionName | select(type == "string" and length > 0)' /tmp/update.json)"
+          if [ "$HTTP_CODE" = "200" ]; then
+            CODE="$(jq -er '.versionCode | select(type == "number" and . > 0)' /tmp/update.json)"
+            NAME="$(jq -er '.versionName | select(type == "string" and length > 0)' /tmp/update.json)"
+          elif [ "$HTTP_CODE" = "404" ]; then
+            # The public repository has no release yet; use the app's Gradle base version.
+            CODE="1"
+            NAME="1.0"
+            echo "No public release manifest exists yet; using the initial test version."
+          else
+            echo "Cannot read public update manifest (HTTP $HTTP_CODE); refusing unsafe fallback version."
+            exit 1
+          fi
           echo "GOATVPN_TEST_VERSION_CODE=$CODE" >> "$GITHUB_ENV"
           echo "GOATVPN_TEST_VERSION_NAME=$NAME-test" >> "$GITHUB_ENV"
           echo "Test build will retain public versionCode=$CODE"

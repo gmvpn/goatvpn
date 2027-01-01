@@ -132,8 +132,17 @@ jobs:
             exit 1
           fi
           HTTP_CODE="$(curl -sS -L --retry 3 --retry-all-errors -o /tmp/current-update.json -w '%{http_code}' "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/update.json")"
-          test "$HTTP_CODE" = "200" || { echo "Cannot read public manifest (HTTP $HTTP_CODE); refusing to assume versionCode=0."; exit 1; }
-          CURRENT_CODE="$(jq -er '.versionCode | select(type == "number" and . > 0)' /tmp/current-update.json)"
+          if [ "$HTTP_CODE" = "200" ]; then
+            CURRENT_CODE="$(jq -er '.versionCode | select(type == "number" and . > 0)' /tmp/current-update.json)"
+            echo "PUBLIC_RELEASE_EXISTS=true" >> "$GITHUB_ENV"
+          elif [ "$HTTP_CODE" = "404" ]; then
+            CURRENT_CODE=0
+            echo "PUBLIC_RELEASE_EXISTS=false" >> "$GITHUB_ENV"
+            echo "No public release exists yet; this is the initial publication."
+          else
+            echo "Cannot read public manifest (HTTP $HTTP_CODE); refusing to assume versionCode=0."
+            exit 1
+          fi
           if [ "$RELEASE_VERSION_CODE" -le "$CURRENT_CODE" ]; then
             echo "versionCode must be greater than current public versionCode=$CURRENT_CODE"
             exit 1
@@ -216,14 +225,18 @@ jobs:
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort | tail -n 1)"
           "$APKSIGNER" verify --print-certs "$APK" | tee /tmp/release-cert.txt
           grep -q 'Signer #1 certificate SHA-256 digest' /tmp/release-cert.txt
-          curl -fsSL --retry 3 --retry-all-errors "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/GoatVPN.apk" -o /tmp/current-public-goatvpn.apk
-          "$APKSIGNER" verify --print-certs /tmp/current-public-goatvpn.apk | tee /tmp/current-public-cert.txt
           NEW_CERT="$(grep -Eo '[A-Fa-f0-9]{64}' /tmp/release-cert.txt | head -n 1)"
-          OLD_CERT="$(grep -Eo '[A-Fa-f0-9]{64}' /tmp/current-public-cert.txt | head -n 1)"
-          test -n "$OLD_CERT" && test "$NEW_CERT" = "$OLD_CERT" || {
-            echo "Release signing certificate differs from the currently published APK."
-            exit 1
-          }
+          if [ "${PUBLIC_RELEASE_EXISTS:-false}" = "true" ]; then
+            curl -fsSL --retry 3 --retry-all-errors "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/GoatVPN.apk" -o /tmp/current-public-goatvpn.apk
+            "$APKSIGNER" verify --print-certs /tmp/current-public-goatvpn.apk | tee /tmp/current-public-cert.txt
+            OLD_CERT="$(grep -Eo '[A-Fa-f0-9]{64}' /tmp/current-public-cert.txt | head -n 1)"
+            test -n "$OLD_CERT" && test "$NEW_CERT" = "$OLD_CERT" || {
+              echo "Release signing certificate differs from the currently published APK."
+              exit 1
+            }
+          else
+            echo "First public release: no previous public APK exists for certificate comparison."
+          fi
           sha256sum "$APK" | tee /tmp/apk-sha256.txt
           test "$(stat -c%s "$APK")" -lt 95000000
 
