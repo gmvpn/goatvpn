@@ -1344,7 +1344,7 @@ private fun NetworkSettingsDialog(
     onSave: () -> Unit
 ) {
     val context = LocalContext.current
-    val initial = remember { GoatHiddifyNetworkSettings.load(preferences) }
+    val initial = remember { GoatHiddifyNetworkSettings.load(context) }
     var ipv6Mode by remember { mutableStateOf(initial.ipv6Mode) }
     var remoteDnsAddress by remember { mutableStateOf(initial.remoteDnsAddress) }
     var directDnsAddress by remember { mutableStateOf(initial.directDnsAddress) }

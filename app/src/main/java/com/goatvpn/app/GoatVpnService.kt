@@ -1709,8 +1709,9 @@ class GoatVpnService : VpnService() {
                     level = "WARN", module = "GoatVpnService",
                     fields = mapOf("connectionStarted" to connectionStarted, "activeIdPresent" to !configId.isNullOrBlank())
                 )
-                if (!connectionStarted) stopSelf(startId)
-                return if (connectionStarted) START_STICKY else START_NOT_STICKY
+                // Do not stop a service that may still be in STARTING; the saved
+                // settings will be used by the next successful Core setup.
+                return START_STICKY
             }
             serviceScope.launch(Dispatchers.IO) {
                 try {
