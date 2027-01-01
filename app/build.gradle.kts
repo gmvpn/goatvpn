@@ -16,6 +16,7 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildFeatures {
@@ -52,6 +53,8 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.12.0")
     ksp("androidx.room:room-compiler:2.8.3")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
     // Android's org.json stubs throw "Method ... not mocked" in local JVM tests.
     // Use the real JSON implementation for policy regression tests.
     testImplementation("org.json:json:20240303")

@@ -180,7 +180,11 @@ class GoatHiddifyPlatformInterface(
             .setMtu(options.mtu)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            builder.setMetered(false)
+            // Do not pin a metered bit at TUN creation: Android derives it from
+            // setUnderlyingNetworks(), which is updated on every Wi-Fi/cellular handover.
+            val underlyingMetered = isPreferredPhysicalNetworkMetered()
+            Log.i(TAG, "Hiddify VPN underlyingMetered=$underlyingMetered " +
+                "mode=ANDROID_INFER_FROM_UNDERLYING_NETWORK physicalNetwork=${preferredPhysicalNetwork()?.networkHandle}")
         }
 
         options.inet4Address.forEach { builder.addAddress(it.address, it.prefix) }
@@ -266,6 +270,11 @@ class GoatHiddifyPlatformInterface(
 
         val systemProxyEnabled = context.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
             .getBoolean("system_proxy_enabled", false)
+        if (systemProxyEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            check(options.httpProxyEnabled) {
+                "System proxy was requested but Hiddify Core did not enable the HTTP proxy listener"
+            }
+        }
         if (options.httpProxyEnabled && systemProxyEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setHttpProxy(
                 android.net.ProxyInfo.buildDirectProxy(
@@ -327,10 +336,40 @@ class GoatHiddifyPlatformInterface(
     // Non-VPN test runtimes have no VpnService and do not own a TUN.
     override fun autoDetectInterfaceControl(fd: Int) {
         val service = vpnService ?: return
-        val protected = service.protect(fd)
-        if (!protected) {
-            Log.e(TAG, "Unable to protect Hiddify Core socket fd=$fd")
+        check(service.protect(fd)) {
+            val message = "Unable to protect Hiddify Core socket fd=$fd; refusing an unprotected socket that could loop into TUN"
+            Log.e(TAG, message)
+            message
         }
+    }
+
+    /** Resolver for Core-only bootstrap lookups; application DNS remains remote-only. */
+    fun directDnsAddress(): String {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        val network = preferredPhysicalNetwork()?.takeIf(::isUsablePhysicalNetworkForDns)
+            ?: manager.allNetworks.firstOrNull(::isUsablePhysicalNetworkForDns)
+        val resolver = network?.let { runCatching { manager.getLinkProperties(it)?.dnsServers }.getOrNull() }
+            ?.firstOrNull { it is java.net.Inet4Address && !it.isLoopbackAddress }
+        val host = resolver?.hostAddress ?: "1.1.1.1"
+        return "udp://$host"
+    }
+
+    private fun isPreferredPhysicalNetworkMetered(): Boolean {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        val network = preferredPhysicalNetwork()?.takeIf(::isUsablePhysicalNetworkForDns)
+            ?: manager.allNetworks.firstOrNull(::isUsablePhysicalNetworkForDns)
+            ?: return true // Unknown is treated as metered, never as unlimited.
+        val capabilities = runCatching { manager.getNetworkCapabilities(network) }.getOrNull()
+            ?: return true
+        return !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    private fun isUsablePhysicalNetworkForDns(network: Network): Boolean {
+        val manager = context.getSystemService(ConnectivityManager::class.java)
+        val capabilities = runCatching { manager.getNetworkCapabilities(network) }.getOrNull() ?: return false
+        return capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
+            !capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
     }
 
     override fun getInterfaces(): List<CoreNetworkInterface> {

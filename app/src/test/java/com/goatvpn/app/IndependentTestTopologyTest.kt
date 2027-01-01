@@ -216,6 +216,30 @@ class IndependentTestTopologyTest {
     }
 
     @Test
+    fun remoteWorkerProcessDeathIsNeverReturnedToTheReusablePoolWithoutConfirmedShutdown() = runBlocking {
+        val dead = object : FakeWorker("REVERSE") {
+            override suspend fun test(request: IndependentTestTopology.TestRequest): IndependentTestTopology.TestOutcome {
+                throw IllegalStateException("REMOTE_PROCESS_DIED")
+            }
+            override suspend fun shutdown(): Boolean = false
+        }
+        val topology = IndependentTestTopology(
+            activeVpnTest = { error("not used") },
+            activeRecoveryWorker = FakeWorker("ACTIVE_RECOVERY"),
+            reverseWorker = dead,
+            workers = listOf(FakeWorker("A"), FakeWorker("B"), FakeWorker("C"))
+        )
+        val first = topology.runReverse(request("process-death"))
+        assertEquals("INCONCLUSIVE", first.status)
+        assertEquals(IndependentTestTopology.WorkerState.POISONED,
+            topology.workerStateSnapshot()["REVERSE"])
+        val second = runCatching { topology.runReverse(request("must-not-reuse")) }
+        assertTrue(second.isFailure)
+        assertEquals(IndependentTestTopology.WorkerState.POISONED,
+            topology.workerStateSnapshot()["REVERSE"])
+    }
+
+    @Test
     fun failedIdleShutdownPoisonsWorker() = runBlocking {
         val poisoned = object : FakeWorker("A") {
             override suspend fun shutdown(): Boolean = false

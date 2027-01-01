@@ -672,16 +672,14 @@ internal class GoatHiddifyTestCore(
                         val candidate = HiddifyOutboundSelection.selected(stream.responses.receive())
                         // URL-test timestamps distinguish a fresh result even when the
                         // measured delay is identical to the cached result.
-                        if (candidate != null &&
-                            (initialInfo == null ||
-                                candidate.url_test_time != initialInfo.url_test_time ||
-                                candidate.url_test_delay != initialInfo.url_test_delay ||
-                                candidate.error != initialInfo.error)
-                        ) return@withTimeoutOrNull candidate
+                        if (HiddifyOutboundSelection.isFresh(initialInfo, candidate)) {
+                            return@withTimeoutOrNull candidate
+                        }
                     }
                     null
                 }
-                val selected = updatedInfo ?: initialInfo
+                // A cached pre-request result must never be promoted to a fresh health verdict.
+                val selected = updatedInfo
                 OfficialOutboundUrlTestResult(
                     requestAccepted = true,
                     outboundTag = selected?.tag,

@@ -2,6 +2,7 @@ package com.goatvpn.app.engine.hiddify
 
 import android.content.Context
 import android.util.Log
+import android.os.Build
 import com.goatvpn.app.data.ConfigEntity
 import com.goatvpn.app.BuildConfig
 import com.goatvpn.app.DiagnosticLogger
@@ -65,9 +66,18 @@ internal class GoatHiddifyEngineSession(
                     mode = GoatHiddifySetupOptions.MODE_GRPC_BACKGROUND_INSECURE,
                     listen = HiddifyGrpcEndpoint.listenAddress(grpcPort),
                 )
+                val preferences = appContext.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
+                val systemProxyEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                    preferences.getBoolean("system_proxy_enabled", false)
+                val directDnsAddress = platform.directDnsAddress()
                 runtime.setup(
                     setupOptions,
-                    HiddifySettingsPayload.vpn(clashApiPort = 16756, debug = BuildConfig.DEBUG),
+                    HiddifySettingsPayload.vpn(
+                        clashApiPort = 16756,
+                        debug = BuildConfig.DEBUG,
+                        systemProxyEnabled = systemProxyEnabled,
+                        directDnsAddress = directDnsAddress,
+                    ),
                 )
                 runtime.start(profile)
                 selectedConfigId = profile.configId

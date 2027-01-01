@@ -12,6 +12,7 @@ class HiddifySettingsPayloadTest {
         val json = JSONObject(HiddifySettingsPayload.vpn(clashApiPort = 16756, debug = false))
         assertEquals("tcp://8.8.8.8", json.getString("remote-dns-address"))
         assertEquals("udp://1.1.1.1", json.getString("direct-dns-address"))
+        assertTrue("VPN app DNS must use the remote resolver; direct DNS is bootstrap-only", json.getBoolean("remote-dns-only"))
         assertEquals("ipv4_only", json.getString("ipv6-mode"))
         assertTrue(json.getBoolean("block-quic"))
         assertEquals("", json.getString("unowned-tun"))
@@ -23,6 +24,19 @@ class HiddifySettingsPayloadTest {
         assertFalse(json.getBoolean("set-system-proxy"))
         assertEquals(16756, json.getInt("clash-api-port"))
         assertEquals("warn", json.getString("log-level"))
+    }
+
+    @Test
+    fun vpnPayloadHonorsSystemProxyAndPhysicalBootstrapDns() {
+        val json = JSONObject(HiddifySettingsPayload.vpn(
+            clashApiPort = 16756,
+            debug = false,
+            systemProxyEnabled = true,
+            directDnsAddress = "udp://192.0.2.53",
+        ))
+        assertTrue(json.getBoolean("set-system-proxy"))
+        assertTrue(json.getBoolean("remote-dns-only"))
+        assertEquals("udp://192.0.2.53", json.getString("direct-dns-address"))
     }
 
     @Test

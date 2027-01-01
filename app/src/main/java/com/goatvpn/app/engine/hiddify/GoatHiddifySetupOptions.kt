@@ -13,13 +13,12 @@ import java.io.File
  * select GRPC_BACKGROUND_INSECURE and a loopback listener for settings RPC.
  */
 internal object GoatHiddifySetupOptions {
-    const val MODE_OLD = 0
     const val MODE_GRPC_BACKGROUND_INSECURE = 4
 
     fun create(
         context: Context,
         storageNamespace: String? = null,
-        mode: Int = MODE_OLD,
+        mode: Int,
         listen: String = "",
     ): SetupOptions {
         val appContext = context.applicationContext

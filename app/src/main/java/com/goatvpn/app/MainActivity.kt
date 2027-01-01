@@ -239,17 +239,26 @@ fun GoatVPNApp() {
                     selectedPackages = selectedPackages,
                     mode = perAppMode,
                     onModeChange = { mode ->
+                        // Commit mode together with the package selection on Save.
                         perAppMode = mode
-                        preferences.edit().putString("per_app_mode", mode).apply()
                     },
                     onSelectionSave = { newSelection ->
                         val committedSelection = newSelection
                             .filterNot { it == context.packageName }
                             .toSet()
                         preferences.edit()
+                            .putString("per_app_mode", perAppMode)
                             .putStringSet("selected_apps", committedSelection)
                             .apply()
                         selectedPackages = committedSelection
+                        if (GoatVpnService.isVpnServiceActive()) {
+                            ContextCompat.startForegroundService(
+                                context,
+                                Intent(context, GoatVpnService::class.java)
+                                    .setAction(GoatVpnService.ACTION_REAPPLY_TUN_SETTINGS)
+                                    .putExtra("reason", "PER_APP_ROUTING_CHANGED")
+                            )
+                        }
                         showPerApp = false
                     },
                     onBack = {
@@ -269,6 +278,14 @@ fun GoatVPNApp() {
                     onSystemProxyChange = { enabled ->
                         systemProxyEnabled = enabled
                         preferences.edit().putBoolean("system_proxy_enabled", enabled).apply()
+                        if (GoatVpnService.isVpnServiceActive()) {
+                            ContextCompat.startForegroundService(
+                                context,
+                                Intent(context, GoatVpnService::class.java)
+                                    .setAction(GoatVpnService.ACTION_REAPPLY_TUN_SETTINGS)
+                                    .putExtra("reason", "SYSTEM_PROXY_SETTING_CHANGED")
+                            )
+                        }
                     },
                     onPerAppClick = {
                         showPerApp = true

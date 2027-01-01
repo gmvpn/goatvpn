@@ -37,6 +37,19 @@ class HiddifyOutboundSelectionTest {
     }
 
     @Test
+    fun urlTestResultMustChangeAfterRequestToBeFresh() {
+        val before = OutboundInfo(tag = "proxy-a", url_test_time = 100L, url_test_delay = 45)
+        assertEquals(false, HiddifyOutboundSelection.isFresh(before, before))
+        assertEquals(true, HiddifyOutboundSelection.isFresh(
+            before, OutboundInfo(tag = "proxy-a", url_test_time = 101L, url_test_delay = 45)
+        ))
+        assertEquals(true, HiddifyOutboundSelection.isFresh(
+            before, OutboundInfo(tag = "proxy-b", url_test_time = 100L, url_test_delay = 45)
+        ))
+        assertEquals(false, HiddifyOutboundSelection.isFresh(before, null))
+    }
+
+    @Test
     fun returnsNullWhenNoRootOrSelectedOutboundIsAvailable() {
         val snapshot = OutboundGroupList(
             items = listOf(OutboundGroup(tag = "select", selected = "", items = emptyList())),

@@ -8,7 +8,12 @@ import org.json.JSONObject
  * are layered on top; settings not exposed by GoatVPN are not user-overridable.
  */
 object HiddifySettingsPayload {
-    private fun common(clashApiPort: Int, debug: Boolean): JSONObject {
+    private fun common(
+        clashApiPort: Int,
+        debug: Boolean,
+        directDnsAddress: String = "udp://1.1.1.1",
+        remoteDnsOnly: Boolean = false,
+    ): JSONObject {
         require(clashApiPort in 1..65535)
         return JSONObject()
             .put("region", "other")
@@ -19,8 +24,8 @@ object HiddifySettingsPayload {
             .put("network-bonding", false)
             .put("ipv6-mode", "ipv4_only")
             .put("remote-dns-address", "tcp://8.8.8.8")
-            .put("remote-dns-only", false)
-            .put("direct-dns-address", "udp://1.1.1.1")
+            .put("remote-dns-only", remoteDnsOnly)
+            .put("direct-dns-address", directDnsAddress)
             .put("independent-dns-cache", true)
             .put("enable-fake-dns", false)
             .put("connection-test-url", "http://captive.apple.com/hotspot-detect.html")
@@ -34,12 +39,17 @@ object HiddifySettingsPayload {
             .put("log-level", if (debug) "debug" else "warn")
     }
 
-    fun vpn(clashApiPort: Int, debug: Boolean): String =
-        common(clashApiPort, debug)
+    fun vpn(
+        clashApiPort: Int,
+        debug: Boolean,
+        systemProxyEnabled: Boolean = false,
+        directDnsAddress: String = "udp://1.1.1.1",
+    ): String =
+        common(clashApiPort, debug, directDnsAddress = directDnsAddress, remoteDnsOnly = true)
             .put("enable-tun", true)
             .put("mixed-port", 0)
             .put("enable-mixed-port", false)
-            .put("set-system-proxy", false)
+            .put("set-system-proxy", systemProxyEnabled)
             .put("strict-route", true)
             .put("tun-implementation", "sing15")
             .put("mtu", 9000)

@@ -14,6 +14,16 @@ import com.hiddify.core.api.v2.hcore.OutboundInfo
 object HiddifyOutboundSelection {
     const val ROOT_SELECTOR_TAG = "select"
 
+    /** True only when the stream reports a result different from the snapshot read before UrlTestActive. */
+    fun isFresh(previous: OutboundInfo?, candidate: OutboundInfo?): Boolean {
+        if (candidate == null) return false
+        if (previous == null) return true
+        return candidate.tag != previous.tag ||
+            candidate.url_test_time != previous.url_test_time ||
+            candidate.url_test_delay != previous.url_test_delay ||
+            candidate.error != previous.error
+    }
+
     fun selected(
         snapshot: OutboundGroupList,
         rootSelectorTag: String = ROOT_SELECTOR_TAG,

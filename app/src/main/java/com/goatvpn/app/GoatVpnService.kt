@@ -55,6 +55,7 @@ class GoatVpnService : VpnService() {
         const val ACTION_VPN_STATUS = "com.goatvpn.app.VPN_STATUS"
         const val EXTRA_STATUS = "status"
         const val ACTION_STOP_VPN = "com.goatvpn.app.ACTION_STOP_VPN"
+        const val ACTION_REAPPLY_TUN_SETTINGS = "com.goatvpn.app.ACTION_REAPPLY_TUN_SETTINGS"
 
         const val STATUS_STARTING = "STARTING"
         const val STATUS_CORE_RUNNING = "CORE_RUNNING"
@@ -88,6 +89,12 @@ class GoatVpnService : VpnService() {
         private var activeInstance: GoatVpnService? = null
 
         fun isVpnServiceActive(): Boolean = activeInstance != null
+
+        fun hasEstablishedHiddifyTunForDiagnostics(): Boolean =
+            activeInstance?.hiddifyPlatformInterface?.isTunEstablished == true
+
+        suspend fun verifyActiveTunnelForDiagnostics(): Boolean =
+            activeInstance?.awaitActiveTunnelReady(timeoutMs = 12_000L) == true
 
         fun protectSocket(fd: Int): Boolean {
             val instance = activeInstance
@@ -144,6 +151,8 @@ class GoatVpnService : VpnService() {
     private var lastTunTxBytes: Long? = null
 
     private var totalUsage = 0L
+    /** Last cumulative total observed from the current Core instance. */
+    private var lastCoreTotalBytes = 0L
     private var connectionStartTime = 0L
 
     private val healthTrafficMutex = Mutex()
@@ -1197,7 +1206,7 @@ class GoatVpnService : VpnService() {
                     updatedAt = System.currentTimeMillis()
                 )
             }
-            startStatsMonitoring()
+            startStatsMonitoring(preserveCoreCounters = hotReloadUsed)
             broadcastStatus(STATUS_CORE_RUNNING)
             DiagnosticLogger.record(
                 category = "SWITCH", event = "HIDDIFY_ACTIVE_SWITCH_SUCCEEDED",
@@ -1439,9 +1448,10 @@ class GoatVpnService : VpnService() {
         sendBroadcast(intent)
     }
 
-    private fun stopHiddifyTrafficMonitor() {
-        hiddifyTrafficMonitor?.stop()
-        hiddifyTrafficMonitor = null
+    private suspend fun stopHiddifyTrafficMonitor() {
+        val monitor = hiddifyTrafficMonitor ?: return
+        check(monitor.stopAndJoin()) { "Hiddify traffic monitor did not stop within its join deadline" }
+        if (hiddifyTrafficMonitor === monitor) hiddifyTrafficMonitor = null
     }
 
     private fun stopHiddifyCoreSafely(): Boolean = runBlocking {
@@ -1457,7 +1467,60 @@ class GoatVpnService : VpnService() {
         }
     }
 
-    private fun startStatsMonitoring() {
+    /** Rebuild the Hiddify-owned TUN so Android can apply changed per-app/proxy rules. */
+    private suspend fun reapplyTunSettings(reason: String) = configSwitchMutex.withLock {
+        val config = activeConfig
+        val session = hiddifyEngineSession
+        val adapter = hiddifyPlatformInterface
+        if (!connectionStarted || config == null || session == null || adapter == null) {
+            DiagnosticLogger.record(category = "VPN", event = "TUN_SETTINGS_REAPPLY_SKIPPED",
+                module = "GoatVpnService", fields = mapOf("reason" to reason,
+                    "connected" to connectionStarted, "hasConfig" to (config != null),
+                    "hasSession" to (session != null), "hasAdapter" to (adapter != null)))
+            return@withLock
+        }
+        val activeId = config.id
+        DiagnosticLogger.record(category = "VPN", event = "TUN_SETTINGS_REAPPLY_BEGIN",
+            module = "GoatVpnService", fields = mapOf("reason" to reason, "activeId" to activeId))
+        try {
+            stopHiddifyTrafficMonitor()
+            session.stopAndClose()
+            check(!adapter.isTunEstablished) { "Old Hiddify TUN remained open during settings reapply" }
+            hiddifyCoreStoppedByCallback = false
+            session.start(config)
+            check(adapter.isTunEstablished) { "Hiddify did not establish a TUN after settings reapply" }
+            delay(500L)
+            check(verifyActiveCoreDataPlane(activeId)) { "Active data-plane verification failed after settings reapply" }
+            startStatsMonitoring()
+            broadcastStatus(STATUS_CORE_RUNNING)
+            DiagnosticLogger.record(category = "VPN", event = "TUN_SETTINGS_REAPPLY_SUCCEEDED",
+                module = "GoatVpnService", fields = mapOf("reason" to reason, "activeId" to activeId,
+                    "tunEstablished" to adapter.isTunEstablished))
+        } catch (cancelled: CancellationException) {
+            // Service teardown owns the partially applied Core; do not resurrect it here.
+            throw cancelled
+        } catch (error: Throwable) {
+            DiagnosticLogger.error(category = "VPN", event = "TUN_SETTINGS_REAPPLY_FAILED",
+                module = "GoatVpnService", error = error,
+                fields = mapOf("reason" to reason, "activeId" to activeId))
+            val restored = runCatching {
+                if (session.currentProfileId() != null || adapter.isTunEstablished) session.stopAndClose()
+                hiddifyCoreStoppedByCallback = false
+                session.start(config)
+                check(adapter.isTunEstablished)
+                delay(500L)
+                check(verifyActiveCoreDataPlane(activeId))
+                startStatsMonitoring()
+                true
+            }.getOrDefault(false)
+            broadcastStatus(if (restored) STATUS_CORE_RUNNING else STATUS_STOP_FAILED)
+            DiagnosticLogger.record(category = "VPN", event = "TUN_SETTINGS_REAPPLY_ROLLBACK",
+                level = if (restored) "WARN" else "ERROR", module = "GoatVpnService",
+                fields = mapOf("reason" to reason, "activeId" to activeId, "restored" to restored))
+        }
+    }
+
+    private suspend fun startStatsMonitoring(preserveCoreCounters: Boolean = false) {
         statsJob?.cancel()
         statsJob = null
         stopHiddifyTrafficMonitor()
@@ -1465,8 +1528,9 @@ class GoatVpnService : VpnService() {
         lastTxBytes = null
         lastTunRxBytes = null
         lastTunTxBytes = null
-        totalUsage = 0L
-        connectionStartTime = SystemClock.elapsedRealtime()
+        if (!preserveCoreCounters) lastCoreTotalBytes = 0L
+        // A profile switch is still the same VPN session: retain usage and duration.
+        if (connectionStartTime == 0L) connectionStartTime = SystemClock.elapsedRealtime()
         serviceScope.launch { resetHealthTrafficCounters() }
 
         val session = hiddifyEngineSession
@@ -1485,7 +1549,10 @@ class GoatVpnService : VpnService() {
             if (isHiddifyEngineActive()) {
                 synchronized(this) {
                     // Hiddify SystemInfo totals are cumulative bytes, not rates.
-                    totalUsage = stats.downloadTotalBytes + stats.uploadTotalBytes
+                    val coreTotal = stats.downloadTotalBytes + stats.uploadTotalBytes
+                    val delta = if (coreTotal >= lastCoreTotalBytes) coreTotal - lastCoreTotalBytes else coreTotal
+                    totalUsage += delta
+                    lastCoreTotalBytes = coreTotal
                 }
                 serviceScope.launch {
                     addHealthTraffic(
@@ -1599,6 +1666,19 @@ class GoatVpnService : VpnService() {
             NOTIFICATION_ID,
             notification
         )
+
+        if (intent?.action == ACTION_REAPPLY_TUN_SETTINGS) {
+            if (connectionStarted) {
+                val reason = intent.getStringExtra("reason") ?: "USER_ROUTING_SETTINGS_CHANGED"
+                ProcessTestGate.preemptAll("TUN_SETTINGS_REAPPLY")
+                broadcastStatus(STATUS_STARTING)
+                serviceScope.launch { reapplyTunSettings(reason) }
+            } else {
+                DiagnosticLogger.record(category = "VPN", event = "TUN_SETTINGS_REAPPLY_IGNORED",
+                    module = "GoatVpnService", fields = mapOf("reason" to "VPN_NOT_CONNECTED"))
+            }
+            return START_STICKY
+        }
 
         // A previous startup may have retained a native Core because shutdown
         // could not be confirmed. Never start a second Core/TUN over it; retry
@@ -2099,8 +2179,10 @@ class GoatVpnService : VpnService() {
         val coreStopped = if (teardownJobsStopped) {
             if (hiddifyEngineSession != null) {
                 runCatching {
-                    stopHiddifyTrafficMonitor()
-                    runBlocking { hiddifyEngineSession?.stopAndClose() }
+                    runBlocking {
+                        stopHiddifyTrafficMonitor()
+                        hiddifyEngineSession?.stopAndClose()
+                    }
                     hiddifyPlatformInterface?.isTunEstablished != true
                 }.onFailure { Log.e("GoatVPN", "HIDDIFY_DESTROY_STOP_FAILED", it) }
                     .getOrDefault(false).also { hiddifyCoreStoppedByCallback = it }
@@ -2152,8 +2234,8 @@ class GoatVpnService : VpnService() {
             "VPN service destroyed"
         )
 
-        stopPhysicalNetworkMonitor()
         if (coreStopped) {
+            stopPhysicalNetworkMonitor()
             // Only release the future Core adapter after the active native
             // engine has confirmed shutdown; it may own a TUN FD in later stages.
             hiddifyPlatformInterface?.close()

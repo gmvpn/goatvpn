@@ -2844,6 +2844,7 @@ open class XrayTestService : VpnService() {
                 if (testType.equals("REVERSE_LIGHT", ignoreCase = true)) {
                     val status = when {
                         officialOutboundResult == null || !officialOutboundResult.requestAccepted -> "INCONCLUSIVE"
+                        !officialOutboundResult.updatedAfterRequest -> "INCONCLUSIVE"
                         !officialOutboundResult.error.isNullOrBlank() -> "FAIL"
                         officialOutboundResult.delayMs == null || officialOutboundResult.delayMs <= 0L -> "INCONCLUSIVE"
                         else -> "PASS"
@@ -2853,7 +2854,9 @@ open class XrayTestService : VpnService() {
                         pingMs = officialOutboundResult?.delayMs?.toLong(),
                         directHealthy = true,
                         reason = officialOutboundResult?.error
-                            ?: if (status == "PASS") null else "HIDDIFY_CORE_URLTEST_NO_VALID_RESULT",
+                            ?: if (status == "PASS") null
+                            else if (officialOutboundResult?.updatedAfterRequest != true) "HIDDIFY_CORE_URLTEST_STALE_RESULT"
+                            else "HIDDIFY_CORE_URLTEST_NO_VALID_RESULT",
                         slowThresholdKbps = slowThresholdKbps
                     )
                 }

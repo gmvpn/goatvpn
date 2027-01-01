@@ -271,14 +271,12 @@ class ConfigRepository(context: Context) {
     private fun parseSubscriptionEntries(text: String): List<SubscriptionEntry> {
         val entries = mutableListOf<SubscriptionEntry>()
         val decodedText = SubscriptionTextNormalizer.decodePreservingContent(text)
-        decodedText.removePrefix("\uFEFF").lineSequence().forEachIndexed { index, rawLine ->
-            // Preserve every stored config character. CR is only the line-ending
-            // byte removed by lineSequence on CRLF feeds, not URI content.
-            val config = rawLine.removeSuffix("\r")
-            if (config.isBlank()) return@forEachIndexed
+        SubscriptionPayloadParser.split(decodedText).forEach { indexedConfig ->
+            val config = indexedConfig.value
+            if (config.isBlank()) return@forEach
             if (!isSupportedConfig(config)) {
-                Log.w(TAG, "SUBSCRIPTION_CONFIG_SKIPPED_UNSUPPORTED line=${index + 1}")
-                return@forEachIndexed
+                Log.w(TAG, "SUBSCRIPTION_CONFIG_SKIPPED_UNSUPPORTED line=${indexedConfig.index}")
+                return@forEach
             }
             val id = MessageDigest.getInstance("SHA-256")
                 .digest(config.toByteArray(Charsets.UTF_8))
@@ -289,7 +287,7 @@ class ConfigRepository(context: Context) {
                 id = id,
                 config = config,
                 protocol = requireNotNull(SubscriptionConfigClassifier.protocol(config)),
-                rank = index
+                rank = indexedConfig.index
             )
         }
         return entries.distinctBy { it.id }
@@ -1147,7 +1145,8 @@ class ConfigRepository(context: Context) {
                         testedAt = testedAt,
                         passed = false,
                         inconclusive = true,
-                        slowSpeed = measuredLowProxySpeed
+                        slowSpeed = measuredLowProxySpeed,
+                        countFailure = result.directHealthy == true
                     )
                     // With confirmed direct internet, INCONCLUSIVE is a failed
                     // config test for the failure streak. Offline attempts are
@@ -1265,7 +1264,8 @@ class ConfigRepository(context: Context) {
                     testedAt = testedAt,
                     passed = successful,
                     inconclusive = false,
-                    slowSpeed = measuredLowProxySpeed
+                    slowSpeed = measuredLowProxySpeed,
+                    countFailure = status == "FAIL"
                 )
 
                 if (!protectManagedRole) {

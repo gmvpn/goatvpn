@@ -6,10 +6,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class GoatHiddifySystemStats(
@@ -39,10 +41,11 @@ internal class GoatHiddifyTrafficMonitor(
 ) {
     private val running = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var monitorJob: Job? = null
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
-        scope.launch {
+        monitorJob = scope.launch {
             var reconnectDelayMs = MIN_RECONNECT_DELAY_MS
             while (isActive && running.get()) {
                 var stream: com.gmvpn.engine.hiddify.HiddifySystemInfoStream? = null
@@ -149,9 +152,20 @@ internal class GoatHiddifyTrafficMonitor(
         }
     }
 
-    fun stop() {
-        if (!running.compareAndSet(true, false)) return
-        scope.cancel()
+    /** Cancel the gRPC stream and wait until its finally block has released it. */
+    suspend fun stopAndJoin(timeoutMs: Long = 3_000L): Boolean {
+        running.set(false)
+        val job = monitorJob ?: return true
+        job.cancel()
+        val joined = withTimeoutOrNull(timeoutMs.coerceAtLeast(1L)) {
+            job.join()
+            true
+        } ?: false
+        if (joined) {
+            monitorJob = null
+            scope.cancel()
+        }
+        return joined
     }
 
     private companion object {

@@ -313,7 +313,8 @@ interface ConfigDao {
 
             consecutiveGeneralFailures = CASE
                 WHEN :passed = 1 THEN 0
-                ELSE consecutiveGeneralFailures + 1
+                WHEN :countFailure = 1 THEN consecutiveGeneralFailures + 1
+                ELSE consecutiveGeneralFailures
             END,
 
             consecutiveGeneralSlow = CASE
@@ -334,7 +335,8 @@ interface ConfigDao {
         testedAt: Long,
         passed: Boolean,
         inconclusive: Boolean,
-        slowSpeed: Boolean
+        slowSpeed: Boolean,
+        countFailure: Boolean
     )
 
     // Bootstrap probes update timing but never affect Local-General deletion streak.
