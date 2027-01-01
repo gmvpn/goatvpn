@@ -139,16 +139,13 @@ class DynamicResourcePressureController(context: Context) {
             Level.CONSTRAINED -> 1
             Level.CRITICAL -> 0
         }
-        val idleWorkerShutdownMs = when (next) {
-            Level.NORMAL -> 60_000L
-            Level.CONSTRAINED -> 15_000L
-            Level.CRITICAL -> 0L
-        }
-        val allowThreeWay = next == Level.NORMAL &&
-            available >= 820L * MIB && ratio >= 0.19 &&
-            pssBytes <= 480L * MIB &&
-            thermal < PowerManager.THERMAL_STATUS_MODERATE &&
-            cpuRatio < 0.78
+        // Do not terminate even idle Core workers as a reaction to memory
+        // pressure. Their normal idle lifecycle remains unchanged.
+        val idleWorkerShutdownMs = 60_000L
+        // Three-way is a requested role comparison, not disposable work.
+        // Pressure must not prevent its admission; the OS remains responsible
+        // for unavoidable process reclamation under true system-wide exhaustion.
+        val allowThreeWay = true
 
         return Snapshot(
             level = next, availableMemoryBytes = available, totalMemoryBytes = total,

@@ -2839,16 +2839,53 @@ open class XrayTestService : VpnService() {
                         "updatedAfterRequest" to (officialOutboundResult?.updatedAfterRequest == true)
                     )
                 )
-                stageSuccess("HIDDIFY_CORE_OFFICIAL_OUTBOUND_TEST", stepStart)
+                val officialOutboundStatus = GoatHiddifyTestCoreStatePolicy.officialOutboundStatus(
+                    requestAccepted = officialOutboundResult?.requestAccepted == true,
+                    updatedAfterRequest = officialOutboundResult?.updatedAfterRequest == true,
+                    delayMs = officialOutboundResult?.delayMs,
+                    error = officialOutboundResult?.error
+                )
+                DiagnosticLogger.record(
+                    category = "TEST",
+                    event = "HIDDIFY_OUTBOUND_VERDICT",
+                    level = when (officialOutboundStatus) {
+                        "PASS" -> "INFO"
+                        "FAIL" -> "ERROR"
+                        else -> "WARN"
+                    },
+                    module = "XrayTestService",
+                    message = officialOutboundResult?.error.orEmpty(),
+                    fields = mapOf(
+                        "testId" to testId,
+                        "testType" to testType,
+                        "status" to officialOutboundStatus,
+                        "requestAccepted" to (officialOutboundResult?.requestAccepted == true),
+                        "updatedAfterRequest" to (officialOutboundResult?.updatedAfterRequest == true),
+                        "delayMs" to officialOutboundResult?.delayMs,
+                        "localSocksListenerReady" to hiddifySession.socksReady,
+                        "listenerIsOutboundProof" to false
+                    )
+                )
+                if (officialOutboundStatus == "PASS") {
+                    stageSuccess("HIDDIFY_CORE_OFFICIAL_OUTBOUND_TEST", stepStart)
+                } else {
+                    logStageTime("HIDDIFY_CORE_OFFICIAL_OUTBOUND_TEST", officialOutboundStatus)
+                }
                 ensureTestNotCancelled()
 
-                if (testType.equals("REVERSE_LIGHT", ignoreCase = true)) {
-                    val status = GoatHiddifyTestCoreStatePolicy.reverseOutboundStatus(
-                        requestAccepted = officialOutboundResult?.requestAccepted == true,
-                        updatedAfterRequest = officialOutboundResult?.updatedAfterRequest == true,
-                        delayMs = officialOutboundResult?.delayMs,
-                        error = officialOutboundResult?.error
+                if (officialOutboundStatus == "FAIL" &&
+                    !testType.equals("REVERSE_LIGHT", ignoreCase = true)
+                ) {
+                    return TestOutcome(
+                        status = "FAIL",
+                        reason = "HIDDIFY_OFFICIAL_OUTBOUND_FAILED: " + (officialOutboundResult?.error ?: "No valid outbound result"),
+                        directHealthy = true,
+                        slowThresholdKbps = slowThresholdKbps
                     )
+                }
+
+                if (testType.equals("REVERSE_LIGHT", ignoreCase = true)) {
+                    val status = officialOutboundStatus
                     return TestOutcome(
                         status = status,
                         pingMs = officialOutboundResult?.delayMs?.toLong(),
@@ -2879,6 +2916,18 @@ open class XrayTestService : VpnService() {
             )
 
             stageSuccess("CREATE_SOCKS_PROXY", stepStart)
+            DiagnosticLogger.record(
+                category = "TEST",
+                event = "HIDDIFY_LOCAL_SOCKS_LISTENER_READY",
+                module = "XrayTestService",
+                fields = mapOf(
+                    "testId" to testId,
+                    "testType" to testType,
+                    "port" to port,
+                    "listenerReady" to hiddifySession.socksReady,
+                    "outboundVerified" to false
+                )
+            )
 
             // 7. Proxy download: Cloudflare first, then CacheFly.
 

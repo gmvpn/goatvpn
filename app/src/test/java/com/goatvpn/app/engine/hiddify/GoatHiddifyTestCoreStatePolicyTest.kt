@@ -27,6 +27,8 @@ class GoatHiddifyTestCoreStatePolicyTest {
         assertEquals("FAIL", GoatHiddifyTestCoreStatePolicy.reverseOutboundStatus(true, true, 65_535, null))
         assertEquals("FAIL", GoatHiddifyTestCoreStatePolicy.reverseOutboundStatus(true, true, null, "HIDDIFY_CORE_URLTEST_INVALID_DELAY"))
         assertEquals("FAIL", GoatHiddifyTestCoreStatePolicy.reverseOutboundStatus(true, true, 42, "connection refused"))
+        assertEquals("INCONCLUSIVE", GoatHiddifyTestCoreStatePolicy.reverseOutboundStatus(true, true, null, "Get http://captive.apple.com/hotspot-detect.html: EOF"))
+        assertEquals("FAIL", GoatHiddifyTestCoreStatePolicy.reverseOutboundStatus(true, true, null, "REALITY x509 certificate mismatch"))
         assertEquals("INCONCLUSIVE", GoatHiddifyTestCoreStatePolicy.reverseOutboundStatus(false, true, 42, null))
         assertEquals("INCONCLUSIVE", GoatHiddifyTestCoreStatePolicy.reverseOutboundStatus(true, false, 42, null))
     }

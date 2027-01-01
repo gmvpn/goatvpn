@@ -188,6 +188,8 @@ internal fun AppUpdateGate(
     var update by remember { mutableStateOf<AvailableAppUpdate?>(null) }
     var showDialog by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
+    var downloadedBytes by remember { mutableStateOf(0L) }
+    var totalBytes by remember { mutableStateOf(-1L) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var installPermissionMissing by remember { mutableStateOf(false) }
 
@@ -215,17 +217,48 @@ internal fun AppUpdateGate(
             text = {
                 androidx.compose.foundation.layout.Column {
                     Text(
+                        "Version ${current.versionName}",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
                         if (current.mandatory) {
-                            "Version ${current.versionName} is required to continue using GoatVPN."
+                            "This required update must be installed before connecting."
                         } else {
-                            "Version ${current.versionName} is available."
+                            "A new GoatVPN version is ready to install."
                         }
                     )
-                    if (current.releaseNotes.isNotBlank()) {
+                    if (!downloading && current.releaseNotes.isNotBlank()) {
                         androidx.compose.foundation.layout.Spacer(
                             androidx.compose.ui.Modifier.height(10.dp)
                         )
                         Text(current.releaseNotes)
+                    }
+                    if (downloading) {
+                        androidx.compose.foundation.layout.Spacer(
+                            androidx.compose.ui.Modifier.height(12.dp)
+                        )
+                        val progress = if (totalBytes > 0L) {
+                            (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                        } else null
+                        if (progress == null) {
+                            LinearProgressIndicator(modifier = androidx.compose.ui.Modifier.fillMaxWidth())
+                        } else {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = androidx.compose.ui.Modifier.fillMaxWidth()
+                            )
+                        }
+                        androidx.compose.foundation.layout.Spacer(
+                            androidx.compose.ui.Modifier.height(6.dp)
+                        )
+                        Text(
+                            if (progress == null) {
+                                "Downloading update… ${formatUpdateBytes(downloadedBytes)}"
+                            } else {
+                                "${(progress * 100).toInt()}%  •  ${formatUpdateBytes(downloadedBytes)} / ${formatUpdateBytes(totalBytes)}"
+                            },
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                     if (installPermissionMissing) {
                         androidx.compose.foundation.layout.Spacer(
@@ -254,9 +287,14 @@ internal fun AppUpdateGate(
                             installPermissionMissing = false
                             scope.launch {
                                 downloading = true
+                                downloadedBytes = 0L
+                                totalBytes = -1L
                                 errorMessage = null
                                 try {
-                                    AppUpdateManager.downloadAndInstall(context, current)
+                                    AppUpdateManager.downloadAndInstall(context, current) { downloaded, total ->
+                                        downloadedBytes = downloaded
+                                        totalBytes = total
+                                    }
                                 } catch (error: Exception) {
                                     errorMessage = error.message ?: "Update installation failed."
                                 } finally {
@@ -288,4 +326,12 @@ internal fun AppUpdateGate(
             }
         )
     }
+}
+
+
+private fun formatUpdateBytes(bytes: Long): String {
+    if (bytes < 1024L) return "${bytes} B"
+    val kib = bytes / 1024.0
+    if (kib < 1024.0) return String.format(java.util.Locale.US, "%.1f KB", kib)
+    return String.format(java.util.Locale.US, "%.1f MB", kib / 1024.0)
 }

@@ -60,17 +60,41 @@ internal object GoatHiddifyTestCoreStatePolicy {
     fun proxyMayBeUnavailable(state: CoreStates?): Boolean =
         state in setOf(CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES)
 
+    fun officialOutboundStatus(
+        requestAccepted: Boolean,
+        updatedAfterRequest: Boolean,
+        delayMs: Int?,
+        error: String?
+    ): String {
+        if (!requestAccepted || !updatedAfterRequest) return "INCONCLUSIVE"
+        val message = error.orEmpty().lowercase()
+        if (message.isNotBlank()) {
+            if (message.contains("invalid_url_test_delay") ||
+                message.contains("urltest_invalid_delay") ||
+                message.contains("invalid url-test delay")
+            ) return "FAIL"
+            val endpointOnlyFailure = listOf(
+                "captive.apple.com", "eof", "timeout", "timed out",
+                "deadline exceeded", "connection reset", "unexpected end"
+            ).any { message.contains(it) }
+            if (endpointOnlyFailure) return "INCONCLUSIVE"
+            val definitiveOutboundFailure = listOf(
+                "reality", "x509", "certificate", "public key", "short id",
+                "server name", "bad certificate", "connection refused",
+                "no available proxies", "no available outbound"
+            ).any { message.contains(it) }
+            if (definitiveOutboundFailure) return "FAIL"
+            return "INCONCLUSIVE"
+        }
+        return if (HiddifyOutboundSelection.isValidUrlTestDelay(delayMs)) "PASS" else "FAIL"
+    }
+
     fun reverseOutboundStatus(
         requestAccepted: Boolean,
         updatedAfterRequest: Boolean,
         delayMs: Int?,
         error: String?
-    ): String = when {
-        !requestAccepted || !updatedAfterRequest -> "INCONCLUSIVE"
-        !error.isNullOrBlank() -> "FAIL"
-        !HiddifyOutboundSelection.isValidUrlTestDelay(delayMs) -> "FAIL"
-        else -> "PASS"
-    }
+    ): String = officialOutboundStatus(requestAccepted, updatedAfterRequest, delayMs, error)
 }
 
 internal class GoatHiddifyTestCore(

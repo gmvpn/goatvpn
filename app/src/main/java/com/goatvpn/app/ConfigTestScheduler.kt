@@ -376,15 +376,9 @@ class ConfigTestScheduler(
             else -> "NORMAL"
         }
         val reason = "ANDROID_TRIM_MEMORY_LEVEL_$level"
-        generalCoordinator.cancelQueuedBelow(TestCoordinator.Priority.RESERVE_HEALTH)
-        if (severe) {
-            // Only a real Android critical/moderate/complete trim may interrupt
-            // an already running low-priority Core. Active/Reserve health stays.
-            generalCoordinator.preemptBelow(
-                TestCoordinator.Priority.RESERVE_HEALTH,
-                reason
-            )
-        }
+        // Memory callbacks are advisory only. Never cancel queued tests or
+        // preempt a running Core because of Android trim notifications.
+        // Active/Reserve recovery priority rules remain independent of memory.
         DiagnosticLogger.record(
             category = "RESOURCE",
             event = "ANDROID_SYSTEM_MEMORY_PRESSURE_HANDLED",
@@ -394,8 +388,10 @@ class ConfigTestScheduler(
                 "trimLevel" to level,
                 "systemMemoryConstrained" to constrained,
                 "systemMemoryCritical" to severe,
-                "runningLowPriorityMayBeCancelled" to severe,
-                "policy" to "QUEUED_GENERAL_FIRST_ACTIVE_AND_RESERVE_PRESERVED"
+                "runningLowPriorityMayBeCancelled" to false,
+                "queuedTestsCancelled" to false,
+                "runningTestsPreempted" to false,
+                "policy" to "PRESERVE_QUEUED_AND_RUNNING_TESTS_MEMORY_ADVISORY_ONLY"
             )
         )
     }
@@ -508,11 +504,6 @@ class ConfigTestScheduler(
                 if (resourcePressureMode != lastResourcePressureMode) {
                     val previousMode = lastResourcePressureMode
                     lastResourcePressureMode = resourcePressureMode
-                    if (resourcePressureMode != "NORMAL") {
-                        generalCoordinator.cancelQueuedBelow(
-                            TestCoordinator.Priority.RESERVE_HEALTH
-                        )
-                    }
                     DiagnosticLogger.record(
                         category = "RESOURCE",
                         event = "APP_RESOURCE_PRESSURE_MODE_CHANGED",
@@ -522,7 +513,8 @@ class ConfigTestScheduler(
                             "previousMode" to previousMode,
                             "currentMode" to resourcePressureMode,
                             "runningCoreInterrupted" to false,
-                            "queuedLowPriorityCancelled" to (resourcePressureMode != "NORMAL")
+                            "queuedLowPriorityCancelled" to false,
+                            "memoryAdmissionThrottleOnly" to (resourcePressureMode != "NORMAL")
                         )
                     )
                 }
@@ -637,9 +629,7 @@ class ConfigTestScheduler(
 
                     else -> {
                         // Both managed roles are populated: normal cadence resumes.
-                        if (now >= nextThreeWayCheckAt &&
-                            resourcePressureMode == "NORMAL"
-                        ) {
+                        if (now >= nextThreeWayCheckAt) {
                             nextThreeWayCheckAt = now + 15_000L
                             if (!isScheduled("THREE_WAY_CANDIDATE_RECHECK") &&
                                 !isScheduled(THREE_WAY_COMPARISON_KEY)
@@ -704,15 +694,15 @@ class ConfigTestScheduler(
         if (currentResourcePressureMode != "NORMAL") {
             DiagnosticLogger.record(
                 category = "OPTIMIZATION",
-                event = "THREE_WAY_DEFERRED_RESOURCE_PRESSURE",
-                level = "INFO",
+                event = "THREE_WAY_RESOURCE_PRESSURE_BYPASSED",
+                level = "WARN",
                 module = "ConfigTestScheduler",
                 fields = mapOf(
                     "candidateId" to generalCandidateId,
-                    "resourcePressureMode" to currentResourcePressureMode
+                    "resourcePressureMode" to currentResourcePressureMode,
+                    "runningWorkWillBePreserved" to true
                 )
             )
-            return false
         }
         val roleSnapshot = repository.getBootstrapState()
         val activeId = service.activeConfigId
