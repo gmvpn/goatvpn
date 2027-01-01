@@ -25,6 +25,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -61,6 +63,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.goatvpn.app.data.ConfigRepository
+import com.goatvpn.app.engine.hiddify.GoatHiddifyNetworkSettings
 import android.util.Log
 
 private data class AppInfo(
@@ -96,6 +99,7 @@ fun GoatVPNApp() {
     var darkMode by remember { mutableStateOf(true) }
     var showPerApp by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
+    var showNetworkSettings by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
     var vpnStatus by remember {
         mutableStateOf(GoatVpnService.getCurrentStatus())
@@ -209,7 +213,9 @@ fun GoatVPNApp() {
     }
 
     BackHandler {
-        if (showDiagnostics) {
+        if (showNetworkSettings) {
+            showNetworkSettings = false
+        } else if (showDiagnostics) {
             showDiagnostics = false
         } else if (showPerApp) {
             showPerApp = false
@@ -295,6 +301,9 @@ fun GoatVPNApp() {
                     },
                     onDiagnosticsClick = {
                         showDiagnostics = true
+                    },
+                    onNetworkSettingsClick = {
+                        showNetworkSettings = true
                     },
                     message = message,
                     vpnStatus = vpnStatus,
@@ -542,6 +551,28 @@ fun GoatVPNApp() {
                         }
                     }
                 )
+                if (showNetworkSettings) {
+                    NetworkSettingsDialog(
+                        preferences = preferences,
+                        onDismiss = { showNetworkSettings = false },
+                        onSave = {
+                            showNetworkSettings = false
+                            if (GoatVpnService.isVpnServiceActive()) {
+                                ContextCompat.startForegroundService(
+                                    context,
+                                    Intent(context, GoatVpnService::class.java)
+                                        .setAction(GoatVpnService.ACTION_APPLY_HIDDIFY_SETTINGS)
+                                )
+                            }
+                            Toast.makeText(
+                                context,
+                                "Network settings saved. Active Core updated when connected.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    )
+                }
+
             }
 
             if (showBackgroundMaintenanceInfo) {
@@ -915,6 +946,7 @@ fun HomeScreen(
     onSystemProxyChange: (Boolean) -> Unit,
     onPerAppClick: () -> Unit,
     onDiagnosticsClick: () -> Unit,
+    onNetworkSettingsClick: () -> Unit,
     message: String,
     vpnStatus: String,
     downloadSpeed: Long,
@@ -995,6 +1027,10 @@ fun HomeScreen(
                         contentDescription = "Change theme",
                         tint = MaterialTheme.colorScheme.onSurface
                     )
+                }
+
+                TextButton(onClick = onNetworkSettingsClick) {
+                    Text("NETWORK")
                 }
 
                 TextButton(onClick = onDiagnosticsClick) {
@@ -1296,6 +1332,173 @@ fun InfoCard(
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
             )
+        }
+    }
+}
+
+
+@Composable
+private fun NetworkSettingsDialog(
+    preferences: android.content.SharedPreferences,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit
+) {
+    val context = LocalContext.current
+    val initial = remember { GoatHiddifyNetworkSettings.load(preferences) }
+    var ipv6Mode by remember { mutableStateOf(initial.ipv6Mode) }
+    var remoteDnsAddress by remember { mutableStateOf(initial.remoteDnsAddress) }
+    var directDnsAddress by remember { mutableStateOf(initial.directDnsAddress) }
+    var remoteDnsOnly by remember { mutableStateOf(initial.remoteDnsOnly) }
+    var remoteDnsStrategy by remember { mutableStateOf(initial.remoteDnsDomainStrategy) }
+    var directDnsStrategy by remember { mutableStateOf(initial.directDnsDomainStrategy) }
+    var fakeDns by remember { mutableStateOf(initial.enableFakeDns) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("NETWORK & DNS") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text("IP VERSION", style = MaterialTheme.typography.labelLarge)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = ipv6Mode == "ipv4_only",
+                        onClick = { ipv6Mode = "ipv4_only" },
+                        label = { Text("IPv4 only") }
+                    )
+                    FilterChip(
+                        selected = ipv6Mode == "prefer_ipv4",
+                        onClick = { ipv6Mode = "prefer_ipv4" },
+                        label = { Text("Prefer IPv4") }
+                    )
+                    FilterChip(
+                        selected = ipv6Mode == "prefer_ipv6",
+                        onClick = { ipv6Mode = "prefer_ipv6" },
+                        label = { Text("Prefer IPv6") }
+                    )
+                }
+                Text(
+                    "Prefer IPv6 keeps IPv4 fallback. IPv6-only is not exposed, avoiding a mode that can block networks without working IPv6.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = remoteDnsAddress,
+                    onValueChange = { remoteDnsAddress = it },
+                    label = { Text("Remote DNS address") },
+                    supportingText = { Text("Example: tcp://8.8.8.8") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                DnsStrategySelector(
+                    label = "Remote DNS domain strategy",
+                    value = remoteDnsStrategy,
+                    onValueChange = { remoteDnsStrategy = it }
+                )
+                OutlinedTextField(
+                    value = directDnsAddress,
+                    onValueChange = { directDnsAddress = it },
+                    label = { Text("Direct DNS address") },
+                    supportingText = { Text("Example: udp://1.1.1.1 or local") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                DnsStrategySelector(
+                    label = "Direct DNS domain strategy",
+                    value = directDnsStrategy,
+                    onValueChange = { directDnsStrategy = it }
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Remote DNS only", fontWeight = FontWeight.SemiBold)
+                        Text("Do not fall back to direct DNS.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = remoteDnsOnly, onCheckedChange = { remoteDnsOnly = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Fake DNS", fontWeight = FontWeight.SemiBold)
+                        Text("Enable Hiddify Core fake DNS responses.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Switch(checked = fakeDns, onCheckedChange = { fakeDns = it })
+                }
+                Text(
+                    "These values are passed to Hiddify Core. Changes are applied live through its settings RPC; if the Core is disconnected, they take effect on the next connection.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (remoteDnsAddress.isBlank() || directDnsAddress.isBlank()) {
+                    Toast.makeText(context, "DNS addresses cannot be empty.", Toast.LENGTH_SHORT).show()
+                    return@TextButton
+                }
+                runCatching {
+                    GoatHiddifyNetworkSettings(
+                        ipv6Mode = ipv6Mode,
+                        remoteDnsAddress = remoteDnsAddress.trim(),
+                        remoteDnsOnly = remoteDnsOnly,
+                        remoteDnsDomainStrategy = remoteDnsStrategy,
+                        directDnsAddress = directDnsAddress.trim(),
+                        directDnsDomainStrategy = directDnsStrategy,
+                        enableFakeDns = fakeDns
+                    ).save(preferences)
+                }.onSuccess { onSave() }
+                    .onFailure {
+                        Toast.makeText(context, "Invalid network settings: ${it.message}", Toast.LENGTH_LONG).show()
+                    }
+            }) { Text("SAVE") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("CANCEL") }
+        }
+    )
+}
+
+@Composable
+private fun DnsStrategySelector(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val strategies = listOf(
+        "" to "Auto",
+        "prefer_ipv4" to "Prefer IPv4",
+        "prefer_ipv6" to "Prefer IPv6",
+        "ipv4_only" to "IPv4 only",
+        "ipv6_only" to "IPv6 only"
+    )
+    Column {
+        Text(label, style = MaterialTheme.typography.labelMedium)
+        Box {
+            TextButton(onClick = { expanded = true }) {
+                Text(strategies.firstOrNull { it.first == value }?.second ?: "Auto")
+            }
+            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                strategies.forEach { (strategy, title) ->
+                    DropdownMenuItem(
+                        text = { Text(title) },
+                        onClick = {
+                            onValueChange(strategy)
+                            expanded = false
+                        }
+                    )
+                }
+            }
         }
     }
 }

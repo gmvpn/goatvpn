@@ -496,11 +496,6 @@ internal class GoatHiddifyCoreRuntime(
                 "tunEstablished" to platform.isTunEstablished, "verified" to verified))
         verified
     }
-    /**
-     * The Android service owns native Start/Stop, as Hiddify BoxService does.
-     * cancelStart interrupts an in-flight native Start; Close is the final
-     * teardown barrier before Android TUN resources may be released.
-     */
     /** Execute Core's native DownloadTest against the currently selected outbound. */
     suspend fun testDownloadSpeed(sizeBytes: Long): HiddifyCoreDownloadTestResult =
         processMutex.withLock {
@@ -522,6 +517,11 @@ internal class GoatHiddifyCoreRuntime(
         (lifecycleRpc ?: error("Hiddify Core lifecycle RPC is unavailable"))
             .openSystemInfoStream(scope)
 
+    /**
+     * The Android service owns native Start/Stop, as Hiddify BoxService does.
+     * cancelStart interrupts an in-flight native Start; Close is the final
+     * teardown barrier before Android TUN resources may be released.
+     */
     suspend fun stopAndClose() {
         val previousState = state
         if (previousState == State.NEW || previousState == State.CLOSED) return

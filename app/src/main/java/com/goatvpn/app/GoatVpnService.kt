@@ -57,6 +57,7 @@ class GoatVpnService : VpnService() {
         const val EXTRA_STATUS = "status"
         const val ACTION_STOP_VPN = "com.goatvpn.app.ACTION_STOP_VPN"
         const val ACTION_REAPPLY_TUN_SETTINGS = "com.goatvpn.app.ACTION_REAPPLY_TUN_SETTINGS"
+        const val ACTION_APPLY_HIDDIFY_SETTINGS = "com.goatvpn.app.ACTION_APPLY_HIDDIFY_SETTINGS"
 
         const val STATUS_STARTING = "STARTING"
         const val STATUS_CORE_RUNNING = "CORE_RUNNING"
@@ -1698,6 +1699,48 @@ class GoatVpnService : VpnService() {
             NOTIFICATION_ID,
             notification
         )
+
+        if (intent?.action == ACTION_APPLY_HIDDIFY_SETTINGS) {
+            val session = hiddifyEngineSession
+            val configId = activeConfigId
+            if (!connectionStarted || session == null || configId.isNullOrBlank()) {
+                DiagnosticLogger.record(
+                    category = "ENGINE", event = "HIDDIFY_SETTINGS_APPLY_IGNORED",
+                    level = "WARN", module = "GoatVpnService",
+                    fields = mapOf("connectionStarted" to connectionStarted, "activeIdPresent" to !configId.isNullOrBlank())
+                )
+                if (!connectionStarted) stopSelf(startId)
+                return if (connectionStarted) START_STICKY else START_NOT_STICKY
+            }
+            serviceScope.launch(Dispatchers.IO) {
+                try {
+                    ConfigTrafficGate.withRoleAndConfigLocks(
+                        context = applicationContext,
+                        configId = configId,
+                        owner = "HIDDIFY_SETTINGS_LIVE_APPLY",
+                        roleLockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY
+                    ) {
+                        kotlinx.coroutines.runBlocking(Dispatchers.IO) { session.applyCurrentSettings() }
+                    }
+                    DiagnosticLogger.record(
+                        category = "ENGINE", event = "HIDDIFY_NETWORK_SETTINGS_APPLIED",
+                        module = "GoatVpnService", fields = mapOf("activeId" to configId, "method" to "CHANGE_HIDDIFY_SETTINGS_RPC")
+                    )
+                } catch (error: Throwable) {
+                    DiagnosticLogger.record(
+                        category = "ENGINE", event = "HIDDIFY_NETWORK_SETTINGS_LIVE_APPLY_FAILED",
+                        level = "ERROR", module = "GoatVpnService", error = error,
+                        fields = mapOf("activeId" to configId, "fallback" to "REAPPLY_TUN_SETTINGS")
+                    )
+                    try { reapplyTunSettings("HIDDIFY_SETTINGS_LIVE_APPLY_FAILED") }
+                    catch (fallbackError: Throwable) {
+                        DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_SETTINGS_TUN_REAPPLY_FAILED",
+                            level = "ERROR", module = "GoatVpnService", error = fallbackError)
+                    }
+                }
+            }
+            return START_STICKY
+        }
 
         if (intent?.action == ACTION_REAPPLY_TUN_SETTINGS) {
             if (connectionStarted) {

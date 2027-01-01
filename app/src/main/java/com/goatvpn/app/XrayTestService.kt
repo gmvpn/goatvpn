@@ -3,6 +3,7 @@ package com.goatvpn.app
 import com.goatvpn.app.engine.hiddify.GoatHiddifyTestCore
 import com.goatvpn.app.engine.hiddify.GoatHiddifyTestCoreStatePolicy
 import com.gmvpn.engine.hiddify.HiddifyCoreLifecycleRpc
+import com.goatvpn.app.engine.hiddify.GoatHiddifyCoreRpcEndpointStore
 import com.gmvpn.engine.hiddify.HiddifyCoreDownloadPolicy
 import com.gmvpn.engine.hiddify.HiddifyCoreDownloadTestResult
 
@@ -1617,17 +1618,15 @@ open class XrayTestService : VpnService() {
         expectedConfigId: String,
         requestedBytes: Long
     ): HiddifyCoreDownloadTestResult {
-        val preferences = getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
-        val activeId = preferences.getString("active_hiddify_core_config_id", null)
-        val listenAddress = preferences.getString("active_hiddify_grpc_listen", null)
-        if (activeId != expectedConfigId || listenAddress.isNullOrBlank()) {
+        val endpoint = GoatHiddifyCoreRpcEndpointStore.read(this)
+        if (endpoint == null || endpoint.configId != expectedConfigId) {
             return HiddifyCoreDownloadTestResult.inconclusive(
-                requestedBytes, "ACTIVE_HIDDIFY_CORE_RPC_NOT_AVAILABLE_OR_CONFIG_MISMATCH"
+                requestedBytes, "ACTIVE_HIDDIFY_CORE_RPC_ENDPOINT_NOT_AVAILABLE_OR_CONFIG_MISMATCH"
             )
         }
         return try {
             runBlocking(Dispatchers.IO) {
-                HiddifyCoreLifecycleRpc(listenAddress).downloadTestAndAwait(requestedBytes)
+                HiddifyCoreLifecycleRpc(endpoint.listenAddress).downloadTestAndAwait(requestedBytes)
             }
         } catch (error: Throwable) {
             if (error is InterruptedException) Thread.currentThread().interrupt()
