@@ -598,6 +598,7 @@ fun GoatVPNApp() {
                 )
             }
         }
+        AppUpdateGate()
     }
 }
 
