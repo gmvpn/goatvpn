@@ -3,6 +3,7 @@ package com.gmvpn.engine.hiddify
 import com.hiddify.core.api.v2.hcore.OutboundGroup
 import com.hiddify.core.api.v2.hcore.OutboundGroupList
 import com.hiddify.core.api.v2.hcore.OutboundInfo
+import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -38,10 +39,10 @@ class HiddifyOutboundSelectionTest {
 
     @Test
     fun urlTestResultMustChangeAfterRequestToBeFresh() {
-        val before = OutboundInfo(tag = "proxy-a", url_test_time = 100L, url_test_delay = 45)
+        val before = OutboundInfo(tag = "proxy-a", url_test_time = Instant.ofEpochSecond(100L), url_test_delay = 45)
         assertEquals(false, HiddifyOutboundSelection.isFresh(before, before))
         assertEquals(true, HiddifyOutboundSelection.isFresh(
-            before, OutboundInfo(tag = "proxy-a", url_test_time = 101L, url_test_delay = 45)
+            before, OutboundInfo(tag = "proxy-a", url_test_time = Instant.ofEpochSecond(101L), url_test_delay = 45)
         ))
         assertEquals(true, HiddifyOutboundSelection.isFresh(
             before, OutboundInfo(tag = "proxy-b", url_test_time = 100L, url_test_delay = 45)
