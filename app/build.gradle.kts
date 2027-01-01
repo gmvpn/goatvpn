@@ -5,6 +5,9 @@ plugins {
     id("com.google.devtools.ksp")
 }
 
+val goatGitCommit = providers.environmentVariable("GITHUB_SHA").orElse("unknown").get()
+val hiddifyCoreCommit = providers.environmentVariable("HIDDIFY_CORE_COMMIT").orElse("ee3bb22b").get()
+
 android {
     namespace = "com.goatvpn.app"
     compileSdk = 35
@@ -16,6 +19,8 @@ android {
         targetSdk = 35
         versionCode = providers.gradleProperty("goatvpnVersionCode").orElse("1").get().toInt()
         versionName = providers.gradleProperty("goatvpnVersionName").orElse("1.0").get()
+        buildConfigField("String", "GIT_COMMIT", "\"$goatGitCommit\"")
+        buildConfigField("String", "HIDDIFY_CORE_COMMIT", "\"$hiddifyCoreCommit\"")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

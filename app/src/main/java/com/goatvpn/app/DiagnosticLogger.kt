@@ -57,6 +57,9 @@ object DiagnosticLogger {
     @Volatile
     private var processLabel: String = "unknown"
 
+    @Volatile
+    private var buildFingerprintRecorded = false
+
     private val writer = ThreadPoolExecutor(
         1,
         1,
@@ -464,6 +467,19 @@ object DiagnosticLogger {
                 }
             processLabel = resolveProcessName(application)
             diagnosticsDirectory(application).mkdirs()
+            if (!buildFingerprintRecorded) {
+                synchronized(this) {
+                    if (!buildFingerprintRecorded) {
+                        buildFingerprintRecorded = true
+                        record(
+                            category = "SYSTEM",
+                            event = "APP_BUILD_FINGERPRINT",
+                            module = "DiagnosticLogger",
+                            fields = buildFingerprintFields()
+                        )
+                    }
+                }
+            }
             if (processLabel == application.packageName) {
                 listOf(
                     application.packageName,
@@ -501,11 +517,21 @@ object DiagnosticLogger {
                 event = "APP_SESSION_STARTED",
                 module = "MainActivity",
                 message = "A new diagnostic session started",
-                fields = mapOf("sessionId" to nextSession)
+                fields = mapOf("sessionId" to nextSession) + buildFingerprintFields()
             )
         } catch (_: Exception) {
         }
     }
+
+    private fun buildFingerprintFields(): Map<String, Any?> = mapOf(
+        "appVersionName" to BuildConfig.VERSION_NAME,
+        "appVersionCode" to BuildConfig.VERSION_CODE,
+        "gitCommit" to BuildConfig.GIT_COMMIT,
+        "hiddifyCoreCommit" to BuildConfig.HIDDIFY_CORE_COMMIT,
+        "debugBuild" to BuildConfig.DEBUG,
+        "sdkInt" to Build.VERSION.SDK_INT,
+        "androidBuildFingerprint" to Build.FINGERPRINT
+    )
 
     fun record(
         category: String,

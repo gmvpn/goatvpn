@@ -5,6 +5,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -201,17 +202,28 @@ class IndependentTestTopology(
         require(ids.all { it.isNotBlank() } && ids.toSet().size == ids.size) {
             "DUPLICATE_OR_EMPTY_CONFIG_ID"
         }
+        val epoch = currentNetworkEpoch()
+        require(requests.all { it.networkEpoch == epoch }) { "THREE_WAY_STALE_NETWORK_EPOCH" }
+        fun deferred(reason: String): ThreeWayResult {
+            val now = clock()
+            val outcomes = requests.map { request ->
+                TestOutcome(
+                    request.configId, "INCONCLUSIVE", null, reason,
+                    request.networkEpoch, "NOT_RESERVED", now, now
+                )
+            }
+            return ThreeWayResult(epoch, outcomes[0], outcomes[1], outcomes[2], valid = false)
+        }
         if (!canRunThreeWay()) {
             DiagnosticLogger.record(
                 category = "RESOURCE", event = "THREE_WAY_DEFERRED_RESOURCE_PRESSURE",
                 level = "WARN", module = "IndependentTestTopology",
                 fields = mapOf("reason" to "DYNAMIC_RESOURCE_BUDGET")
             )
-            throw IllegalStateException("THREE_WAY_DEFERRED_LOW_MEMORY")
+            return deferred("THREE_WAY_DEFERRED_LOW_MEMORY")
         }
-        val epoch = currentNetworkEpoch()
-        require(requests.all { it.networkEpoch == epoch }) { "THREE_WAY_STALE_NETWORK_EPOCH" }
         val reserved = reserveThreeWayWorkers()
+            ?: return deferred("THREE_WAY_WORKER_RESERVATION_DEFERRED")
         return try {
             coroutineScope {
                 val active = async { executeReserved(reserved[0], activeRequest.copy(kind = "THREE_WAY_ACTIVE")) }
@@ -303,35 +315,45 @@ class IndependentTestTopology(
     fun workerStateSnapshot(): Map<String, WorkerState> = workerStates.toMap()
 
     /** Atomically reserve the complete A/B/C comparison pool. */
-    private suspend fun reserveThreeWayWorkers(): List<CoreWorker> {
-        val ordered = listOf(
-            workers.first { it.id == "A" },
-            workers.first { it.id == "B" },
-            workers.first { it.id == "C" }
-        )
-        while (true) {
-            val reserved = topologyMutex.withLock {
-                check(ordered.none { workerStates[it.id] == WorkerState.POISONED }) {
-                    "THREE_WAY_REQUIRED_WORKER_POISONED"
+    private suspend fun reserveThreeWayWorkers(): List<CoreWorker>? =
+        withTimeoutOrNull(30_000L) {
+            val ordered = listOf(
+                workers.first { it.id == "A" },
+                workers.first { it.id == "B" },
+                workers.first { it.id == "C" }
+            )
+            while (true) {
+                if (!canRunThreeWay()) {
+                    DiagnosticLogger.record(
+                        category = "RESOURCE", event = "THREE_WAY_RESERVATION_ABORTED",
+                        level = "WARN", module = "IndependentTestTopology",
+                        fields = mapOf("reason" to "RESOURCE_PRESSURE_CHANGED_WHILE_WAITING")
+                    )
+                    return@withTimeoutOrNull null
                 }
-                if (ordered.all { workerStates[it.id] in setOf(WorkerState.IDLE, WorkerState.STOPPED) }) {
-                    ordered.forEach { workerStates[it.id] = WorkerState.BUSY }
-                    ordered
-                } else null
+                val reserved = topologyMutex.withLock {
+                    check(ordered.none { workerStates[it.id] == WorkerState.POISONED }) {
+                        "THREE_WAY_REQUIRED_WORKER_POISONED"
+                    }
+                    if (ordered.all { workerStates[it.id] in setOf(WorkerState.IDLE, WorkerState.STOPPED) }) {
+                        ordered.forEach { workerStates[it.id] = WorkerState.BUSY }
+                        ordered
+                    } else null
+                }
+                if (reserved != null) {
+                    DiagnosticLogger.record(
+                        category = "OPTIMIZATION", event = "THREE_WAY_WORKERS_RESERVED",
+                        module = "IndependentTestTopology",
+                        fields = mapOf("activeWorker" to reserved[0].id,
+                            "reverseWorker" to reserved[1].id, "generalWorker" to reserved[2].id,
+                            "dedicatedReverseCoreAvailable" to true)
+                    )
+                    return@withTimeoutOrNull reserved
+                }
+                delay(100L)
             }
-            if (reserved != null) {
-                DiagnosticLogger.record(
-                    category = "OPTIMIZATION", event = "THREE_WAY_WORKERS_RESERVED",
-                    module = "IndependentTestTopology",
-                    fields = mapOf("activeWorker" to reserved[0].id,
-                        "reverseWorker" to reserved[1].id, "generalWorker" to reserved[2].id,
-                        "dedicatedReverseCoreAvailable" to true)
-                )
-                return reserved
-            }
-            delay(100L)
+            null
         }
-    }
 
     private suspend fun acquireGeneralSlot() {
         while (true) {
