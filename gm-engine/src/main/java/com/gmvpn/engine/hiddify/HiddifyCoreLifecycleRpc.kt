@@ -157,16 +157,33 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
             stream.begin()
             val initialSnapshot = withTimeout(5_000L) { stream.responses.receive() }
             val initial = HiddifyOutboundSelection.selected(initialSnapshot)
-                ?: return HiddifyCoreDownloadTestResult.inconclusive(
-                    sizeBytes, "HIDDIFY_CORE_SELECTED_OUTBOUND_UNAVAILABLE"
-                )
+            // Match Hiddify Next: submit DownloadTest even if the current snapshot
+            // has not published a selected outbound yet; Core owns that verdict.
             val response = withContext(Dispatchers.IO) {
                 downloadTestBlocking(tag = tag, size = sizeBytes, parallel = parallel)
             }
             if (response.code != ResponseCode.OK) {
+                val responseError = "HIDDIFY_CORE_DOWNLOAD_TEST_REJECTED: ${response.code} ${response.message}"
+                val normalizedError = responseError.lowercase()
+                val noAvailableOutbound = listOf(
+                    "no available proxies", "no available outbound", "no available proxy", "no proxies"
+                ).any { normalizedError.contains(it) }
+                return if (noAvailableOutbound) {
+                    HiddifyCoreDownloadTestResult(
+                        status = "FAIL",
+                        requestedBytes = sizeBytes,
+                        responseCode = response.code.name,
+                        error = responseError
+                    )
+                } else {
+                    HiddifyCoreDownloadTestResult.inconclusive(
+                        sizeBytes, responseError, response.code.name
+                    )
+                }
+            }
+            if (initial == null) {
                 return HiddifyCoreDownloadTestResult.inconclusive(
-                    sizeBytes,
-                    "HIDDIFY_CORE_DOWNLOAD_TEST_REJECTED: ${response.code} ${response.message}",
+                    sizeBytes, "HIDDIFY_CORE_SELECTED_OUTBOUND_UNAVAILABLE_AFTER_DOWNLOAD_REQUEST",
                     response.code.name
                 )
             }
