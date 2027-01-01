@@ -194,8 +194,7 @@ internal fun AppUpdateGate(onCheckFinished: () -> Unit) {
             showDialog = update != null
         } catch (_: Exception) {
             update = AppUpdateManager.cachedUpdate(context)
-            showDialog = update != null && (update?.mandatory == true ||
-                AppUpdateManager.isMandatoryUpdate(context))
+            showDialog = update != null
         } finally {
             onCheckFinished()
         }
