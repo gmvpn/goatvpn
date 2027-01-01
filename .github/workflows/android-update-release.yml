@@ -1,6 +1,9 @@
 name: GoatVPN Public Update Release
 
 on:
+  push:
+    tags:
+      - "goatvpn-v*"
   workflow_dispatch:
     inputs:
       version_code:
@@ -35,10 +38,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - name: Checkout update-test source
+      - name: Checkout tagged or selected update-test source
         uses: actions/checkout@v4
         with:
-          ref: update-test
+          ref: ${{ github.ref }}
 
       - name: Checkout pinned Hiddify Core
         uses: actions/checkout@v4
@@ -56,12 +59,42 @@ jobs:
           ref: 1f041e8f1b369ba2e0a2ffa02451ce04985eb8a1
           path: shared-engine
 
-      - name: Validate release version is newer than public version
+      - name: Resolve release metadata
         env:
-          RELEASE_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_MANDATORY: ${{ inputs.mandatory }}
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            CODE="$INPUT_VERSION_CODE"
+            NAME="$INPUT_VERSION_NAME"
+            MANDATORY="$INPUT_MANDATORY"
+            NOTES="$INPUT_RELEASE_NOTES"
+          else
+            test -s release.json
+            CODE="$(jq -r '.versionCode' release.json)"
+            NAME="$(jq -r '.versionName' release.json)"
+            MANDATORY="$(jq -r '.mandatory // false' release.json)"
+            NOTES="$(jq -r '.releaseNotes // ""' release.json)"
+            test "$GITHUB_REF_NAME" = "goatvpn-v$NAME"
+          fi
+          [[ "$CODE" =~ ^[1-9][0-9]*$ ]]
+          test -n "$NAME"
+          case "$MANDATORY" in true|false) ;; *) echo "mandatory must be true or false"; exit 1 ;; esac
+          echo "RELEASE_VERSION_CODE=$CODE" >> "$GITHUB_ENV"
+          echo "RELEASE_VERSION_NAME=$NAME" >> "$GITHUB_ENV"
+          echo "RELEASE_MANDATORY=$MANDATORY" >> "$GITHUB_ENV"
+          {
+            echo "RELEASE_NOTES<<GOATVPN_RELEASE_NOTES"
+            printf '%s\n' "$NOTES"
+            echo "GOATVPN_RELEASE_NOTES"
+          } >> "$GITHUB_ENV"
+
+      - name: Validate release version is newer than public version
+        run: |
+          set -euo pipefail
           if [ "$RELEASE_VERSION_CODE" -gt 2100000000 ]; then
             echo "versionCode exceeds Android's supported range"
             exit 1
@@ -154,8 +187,8 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           ./gradlew --no-daemon :app:assembleRelease \
-            -PgoatvpnVersionCode="${{ inputs.version_code }}" \
-            -PgoatvpnVersionName="${{ inputs.version_name }}"
+            -PgoatvpnVersionCode="$RELEASE_VERSION_CODE" \
+            -PgoatvpnVersionName="$RELEASE_VERSION_NAME"
 
       - name: Verify signed APK and Hiddify runtime
         run: |
@@ -175,7 +208,7 @@ jobs:
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: goatvpn-public-release-${{ inputs.version_name }}
+          name: goatvpn-public-release-${{ github.ref_name }}
           path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
@@ -183,10 +216,6 @@ jobs:
       - name: Publish APK and update manifest to public update repository
         uses: actions/github-script@v7
         env:
-          RELEASE_VERSION_CODE: ${{ inputs.version_code }}
-          RELEASE_VERSION_NAME: ${{ inputs.version_name }}
-          RELEASE_MANDATORY: ${{ inputs.mandatory }}
-          RELEASE_NOTES: ${{ inputs.release_notes }}
           APK_PATH: app/build/outputs/apk/release/app-release.apk
         with:
           github-token: ${{ secrets.UPDATE_REPO_TOKEN }}
