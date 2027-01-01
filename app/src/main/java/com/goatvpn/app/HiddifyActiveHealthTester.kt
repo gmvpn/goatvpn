@@ -1,5 +1,6 @@
 package com.goatvpn.app
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -36,15 +37,23 @@ class HiddifyActiveHealthTester(
             null -> return@withContext inconclusive("HIDDIFY_MAIN_CORE_STATE_UNKNOWN")
             true -> Unit
         }
-        val result = ConfigTrafficGate.tryWithRoleAndConfigLocks(
-            context = service.applicationContext,
-            configId = request.configId,
-            owner = "ACTIVE_LIGHTWEIGHT_CORE_DOWNLOAD",
-            roleLockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY,
-        ) {
-            runBlocking(Dispatchers.IO) {
-                service.testActiveCoreDownload(HiddifyCoreDownloadPolicy.LIGHT_TEST_BYTES)
+        val result = try {
+            ConfigTrafficGate.tryWithRoleAndConfigLocks(
+                context = service.applicationContext,
+                configId = request.configId,
+                owner = "ACTIVE_LIGHTWEIGHT_CORE_DOWNLOAD",
+                roleLockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY,
+            ) {
+                runBlocking(Dispatchers.IO) {
+                    service.testActiveCoreDownload(HiddifyCoreDownloadPolicy.LIGHT_TEST_BYTES)
+                }
             }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            return@withContext inconclusive(
+                "ACTIVE_CORE_DOWNLOAD_EXCEPTION: ${error::class.java.simpleName}: ${error.message}"
+            )
         } ?: return@withContext inconclusive("ACTIVE_CORE_DOWNLOAD_SKIPPED_BUSY_OR_NOT_READY")
         if (service.activeConfigId != request.configId) {
             return@withContext inconclusive("ACTIVE_CONFIG_CHANGED_DURING_CORE_DOWNLOAD_TEST")

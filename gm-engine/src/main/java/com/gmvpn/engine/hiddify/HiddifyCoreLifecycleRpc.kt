@@ -15,6 +15,7 @@ import com.hiddify.core.api.v2.hcore.LogRequest
 import com.squareup.wire.GrpcClient
 import com.squareup.wire.GrpcStreamingCall
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
@@ -214,6 +215,13 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
         } catch (error: TimeoutCancellationException) {
             return HiddifyCoreDownloadTestResult.inconclusive(
                 sizeBytes, "HIDDIFY_CORE_DOWNLOAD_TEST_TIMEOUT: ${error.message}"
+            )
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            return HiddifyCoreDownloadTestResult.inconclusive(
+                sizeBytes,
+                "HIDDIFY_CORE_DOWNLOAD_RPC_ERROR: ${error::class.java.simpleName}: ${error.message}"
             )
         } finally {
             stream.cancel()

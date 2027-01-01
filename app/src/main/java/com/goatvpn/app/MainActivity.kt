@@ -566,7 +566,7 @@ fun GoatVPNApp() {
                             }
                             Toast.makeText(
                                 context,
-                                "Network settings saved. Active Core updated when connected.",
+                                "Network settings saved. They will apply when Core is ready.",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
