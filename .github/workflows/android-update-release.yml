@@ -62,6 +62,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$RELEASE_VERSION_CODE" =~ ^[1-9][0-9]*$ ]]
+          if [ "$RELEASE_VERSION_CODE" -gt 2100000000 ]; then
+            echo "versionCode exceeds Android's supported range"
+            exit 1
+          fi
           if curl -fsSL "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/update.json" -o /tmp/current-update.json; then
             CURRENT_CODE="$(jq -r '.versionCode' /tmp/current-update.json)"
           else
@@ -104,6 +108,10 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           python3 tools/hiddify-core/apply-runtime-options.py
           make -C hiddify-core test
+          grep -q 'func SetRuntimeOptions' hiddify-core/platform/ffi/core.go
+          grep -q 'func ParseConfig(configContent string configPath string hwid string password string unlock bool)' hiddify-core/platform/ffi/core.go || grep -q 'func ParseConfig(configContent string, configPath string, hwid string, password string, unlock bool)' hiddify-core/platform/ffi/core.go
+          grep -q 'hcore.Parse(libbox.BaseContext(nil)' hiddify-core/platform/ffi/core.go
+          grep -q 'options.InboundOptions.EnableTun = runtimeEnableTun' hiddify-core/v2/config/hiddify_option.go
           make -C hiddify-core android
           test -s hiddify-core/bin/hiddify-core.aar
           mkdir -p app/libs
@@ -154,6 +162,10 @@ jobs:
           set -euo pipefail
           APK="app/build/outputs/apk/release/app-release.apk"
           unzip -l "$APK" | grep -F 'lib/arm64-v8a/libhiddifycore.so'
+          if unzip -l "$APK" | grep -E 'lib/arm64-v8a/(libXray|libxray_jni|libbox)\\.so'; then
+            echo "Unexpected standalone Xray/libbox native runtime packaged."
+            exit 1
+          fi
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort | tail -n 1)"
           "$APKSIGNER" verify --print-certs "$APK" | tee /tmp/release-cert.txt
           grep -q 'Signer #1 certificate SHA-256 digest' /tmp/release-cert.txt
