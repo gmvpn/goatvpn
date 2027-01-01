@@ -59,6 +59,18 @@ internal object GoatHiddifyTestCoreStatePolicy {
 
     fun proxyMayBeUnavailable(state: CoreStates?): Boolean =
         state in setOf(CoreStates.WAITING, CoreStates.NO_AVAILABLE_PROXIES)
+
+    fun reverseOutboundStatus(
+        requestAccepted: Boolean,
+        updatedAfterRequest: Boolean,
+        delayMs: Int?,
+        error: String?
+    ): String = when {
+        !requestAccepted || !updatedAfterRequest -> "INCONCLUSIVE"
+        !error.isNullOrBlank() -> "FAIL"
+        !HiddifyOutboundSelection.isValidUrlTestDelay(delayMs) -> "FAIL"
+        else -> "PASS"
+    }
 }
 
 internal class GoatHiddifyTestCore(
@@ -680,11 +692,18 @@ internal class GoatHiddifyTestCore(
                 }
                 // A cached pre-request result must never be promoted to a fresh health verdict.
                 val selected = updatedInfo
+                val delayMs = selected?.url_test_delay?.takeIf {
+                    HiddifyOutboundSelection.isValidUrlTestDelay(it)
+                }
+                val coreError = selected?.error?.takeIf { it.isNotBlank() }
+                val normalizedError = coreError ?: if (selected != null && delayMs == null) {
+                    HiddifyOutboundSelection.INVALID_URL_TEST_DELAY_REASON
+                } else null
                 OfficialOutboundUrlTestResult(
                     requestAccepted = true,
                     outboundTag = selected?.tag,
-                    delayMs = selected?.url_test_delay?.takeIf { it > 0 },
-                    error = selected?.error?.takeIf { it.isNotBlank() },
+                    delayMs = delayMs,
+                    error = normalizedError,
                     updatedAfterRequest = updatedInfo != null
                 )
             } finally {

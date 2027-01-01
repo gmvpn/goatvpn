@@ -371,7 +371,8 @@ internal class GoatHiddifyCoreRuntime(
                 )
             val response = withContext(Dispatchers.IO) { rpc.urlTestActiveBlocking() }
             if (response.code != ResponseCode.OK) {
-                return OfficialOutboundCheck(false, initialInfo?.tag, initialInfo?.url_test_delay,
+                return OfficialOutboundCheck(false, initialInfo?.tag,
+                    initialInfo.url_test_delay?.takeIf { HiddifyOutboundSelection.isValidUrlTestDelay(it) },
                     response.message, false, response.code.name)
             }
             val updated = withTimeoutOrNull(12_000L) {
@@ -383,10 +384,16 @@ internal class GoatHiddifyCoreRuntime(
                 }
                 null
             }
-            val verified = updated != null && updated.error.isNullOrBlank() &&
-                (updated.url_test_delay ?: 0) > 0
-            val result = OfficialOutboundCheck(verified, updated?.tag, updated?.url_test_delay,
-                updated?.error, updated != null, response.code.name)
+            val delayMs = updated?.url_test_delay?.takeIf {
+                HiddifyOutboundSelection.isValidUrlTestDelay(it)
+            }
+            val coreError = updated?.error?.takeIf { it.isNotBlank() }
+            val outboundError = coreError ?: if (updated != null && delayMs == null) {
+                HiddifyOutboundSelection.INVALID_URL_TEST_DELAY_REASON
+            } else null
+            val verified = updated != null && outboundError == null && delayMs != null
+            val result = OfficialOutboundCheck(verified, updated?.tag, delayMs,
+                outboundError, updated != null, response.code.name)
             DiagnosticLogger.record(category = "ACTIVE", event = "HIDDIFY_OFFICIAL_URL_TEST_RESULT",
                 level = if (verified) "INFO" else "WARN", module = TAG,
                 fields = mapOf("requestAccepted" to true, "updatedAfterRequest" to result.updatedAfterRequest,

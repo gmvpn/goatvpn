@@ -5,7 +5,9 @@ import com.hiddify.core.api.v2.hcore.OutboundGroupList
 import com.hiddify.core.api.v2.hcore.OutboundInfo
 import java.time.Instant
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HiddifyOutboundSelectionTest {
@@ -59,6 +61,15 @@ class HiddifyOutboundSelectionTest {
         assertEquals(false, HiddifyOutboundSelection.isFresh(
             before, OutboundInfo(tag = "proxy-b", url_test_time = before.url_test_time, url_test_delay = 12)
         ))
+    }
+
+    @Test
+    fun rejectsHiddifyUnavailableAndOutOfRangeUrlTestDelays() {
+        for (delay in listOf(null, -1, 0, HiddifyOutboundSelection.URL_TEST_DELAY_UNAVAILABLE)) {
+            assertFalse("delay=$delay must not be accepted", HiddifyOutboundSelection.isValidUrlTestDelay(delay))
+        }
+        assertTrue(HiddifyOutboundSelection.isValidUrlTestDelay(1))
+        assertTrue(HiddifyOutboundSelection.isValidUrlTestDelay(65_534))
     }
 
     @Test

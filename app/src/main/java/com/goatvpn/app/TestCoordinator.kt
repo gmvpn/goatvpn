@@ -148,15 +148,14 @@ class TestCoordinator(
                     CancellationException("Discarded by higher-priority recovery")
                 )
             }
-            Log.i(
-                TAG,
-                "QUEUED_TASKS_CANCELLED priority=$priority count=${removed.size}"
-            )
-            DiagnosticLogger.record(
-                category = "SCHEDULER", event = "LOWER_PRIORITY_QUEUE_CLEARED",
-                level = "WARN", module = "TestCoordinator",
-                fields = mapOf("priority" to priority.name, "removedCount" to removed.size)
-            )
+            if (removed.isNotEmpty()) {
+                Log.i(TAG, "QUEUED_TASKS_CANCELLED priority=$priority count=${removed.size}")
+                DiagnosticLogger.record(
+                    category = "SCHEDULER", event = "LOWER_PRIORITY_QUEUE_CLEARED",
+                    level = "WARN", module = "TestCoordinator",
+                    fields = mapOf("priority" to priority.name, "removedCount" to removed.size)
+                )
+            }
         }
     }
 

@@ -2,8 +2,12 @@ name: GoatVPN Public Update Release
 
 on:
   push:
+    branches:
+      - update-test
     tags:
       - "goatvpn-v*"
+    paths:
+      - "release.json"
   workflow_dispatch:
     inputs:
       version_code:
@@ -110,7 +114,9 @@ jobs:
             NAME="$(jq -r '.versionName' release.json)"
             MANDATORY="$(jq -r '.mandatory // false' release.json)"
             NOTES="$(jq -r '.releaseNotes // ""' release.json)"
-            test "$GITHUB_REF_NAME" = "goatvpn-v$NAME"
+            if [ "$GITHUB_REF" != "refs/heads/update-test" ]; then
+              test "$GITHUB_REF_NAME" = "goatvpn-v$NAME"
+            fi
           fi
           [[ "$CODE" =~ ^[1-9][0-9]*$ ]]
           test -n "$NAME"

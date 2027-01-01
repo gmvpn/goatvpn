@@ -14,6 +14,13 @@ import com.hiddify.core.api.v2.hcore.OutboundInfo
 object HiddifyOutboundSelection {
     const val ROOT_SELECTOR_TAG = "select"
 
+    // Hiddify uses the maximum uint16 value when UrlTest has no usable delay.
+    const val URL_TEST_DELAY_UNAVAILABLE = 65_535
+    const val INVALID_URL_TEST_DELAY_REASON = "HIDDIFY_CORE_URLTEST_INVALID_DELAY"
+
+    fun isValidUrlTestDelay(delayMs: Int?): Boolean =
+        delayMs != null && delayMs in 1 until URL_TEST_DELAY_UNAVAILABLE
+
     /** True only when the stream reports a result different from the snapshot read before UrlTestActive. */
     fun isFresh(previous: OutboundInfo?, candidate: OutboundInfo?): Boolean {
         if (previous == null || candidate == null) return false

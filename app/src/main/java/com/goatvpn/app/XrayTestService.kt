@@ -1,6 +1,7 @@
 package com.goatvpn.app
 
 import com.goatvpn.app.engine.hiddify.GoatHiddifyTestCore
+import com.goatvpn.app.engine.hiddify.GoatHiddifyTestCoreStatePolicy
 
 import android.content.Context
 import android.content.Intent
@@ -2842,13 +2843,12 @@ open class XrayTestService : VpnService() {
                 ensureTestNotCancelled()
 
                 if (testType.equals("REVERSE_LIGHT", ignoreCase = true)) {
-                    val status = when {
-                        officialOutboundResult == null || !officialOutboundResult.requestAccepted -> "INCONCLUSIVE"
-                        !officialOutboundResult.updatedAfterRequest -> "INCONCLUSIVE"
-                        !officialOutboundResult.error.isNullOrBlank() -> "FAIL"
-                        officialOutboundResult.delayMs == null || officialOutboundResult.delayMs <= 0L -> "INCONCLUSIVE"
-                        else -> "PASS"
-                    }
+                    val status = GoatHiddifyTestCoreStatePolicy.reverseOutboundStatus(
+                        requestAccepted = officialOutboundResult?.requestAccepted == true,
+                        updatedAfterRequest = officialOutboundResult?.updatedAfterRequest == true,
+                        delayMs = officialOutboundResult?.delayMs,
+                        error = officialOutboundResult?.error
+                    )
                     return TestOutcome(
                         status = status,
                         pingMs = officialOutboundResult?.delayMs?.toLong(),
