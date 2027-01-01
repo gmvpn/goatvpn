@@ -148,7 +148,7 @@ jobs:
           unzip -l "$PROBE_APK" | grep -F 'lib/arm64-v8a/libhiddifycore.so'
           unzip -l "$APP_APK" > /tmp/app-apk-files.txt
           unzip -l "$PROBE_APK" > /tmp/probe-apk-files.txt
-          if grep -E 'lib/arm64-v8a/(libXray|libxray_jni|libbox)\\.so' /tmp/app-apk-files.txt /tmp/probe-apk-files.txt; then
+          if grep -E 'lib/arm64-v8a/(libXray|libxray_jni|libbox)\.so' /tmp/app-apk-files.txt /tmp/probe-apk-files.txt; then
             echo "Unexpected standalone Xray/libbox native runtime packaged."
             exit 1
           fi
