@@ -6,7 +6,7 @@ plugins {
 }
 
 val goatGitCommit = providers.environmentVariable("GITHUB_SHA").orElse("unknown").get()
-val hiddifyCoreCommit = providers.environmentVariable("HIDDIFY_CORE_COMMIT").orElse("ee3bb22b").get()
+val hiddifyCoreCommit = providers.environmentVariable("HIDDIFY_CORE_COMMIT").orElse("c7bc366c").get()
 
 android {
     namespace = "com.goatvpn.app"
