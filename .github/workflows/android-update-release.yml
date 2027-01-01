@@ -192,7 +192,7 @@ jobs:
           test -f hiddify-core/platform/ffi/ffi.json
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           python3 tools/hiddify-core/apply-runtime-options.py
-          make -C hiddify-core test
+          GOFLAGS=-parallel=1 make -C hiddify-core test
           grep -q 'func SetRuntimeOptions' hiddify-core/platform/ffi/core.go
           grep -q 'func ParseConfig(configContent string configPath string hwid string password string unlock bool)' hiddify-core/platform/ffi/core.go || grep -q 'func ParseConfig(configContent string, configPath string, hwid string, password string, unlock bool)' hiddify-core/platform/ffi/core.go
           grep -q 'hcore.Parse(libbox.BaseContext(nil)' hiddify-core/platform/ffi/core.go
