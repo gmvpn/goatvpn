@@ -49,7 +49,7 @@ internal object AppUpdateManager {
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
-        .callTimeout(10, TimeUnit.MINUTES)
+        .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
     fun isMandatoryUpdate(context: Context): Boolean {
@@ -174,7 +174,7 @@ internal object AppUpdateManager {
 }
 
 @Composable
-internal fun AppUpdateGate() {
+internal fun AppUpdateGate(onCheckFinished: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var update by remember { mutableStateOf<AvailableAppUpdate?>(null) }
@@ -191,6 +191,8 @@ internal fun AppUpdateGate() {
             update = AppUpdateManager.cachedUpdate(context)
             showDialog = update != null && (update?.mandatory == true ||
                 AppUpdateManager.isMandatoryUpdate(context))
+        } finally {
+            onCheckFinished()
         }
     }
 
