@@ -615,7 +615,23 @@ fun GoatVPNApp() {
                 )
             }
         }
-        AppUpdateGate(onCheckFinished = { updateCheckFinished = true })
+        AppUpdateGate(
+            onCheckFinished = { updateCheckFinished = true },
+            onDisconnectRequested = {
+                if (vpnStatus in setOf(
+                        GoatVpnService.STATUS_CORE_RUNNING,
+                        GoatVpnService.STATUS_STARTING,
+                        GoatVpnService.STATUS_FAILED,
+                        GoatVpnService.STATUS_STOP_FAILED
+                    )
+                ) {
+                    context.startService(
+                        Intent(context, GoatVpnService::class.java)
+                            .setAction(GoatVpnService.ACTION_STOP_VPN)
+                    )
+                }
+            }
+        )
     }
 }
 

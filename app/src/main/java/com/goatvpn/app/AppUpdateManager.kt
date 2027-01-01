@@ -179,7 +179,10 @@ internal object AppUpdateManager {
 }
 
 @Composable
-internal fun AppUpdateGate(onCheckFinished: () -> Unit) {
+internal fun AppUpdateGate(
+    onCheckFinished: () -> Unit,
+    onDisconnectRequested: () -> Unit
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var update by remember { mutableStateOf<AvailableAppUpdate?>(null) }
@@ -273,7 +276,11 @@ internal fun AppUpdateGate(onCheckFinished: () -> Unit) {
                 }
             },
             dismissButton = {
-                if (!current.mandatory) {
+                if (current.mandatory) {
+                    TextButton(onClick = onDisconnectRequested) {
+                        Text("Disconnect VPN")
+                    }
+                } else {
                     TextButton(onClick = { showDialog = false }) {
                         Text("Not now")
                     }
