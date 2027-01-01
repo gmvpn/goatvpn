@@ -517,7 +517,8 @@ internal class GoatHiddifyCoreRuntime(
         withContext(Dispatchers.IO) { HiddifyCoreSettingsRpc.apply(listen, settingsJson) }
     }
 
-    /** Subscribe to Hiddify Core's official live traffic/system counters.    fun openSystemInfoStream(scope: CoroutineScope): HiddifySystemInfoStream =
+    /** Subscribe to Hiddify Core's official live traffic/system counters. */
+    fun openSystemInfoStream(scope: CoroutineScope): HiddifySystemInfoStream =
         (lifecycleRpc ?: error("Hiddify Core lifecycle RPC is unavailable"))
             .openSystemInfoStream(scope)
 
