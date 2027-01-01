@@ -41,9 +41,10 @@ internal object GoatHiddifyCoreRpcEndpointStore {
         val json = atomic.openRead().use { input ->
             JSONObject(String(input.readBytes(), StandardCharsets.UTF_8))
         }
-        val address = json.optString("listenAddress").takeIf { it.isNotBlank() } ?: return null
-        val configId = json.optString("configId").takeIf { it.isNotBlank() } ?: return null
-        Endpoint(address, configId, json.optLong("updatedAtMs", 0L))
+        val address = json.optString("listenAddress")
+        val configId = json.optString("configId")
+        if (address.isBlank() || configId.isBlank()) null
+        else Endpoint(address, configId, json.optLong("updatedAtMs", 0L))
     }.getOrNull()
 
     fun clear(context: Context) {
