@@ -19,6 +19,10 @@ internal object SubscriptionConfigClassifier {
         val lower = value.lowercase()
         uriSchemes.firstOrNull { lower.startsWith("$it://") }?.let { return it }
 
+        // WireGuard profiles use INI-style section headers such as [Interface].
+        // Detect them before the JSON-array branch, which also starts with '['.
+        if (lower.startsWith("[interface]")) return "wireguard"
+
         // Backend stores native JSON documents as one compact line at the
         // ingestion boundary. Accept only recognizable proxy/profile shapes.
         if (value.startsWith("{") || value.startsWith("[")) {
