@@ -2,5 +2,5 @@
   "versionCode": 3,
   "versionName": "1.0.1",
   "mandatory": true,
-  "releaseNotes": "Improve Hiddify outbound verdict handling, preserve running tests during memory pressure, restore three-way comparisons, and add an in-dialog APK download progress bar."
+  "releaseNotes": "Improve Hiddify outbound verdict handling, preserve running tests during memory pressure, restore three-way comparisons, and add an in-dialog APK download progress bar. Fix the in-app download progress callback and Compose progress-bar compilation."
 }
