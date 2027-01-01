@@ -15,7 +15,7 @@ object HiddifySettingsPayload {
         remoteDnsAddress: String = "tcp://8.8.8.8",
         remoteDnsOnly: Boolean = false,
         remoteDnsDomainStrategy: String = "",
-        directDnsAddress: String = "udp://1.1.1.1",
+        directDnsAddress: String = "1.1.1.1",
         directDnsDomainStrategy: String = "",
         enableFakeDns: Boolean = false,
     ): JSONObject {
@@ -59,7 +59,7 @@ object HiddifySettingsPayload {
         remoteDnsAddress: String = "tcp://8.8.8.8",
         remoteDnsOnly: Boolean = false,
         remoteDnsDomainStrategy: String = "",
-        directDnsAddress: String = "udp://1.1.1.1",
+        directDnsAddress: String = "1.1.1.1",
         directDnsDomainStrategy: String = "",
         enableFakeDns: Boolean = false,
     ): String =
@@ -84,7 +84,7 @@ object HiddifySettingsPayload {
         remoteDnsAddress: String = "tcp://8.8.8.8",
         remoteDnsOnly: Boolean = false,
         remoteDnsDomainStrategy: String = "",
-        directDnsAddress: String = "udp://1.1.1.1",
+        directDnsAddress: String = "1.1.1.1",
         directDnsDomainStrategy: String = "",
         enableFakeDns: Boolean = false,
     ): String {

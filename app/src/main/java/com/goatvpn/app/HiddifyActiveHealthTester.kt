@@ -60,7 +60,7 @@ class HiddifyActiveHealthTester(
         DiagnosticLogger.record(
             category = "HEALTH",
             event = "HIDDIFY_ACTIVE_LIGHTWEIGHT_DOWNLOAD_RESULT",
-            level = if (result.status == "PASS") "INFO" else "WARN",
+            level = if (verdict == "PASS") "INFO" else "WARN",
             module = "HiddifyActiveHealthTester",
             message = result.error,
             fields = mapOf(

@@ -2041,7 +2041,7 @@ open class XrayTestService : VpnService() {
             val isLightTest = testType.equals("REVERSE_LIGHT", ignoreCase = true)
             val rawDownloadStatus = when {
                 coreDownload.status == "PASS" && speedKbps != null &&
-                    (isLightTest || speedKbps >= slowThresholdKbps) -> "PASS"
+                    speedKbps >= slowThresholdKbps -> "PASS"
                 coreDownload.status == "PASS" && speedKbps != null -> "SLOW"
                 coreDownload.status == "FAIL" -> "FAIL"
                 else -> "INCONCLUSIVE"

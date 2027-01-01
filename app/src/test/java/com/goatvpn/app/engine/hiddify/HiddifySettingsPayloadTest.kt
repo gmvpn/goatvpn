@@ -18,7 +18,7 @@ class HiddifySettingsPayloadTest {
                 remoteDnsAddress = "https://dns.google/dns-query",
                 remoteDnsOnly = true,
                 remoteDnsDomainStrategy = "prefer_ipv6",
-                directDnsAddress = "udp://1.1.1.1",
+                directDnsAddress = "1.1.1.1",
                 directDnsDomainStrategy = "prefer_ipv4",
                 enableFakeDns = true
             )
@@ -28,7 +28,7 @@ class HiddifySettingsPayloadTest {
         assertEquals("https://dns.google/dns-query", payload.getString("remote-dns-address"))
         assertTrue(payload.getBoolean("remote-dns-only"))
         assertEquals("prefer_ipv6", payload.getString("remote-dns-domain-strategy"))
-        assertEquals("udp://1.1.1.1", payload.getString("direct-dns-address"))
+        assertEquals("1.1.1.1", payload.getString("direct-dns-address"))
         assertEquals("prefer_ipv4", payload.getString("direct-dns-domain-strategy"))
         assertTrue(payload.getBoolean("enable-fake-dns"))
     }

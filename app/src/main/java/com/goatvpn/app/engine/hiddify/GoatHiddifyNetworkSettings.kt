@@ -9,7 +9,7 @@ internal data class GoatHiddifyNetworkSettings(
     val remoteDnsAddress: String = "tcp://8.8.8.8",
     val remoteDnsOnly: Boolean = false,
     val remoteDnsDomainStrategy: String = "",
-    val directDnsAddress: String = "udp://1.1.1.1",
+    val directDnsAddress: String = "1.1.1.1",
     val directDnsDomainStrategy: String = "",
     val enableFakeDns: Boolean = false,
 ) {
@@ -54,8 +54,8 @@ internal data class GoatHiddifyNetworkSettings(
                 remoteDnsOnly = preferences.getBoolean(KEY_REMOTE_DNS_ONLY, false),
                 remoteDnsDomainStrategy = preferences.getString(KEY_REMOTE_DNS_STRATEGY, "")
                     ?.takeIf { it in DOMAIN_STRATEGIES } ?: "",
-                directDnsAddress = preferences.getString(KEY_DIRECT_DNS_ADDRESS, "udp://1.1.1.1")
-                    ?.trim()?.takeIf { it.isNotEmpty() } ?: "udp://1.1.1.1",
+                directDnsAddress = preferences.getString(KEY_DIRECT_DNS_ADDRESS, "1.1.1.1")
+                    ?.trim()?.takeIf { it.isNotEmpty() } ?: "1.1.1.1",
                 directDnsDomainStrategy = preferences.getString(KEY_DIRECT_DNS_STRATEGY, "")
                     ?.takeIf { it in DOMAIN_STRATEGIES } ?: "",
                 enableFakeDns = preferences.getBoolean(KEY_FAKE_DNS, false),

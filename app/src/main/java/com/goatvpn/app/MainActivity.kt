@@ -1404,7 +1404,7 @@ private fun NetworkSettingsDialog(
                     value = directDnsAddress,
                     onValueChange = { directDnsAddress = it },
                     label = { Text("Direct DNS address") },
-                    supportingText = { Text("Example: udp://1.1.1.1 or local") },
+                    supportingText = { Text("Example: 1.1.1.1 or local") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
