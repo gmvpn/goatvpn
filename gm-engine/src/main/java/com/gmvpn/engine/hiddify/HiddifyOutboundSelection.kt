@@ -19,8 +19,9 @@ object HiddifyOutboundSelection {
         if (previous == null || candidate == null) return false
         // Only Core's URL-test timestamp proves a new probe occurred. A changed
         // selector/tag, delay, or error can be caused by unrelated state updates.
+        val previousTime = previous.url_test_time ?: return false
         val candidateTime = candidate.url_test_time ?: return false
-        return candidateTime != previous.url_test_time
+        return candidateTime.isAfter(previousTime)
     }
 
     fun selected(
