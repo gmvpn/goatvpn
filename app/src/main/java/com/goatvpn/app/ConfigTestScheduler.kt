@@ -42,7 +42,10 @@ class ConfigTestScheduler(
         private const val TRAFFIC_MONITOR_INTERVAL_MS = 5_000L
         private const val TRAFFIC_WINDOW_MS = 5_000L
         private const val RESERVE_DISCOVERY_RETRY_MS = 180_000L
-        private const val INITIAL_BOOTSTRAP_RETRY_MS = 10_000L
+        private const val INITIAL_BOOTSTRAP_RETRY_BASE_MS = 60_000L
+        private const val INITIAL_BOOTSTRAP_RETRY_MAX_MS = 21_600_000L
+        private const val INITIAL_BOOTSTRAP_RETRY_MAX_ATTEMPTS = 16
+        private const val INITIAL_BOOTSTRAP_FEED_CHANGED_RETRY_MS = 5_000L
         private const val GENERAL_INTERVAL_MS = 3_600_000L
         private const val GENERAL_RETRY_DELAY_MS = 10_000L
         private const val THREE_WAY_COMPARISON_KEY = "THREE_WAY_PERIODIC_COMPARISON"
@@ -123,6 +126,7 @@ class ConfigTestScheduler(
     @Volatile private var reserveDiscoveryScheduled = false
 
     private var nextInitialBootstrapAt = 0L
+    private var initialBootstrapRetryAttempt = 0
     private var lastRecoveryInternetOnline: Boolean? = null
     private var nextReserveDiscoveryAt = 0L
     private var nextGeneralAt = 0L
@@ -150,6 +154,21 @@ class ConfigTestScheduler(
     /** Invalidate in-flight results whenever Android changes the physical default network. */
     fun onPhysicalNetworkChanged() {
         val epoch = testTopology.onNetworkChanged()
+        if (service.activeConfigId.isNullOrBlank()) {
+            initialBootstrapRetryAttempt = 0
+            nextInitialBootstrapAt = 0L
+            healthStatePrefs.edit()
+                .remove("initial_bootstrap_retry_at_ms")
+                .remove("initial_bootstrap_started_at_ms")
+                .putInt("initial_bootstrap_retry_attempt", 0)
+                .apply()
+            DiagnosticLogger.record(
+                category = "BOOTSTRAP",
+                event = "INITIAL_BOOTSTRAP_BACKOFF_RESET_NETWORK_CHANGE",
+                module = "ConfigTestScheduler",
+                fields = mapOf("networkEpoch" to epoch)
+            )
+        }
         DiagnosticLogger.record(
             category = "SCHEDULER", event = "TEST_NETWORK_EPOCH_ADVANCED",
             module = "ConfigTestScheduler",
@@ -196,12 +215,15 @@ class ConfigTestScheduler(
         // full scans immediately after an app restart.
         val persistedRetryAt = healthStatePrefs.getLong("initial_bootstrap_retry_at_ms", 0L)
             .coerceAtLeast(0L)
+        initialBootstrapRetryAttempt = healthStatePrefs.getInt(
+            "initial_bootstrap_retry_attempt", 0
+        ).coerceIn(0, INITIAL_BOOTSTRAP_RETRY_MAX_ATTEMPTS)
         val interruptedBootstrapAt = healthStatePrefs.getLong("initial_bootstrap_started_at_ms", 0L)
             .coerceAtLeast(0L)
         val interruptedBootstrapRetryAt = if (
             interruptedBootstrapAt > 0L &&
-            now - interruptedBootstrapAt < INITIAL_BOOTSTRAP_RETRY_MS
-        ) interruptedBootstrapAt + INITIAL_BOOTSTRAP_RETRY_MS else 0L
+            now - interruptedBootstrapAt < INITIAL_BOOTSTRAP_RETRY_BASE_MS
+        ) interruptedBootstrapAt + INITIAL_BOOTSTRAP_RETRY_BASE_MS else 0L
         nextInitialBootstrapAt = maxOf(persistedRetryAt, interruptedBootstrapRetryAt)
         if (nextInitialBootstrapAt <= now) {
             nextInitialBootstrapAt = now
@@ -277,6 +299,7 @@ class ConfigTestScheduler(
                 "attemptAt" to now
             )
         )
+        val feedGenerationBefore = repository.getRecoverySubscriptionFeedGeneration()
         submitTask(
             key = "INITIAL_BOOTSTRAP",
             priority = TestCoordinator.Priority.ACTIVE_RECOVERY
@@ -302,16 +325,30 @@ class ConfigTestScheduler(
                     running &&
                     service.activeConfigId.isNullOrBlank()
                 ) {
-                    nextInitialBootstrapAt =
-                        System.currentTimeMillis() + INITIAL_BOOTSTRAP_RETRY_MS
+                    val feedGenerationAfter = repository.getRecoverySubscriptionFeedGeneration()
+                    val feedGenerationChanged = feedGenerationAfter != null &&
+                        feedGenerationAfter != feedGenerationBefore
+                    if (feedGenerationChanged) {
+                        initialBootstrapRetryAttempt = 0
+                    } else {
+                        initialBootstrapRetryAttempt =
+                            (initialBootstrapRetryAttempt + 1).coerceAtMost(INITIAL_BOOTSTRAP_RETRY_MAX_ATTEMPTS)
+                    }
+                    val retryDelayMs = if (feedGenerationChanged) {
+                        INITIAL_BOOTSTRAP_FEED_CHANGED_RETRY_MS
+                    } else {
+                        initialBootstrapRetryDelayMs(initialBootstrapRetryAttempt)
+                    }
+                    nextInitialBootstrapAt = System.currentTimeMillis() + retryDelayMs
                     healthStatePrefs.edit()
                         .putLong("initial_bootstrap_retry_at_ms", nextInitialBootstrapAt)
+                        .putInt("initial_bootstrap_retry_attempt", initialBootstrapRetryAttempt)
                         .remove("initial_bootstrap_started_at_ms")
                         .apply()
                     Log.w(
                         TAG,
-                        "INITIAL_BOOTSTRAP_BACKOFF_AFTER_SEARCH " +
-                            "retryAt=$nextInitialBootstrapAt"
+                        "INITIAL_BOOTSTRAP_BACKOFF_AFTER_SEARCH retryAt=$nextInitialBootstrapAt " +
+                            "delayMs=$retryDelayMs attempt=$initialBootstrapRetryAttempt feedChanged=$feedGenerationChanged"
                     )
                     DiagnosticLogger.record(
                         category = "BOOTSTRAP",
@@ -322,16 +359,22 @@ class ConfigTestScheduler(
                             "reason" to reason,
                             "activeId" to service.activeConfigId,
                             "retryAt" to nextInitialBootstrapAt,
-                            "retryDelayMs" to INITIAL_BOOTSTRAP_RETRY_MS,
+                            "retryDelayMs" to retryDelayMs,
+                            "retryAttempt" to initialBootstrapRetryAttempt,
+                            "feedGenerationChanged" to feedGenerationChanged,
+                            "feedGenerationBefore" to feedGenerationBefore,
+                            "feedGenerationAfter" to feedGenerationAfter,
                             "vpnServiceStatus" to GoatVpnService.getCurrentStatus(),
                             "tunServiceStillRunning" to true
                         )
                     )
                 } else if (bootstrapSucceeded) {
                     nextInitialBootstrapAt = 0L
+                    initialBootstrapRetryAttempt = 0
                     healthStatePrefs.edit()
                         .remove("initial_bootstrap_retry_at_ms")
                         .remove("initial_bootstrap_started_at_ms")
+                        .putInt("initial_bootstrap_retry_attempt", 0)
                         .apply()
                     DiagnosticLogger.record(
                         category = "BOOTSTRAP",
@@ -533,9 +576,11 @@ class ConfigTestScheduler(
                         lastRecoveryInternetOnline = internetOnline
                         if (previousInternetOnline == false && internetOnline) {
                             nextInitialBootstrapAt = now
+                            initialBootstrapRetryAttempt = 0
                             healthStatePrefs.edit()
                                 .remove("initial_bootstrap_retry_at_ms")
                                 .remove("initial_bootstrap_started_at_ms")
+                                .putInt("initial_bootstrap_retry_attempt", 0)
                                 .apply()
                             DiagnosticLogger.record(
                                 category = "NETWORK",
@@ -547,13 +592,6 @@ class ConfigTestScheduler(
                         // Active Recovery owns the only useful work while Active is
                         // absent. Cancel queued maintenance and preempt an in-flight
                         // General/Three-way task; its worker is reconciled before reuse.
-                        if (nextInitialBootstrapAt > now + INITIAL_BOOTSTRAP_RETRY_MS) {
-                            nextInitialBootstrapAt = now
-                            healthStatePrefs.edit()
-                                .remove("initial_bootstrap_retry_at_ms")
-                                .remove("initial_bootstrap_started_at_ms")
-                                .apply()
-                        }
                         generalCoordinator.preemptBelow(
                             TestCoordinator.Priority.ACTIVE_RECOVERY,
                             "ACTIVE_ROLE_UNAVAILABLE"
@@ -807,6 +845,12 @@ class ConfigTestScheduler(
             )
         }
         return accepted
+    }
+
+    private fun initialBootstrapRetryDelayMs(attempt: Int): Long {
+        val exponent = (attempt - 1).coerceIn(0, 8)
+        return (INITIAL_BOOTSTRAP_RETRY_BASE_MS * (1L shl exponent))
+            .coerceAtMost(INITIAL_BOOTSTRAP_RETRY_MAX_MS)
     }
 
     private fun queueActiveHealth(

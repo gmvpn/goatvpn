@@ -30,6 +30,12 @@ class ConfigRepository(context: Context) {
         private const val TAG = "GoatVPN"
     }
 
+    fun getRecoverySubscriptionFeedGeneration(): String? =
+        appContext.getSharedPreferences(
+            "goatvpn_recovery_subscription_rotation",
+            Context.MODE_PRIVATE
+        ).getString("feed_fingerprint", null)
+
     suspend fun getConfigCount(): Int =
         withContext(Dispatchers.IO) {
             dao.getConfigCount()
