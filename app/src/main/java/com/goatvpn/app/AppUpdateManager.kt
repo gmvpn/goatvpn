@@ -6,6 +6,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.layout.height
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -196,7 +197,11 @@ internal fun AppUpdateGate() {
     val current = update
     if (showDialog && current != null) {
         AlertDialog(
-            onDismissRequest = { if (!current.mandatory) showDialog = false },
+            onDismissRequest = { },
+            properties = DialogProperties(
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false
+            ),
             title = { Text("Update available") },
             text = {
                 androidx.compose.foundation.layout.Column {
