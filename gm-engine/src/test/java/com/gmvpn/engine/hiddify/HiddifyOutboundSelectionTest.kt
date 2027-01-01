@@ -48,6 +48,10 @@ class HiddifyOutboundSelectionTest {
             before, OutboundInfo(tag = "proxy-b", url_test_time = Instant.ofEpochSecond(100L), url_test_delay = 45)
         ))
         assertEquals(false, HiddifyOutboundSelection.isFresh(before, null))
+        assertEquals(false, HiddifyOutboundSelection.isFresh(null, before))
+        assertEquals(false, HiddifyOutboundSelection.isFresh(
+            before, OutboundInfo(tag = "proxy-b", url_test_time = before.url_test_time, url_test_delay = 12)
+        ))
     }
 
     @Test

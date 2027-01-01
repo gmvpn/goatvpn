@@ -45,7 +45,7 @@ object HiddifySettingsPayload {
         systemProxyEnabled: Boolean = false,
         directDnsAddress: String = "udp://1.1.1.1",
     ): String =
-        common(clashApiPort, debug, directDnsAddress = directDnsAddress, remoteDnsOnly = true)
+        common(clashApiPort, debug, directDnsAddress = directDnsAddress, remoteDnsOnly = false)
             .put("enable-tun", true)
             .put("mixed-port", 0)
             .put("enable-mixed-port", false)

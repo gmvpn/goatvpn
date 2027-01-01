@@ -16,12 +16,11 @@ object HiddifyOutboundSelection {
 
     /** True only when the stream reports a result different from the snapshot read before UrlTestActive. */
     fun isFresh(previous: OutboundInfo?, candidate: OutboundInfo?): Boolean {
-        if (candidate == null) return false
-        if (previous == null) return true
-        return candidate.tag != previous.tag ||
-            candidate.url_test_time != previous.url_test_time ||
-            candidate.url_test_delay != previous.url_test_delay ||
-            candidate.error != previous.error
+        if (previous == null || candidate == null) return false
+        // Only Core's URL-test timestamp proves a new probe occurred. A changed
+        // selector/tag, delay, or error can be caused by unrelated state updates.
+        val candidateTime = candidate.url_test_time ?: return false
+        return candidateTime != previous.url_test_time
     }
 
     fun selected(

@@ -43,6 +43,21 @@ jobs:
         with:
           ref: ${{ github.ref }}
 
+      - name: Verify release source belongs to update-test
+        run: |
+          set -euo pipefail
+          git fetch origin update-test --no-tags
+          git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD || {
+            echo "Release source is not an ancestor of update-test; refusing publication."
+            exit 1
+          }
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            test "$GITHUB_REF" = "refs/heads/update-test" || {
+              echo "Manual releases are permitted only from update-test."
+              exit 1
+            }
+          fi
+
       - name: Prepare stable Release signing key
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -115,11 +130,9 @@ jobs:
             echo "versionCode exceeds Android's supported range"
             exit 1
           fi
-          if curl -fsSL "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/update.json" -o /tmp/current-update.json; then
-            CURRENT_CODE="$(jq -r '.versionCode' /tmp/current-update.json)"
-          else
-            CURRENT_CODE=0
-          fi
+          HTTP_CODE="$(curl -sS -L --retry 3 --retry-all-errors -o /tmp/current-update.json -w '%{http_code}' "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/update.json")"
+          test "$HTTP_CODE" = "200" || { echo "Cannot read public manifest (HTTP $HTTP_CODE); refusing to assume versionCode=0."; exit 1; }
+          CURRENT_CODE="$(jq -er '.versionCode | select(type == "number" and . > 0)' /tmp/current-update.json)"
           if [ "$RELEASE_VERSION_CODE" -le "$CURRENT_CODE" ]; then
             echo "versionCode must be greater than current public versionCode=$CURRENT_CODE"
             exit 1
@@ -175,10 +188,10 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests
+      - name: Run unit and Android test-source compilation
         run: |
           chmod +x ./gradlew
-          ./gradlew --no-daemon :gm-engine:testDebugUnitTest :app:testDebugUnitTest
+          ./gradlew --no-daemon :gm-engine:testDebugUnitTest :app:testDebugUnitTest :app:compileDebugAndroidTestKotlin
 
       - name: Build signed GoatVPN release APK
         env:
@@ -202,6 +215,14 @@ jobs:
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort | tail -n 1)"
           "$APKSIGNER" verify --print-certs "$APK" | tee /tmp/release-cert.txt
           grep -q 'Signer #1 certificate SHA-256 digest' /tmp/release-cert.txt
+          curl -fsSL --retry 3 --retry-all-errors "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/GoatVPN.apk" -o /tmp/current-public-goatvpn.apk
+          "$APKSIGNER" verify --print-certs /tmp/current-public-goatvpn.apk | tee /tmp/current-public-cert.txt
+          NEW_CERT="$(grep -Eo '[A-Fa-f0-9]{64}' /tmp/release-cert.txt | head -n 1)"
+          OLD_CERT="$(grep -Eo '[A-Fa-f0-9]{64}' /tmp/current-public-cert.txt | head -n 1)"
+          test -n "$OLD_CERT" && test "$NEW_CERT" = "$OLD_CERT" || {
+            echo "Release signing certificate differs from the currently published APK."
+            exit 1
+          }
           sha256sum "$APK" | tee /tmp/apk-sha256.txt
           test "$(stat -c%s "$APK")" -lt 95000000
 

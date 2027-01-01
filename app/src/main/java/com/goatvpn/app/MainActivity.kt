@@ -303,11 +303,19 @@ fun GoatVPNApp() {
                     totalUsage = totalUsage,
                     connectionDuration = connectionDuration,
                     onConnectClick = connectClick@{
-                        if (!updateCheckFinished) {
+                        val isDisconnectRequest = vpnStatus in setOf(
+                            GoatVpnService.STATUS_CORE_RUNNING,
+                            GoatVpnService.STATUS_STARTING,
+                            GoatVpnService.STATUS_STOPPING,
+                            GoatVpnService.STATUS_FAILED,
+                            GoatVpnService.STATUS_STOP_FAILED
+                        )
+                        // Mandatory updates may block a new tunnel, never teardown of an existing one.
+                        if (!isDisconnectRequest && !updateCheckFinished) {
                             message = "Checking for updates..."
                             return@connectClick
                         }
-                        if (AppUpdateManager.isMandatoryUpdate(context)) {
+                        if (!isDisconnectRequest && AppUpdateManager.isMandatoryUpdate(context)) {
                             message = "A required update must be installed before connecting."
                             return@connectClick
                         }

@@ -64,6 +64,8 @@ class ConfigTestScheduler(
     private val reverseCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
     private val generalCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
     private val hiddifyActiveHealthTester = HiddifyActiveHealthTester(service)
+    private val activeHealthExecutionMutex = Mutex()
+    @Volatile private var activeHealthPausedForTunReapply = false
     private var workerShutdownJob: Job? = null
     private val testTopology = GoatTestTopologyFactory.create(
         service.applicationContext,
@@ -142,6 +144,34 @@ class ConfigTestScheduler(
     private var suspiciousWindowCount = 0
     private var lastTrafficAt = 0L
     private var lastMonitoredActiveId: String? = null
+
+    /** Invalidate in-flight results whenever Android changes the physical default network. */
+    fun onPhysicalNetworkChanged() {
+        val epoch = testTopology.onNetworkChanged()
+        DiagnosticLogger.record(
+            category = "SCHEDULER", event = "TEST_NETWORK_EPOCH_ADVANCED",
+            module = "ConfigTestScheduler",
+            fields = mapOf("networkEpoch" to epoch, "reason" to "ANDROID_PHYSICAL_NETWORK_CHANGED")
+        )
+    }
+
+    /** Wait for any main-TUN health probe to finish, then suppress new ones until resumed. */
+    suspend fun pauseActiveHealthForTunReapply() {
+        activeHealthPausedForTunReapply = true
+        activeHealthExecutionMutex.withLock { /* drain an in-flight main-Core probe */ }
+        DiagnosticLogger.record(
+            category = "HEALTH", event = "ACTIVE_HEALTH_PAUSED_FOR_TUN_REAPPLY",
+            module = "ConfigTestScheduler"
+        )
+    }
+
+    fun resumeActiveHealthAfterTunReapply() {
+        activeHealthPausedForTunReapply = false
+        DiagnosticLogger.record(
+            category = "HEALTH", event = "ACTIVE_HEALTH_RESUMED_AFTER_TUN_REAPPLY",
+            module = "ConfigTestScheduler"
+        )
+    }
 
     fun start() {
         if (running) return
@@ -967,7 +997,14 @@ class ConfigTestScheduler(
                         module = "ConfigTestScheduler",
                         fields = mapOf("activeId" to expectedId)
                     )
-                    val result = probeActiveWithTunnelVerification(expectedId)
+                    val result = activeHealthExecutionMutex.withLock {
+                        if (activeHealthPausedForTunReapply) null
+                        else probeActiveWithTunnelVerification(expectedId)
+                    }
+                    if (result == null) {
+                        delay(250L)
+                        continue
+                    }
                     if (service.activeConfigId != expectedId) {
                         Log.w(
                             TAG,

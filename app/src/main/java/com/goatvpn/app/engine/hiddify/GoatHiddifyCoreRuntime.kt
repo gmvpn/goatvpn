@@ -366,6 +366,9 @@ internal class GoatHiddifyCoreRuntime(
             stream.begin()
             val initial = withTimeout(5_000L) { stream.responses.receive() }
             val initialInfo = HiddifyOutboundSelection.selected(initial)
+                ?: return OfficialOutboundCheck(
+                    false, null, null, "INITIAL_OUTBOUND_SNAPSHOT_UNAVAILABLE", false, "INCONCLUSIVE"
+                )
             val response = withContext(Dispatchers.IO) { rpc.urlTestActiveBlocking() }
             if (response.code != ResponseCode.OK) {
                 return OfficialOutboundCheck(false, initialInfo?.tag, initialInfo?.url_test_delay,
@@ -374,10 +377,9 @@ internal class GoatHiddifyCoreRuntime(
             val updated = withTimeoutOrNull(12_000L) {
                 while (true) {
                     val candidate = HiddifyOutboundSelection.selected(stream.responses.receive())
-                    if (candidate != null && (initialInfo == null ||
-                        candidate.url_test_time != initialInfo.url_test_time ||
-                        candidate.url_test_delay != initialInfo.url_test_delay ||
-                        candidate.error != initialInfo.error)) return@withTimeoutOrNull candidate
+                    if (HiddifyOutboundSelection.isFresh(initialInfo, candidate)) {
+                        return@withTimeoutOrNull candidate
+                    }
                 }
                 null
             }

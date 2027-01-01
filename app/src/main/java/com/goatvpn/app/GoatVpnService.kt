@@ -369,7 +369,10 @@ class GoatVpnService : VpnService() {
         val previous = preferredPhysicalNetwork
         if (selected == previous && !forceRefresh) return
         preferredPhysicalNetwork = selected
-        if (selected != previous) updateVpnUnderlyingNetwork(selected)
+        if (selected != previous) {
+            updateVpnUnderlyingNetwork(selected)
+            configTestScheduler?.onPhysicalNetworkChanged()
+        }
         // Hiddify updates its default interface on both network changes and
         // same-Network capability/link-property changes.
         publishHiddifyPhysicalNetworkChanged(selected)
@@ -1482,6 +1485,8 @@ class GoatVpnService : VpnService() {
         val activeId = config.id
         DiagnosticLogger.record(category = "VPN", event = "TUN_SETTINGS_REAPPLY_BEGIN",
             module = "GoatVpnService", fields = mapOf("reason" to reason, "activeId" to activeId))
+        val scheduler = configTestScheduler
+        scheduler?.pauseActiveHealthForTunReapply()
         try {
             stopHiddifyTrafficMonitor()
             session.stopAndClose()
@@ -1517,6 +1522,8 @@ class GoatVpnService : VpnService() {
             DiagnosticLogger.record(category = "VPN", event = "TUN_SETTINGS_REAPPLY_ROLLBACK",
                 level = if (restored) "WARN" else "ERROR", module = "GoatVpnService",
                 fields = mapOf("reason" to reason, "activeId" to activeId, "restored" to restored))
+        } finally {
+            scheduler?.resumeActiveHealthAfterTunReapply()
         }
     }
 
