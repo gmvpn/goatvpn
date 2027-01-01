@@ -1637,6 +1637,19 @@ class GoatVpnService : VpnService() {
             return START_NOT_STICKY
         }
 
+        // A mandatory update blocks new tunnel starts even if a caller bypasses the UI.
+        // Explicit stop requests above remain available so an existing tunnel can be closed.
+        if (!connectionStarted && AppUpdateManager.isMandatoryUpdate(this)) {
+            DiagnosticLogger.record(
+                category = "UPDATE",
+                event = "VPN_START_BLOCKED_MANDATORY_UPDATE",
+                level = "WARN",
+                module = "GoatVpnService",
+                fields = mapOf("startId" to startId)
+            )
+            return START_NOT_STICKY
+        }
+
         val notificationBuilder =
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 Notification.Builder(this, CHANNEL_ID)
