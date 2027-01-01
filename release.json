@@ -1,6 +1,6 @@
 {
-  "versionCode": 2,
-  "versionName": "1.0.0",
-  "mandatory": false,
-  "releaseNotes": "Fix Hiddify UrlTest unavailable-delay handling and publish the signed APK as a GitHub Release asset."
+  "versionCode": 3,
+  "versionName": "1.0.1",
+  "mandatory": true,
+  "releaseNotes": "Improve Hiddify outbound verdict handling, preserve running tests during memory pressure, restore three-way comparisons, and add an in-dialog APK download progress bar."
 }
