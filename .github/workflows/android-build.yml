@@ -121,10 +121,15 @@ jobs:
             CODE="$(jq -er '.versionCode | select(type == "number" and . > 0)' /tmp/update.json)"
             NAME="$(jq -er '.versionName | select(type == "string" and length > 0)' /tmp/update.json)"
           elif [ "$HTTP_CODE" = "404" ]; then
-            # The public repository has no release yet; use the app's Gradle base version.
+            APK_HTTP_CODE="$(curl -sS -L --retry 3 --retry-all-errors -o /dev/null -w '%{http_code}' "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/GoatVPN.apk")"
+            test "$APK_HTTP_CODE" = "404" || {
+              echo "Manifest is missing but public APK lookup returned HTTP $APK_HTTP_CODE; refusing an unsafe initial-version fallback."
+              exit 1
+            }
+            # Both public artifacts are absent: this is a genuine first publication.
             CODE="1"
             NAME="1.0"
-            echo "No public release manifest exists yet; using the initial test version."
+            echo "No public release manifest or APK exists yet; using the initial test version."
           else
             echo "Cannot read public update manifest (HTTP $HTTP_CODE); refusing unsafe fallback version."
             exit 1

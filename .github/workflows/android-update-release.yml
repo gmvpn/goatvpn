@@ -136,9 +136,14 @@ jobs:
             CURRENT_CODE="$(jq -er '.versionCode | select(type == "number" and . > 0)' /tmp/current-update.json)"
             echo "PUBLIC_RELEASE_EXISTS=true" >> "$GITHUB_ENV"
           elif [ "$HTTP_CODE" = "404" ]; then
+            APK_HTTP_CODE="$(curl -sS -L --retry 3 --retry-all-errors -o /dev/null -w '%{http_code}' "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/GoatVPN.apk")"
+            test "$APK_HTTP_CODE" = "404" || {
+              echo "Manifest is missing but public APK lookup returned HTTP $APK_HTTP_CODE; refusing to assume versionCode=0."
+              exit 1
+            }
             CURRENT_CODE=0
             echo "PUBLIC_RELEASE_EXISTS=false" >> "$GITHUB_ENV"
-            echo "No public release exists yet; this is the initial publication."
+            echo "No public release manifest or APK exists yet; this is the initial publication."
           else
             echo "Cannot read public manifest (HTTP $HTTP_CODE); refusing to assume versionCode=0."
             exit 1
