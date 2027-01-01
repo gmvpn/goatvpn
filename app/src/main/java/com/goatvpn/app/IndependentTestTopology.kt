@@ -222,8 +222,14 @@ class IndependentTestTopology(
             )
             return deferred("THREE_WAY_DEFERRED_LOW_MEMORY")
         }
-        val reserved = reserveThreeWayWorkers()
-            ?: return deferred("THREE_WAY_WORKER_RESERVATION_DEFERRED")
+        val reserved = reserveThreeWayWorkers() ?: run {
+            DiagnosticLogger.record(
+                category = "OPTIMIZATION", event = "THREE_WAY_WORKER_RESERVATION_DEFERRED",
+                level = "WARN", module = "IndependentTestTopology",
+                fields = mapOf("timeoutMs" to 30_000L, "reason" to "WORKERS_BUSY_OR_RESOURCE_PRESSURE")
+            )
+            return deferred("THREE_WAY_WORKER_RESERVATION_DEFERRED")
+        }
         return try {
             coroutineScope {
                 val active = async { executeReserved(reserved[0], activeRequest.copy(kind = "THREE_WAY_ACTIVE")) }
@@ -331,14 +337,23 @@ class IndependentTestTopology(
                     )
                     return@withTimeoutOrNull null
                 }
+                var poisoned = false
                 val reserved = topologyMutex.withLock {
-                    check(ordered.none { workerStates[it.id] == WorkerState.POISONED }) {
-                        "THREE_WAY_REQUIRED_WORKER_POISONED"
-                    }
-                    if (ordered.all { workerStates[it.id] in setOf(WorkerState.IDLE, WorkerState.STOPPED) }) {
+                    if (ordered.any { workerStates[it.id] == WorkerState.POISONED }) {
+                        poisoned = true
+                        null
+                    } else if (ordered.all { workerStates[it.id] in setOf(WorkerState.IDLE, WorkerState.STOPPED) }) {
                         ordered.forEach { workerStates[it.id] = WorkerState.BUSY }
                         ordered
                     } else null
+                }
+                if (poisoned) {
+                    DiagnosticLogger.record(
+                        category = "OPTIMIZATION", event = "THREE_WAY_RESERVATION_ABORTED",
+                        level = "ERROR", module = "IndependentTestTopology",
+                        fields = mapOf("reason" to "REQUIRED_WORKER_POISONED")
+                    )
+                    return@withTimeoutOrNull null
                 }
                 if (reserved != null) {
                     DiagnosticLogger.record(

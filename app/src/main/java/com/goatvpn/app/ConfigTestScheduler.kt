@@ -848,7 +848,7 @@ class ConfigTestScheduler(
     }
 
     private fun initialBootstrapRetryDelayMs(attempt: Int): Long {
-        val exponent = (attempt - 1).coerceIn(0, 8)
+        val exponent = (attempt - 1).coerceIn(0, 9)
         return (INITIAL_BOOTSTRAP_RETRY_BASE_MS * (1L shl exponent))
             .coerceAtMost(INITIAL_BOOTSTRAP_RETRY_MAX_MS)
     }
