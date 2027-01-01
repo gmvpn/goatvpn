@@ -1,15 +1,13 @@
 package com.goatvpn.app
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import com.gmvpn.engine.hiddify.HiddifyCoreDownloadPolicy
 
 /**
- * Active Lightweight health check through the production Hiddify Core.
- *
- * GoatVPN is intentionally excluded from its own VPN TUN to prevent protected
- * Core sockets from looping. Therefore an ordinary app socket is NOT valid
- * evidence of the main VPN route. Use the actual TUN descriptor, profile
- * identity and Hiddify's official UrlTestActive outbound verification instead.
+ * Active Lightweight runs the same Hiddify Core DownloadTest as full tests,
+ * changing only the requested payload from 512 KiB to 16 KiB.
  */
 class HiddifyActiveHealthTester(
     private val service: GoatVpnService
@@ -26,42 +24,55 @@ class HiddifyActiveHealthTester(
             request.configId, "FAIL", null, reason,
             request.networkEpoch, "MAIN_VPN", startedAt, System.currentTimeMillis()
         )
-
         if (service.activeConfigId != request.configId) {
-            return@withContext inconclusive("ACTIVE_CONFIG_CHANGED_BEFORE_HIDDIFY_HEALTH_CHECK")
+            return@withContext inconclusive("ACTIVE_CONFIG_CHANGED_BEFORE_CORE_DOWNLOAD_TEST")
         }
-
-        // awaitActiveTunnelReady verifies the actual Hiddify profile, retained
-        // Android TUN descriptor and official active-outbound URL test.
-        if (!service.awaitActiveTunnelReady()) {
-            // The caller independently checks direct connectivity. A conclusive
-            // Active failure is counted only when the physical network is healthy.
-            return@withContext failed("HIDDIFY_TUN_OR_OFFICIAL_ACTIVE_OUTBOUND_FAILED")
+        when (service.isMainCoreRunning()) {
+            false -> return@withContext failed("HIDDIFY_MAIN_CORE_STOPPED")
+            null -> return@withContext inconclusive("HIDDIFY_MAIN_CORE_STATE_UNKNOWN")
+            true -> Unit
         }
-
+        val result = ConfigTrafficGate.tryWithRoleAndConfigLocks(
+            context = service.applicationContext,
+            configId = request.configId,
+            owner = "ACTIVE_LIGHTWEIGHT_CORE_DOWNLOAD",
+            roleLockKey = ConfigTrafficGate.ACTIVE_TUNNEL_LOCK_KEY,
+        ) {
+            runBlocking(Dispatchers.IO) {
+                service.testActiveCoreDownload(HiddifyCoreDownloadPolicy.LIGHT_TEST_BYTES)
+            }
+        } ?: return@withContext inconclusive("ACTIVE_CORE_DOWNLOAD_SKIPPED_BUSY_OR_NOT_READY")
         if (service.activeConfigId != request.configId) {
-            return@withContext inconclusive("ACTIVE_CONFIG_CHANGED_DURING_HIDDIFY_HEALTH_CHECK")
+            return@withContext inconclusive("ACTIVE_CONFIG_CHANGED_DURING_CORE_DOWNLOAD_TEST")
         }
-        if (service.isMainCoreRunning() != true) {
-            return@withContext failed("HIDDIFY_MAIN_CORE_STOPPED_AFTER_ACTIVE_OUTBOUND_CHECK")
-        }
-
+        val speedKbps = result.speedBytesPerSecond?.takeIf { it > 0L }?.div(1024.0)
         DiagnosticLogger.record(
             category = "HEALTH",
-            event = "HIDDIFY_ACTIVE_LIGHTWEIGHT_VERIFIED",
+            event = "HIDDIFY_ACTIVE_LIGHTWEIGHT_DOWNLOAD_RESULT",
+            level = if (result.status == "PASS") "INFO" else "WARN",
             module = "HiddifyActiveHealthTester",
+            message = result.error,
             fields = mapOf(
                 "activeId" to request.configId,
-                "tunDescriptorEstablished" to true,
-                "profileIdentityVerified" to true,
-                "officialUrlTestActivePassed" to true,
-                "vpnNetworkHandleRequired" to false,
-                "appSocketDownloadUsed" to false
+                "requestedBytes" to HiddifyCoreDownloadPolicy.LIGHT_TEST_BYTES,
+                "parallel" to HiddifyCoreDownloadPolicy.PARALLEL,
+                "outboundTag" to result.outboundTag,
+                "requestAccepted" to result.requestAccepted,
+                "updatedAfterRequest" to result.updatedAfterRequest,
+                "downloadSpeedBytesPerSecond" to result.speedBytesPerSecond,
+                "downloadSpeedKbps" to speedKbps,
+                "responseCode" to result.responseCode,
+                "status" to result.status,
+                "error" to result.error,
             )
         )
-        IndependentTestTopology.TestOutcome(
-            request.configId, "PASS", null, null,
-            request.networkEpoch, "MAIN_VPN", startedAt, System.currentTimeMillis()
-        )
+        when (result.status) {
+            "PASS" -> IndependentTestTopology.TestOutcome(
+                request.configId, "PASS", speedKbps, null,
+                request.networkEpoch, "MAIN_VPN", startedAt, System.currentTimeMillis()
+            )
+            "FAIL" -> failed(result.error ?: "HIDDIFY_ACTIVE_CORE_DOWNLOAD_FAILED")
+            else -> inconclusive(result.error ?: "HIDDIFY_ACTIVE_CORE_DOWNLOAD_INCONCLUSIVE")
+        }
     }
 }

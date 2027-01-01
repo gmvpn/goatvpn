@@ -15,6 +15,7 @@ import com.hiddify.core.setupWithPlatform
 import com.hiddify.core.start as coreStart
 import com.hiddify.core.stop as coreStop
 import com.gmvpn.engine.hiddify.HiddifyCoreLifecycleRpc
+import com.gmvpn.engine.hiddify.HiddifyCoreDownloadTestResult
 import com.gmvpn.engine.hiddify.HiddifyOutboundSelection
 import com.gmvpn.engine.hiddify.HiddifyCoreStatusStream
 import com.gmvpn.engine.hiddify.HiddifySystemInfoStream
@@ -65,6 +66,7 @@ internal class GoatHiddifyCoreRuntime(
     private var tempDirectory: File? = null
     private var activeConfigFile: File? = null
     private var lifecycleRpc: HiddifyCoreLifecycleRpc? = null
+    @Volatile private var activeListenAddress: String? = null
     private var statusStream: HiddifyCoreStatusStream? = null
     private var statusJob: Job? = null
     private val statusScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -179,6 +181,7 @@ internal class GoatHiddifyCoreRuntime(
             }
             processOwner = this
             activeCloseMode = options.mode
+            activeListenAddress = options.listen
             state = State.FAILED
             try {
                 tempDirectory = File(options.tempDir).apply {
@@ -243,6 +246,7 @@ internal class GoatHiddifyCoreRuntime(
                     platform.close()
                 }.isSuccess
                 if (coreClosed) {
+                    activeListenAddress = null
                     runCatching { activeConfigFile?.delete() }
                     activeConfigFile = null
                     tempDirectory = null
@@ -497,8 +501,23 @@ internal class GoatHiddifyCoreRuntime(
      * cancelStart interrupts an in-flight native Start; Close is the final
      * teardown barrier before Android TUN resources may be released.
      */
-    /** Subscribe to Hiddify Core's official live traffic/system counters. */
-    fun openSystemInfoStream(scope: CoroutineScope): HiddifySystemInfoStream =
+    /** Execute Core's native DownloadTest against the currently selected outbound. */
+    suspend fun testDownloadSpeed(sizeBytes: Long): HiddifyCoreDownloadTestResult =
+        processMutex.withLock {
+            check(state == State.STARTED) { "Hiddify Core download test requires STARTED state, got $state" }
+            val rpc = lifecycleRpc ?: error("Hiddify Core lifecycle RPC is unavailable")
+            check(platform.isTunEstablished) { "Hiddify Core TUN is not established" }
+            rpc.downloadTestAndAwait(sizeBytes)
+        }
+
+    /** Apply DNS/IP-family changes through Hiddify's live ChangeHiddifySettings RPC. */
+    suspend fun applySettings(settingsJson: String) = processMutex.withLock {
+        check(state == State.STARTED) { "Hiddify settings update requires STARTED state, got $state" }
+        val listen = activeListenAddress ?: error("Hiddify Core settings listener is unavailable")
+        withContext(Dispatchers.IO) { HiddifyCoreSettingsRpc.apply(listen, settingsJson) }
+    }
+
+    /** Subscribe to Hiddify Core's official live traffic/system counters.    fun openSystemInfoStream(scope: CoroutineScope): HiddifySystemInfoStream =
         (lifecycleRpc ?: error("Hiddify Core lifecycle RPC is unavailable"))
             .openSystemInfoStream(scope)
 
@@ -538,6 +557,7 @@ internal class GoatHiddifyCoreRuntime(
             activeConfigFile = null
             tempDirectory = null
             lifecycleRpc = null
+            activeListenAddress = null
             state = State.CLOSED
             DiagnosticLogger.record(
                 category = "ENGINE",

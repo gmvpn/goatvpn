@@ -9,6 +9,7 @@ import com.goatvpn.app.DiagnosticLogger
 import com.goatvpn.app.BuildConfig
 import com.gmvpn.engine.hiddify.HiddifyCoreSettingsRpc
 import com.gmvpn.engine.hiddify.HiddifyCoreLifecycleRpc
+import com.gmvpn.engine.hiddify.HiddifyCoreDownloadTestResult
 import com.gmvpn.engine.hiddify.HiddifyCoreStatusStream
 import com.gmvpn.engine.hiddify.HiddifyOutboundSelection
 import com.gmvpn.engine.hiddify.HiddifyGrpcEndpoint
@@ -194,10 +195,18 @@ internal class GoatHiddifyTestCore(
         platform = adapter
         try {
             coreSetupWithPlatform(options, adapter)
+            val networkSettings = GoatHiddifyNetworkSettings.load(app)
             val settings = HiddifySettingsPayload.proxy(
                 mixedPort = mixedPort,
                 clashApiPort = clashApiPort,
                 debug = BuildConfig.DEBUG,
+                ipv6Mode = networkSettings.ipv6Mode,
+                remoteDnsAddress = networkSettings.remoteDnsAddress,
+                remoteDnsOnly = networkSettings.remoteDnsOnly,
+                remoteDnsDomainStrategy = networkSettings.remoteDnsDomainStrategy,
+                directDnsAddress = networkSettings.directDnsAddress,
+                directDnsDomainStrategy = networkSettings.directDnsDomainStrategy,
+                enableFakeDns = networkSettings.enableFakeDns,
             )
             HiddifyCoreSettingsRpc.apply(options.listen, settings)
             lifecycleRpc = HiddifyCoreLifecycleRpc(options.listen)
@@ -737,8 +746,36 @@ internal class GoatHiddifyTestCore(
         }
     }
 
-    /** Release the candidate lease but retain Core and physical-network binding for the next HotReload. */
-    fun stop(session: Session): Boolean = synchronized(processLock) {
+    /** Run the exact Core-native DownloadTest used by Hiddify Next Android. */
+    fun testDownloadSpeed(session: Session, sizeBytes: Long): HiddifyCoreDownloadTestResult =
+        synchronized(processLock) {
+            check(activeSession && session.profileSha256 == currentProfileSha256) {
+                "Hiddify test session is not active or no longer owns the current profile"
+            }
+            val rpc = lifecycleRpc ?: error("Hiddify Core download-test RPC client is unavailable")
+            val result = runBlocking(Dispatchers.IO) { rpc.downloadTestAndAwait(sizeBytes) }
+            DiagnosticLogger.record(
+                category = "TEST",
+                event = "HIDDIFY_CORE_DOWNLOAD_TEST_RESULT",
+                level = if (result.status == "PASS") "INFO" else "WARN",
+                module = TAG,
+                message = result.error,
+                fields = mapOf(
+                    "testKind" to session.testKind,
+                    "requestedBytes" to result.requestedBytes,
+                    "parallel" to 1,
+                    "outboundTag" to result.outboundTag,
+                    "requestAccepted" to result.requestAccepted,
+                    "updatedAfterRequest" to result.updatedAfterRequest,
+                    "downloadSpeedBytesPerSecond" to result.speedBytesPerSecond,
+                    "status" to result.status,
+                    "responseCode" to result.responseCode,
+                )
+            )
+            result
+        }
+
+    /** Release the candidate lease but retain Core and physical-network binding for the next HotReload.    fun stop(session: Session): Boolean = synchronized(processLock) {
         if (!activeSession) return@synchronized !poisoned
         if (session.profileSha256 != currentProfileSha256) {
             DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_SESSION_RELEASE_REJECTED",

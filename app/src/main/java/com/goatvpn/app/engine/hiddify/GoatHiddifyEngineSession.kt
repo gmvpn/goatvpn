@@ -9,6 +9,7 @@ import com.goatvpn.app.DiagnosticLogger
 import com.gmvpn.engine.hiddify.HiddifyGrpcEndpoint
 import com.gmvpn.engine.hiddify.HiddifySettingsPayload
 import com.gmvpn.engine.hiddify.HiddifySystemInfoStream
+import com.gmvpn.engine.hiddify.HiddifyCoreDownloadTestResult
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -69,22 +70,36 @@ internal class GoatHiddifyEngineSession(
                 val preferences = appContext.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
                 val systemProxyEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
                     preferences.getBoolean("system_proxy_enabled", false)
-                val directDnsAddress = platform.directDnsAddress()
+                val networkSettings = GoatHiddifyNetworkSettings.load(preferences)
                 runtime.setup(
                     setupOptions,
                     HiddifySettingsPayload.vpn(
                         clashApiPort = 16756,
                         debug = BuildConfig.DEBUG,
                         systemProxyEnabled = systemProxyEnabled,
-                        directDnsAddress = directDnsAddress,
+                        ipv6Mode = networkSettings.ipv6Mode,
+                        remoteDnsAddress = networkSettings.remoteDnsAddress,
+                        remoteDnsOnly = networkSettings.remoteDnsOnly,
+                        remoteDnsDomainStrategy = networkSettings.remoteDnsDomainStrategy,
+                        directDnsAddress = networkSettings.directDnsAddress,
+                        directDnsDomainStrategy = networkSettings.directDnsDomainStrategy,
+                        enableFakeDns = networkSettings.enableFakeDns,
                     ),
                 )
                 runtime.start(profile)
+                preferences.edit()
+                    .putString("active_hiddify_grpc_listen", setupOptions.listen)
+                    .putString("active_hiddify_core_config_id", profile.configId)
+                    .apply()
                 selectedConfigId = profile.configId
                 // This records only the synchronous FFI return, not data-plane health.
                 startCallReturned = true
                 Log.i(TAG, "Hiddify start call returned for profile id=${profile.configId}")
             } catch (error: Throwable) {
+                appContext.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE).edit()
+                    .remove("active_hiddify_grpc_listen")
+                    .remove("active_hiddify_core_config_id")
+                    .apply()
                 Log.e(TAG, "Hiddify session start failed; attempting serialized teardown", error)
                 runCatching { runtime.stopAndClose() }
                     .onFailure { closeError ->
@@ -105,6 +120,9 @@ internal class GoatHiddifyEngineSession(
         val reloaded = runtime.hotReload(profile)
         if (reloaded) {
             selectedConfigId = profile.configId
+            appContext.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE).edit()
+                .putString("active_hiddify_core_config_id", profile.configId)
+                .apply()
             startCallReturned = true
             DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_SESSION_HOT_RELOAD_COMMITTED",
                 module = TAG, fields = mapOf("previousConfigId" to previousId, "activeConfigId" to profile.configId))
@@ -116,6 +134,11 @@ internal class GoatHiddifyEngineSession(
         selectedConfigId != null && startCallReturned && runtime.verifyActiveOutbound()
     }
 
+    suspend fun testDownloadSpeed(sizeBytes: Long): HiddifyCoreDownloadTestResult = lifecycleMutex.withLock {
+        check(selectedConfigId != null && startCallReturned) { "Hiddify session is not started" }
+        runtime.testDownloadSpeed(sizeBytes)
+    }
+
     /**
      * Stops Core before releasing the platform adapter's retained TUN FD.
      */
@@ -125,6 +148,10 @@ internal class GoatHiddifyEngineSession(
             // Always retry the runtime teardown barrier; the runtime itself
             // safely no-ops only when it is already NEW or CLOSED.
             runtime.stopAndClose()
+            appContext.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE).edit()
+                .remove("active_hiddify_grpc_listen")
+                .remove("active_hiddify_core_config_id")
+                .apply()
             selectedConfigId = null
             startCallReturned = false
         }

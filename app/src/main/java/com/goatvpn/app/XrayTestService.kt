@@ -2,6 +2,9 @@ package com.goatvpn.app
 
 import com.goatvpn.app.engine.hiddify.GoatHiddifyTestCore
 import com.goatvpn.app.engine.hiddify.GoatHiddifyTestCoreStatePolicy
+import com.gmvpn.engine.hiddify.HiddifyCoreLifecycleRpc
+import com.gmvpn.engine.hiddify.HiddifyCoreDownloadPolicy
+import com.gmvpn.engine.hiddify.HiddifyCoreDownloadTestResult
 
 import android.content.Context
 import android.content.Intent
@@ -351,7 +354,8 @@ open class XrayTestService : VpnService() {
         val target1TransferElapsedMs: Long? = null,
         val target2TransferElapsedMs: Long? = null,
         val directTransferElapsedMs: Long? = null,
-        val engine: String = "hiddify"
+        val engine: String = "hiddify",
+        val requestedDownloadBytes: Long? = null
     ) {
 
         fun toJson(): String {
@@ -371,6 +375,7 @@ open class XrayTestService : VpnService() {
                 )
                 put("bestMeasuredTarget", bestMeasuredTarget ?: JSONObject.NULL)
                 put("proxyBytesRead", proxyBytesRead)
+                put("requestedDownloadBytes", requestedDownloadBytes ?: JSONObject.NULL)
                 put(
                     "slowThresholdKbps",
                     slowThresholdKbps ?: JSONObject.NULL
@@ -982,6 +987,19 @@ open class XrayTestService : VpnService() {
         vpnNetwork: Network? = null,
         proxy: Proxy? = null
     ): DownloadMeasurement {
+
+        if (vpnNetwork != null || proxy != null) {
+            val reason = "ANDROID_PROXY_DOWNLOAD_DISABLED: use Hiddify Core DownloadTest"
+            DiagnosticLogger.record(
+                category = "TEST", event = "ANDROID_PROXY_DOWNLOAD_BLOCKED",
+                level = "ERROR", module = "XrayTestService", message = reason,
+                fields = mapOf("testType" to activeTestType, "targetUrl" to urlString)
+            )
+            return DownloadMeasurement(
+                speedKbps = null, bytesRead = 0L, elapsedMs = 0L,
+                completed = false, reason = reason
+            )
+        }
 
         // All proxied measurements use the local Hiddify SOCKS listener and
         // Android's HTTP stack. Direct controls must carry an explicit Network.
@@ -1596,254 +1614,121 @@ open class XrayTestService : VpnService() {
     // Download result evaluation
     // ---------------------------------------------------------
 
-    private data class ProxyDownloadEvaluation(
-        val status: String,
-        val selectedSpeedKbps: Double?,
-        val target1SpeedKbps: Double?,
-        val target2SpeedKbps: Double?,
-        val successfulTarget: String?,
-        val reason: String?,
-        val totalBytesRead: Long,
-        val target1TtfbMs: Long?,
-        val target2TtfbMs: Long?,
-        val target1TransferElapsedMs: Long?,
-        val target2TransferElapsedMs: Long?,
-        val bestMeasuredTarget: String? = successfulTarget
-    )
+    private fun testActiveCoreDownload(
+        expectedConfigId: String,
+        requestedBytes: Long
+    ): HiddifyCoreDownloadTestResult {
+        val preferences = getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
+        val activeId = preferences.getString("active_hiddify_core_config_id", null)
+        val listenAddress = preferences.getString("active_hiddify_grpc_listen", null)
+        if (activeId != expectedConfigId || listenAddress.isNullOrBlank()) {
+            return HiddifyCoreDownloadTestResult.inconclusive(
+                requestedBytes, "ACTIVE_HIDDIFY_CORE_RPC_NOT_AVAILABLE_OR_CONFIG_MISMATCH"
+            )
+        }
+        return try {
+            runBlocking(Dispatchers.IO) {
+                HiddifyCoreLifecycleRpc(listenAddress).downloadTestAndAwait(requestedBytes)
+            }
+        } catch (error: Throwable) {
+            if (error is InterruptedException) Thread.currentThread().interrupt()
+            HiddifyCoreDownloadTestResult.inconclusive(
+                requestedBytes,
+                "ACTIVE_HIDDIFY_CORE_DOWNLOAD_RPC_ERROR: ${error.javaClass.simpleName}: ${error.message}"
+            )
+        }
+    }
 
-    private fun testTwoProxyDownloadTargets(
-        proxy: Proxy?,
-        slowThresholdKbps: Double,
+    private fun testActiveCoreDownloadOutcome(
         testId: Long,
-        vpnNetwork: Network? = null
-    ): ProxyDownloadEvaluation {
-
-        Log.i(
-            TAG,
-            "TEST[$testId] DOWNLOAD_TARGET_1_START " +
-                "name=CLOUDFLARE threshold=$slowThresholdKbps"
-        )
-
+        expectedConfigId: String,
+        slowThresholdKbps: Double,
+        testName: String
+    ): TestOutcome {
         ensureTestNotCancelled()
-
-        val target1 = downloadSpeed(
-            urlString = DOWNLOAD_URL_TARGET_1,
-            vpnNetwork = vpnNetwork,
-            proxy = proxy
-        )
-
-        val target1Measured =
-            (target1.completed || target1.transferTimedOut) &&
-                target1.speedKbps != null &&
-                target1.speedKbps.isFinite()
-
-        val target1Passed =
-            target1.completed &&
-                target1.speedKbps != null &&
-                target1.speedKbps.isFinite() &&
-                target1.speedKbps >= slowThresholdKbps
-
-        val target1Speed = if (target1Measured) {
-            target1.speedKbps
-        } else {
-            null
+        val requestedBytes = HiddifyCoreDownloadPolicy.FULL_TEST_BYTES
+        val coreResult = testActiveCoreDownload(expectedConfigId, requestedBytes)
+        ensureTestNotCancelled()
+        val speedKbps = coreResult.speedBytesPerSecond?.takeIf { it > 0L }?.div(1024.0)
+        val rawStatus = when {
+            coreResult.status == "PASS" && speedKbps != null && speedKbps >= slowThresholdKbps -> "PASS"
+            coreResult.status == "PASS" && speedKbps != null -> "SLOW"
+            coreResult.status == "FAIL" -> "FAIL"
+            else -> "INCONCLUSIVE"
         }
-
-        ensureTestNotCancelled()
-
-        Log.i(
-            TAG,
-            "TEST[$testId] DOWNLOAD_TARGET_1_RESULT " +
-                "name=CLOUDFLARE " +
-                "status=${when {
-                    target1Passed -> "PASS"
-                    target1.transferTimedOut && target1Measured -> "TIME_LIMIT_MEASURED"
-                    target1Measured -> "MEASURED_INCOMPLETE"
-                    else -> "INCOMPLETE"
-                }} " +
-                "speed=$target1Speed " +
-                "bytes=${target1.bytesRead} " +
-                "ttfb=${target1.ttfbMs}ms " +
-                "transferElapsed=${target1.transferElapsedMs}ms " +
-                "transferTimedOut=${target1.transferTimedOut} " +
-                "reason=${target1.reason}"
-        )
-
-        if (target1Passed) {
-
-            Log.i(
-                TAG,
-                "TEST[$testId] DOWNLOAD_TARGET_2_SKIPPED " +
-                    "reason=TARGET_1_PASS"
-            )
-
-            return ProxyDownloadEvaluation(
-                status = "PASS",
-                selectedSpeedKbps = target1Speed,
-                target1SpeedKbps = target1Speed,
-                target2SpeedKbps = null,
-                successfulTarget = "CLOUDFLARE",
-                reason = null,
-                totalBytesRead = target1.bytesRead,
-                target1TtfbMs = target1.ttfbMs,
-                target2TtfbMs = null,
-                target1TransferElapsedMs = target1.transferElapsedMs,
-                target2TransferElapsedMs = null
+        var directResult: DirectTestResult? = null
+        var directHealthy: Boolean? = null
+        if (rawStatus != "PASS") {
+            ensureTestNotCancelled()
+            directResult = testDirectInternetSpeed()
+            ensureTestNotCancelled()
+            directHealthy = isDirectHealthyForProxyResult(
+                directSpeedKbps = directResult.speedKbps,
+                proxySpeedKbps = speedKbps,
+                minimumProxySpeedKbps = slowThresholdKbps
             )
         }
-
-        Log.i(
-            TAG,
-            "TEST[$testId] DOWNLOAD_TARGET_2_START name=CACHEFLY"
-        )
-
-        ensureTestNotCancelled()
-
-        val target2 = downloadSpeed(
-            urlString = DOWNLOAD_URL_TARGET_2,
-            vpnNetwork = vpnNetwork,
-            proxy = proxy
-        )
-
-        ensureTestNotCancelled()
-
-        val target2Measured =
-            (target2.completed || target2.transferTimedOut) &&
-                target2.speedKbps != null &&
-                target2.speedKbps.isFinite()
-
-        val target2Passed =
-            target2.completed &&
-                target2.speedKbps != null &&
-                target2.speedKbps.isFinite() &&
-                target2.speedKbps >= slowThresholdKbps
-
-        val target2Speed = if (target2Measured) {
-            target2.speedKbps
-        } else {
-            null
+        val finalStatus = when {
+            rawStatus == "FAIL" && directHealthy == true -> "FAIL"
+            rawStatus == "SLOW" && directHealthy == true -> "SLOW"
+            rawStatus == "PASS" -> "PASS"
+            else -> "INCONCLUSIVE"
         }
-
-        Log.i(
-            TAG,
-            "TEST[$testId] DOWNLOAD_TARGET_2_RESULT " +
-                "name=CACHEFLY " +
-                "status=${when {
-                    target2Passed -> "PASS"
-                    target2.transferTimedOut && target2Measured -> "TIME_LIMIT_MEASURED"
-                    target2Measured -> "MEASURED_INCOMPLETE"
-                    else -> "INCOMPLETE"
-                }} " +
-                "speed=$target2Speed " +
-                "bytes=${target2.bytesRead} " +
-                "ttfb=${target2.ttfbMs}ms " +
-                "transferElapsed=${target2.transferElapsedMs}ms " +
-                "transferTimedOut=${target2.transferTimedOut} " +
-                "reason=${target2.reason}"
-        )
-
-        if (target2Passed) {
-
-            return ProxyDownloadEvaluation(
-                status = "PASS",
-                selectedSpeedKbps = target2Speed,
-                target1SpeedKbps = target1Speed,
-                target2SpeedKbps = target2Speed,
-                successfulTarget = "CACHEFLY",
-                reason = if (target1Measured) {
-                    "CacheFly passed after Cloudflare transfer did not complete"
-                } else {
-                    "CacheFly passed after Cloudflare download failed"
-                },
-                totalBytesRead = target1.bytesRead + target2.bytesRead,
-                target1TtfbMs = target1.ttfbMs,
-                target2TtfbMs = target2.ttfbMs,
-                target1TransferElapsedMs = target1.transferElapsedMs,
-                target2TransferElapsedMs = target2.transferElapsedMs,
-                bestMeasuredTarget = when {
-                    target1Speed != null && target1Speed > (target2Speed ?: 0.0) -> "CLOUDFLARE"
-                    else -> "CACHEFLY"
-                }
+        val reason = when {
+            finalStatus == "PASS" -> null
+            finalStatus == "SLOW" -> "HIDDIFY_CORE_DOWNLOAD_BELOW_MINIMUM_SPEED"
+            finalStatus == "FAIL" -> coreResult.error ?: "HIDDIFY_CORE_DOWNLOAD_FAILED_WITH_DIRECT_INTERNET_HEALTHY"
+            rawStatus == "INCONCLUSIVE" -> coreResult.error ?: "HIDDIFY_CORE_DOWNLOAD_RESULT_NOT_CONFIRMED"
+            else -> directResult?.reason ?: coreResult.error
+        }
+        DiagnosticLogger.record(
+            category = "TEST",
+            event = "HIDDIFY_ACTIVE_FULL_DOWNLOAD_RESULT",
+            level = if (finalStatus == "PASS") "INFO" else "WARN",
+            module = "XrayTestService",
+            message = reason,
+            fields = mapOf(
+                "testName" to testName,
+                "testId" to testId,
+                "configId" to expectedConfigId,
+                "requestedBytes" to requestedBytes,
+                "parallel" to HiddifyCoreDownloadPolicy.PARALLEL,
+                "outboundTag" to coreResult.outboundTag,
+                "requestAccepted" to coreResult.requestAccepted,
+                "updatedAfterRequest" to coreResult.updatedAfterRequest,
+                "downloadSpeedBytesPerSecond" to coreResult.speedBytesPerSecond,
+                "downloadSpeedKbps" to speedKbps,
+                "coreStatus" to coreResult.status,
+                "responseCode" to coreResult.responseCode,
+                "directHealthy" to directHealthy,
+                "directSpeedKbps" to directResult?.speedKbps,
+                "finalStatus" to finalStatus
             )
-        }
-
-        val validMeasurements = listOfNotNull(
-            target1Speed,
-            target2Speed
         )
-
-        if (validMeasurements.isNotEmpty()) {
-
-            val bestSpeed = validMeasurements.maxOrNull()
-
-            val bestTarget = when {
-                target1Speed != null &&
-                    target1Speed == bestSpeed -> "CLOUDFLARE"
-
-                target2Speed != null &&
-                    target2Speed == bestSpeed -> "CACHEFLY"
-
-                else -> null
-            }
-            val bestCompletedTarget = when {
-                target1.completed && target2.completed -> when {
-                    target1.speedKbps != null &&
-                        target2.speedKbps != null &&
-                        target1.speedKbps >= target2.speedKbps -> "CLOUDFLARE"
-                    else -> "CACHEFLY"
-                }
-                target1.completed -> "CLOUDFLARE"
-                target2.completed -> "CACHEFLY"
-                else -> null
-            }
-
-            return ProxyDownloadEvaluation(
-                status = "SLOW",
-                selectedSpeedKbps = bestSpeed,
-                target1SpeedKbps = target1Speed,
-                target2SpeedKbps = target2Speed,
-                successfulTarget = bestCompletedTarget,
-                reason = "Proxy transfers did not complete; partial throughput was measured",
-                totalBytesRead = target1.bytesRead + target2.bytesRead,
-                target1TtfbMs = target1.ttfbMs,
-                target2TtfbMs = target2.ttfbMs,
-                target1TransferElapsedMs = target1.transferElapsedMs,
-                target2TransferElapsedMs = target2.transferElapsedMs,
-                bestMeasuredTarget = bestTarget
-            )
-        }
-
-        scheduleTransportPhaseTrace(
-            urlString = DOWNLOAD_URL_TARGET_1,
-            testId = testId,
-            path = if (proxy != null) "PROXY_SOCKS" else "VPN_NETWORK",
-            network = vpnNetwork,
-            proxy = proxy
-        )
-        scheduleTransportPhaseTrace(
-            urlString = DOWNLOAD_URL_TARGET_2,
-            testId = testId,
-            path = if (proxy != null) "PROXY_SOCKS" else "VPN_NETWORK",
-            network = vpnNetwork,
-            proxy = proxy
-        )
-        return ProxyDownloadEvaluation(
-            status = "INCONCLUSIVE",
-            selectedSpeedKbps = null,
-            target1SpeedKbps = null,
-            target2SpeedKbps = null,
-            successfulTarget = null,
-            reason =
-                "Both proxy download targets were incomplete. " +
-                    "Cloudflare=${target1.reason}; CacheFly=${target2.reason}. " +
-                    "Direct internet test is required.",
-            totalBytesRead = target1.bytesRead + target2.bytesRead,
-            target1TtfbMs = target1.ttfbMs,
-            target2TtfbMs = target2.ttfbMs,
-            target1TransferElapsedMs = target1.transferElapsedMs,
-            target2TransferElapsedMs = target2.transferElapsedMs
+        return TestOutcome(
+            status = finalStatus,
+            directSpeedKbps = directResult?.speedKbps,
+            downloadSpeedKbps = speedKbps,
+            reason = reason,
+            directHealthy = directHealthy,
+            target1SpeedKbps = speedKbps,
+            successfulDownloadTarget = if (speedKbps != null) "HIDDIFY_CORE" else null,
+            bestMeasuredTarget = if (speedKbps != null) "HIDDIFY_CORE" else null,
+            proxyBytesRead = if (speedKbps != null) requestedBytes else 0L,
+            slowThresholdKbps = slowThresholdKbps,
+            directTtfbMs = directResult?.ttfbMs,
+            directTransferElapsedMs = directResult?.transferElapsedMs,
+            requestedDownloadBytes = requestedBytes
         )
     }
+
+    private fun testActiveSpeed(
+        testId: Long,
+        slowThresholdKbps: Double,
+        expectedConfigId: String
+    ): TestOutcome = testActiveCoreDownloadOutcome(
+        testId, expectedConfigId, slowThresholdKbps, "ACTIVE_SPEED"
+    )
 
     // ---------------------------------------------------------
     // Active Speed Test
@@ -2276,311 +2161,13 @@ open class XrayTestService : VpnService() {
      *   dns=FAIL, ip=FAIL -> the tunnel carries no data
      *   dns=OK            -> failure is in the download itself
      */
-    private fun probeVpnDataPlane(testId: Long, vpnNetwork: Network): Pair<Boolean, Boolean> {
-        var dnsOk = false
-        var dnsError: String? = null
-        val dnsStart = System.nanoTime()
-        try {
-            dnsOk = vpnNetwork.getAllByName("speed.cloudflare.com").isNotEmpty()
-        } catch (e: Exception) {
-            dnsError = "${e.javaClass.simpleName}: ${e.message}"
-        }
-        val dnsMs = (System.nanoTime() - dnsStart) / 1_000_000L
-
-        var ipOk = false
-        var ipStatus: Int? = null
-        var ipError: String? = null
-        val ipStart = System.nanoTime()
-        var connection: java.net.HttpURLConnection? = null
-        try {
-            connection = vpnNetwork.openConnection(
-                java.net.URL("https://1.1.1.1/")
-            ) as java.net.HttpURLConnection
-            connection.connectTimeout = 4_000
-            connection.readTimeout = 4_000
-            connection.instanceFollowRedirects = false
-            ipStatus = connection.responseCode
-            ipOk = true
-        } catch (e: Exception) {
-            ipError = "${e.javaClass.simpleName}: ${e.message}"
-        } finally {
-            runCatching { connection?.disconnect() }
-        }
-        val ipMs = (System.nanoTime() - ipStart) / 1_000_000L
-
-        Log.i(
-            TAG,
-            "ACTIVE_HEALTH[$testId] VPN_PROBE dns=$dnsOk(${dnsMs}ms,$dnsError) " +
-                "ipLiteral=$ipOk(${ipMs}ms,status=$ipStatus,$ipError)"
-        )
-        DiagnosticLogger.record(
-            category = "ACTIVE",
-            event = "ACTIVE_HEALTH_VPN_PROBE",
-            level = "WARN",
-            module = "XrayTestService",
-            fields = mapOf(
-                "testId" to testId,
-                "dnsOk" to dnsOk,
-                "dnsElapsedMs" to dnsMs,
-                "dnsError" to dnsError,
-                "ipLiteralOk" to ipOk,
-                "ipLiteralHttpStatus" to ipStatus,
-                "ipLiteralElapsedMs" to ipMs,
-                "ipLiteralError" to ipError
-            )
-        )
-        return dnsOk to ipOk
-    }
-
     private fun testActiveHealth(
         testId: Long,
-        slowThresholdKbps: Double
-    ): TestOutcome {
-        var directBytes = 0L
-        var activeBytes = 0L
-        var measuredBestTarget: String? = null
-        var directSpeed: Double? = null
-        var measuredProxySpeed: Double? = null
-        var directTtfbMs: Long? = null
-        var directTransferElapsedMs: Long? = null
-        val testStartTime = System.nanoTime()
-
-        Log.i(TAG, "========================================")
-        Log.i(TAG, "ACTIVE_HEALTH[$testId] START threshold=$slowThresholdKbps")
-
-        try {
-            ensureTestNotCancelled()
-
-            // Bind this health request to the Android VPN Network itself.
-            // An implicit default route can be affected by process/network
-            // binding and must never silently test the physical connection.
-            val vpnNetwork = getActiveVpnNetwork()
-            if (vpnNetwork == null) {
-                val reason = "Android did not expose an active VPN Network; Active Health was not sent over the default route"
-                Log.w(TAG, "ACTIVE_HEALTH[$testId] VPN_NETWORK_UNAVAILABLE")
-                DiagnosticLogger.record(
-                    category = "ACTIVE",
-                    event = "ACTIVE_HEALTH_VPN_NETWORK_UNAVAILABLE",
-                    level = "WARN",
-                    module = "XrayTestService",
-                    fields = mapOf("testId" to testId)
-                )
-                return TestOutcome(status = "INCONCLUSIVE", reason = reason)
-            }
-
-            Log.i(
-                TAG,
-                "ACTIVE_HEALTH[$testId] VPN_NETWORK_SELECTED handle=${vpnNetwork.networkHandle}"
-            )
-            DiagnosticLogger.record(
-                category = "ACTIVE",
-                event = "ACTIVE_HEALTH_VPN_NETWORK_SELECTED",
-                module = "XrayTestService",
-                fields = mapOf(
-                    "testId" to testId,
-                    "networkHandle" to vpnNetwork.networkHandle
-                )
-            )
-
-            val proxyEvaluation = testTwoProxyDownloadTargets(
-                proxy = null,
-                slowThresholdKbps = slowThresholdKbps,
-                testId = testId,
-                vpnNetwork = vpnNetwork
-            )
-            activeBytes = proxyEvaluation.totalBytesRead
-            measuredBestTarget = proxyEvaluation.bestMeasuredTarget
-            measuredProxySpeed = proxyEvaluation.selectedSpeedKbps
-
-            Log.i(
-                TAG,
-                "ACTIVE_HEALTH[$testId] PROXY_EVALUATION " +
-                    "status=${proxyEvaluation.status} " +
-                    "speed=${proxyEvaluation.selectedSpeedKbps} " +
-                    "bestMeasuredTarget=${proxyEvaluation.bestMeasuredTarget} " +
-                    "completedTarget=${proxyEvaluation.successfulTarget} " +
-                    "bytes=${proxyEvaluation.totalBytesRead} " +
-                    "target1Ttfb=${proxyEvaluation.target1TtfbMs}ms " +
-                    "target2Ttfb=${proxyEvaluation.target2TtfbMs}ms"
-            )
-
-            if (proxyEvaluation.status == "PASS") {
-                return TestOutcome(
-                    status = "PASS",
-                    downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
-                    target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
-                    target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
-                    successfulDownloadTarget = proxyEvaluation.successfulTarget,
-                    bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
-                    proxyBytesRead = proxyEvaluation.totalBytesRead,
-                    slowThresholdKbps = slowThresholdKbps,
-                    target1TtfbMs = proxyEvaluation.target1TtfbMs,
-                    target2TtfbMs = proxyEvaluation.target2TtfbMs,
-                    target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
-                    target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs
-                )
-            }
-
-            if (
-                proxyEvaluation.status == "SLOW" &&
-                proxyEvaluation.selectedSpeedKbps?.let {
-                    it.isFinite() && it >= slowThresholdKbps
-                } == true
-            ) {
-                Log.i(
-                    TAG,
-                    "ACTIVE_HEALTH[$testId] DIRECT_TEST_SKIPPED " +
-                        "reason=PROXY_SPEED_MEETS_THRESHOLD " +
-                        "speed=${proxyEvaluation.selectedSpeedKbps} threshold=$slowThresholdKbps"
-                )
-                return TestOutcome(
-                    status = "SLOW",
-                    downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
-                    reason = "Partial VPN throughput meets the minimum speed threshold",
-                    target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
-                    target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
-                    successfulDownloadTarget = proxyEvaluation.successfulTarget,
-                    bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
-                    proxyBytesRead = proxyEvaluation.totalBytesRead,
-                    slowThresholdKbps = slowThresholdKbps,
-                    target1TtfbMs = proxyEvaluation.target1TtfbMs,
-                    target2TtfbMs = proxyEvaluation.target2TtfbMs,
-                    target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
-                    target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs
-                )
-            }
-
-            // A successful IP-literal request with failed VPN DNS proves that
-            // the tunnel data plane is alive but its DNS path is not. Do not
-            // classify that infrastructure failure as a bad server config.
-            val vpnDataPlane = if (proxyEvaluation.status != "PASS") {
-                probeVpnDataPlane(testId, vpnNetwork)
-            } else {
-                null
-            }
-
-            Log.i(
-                TAG,
-                "ACTIVE_HEALTH[$testId] DIRECT_TEST_START " +
-                    "reason=PROXY_SPEED_BELOW_THRESHOLD_OR_UNMEASURED"
-            )
-            ensureTestNotCancelled()
-
-            val directResult = testDirectInternetSpeed()
-            ensureTestNotCancelled()
-
-            directBytes = directResult.bytesRead
-            directSpeed = directResult.speedKbps
-            directTtfbMs = directResult.ttfbMs
-            directTransferElapsedMs = directResult.transferElapsedMs
-
-            val directHealthy = isDirectHealthyForProxyResult(
-                directSpeedKbps = directSpeed,
-                proxySpeedKbps = proxyEvaluation.selectedSpeedKbps,
-                minimumProxySpeedKbps = slowThresholdKbps
-            )
-
-            Log.i(
-                TAG,
-                "ACTIVE_HEALTH[$testId] DIRECT_RESULT " +
-                    "speed=${directSpeed}KB/s healthy=$directHealthy " +
-                    "bytes=$directBytes ttfb=$directTtfbMs " +
-                    "transferElapsed=$directTransferElapsedMs reason=${directResult.reason}"
-            )
-
-            val vpnDnsOnlyFailure =
-                vpnDataPlane?.let { (dnsOk, ipLiteralOk) -> !dnsOk && ipLiteralOk } == true
-            val finalStatus = when {
-                vpnDnsOnlyFailure -> "INCONCLUSIVE"
-                !directHealthy -> "INCONCLUSIVE"
-                proxyEvaluation.status == "SLOW" -> "SLOW"
-                else -> "FAIL"
-            }
-            val finalReason = when {
-                vpnDnsOnlyFailure ->
-                    "VPN_DNS_ONLY_FAILURE: IP-literal HTTPS succeeded through the VPN, " +
-                        "but hostname resolution failed; preserve the Active config and investigate DNS."
-                finalStatus == "INCONCLUSIVE" -> directResult.reason
-                    ?: "Direct internet health could not be confirmed"
-                finalStatus == "SLOW" -> proxyEvaluation.reason
-                    ?: "Proxy traffic was measured below the slow threshold"
-                else -> "Both Active VPN download targets produced no usable measurement. " +
-                    "Cloudflare=${proxyEvaluation.reason}"
-            }
-
-            Log.i(
-                TAG,
-                "ACTIVE_HEALTH[$testId] RESULT=$finalStatus " +
-                    "directHealthy=$directHealthy proxyStatus=${proxyEvaluation.status} " +
-                    "proxyBytes=${proxyEvaluation.totalBytesRead} reason=$finalReason"
-            )
-
-            return TestOutcome(
-                status = finalStatus,
-                directSpeedKbps = directSpeed,
-                downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
-                reason = finalReason,
-                directHealthy = directHealthy,
-                target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
-                target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
-                successfulDownloadTarget = proxyEvaluation.successfulTarget,
-                bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
-                proxyBytesRead = proxyEvaluation.totalBytesRead,
-                slowThresholdKbps = slowThresholdKbps,
-                target1TtfbMs = proxyEvaluation.target1TtfbMs,
-                target2TtfbMs = proxyEvaluation.target2TtfbMs,
-                directTtfbMs = directTtfbMs,
-                target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
-                target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs,
-                directTransferElapsedMs = directTransferElapsedMs
-            )
-        } catch (e: TestCancelledException) {
-            throw e
-        } catch (e: Exception) {
-            if (testCancelled.get() || Thread.currentThread().isInterrupted) {
-                throw TestCancelledException()
-            }
-
-            val reason = "${e.javaClass.simpleName}: ${e.message ?: "Unknown active health error"}"
-            Log.e(TAG, "ACTIVE_HEALTH[$testId] EXCEPTION", e)
-            val directHealthy = isDirectHealthyForProxyResult(
-                directSpeedKbps = directSpeed,
-                proxySpeedKbps = measuredProxySpeed,
-                minimumProxySpeedKbps = slowThresholdKbps
-            )
-
-            return TestOutcome(
-                status = if (directHealthy) "FAIL" else "INCONCLUSIVE",
-                directSpeedKbps = directSpeed,
-                reason = reason,
-                directHealthy = directHealthy,
-                bestMeasuredTarget = measuredBestTarget,
-                proxyBytesRead = activeBytes,
-                slowThresholdKbps = slowThresholdKbps,
-                directTtfbMs = directTtfbMs,
-                directTransferElapsedMs = directTransferElapsedMs
-            )
-        } finally {
-            markTestFinishing()
-            val elapsed = (System.nanoTime() - testStartTime) / 1_000_000L
-            Log.i(
-                TAG,
-                "ACTIVE_HEALTH[$testId] FINISHED elapsed=${elapsed}ms " +
-                    "directBytes=$directBytes activeBytes=$activeBytes"
-            )
-            if (!testCancelled.get()) {
-                saveTestTrafficStats(
-                    testType = "ACTIVE",
-                    isRetry = false,
-                    directBytes = directBytes,
-                    proxyBytes = activeBytes
-                )
-            } else {
-                Log.w(TAG, "ACTIVE_HEALTH[$testId] CANCELLED_TRAFFIC_NOT_SAVED")
-            }
-            Log.i(TAG, "========================================")
-        }
-    }
+        slowThresholdKbps: Double,
+        expectedConfigId: String
+    ): TestOutcome = testActiveCoreDownloadOutcome(
+        testId, expectedConfigId, slowThresholdKbps, "ACTIVE_HEALTH"
+    )
 
     private fun isTemporarySocksListenerAlive(port: Int): Boolean {
         return try {
@@ -2873,392 +2460,108 @@ open class XrayTestService : VpnService() {
                 }
                 ensureTestNotCancelled()
 
-                if (officialOutboundStatus == "FAIL" &&
-                    !testType.equals("REVERSE_LIGHT", ignoreCase = true)
-                ) {
-                    return TestOutcome(
-                        status = "FAIL",
-                        reason = "HIDDIFY_OFFICIAL_OUTBOUND_FAILED: " + (officialOutboundResult?.error ?: "No valid outbound result"),
-                        directHealthy = true,
-                        slowThresholdKbps = slowThresholdKbps
-                    )
-                }
-
-                if (testType.equals("REVERSE_LIGHT", ignoreCase = true)) {
-                    val status = officialOutboundStatus
-                    return TestOutcome(
-                        status = status,
-                        pingMs = officialOutboundResult?.delayMs?.toLong(),
-                        directHealthy = true,
-                        reason = officialOutboundResult?.error
-                            ?: if (status == "PASS") null
-                            else if (officialOutboundResult?.updatedAfterRequest != true) "HIDDIFY_CORE_URLTEST_STALE_RESULT"
-                            else "HIDDIFY_CORE_URLTEST_NO_VALID_RESULT",
-                        slowThresholdKbps = slowThresholdKbps
-                    )
-                }
             }
 
-            // 6. Create SOCKS proxy. No preflight or ping stages.
-
-            stage("CREATE_SOCKS_PROXY")
-
+            // Download is performed by Hiddify Core itself, exactly as in Hiddify Next Android.
+            val requestedBytes = HiddifyCoreDownloadPolicy.sizeBytesForTestKind(testType)
+            stage("HIDDIFY_CORE_DOWNLOAD_TEST")
             stepStart = System.nanoTime()
-
-            val proxy = Proxy(
-                Proxy.Type.SOCKS,
-                InetSocketAddress("127.0.0.1", port)
-            )
-
-            Log.i(
-                TAG,
-                "TEST[$testId] SOCKS_PROXY=127.0.0.1:$port"
-            )
-
-            stageSuccess("CREATE_SOCKS_PROXY", stepStart)
+            ensureTestNotCancelled()
+            val coreDownload = hiddifyTestCore.testDownloadSpeed(hiddifySession, requestedBytes)
+            ensureTestNotCancelled()
+            val speedKbps = coreDownload.speedBytesPerSecond?.takeIf { it > 0L }?.div(1024.0)
+            measuredProxyBytes = if (speedKbps != null) requestedBytes else 0L
+            val isLightTest = testType.equals("REVERSE_LIGHT", ignoreCase = true)
+            val rawDownloadStatus = when {
+                coreDownload.status == "PASS" && speedKbps != null &&
+                    (isLightTest || speedKbps >= slowThresholdKbps) -> "PASS"
+                coreDownload.status == "PASS" && speedKbps != null -> "SLOW"
+                coreDownload.status == "FAIL" -> "FAIL"
+                else -> "INCONCLUSIVE"
+            }
             DiagnosticLogger.record(
                 category = "TEST",
-                event = "HIDDIFY_LOCAL_SOCKS_LISTENER_READY",
+                event = "HIDDIFY_CORE_DOWNLOAD_TEST_RESULT",
+                level = if (rawDownloadStatus == "PASS") "INFO" else "WARN",
                 module = "XrayTestService",
+                message = coreDownload.error,
                 fields = mapOf(
                     "testId" to testId,
                     "testType" to testType,
-                    "port" to port,
-                    "listenerReady" to hiddifySession.socksReady,
-                    "outboundVerified" to false
+                    "requestedBytes" to requestedBytes,
+                    "parallel" to HiddifyCoreDownloadPolicy.PARALLEL,
+                    "outboundTag" to coreDownload.outboundTag,
+                    "requestAccepted" to coreDownload.requestAccepted,
+                    "updatedAfterRequest" to coreDownload.updatedAfterRequest,
+                    "downloadSpeedBytesPerSecond" to coreDownload.speedBytesPerSecond,
+                    "downloadSpeedKbps" to speedKbps,
+                    "responseCode" to coreDownload.responseCode,
+                    "coreStatus" to coreDownload.status,
+                    "verdict" to rawDownloadStatus
                 )
             )
-
-            // 7. Proxy download: Cloudflare first, then CacheFly.
-
-            stage("PROXY_DOWNLOAD")
-
-            stepStart = System.nanoTime()
-
-            Log.i(
-                TAG,
-                "TEST[$testId] PROXY_DOWNLOAD_START " +
-                    "targets=CLOUDFLARE,CACHEFLY " +
-                    "transferTimeout=${PROXY_TRANSFER_TIMEOUT_MS}ms " +
-                    "warmup=1s_or_64KiB"
-            )
-
-            ensureTestNotCancelled()
-
-            val proxyEvaluation = testTwoProxyDownloadTargets(
-                proxy = proxy,
-                slowThresholdKbps = slowThresholdKbps,
-                testId = testId
-            )
-
-            ensureTestNotCancelled()
-
-            measuredProxyBytes = proxyEvaluation.totalBytesRead
-
-            Log.i(
-                TAG,
-                "TEST[$testId] PROXY_DOWNLOAD_EVALUATION " +
-                    "status=${proxyEvaluation.status} " +
-                    "selectedSpeed=${proxyEvaluation.selectedSpeedKbps} " +
-                    "target1=${proxyEvaluation.target1SpeedKbps} " +
-                    "target2=${proxyEvaluation.target2SpeedKbps} " +
-                    "target=${proxyEvaluation.successfulTarget} " +
-                    "target1Ttfb=${proxyEvaluation.target1TtfbMs}ms " +
-                    "target2Ttfb=${proxyEvaluation.target2TtfbMs}ms " +
-                    "target1Transfer=${proxyEvaluation.target1TransferElapsedMs}ms " +
-                    "target2Transfer=${proxyEvaluation.target2TransferElapsedMs}ms " +
-                    "totalBytes=${proxyEvaluation.totalBytesRead}"
-            )
-
-            if (proxyEvaluation.status == "PASS") {
-
-                stageSuccess("PROXY_DOWNLOAD", stepStart)
-
-                // Three-way comparisons require independent direct-path
-                // validation even when the proxy download succeeds.
-                val requiresIndependentDirectHealth = testType.uppercase() in setOf(
-                    "ACTIVE_COMPARISON",
-                    "RESERVE_COMPARISON",
-                    "OPTIMIZATION",
-                    "ACTIVE_COMPARISON_OFFLINE",
-                    "RESERVE_COMPARISON_OFFLINE",
-                    "OPTIMIZATION_OFFLINE"
-                )
-                if (requiresIndependentDirectHealth) {
-                    stage("DIRECT_COMPARISON_HEALTH_TEST")
-                    stepStart = System.nanoTime()
-                    val directComparison = testDirectInternetSpeed(
-                        preferredNetwork = directNetworkInfo.network
-                    )
-                    ensureTestNotCancelled()
-                    measuredDirectBytes = directComparison.bytesRead
-                    measuredDirectSpeed = directComparison.speedKbps
-                    measuredDirectTtfbMs = directComparison.ttfbMs
-                    measuredDirectTransferElapsedMs = directComparison.transferElapsedMs
-                    val directHealthy = measuredDirectSpeed != null &&
-                        measuredDirectSpeed.isFinite() &&
-                        measuredDirectSpeed > 0.0
-                    stageSuccess("DIRECT_COMPARISON_HEALTH_TEST", stepStart)
-                    Log.i(
-                        TAG,
-                        "TEST[$testId] DIRECT_COMPARISON_HEALTH " +
-                            "healthy=$directHealthy speed=${measuredDirectSpeed}KB/s " +
-                            "positiveMeasuredSpeedRequired=true reason=${directComparison.reason}"
-                    )
-                    if (!directHealthy) {
-                        return TestOutcome(
-                            status = "INCONCLUSIVE",
-                            directSpeedKbps = measuredDirectSpeed,
-                            reason = directComparison.reason
-                                ?: "Direct internet health could not be independently confirmed",
-                            directHealthy = false,
-                            target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
-                            target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
-                            successfulDownloadTarget = proxyEvaluation.successfulTarget,
-                            bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
-                            proxyBytesRead = proxyEvaluation.totalBytesRead,
-                            slowThresholdKbps = slowThresholdKbps,
-                            directTtfbMs = measuredDirectTtfbMs,
-                            directTransferElapsedMs = measuredDirectTransferElapsedMs
-                        )
-                    }
-                    return TestOutcome(
-                        status = "PASS",
-                        directSpeedKbps = measuredDirectSpeed,
-                        downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
-                        reason = proxyEvaluation.reason,
-                        directHealthy = true,
-                        target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
-                        target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
-                        successfulDownloadTarget = proxyEvaluation.successfulTarget,
-                        bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
-                        proxyBytesRead = proxyEvaluation.totalBytesRead,
-                        slowThresholdKbps = slowThresholdKbps,
-                        target1TtfbMs = proxyEvaluation.target1TtfbMs,
-                        target2TtfbMs = proxyEvaluation.target2TtfbMs,
-                        directTtfbMs = measuredDirectTtfbMs,
-                        target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
-                        target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs,
-                        directTransferElapsedMs = measuredDirectTransferElapsedMs
-                    )
-                }
-
-                val outcome = TestOutcome(
-                    status = "PASS",
-                    downloadSpeedKbps =
-                        proxyEvaluation.selectedSpeedKbps,
-                    reason = proxyEvaluation.reason,
-                    directHealthy = null,
-                    target1SpeedKbps =
-                        proxyEvaluation.target1SpeedKbps,
-                    target2SpeedKbps =
-                        proxyEvaluation.target2SpeedKbps,
-                    successfulDownloadTarget =
-                        proxyEvaluation.successfulTarget,
-                    bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
-                    proxyBytesRead = proxyEvaluation.totalBytesRead,
-                    slowThresholdKbps = slowThresholdKbps,
-                    target1TtfbMs = proxyEvaluation.target1TtfbMs,
-                    target2TtfbMs = proxyEvaluation.target2TtfbMs,
-                    target1TransferElapsedMs =
-                        proxyEvaluation.target1TransferElapsedMs,
-                    target2TransferElapsedMs =
-                        proxyEvaluation.target2TransferElapsedMs
-                )
-
-                Log.i(
-                    TAG,
-                    "TEST[$testId] FINAL_CLASSIFICATION=${outcome.toJson()}"
-                )
-
-                return outcome
+            if (coreDownload.requestAccepted && coreDownload.updatedAfterRequest) {
+                stageSuccess("HIDDIFY_CORE_DOWNLOAD_TEST", stepStart)
+            } else {
+                logStageTime("HIDDIFY_CORE_DOWNLOAD_TEST", rawDownloadStatus)
             }
 
-            if (
-                proxyEvaluation.status == "SLOW" &&
-                proxyEvaluation.selectedSpeedKbps?.let {
-                    it.isFinite() && it >= slowThresholdKbps
-                } == true
-            ) {
-                stageSuccess("PROXY_DOWNLOAD", stepStart)
-                Log.i(
-                    TAG,
-                    "TEST[$testId] DIRECT_FALLBACK_SKIPPED " +
-                        "reason=PROXY_SPEED_MEETS_THRESHOLD " +
-                        "speed=${proxyEvaluation.selectedSpeedKbps} threshold=$slowThresholdKbps"
-                )
-                return TestOutcome(
-                    status = "SLOW",
-                    downloadSpeedKbps = proxyEvaluation.selectedSpeedKbps,
-                    reason = "Partial proxy throughput meets the minimum speed threshold",
-                    directHealthy = null,
-                    target1SpeedKbps = proxyEvaluation.target1SpeedKbps,
-                    target2SpeedKbps = proxyEvaluation.target2SpeedKbps,
-                    successfulDownloadTarget = proxyEvaluation.successfulTarget,
-                    bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
-                    proxyBytesRead = proxyEvaluation.totalBytesRead,
-                    slowThresholdKbps = slowThresholdKbps,
-                    target1TtfbMs = proxyEvaluation.target1TtfbMs,
-                    target2TtfbMs = proxyEvaluation.target2TtfbMs,
-                    target1TransferElapsedMs = proxyEvaluation.target1TransferElapsedMs,
-                    target2TransferElapsedMs = proxyEvaluation.target2TransferElapsedMs
+            val requiresIndependentDirectHealth = testType.uppercase() in setOf(
+                "ACTIVE_COMPARISON", "RESERVE_COMPARISON", "OPTIMIZATION",
+                "ACTIVE_COMPARISON_OFFLINE", "RESERVE_COMPARISON_OFFLINE", "OPTIMIZATION_OFFLINE"
+            )
+            var directHealthy: Boolean? = null
+            if (!isLightTest && (rawDownloadStatus != "PASS" || requiresIndependentDirectHealth)) {
+                stage("DIRECT_COMPARISON_HEALTH_TEST")
+                stepStart = System.nanoTime()
+                val directComparison = testDirectInternetSpeed(preferredNetwork = directNetworkInfo.network)
+                ensureTestNotCancelled()
+                measuredDirectBytes = directComparison.bytesRead
+                measuredDirectSpeed = directComparison.speedKbps
+                measuredDirectTtfbMs = directComparison.ttfbMs
+                measuredDirectTransferElapsedMs = directComparison.transferElapsedMs
+                directHealthy = measuredDirectSpeed != null && measuredDirectSpeed.isFinite() && measuredDirectSpeed > 0.0
+                stageSuccess("DIRECT_COMPARISON_HEALTH_TEST", stepStart)
+                DiagnosticLogger.record(
+                    category = "TEST", event = "HIDDIFY_CORE_DIRECT_HEALTH_RESULT",
+                    level = if (directHealthy == true) "INFO" else "WARN",
+                    module = "XrayTestService", message = directComparison.reason,
+                    fields = mapOf("testId" to testId, "testType" to testType,
+                        "directHealthy" to directHealthy, "directSpeedKbps" to measuredDirectSpeed,
+                        "directNetworkHandle" to directNetworkInfo.network?.networkHandle)
                 )
             }
-
-            // 8. Direct internet fallback
-
-            stage("DIRECT_FALLBACK_TEST")
-
-            stepStart = System.nanoTime()
-
-            Log.i(
-                TAG,
-                "TEST[$testId] DIRECT_FALLBACK_START " +
-                    "reason=NO_PROXY_TARGET_PASSED"
-            )
-
-            ensureTestNotCancelled()
-
-            val directResult = testDirectInternetSpeed(
-                preferredNetwork = directNetworkInfo.network
-            )
-
-            ensureTestNotCancelled()
-
-            measuredDirectBytes = directResult.bytesRead
-            measuredDirectSpeed = directResult.speedKbps
-            measuredDirectTtfbMs = directResult.ttfbMs
-            measuredDirectTransferElapsedMs =
-                directResult.transferElapsedMs
-
-            val directHealthy = isDirectHealthyForProxyResult(
+            val finalStatus = when {
+                rawDownloadStatus == "PASS" && requiresIndependentDirectHealth && directHealthy != true -> "INCONCLUSIVE"
+                rawDownloadStatus in setOf("FAIL", "SLOW") && directHealthy != true && !isLightTest -> "INCONCLUSIVE"
+                else -> rawDownloadStatus
+            }
+            val finalReason = when {
+                finalStatus == "PASS" -> null
+                finalStatus == "SLOW" -> "HIDDIFY_CORE_DOWNLOAD_BELOW_MINIMUM_SPEED"
+                finalStatus == "FAIL" -> coreDownload.error ?: "HIDDIFY_CORE_DOWNLOAD_FAILED"
+                rawDownloadStatus == "INCONCLUSIVE" -> coreDownload.error ?: "HIDDIFY_CORE_DOWNLOAD_RESULT_NOT_CONFIRMED"
+                directHealthy == false -> "DIRECT_INTERNET_NOT_CONFIRMED: Core download failure is inconclusive"
+                else -> coreDownload.error
+            }
+            return TestOutcome(
+                status = finalStatus,
+                pingMs = officialOutboundResult?.delayMs?.toLong(),
                 directSpeedKbps = measuredDirectSpeed,
-                proxySpeedKbps = proxyEvaluation.selectedSpeedKbps,
-                minimumProxySpeedKbps = slowThresholdKbps
+                downloadSpeedKbps = speedKbps,
+                reason = finalReason,
+                directHealthy = directHealthy,
+                target1SpeedKbps = speedKbps,
+                successfulDownloadTarget = if (speedKbps != null) "HIDDIFY_CORE" else null,
+                bestMeasuredTarget = if (speedKbps != null) "HIDDIFY_CORE" else null,
+                proxyBytesRead = measuredProxyBytes,
+                slowThresholdKbps = slowThresholdKbps,
+                directTtfbMs = measuredDirectTtfbMs,
+                directTransferElapsedMs = measuredDirectTransferElapsedMs,
+                requestedDownloadBytes = requestedBytes
             )
 
-            Log.i(
-                TAG,
-                "TEST[$testId] DIRECT_FALLBACK_RESULT " +
-                    "speed=${measuredDirectSpeed}KB/s " +
-                    "healthy=$directHealthy " +
-                    "bytes=${directResult.bytesRead} " +
-                    "ttfb=${measuredDirectTtfbMs}ms " +
-                    "transferElapsed=${measuredDirectTransferElapsedMs}ms " +
-                    "reason=${directResult.reason}"
-            )
-
-            stageSuccess("DIRECT_FALLBACK_TEST", stepStart)
-
-            // 9. Final classification. Existing classification is unchanged.
-
-            stage("EVALUATE_RESULT")
-
-            val outcome = when {
-
-                proxyEvaluation.status == "SLOW" && directHealthy -> {
-
-                    TestOutcome(
-                        status = "SLOW",
-                        directSpeedKbps = measuredDirectSpeed,
-                        downloadSpeedKbps =
-                            proxyEvaluation.selectedSpeedKbps,
-                        reason = if (directHealthy) {
-                            proxyEvaluation.reason
-                        } else {
-                            "Proxy download did not complete; partial throughput was measured; " +
-                                "direct internet could not be confirmed healthy"
-                        },
-                        directHealthy = directHealthy,
-                        target1SpeedKbps =
-                            proxyEvaluation.target1SpeedKbps,
-                        target2SpeedKbps =
-                            proxyEvaluation.target2SpeedKbps,
-                        successfulDownloadTarget =
-                            proxyEvaluation.successfulTarget,
-                        bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
-                        proxyBytesRead = proxyEvaluation.totalBytesRead,
-                        slowThresholdKbps = slowThresholdKbps,
-                        target1TtfbMs = proxyEvaluation.target1TtfbMs,
-                        target2TtfbMs = proxyEvaluation.target2TtfbMs,
-                        directTtfbMs = measuredDirectTtfbMs,
-                        target1TransferElapsedMs =
-                            proxyEvaluation.target1TransferElapsedMs,
-                        target2TransferElapsedMs =
-                            proxyEvaluation.target2TransferElapsedMs,
-                        directTransferElapsedMs =
-                            measuredDirectTransferElapsedMs
-                    )
-                }
-
-                !directHealthy -> {
-
-                    TestOutcome(
-                        status = "INCONCLUSIVE",
-                        directSpeedKbps = measuredDirectSpeed,
-                        downloadSpeedKbps = null,
-                        reason = directResult.reason
-                            ?: "Proxy downloads incomplete and direct internet unavailable",
-                        directHealthy = false,
-                        target1SpeedKbps =
-                            proxyEvaluation.target1SpeedKbps,
-                        target2SpeedKbps =
-                            proxyEvaluation.target2SpeedKbps,
-                        successfulDownloadTarget = proxyEvaluation.successfulTarget,
-                        bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
-                        proxyBytesRead = proxyEvaluation.totalBytesRead,
-                        slowThresholdKbps = slowThresholdKbps,
-                        target1TtfbMs = proxyEvaluation.target1TtfbMs,
-                        target2TtfbMs = proxyEvaluation.target2TtfbMs,
-                        directTtfbMs = measuredDirectTtfbMs,
-                        target1TransferElapsedMs =
-                            proxyEvaluation.target1TransferElapsedMs,
-                        target2TransferElapsedMs =
-                            proxyEvaluation.target2TransferElapsedMs,
-                        directTransferElapsedMs =
-                            measuredDirectTransferElapsedMs
-                    )
-                }
-
-                else -> {
-
-                    TestOutcome(
-                        status = "FAIL",
-                        directSpeedKbps = measuredDirectSpeed,
-                        downloadSpeedKbps = null,
-                        reason =
-                            "Both proxy download targets failed while direct internet is healthy. " +
-                                "Cloudflare/CacheFly=${proxyEvaluation.reason}",
-                        directHealthy = true,
-                        target1SpeedKbps =
-                            proxyEvaluation.target1SpeedKbps,
-                        target2SpeedKbps =
-                            proxyEvaluation.target2SpeedKbps,
-                        successfulDownloadTarget = proxyEvaluation.successfulTarget,
-                        bestMeasuredTarget = proxyEvaluation.bestMeasuredTarget,
-                        proxyBytesRead = proxyEvaluation.totalBytesRead,
-                        slowThresholdKbps = slowThresholdKbps,
-                        target1TtfbMs = proxyEvaluation.target1TtfbMs,
-                        target2TtfbMs = proxyEvaluation.target2TtfbMs,
-                        directTtfbMs = measuredDirectTtfbMs,
-                        target1TransferElapsedMs =
-                            proxyEvaluation.target1TransferElapsedMs,
-                        target2TransferElapsedMs =
-                            proxyEvaluation.target2TransferElapsedMs,
-                        directTransferElapsedMs =
-                            measuredDirectTransferElapsedMs
-                    )
-                }
-            }
-
-            Log.i(
-                TAG,
-                "TEST[$testId] FINAL_CLASSIFICATION=${outcome.toJson()}"
-            )
-
-            return outcome
-
-        } catch (e: TestCancelledException) {
+} catch (e: TestCancelledException) {
             if (testCoreTimeoutReached.get()) {
                 // Some blocking helpers translate thread interruption to the
                 // cancellation exception. A watchdog timeout remains a completed
@@ -4021,7 +3324,8 @@ open class XrayTestService : VpnService() {
                                 ) {
                                     testActiveHealth(
                                         testId = testId,
-                                        slowThresholdKbps = slowThresholdKbps
+                                        slowThresholdKbps = slowThresholdKbps,
+                                        expectedConfigId = coordinationConfigId
                                     )
                                 }
                             }
@@ -4160,7 +3464,8 @@ open class XrayTestService : VpnService() {
                                 ) {
                                     testActiveSpeed(
                                         testId = testId,
-                                        slowThresholdKbps = slowThresholdKbps
+                                        slowThresholdKbps = slowThresholdKbps,
+                                        expectedConfigId = coordinationConfigId
                                     )
                                 }
                             }
