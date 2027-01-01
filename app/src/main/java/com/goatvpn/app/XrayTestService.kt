@@ -2873,30 +2873,6 @@ open class XrayTestService : VpnService() {
                 InetSocketAddress("127.0.0.1", port)
             )
 
-            if (testType.equals("NETWORK_PATH_DIAGNOSTICS_GENERAL", ignoreCase = true)) {
-                val runId = diagnosticRunId?.takeIf { it.isNotBlank() }
-                    ?: throw IllegalArgumentException("Diagnostic run ID is required")
-                val readyDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-                while (isTemporarySocksListenerAlive(port).not() && System.nanoTime() < readyDeadline) {
-                    ensureTestNotCancelled()
-                    Thread.sleep(100L)
-                }
-                if (!isTemporarySocksListenerAlive(port)) {
-                    throw IllegalStateException("General Hiddify SOCKS listener did not become ready")
-                }
-                val report = NetworkPathDiagnosticRunner.run(
-                    path = "GENERAL",
-                    testRunId = runId,
-                    proxy = proxy,
-                    engine = "HIDDIFY"
-                )
-                return TestOutcome(
-                    status = "PASS",
-                    reason = "NETWORK_PATH_DIAGNOSTICS_COMPLETED:$report",
-                    slowThresholdKbps = slowThresholdKbps
-                )
-            }
-
             Log.i(
                 TAG,
                 "TEST[$testId] SOCKS_PROXY=127.0.0.1:$port"
