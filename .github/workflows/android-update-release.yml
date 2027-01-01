@@ -250,8 +250,8 @@ jobs:
           fi
           sha256sum "$APK" | tee /tmp/apk-sha256.txt
           APK_SIZE="$(stat -c%s "$APK")"
-echo "Release APK size: ${APK_SIZE} bytes"
-test "$APK_SIZE" -lt 100000000
+          echo "Release APK size: ${APK_SIZE} bytes"
+          test "$APK_SIZE" -lt 100000000
 
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
