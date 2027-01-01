@@ -248,6 +248,7 @@ fun GoatVPNApp() {
                             .toSet()
                         preferences.edit()
                             .putString("per_app_mode", perAppMode)
+                            .putBoolean("per_app_settings_configured", true)
                             .putStringSet("selected_apps", committedSelection)
                             .apply()
                         selectedPackages = committedSelection
