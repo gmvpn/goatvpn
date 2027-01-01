@@ -51,9 +51,18 @@ internal object AppUpdateManager {
         .callTimeout(10, TimeUnit.MINUTES)
         .build()
 
-    fun isMandatoryUpdate(context: Context): Boolean =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(KEY_MANDATORY, false)
+    fun isMandatoryUpdate(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_MANDATORY, false)) return false
+        val target = prefs.getLong("update_available_version_code", 0L)
+        val installed = if (Build.VERSION.SDK_INT >= 28) {
+            context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionCode.toLong()
+        }
+        return target > installed
+    }
 
     suspend fun check(context: Context): AvailableAppUpdate? = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(MANIFEST_URL)
@@ -101,6 +110,13 @@ internal object AppUpdateManager {
         val sha = prefs.getString("update_available_sha256", null) ?: return null
         val url = prefs.getString("update_available_url", null) ?: return null
         if (code <= 0L || sha.isBlank() || url.isBlank()) return null
+        val installed = if (Build.VERSION.SDK_INT >= 28) {
+            context.packageManager.getPackageInfo(context.packageName, 0).longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionCode.toLong()
+        }
+        if (code <= installed) return null
         return AvailableAppUpdate(
             versionCode = code,
             versionName = name,
@@ -221,6 +237,7 @@ internal fun AppUpdateGate() {
                             installPermissionMissing = true
                             AppUpdateManager.requestInstallPermission(context)
                         } else {
+                            installPermissionMissing = false
                             scope.launch {
                                 downloading = true
                                 errorMessage = null
