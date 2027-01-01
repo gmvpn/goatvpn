@@ -235,7 +235,7 @@ jobs:
           fi
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort | tail -n 1)"
           "$APKSIGNER" verify --print-certs "$APK" | tee /tmp/release-cert.txt
-          grep -q 'Signer #1 certificate SHA-256 digest' /tmp/release-cert.txt
+          grep -Eq '(Signer #1 certificate SHA-256 digest|V2 Signer: certificate SHA-256 digest)' /tmp/release-cert.txt
           NEW_CERT="$(grep -Eo '[A-Fa-f0-9]{64}' /tmp/release-cert.txt | head -n 1)"
           if [ "${PUBLIC_RELEASE_EXISTS:-false}" = "true" ]; then
             curl -fsSL --retry 3 --retry-all-errors "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/GoatVPN.apk" -o /tmp/current-public-goatvpn.apk
