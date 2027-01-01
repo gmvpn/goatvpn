@@ -205,7 +205,7 @@ class BootstrapManager(
             )
         }
 
-        // Hiddify MODE_OLD does not expose the legacy libXray TUN counters.
+        // Hiddify Core does not expose the legacy libXray TUN counters.
         // For Hiddify, bracket the independent Active Health request with
         // Android VPN-Network HTTPS checks instead of fabricating counters or
         // treating missing Xray metrics as a configuration failure.
