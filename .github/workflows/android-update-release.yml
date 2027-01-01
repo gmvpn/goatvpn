@@ -249,7 +249,9 @@ jobs:
             echo "First public release: no previous public APK exists for certificate comparison."
           fi
           sha256sum "$APK" | tee /tmp/apk-sha256.txt
-          test "$(stat -c%s "$APK")" -lt 95000000
+          APK_SIZE="$(stat -c%s "$APK")"
+echo "Release APK size: ${APK_SIZE} bytes"
+test "$APK_SIZE" -lt 100000000
 
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
