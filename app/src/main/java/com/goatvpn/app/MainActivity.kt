@@ -106,6 +106,7 @@ fun GoatVPNApp() {
     var totalUsage by remember { mutableLongStateOf(0L) }
     var connectionDuration by remember { mutableLongStateOf(0L) }
     var lastBackPressedAt by remember { mutableLongStateOf(0L) }
+    var updateCheckFinished by remember { mutableStateOf(false) }
 
     DisposableEffect(context) {
         val receiver = object : BroadcastReceiver() {
@@ -301,7 +302,15 @@ fun GoatVPNApp() {
                     uploadSpeed = uploadSpeed,
                     totalUsage = totalUsage,
                     connectionDuration = connectionDuration,
-                    onConnectClick = {
+                    onConnectClick = connectClick@{
+                        if (!updateCheckFinished) {
+                            message = "Checking for updates..."
+                            return@connectClick
+                        }
+                        if (AppUpdateManager.isMandatoryUpdate(context)) {
+                            message = "A required update must be installed before connecting."
+                            return@connectClick
+                        }
                         DiagnosticLogger.record(
                             category = "VPN",
                             event = if (
@@ -598,7 +607,7 @@ fun GoatVPNApp() {
                 )
             }
         }
-        AppUpdateGate()
+        AppUpdateGate(onCheckFinished = { updateCheckFinished = true })
     }
 }
 
