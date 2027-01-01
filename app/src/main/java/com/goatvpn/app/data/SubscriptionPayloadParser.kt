@@ -31,11 +31,18 @@ internal object SubscriptionPayloadParser {
                     while (index < lines.size) {
                         val candidate = lines[index]
                         val candidateTrimmed = candidate.trim()
+                        val topLevel = candidate == candidate.trimStart()
+                        val currentHasYamlAnchor = block.toString().lineSequence().any { line ->
+                            line == line.trimStart() && isYamlBoundary(line.trim())
+                        }
+                        val startYamlKey = lines[start].trim().substringBefore(':').lowercase()
+                        val candidateYamlKey = candidateTrimmed.substringBefore(':').lowercase()
                         if (index > start && (
                                 candidateTrimmed == "---" ||
                                     isShareUri(candidateTrimmed) ||
-                                    (candidate == candidate.trimStart() && isYamlDocumentStart(candidateTrimmed)) ||
-                                    (candidate == candidate.trimStart() && isWireGuardStart(candidateTrimmed))
+                                    (topLevel && currentHasYamlAnchor && candidateYamlKey == startYamlKey) ||
+                                    (topLevel && isYamlBoundary(candidateTrimmed) && currentHasYamlAnchor) ||
+                                    (topLevel && isWireGuardStart(candidateTrimmed))
                             )
                         ) break
                         if (block.isNotEmpty()) block.append('\n')
@@ -70,9 +77,20 @@ internal object SubscriptionPayloadParser {
     }
 
     private fun isYamlDocumentStart(value: String): Boolean {
+        val key = value.substringBefore(':').trim().lowercase()
+        return key in setOf(
+            "proxies", "outbounds", "endpoints", "port", "socks-port", "mixed-port",
+            "redir-port", "tproxy-port", "allow-lan", "bind-address", "mode", "log-level",
+            "ipv6", "external-controller", "secret", "dns", "proxy-groups", "proxy-providers",
+            "rule-providers", "rules", "tun", "hosts", "profile", "listeners", "experimental",
+            "geodata-mode", "find-process-mode", "global-client-fingerprint", "unified-delay",
+            "tcp-concurrent", "sniffer", "geox-url"
+        )
+    }
+
+    private fun isYamlBoundary(value: String): Boolean {
         val lower = value.lowercase()
-        return lower.startsWith("proxies:") ||
-            lower.startsWith("outbounds:") ||
+        return lower.startsWith("proxies:") || lower.startsWith("outbounds:") ||
             lower.startsWith("endpoints:")
     }
 

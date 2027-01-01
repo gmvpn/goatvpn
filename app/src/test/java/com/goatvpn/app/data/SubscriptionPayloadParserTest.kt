@@ -30,6 +30,31 @@ class SubscriptionPayloadParserTest {
     }
 
     @Test
+    fun keepsClashYamlPreambleBeforeTheProxiesSection() {
+        val yaml = """
+            port: 7890
+            socks-port: 7891
+            allow-lan: true
+            proxies:
+              - name: node-a
+                type: vless
+                server: edge.example
+                port: 443
+            proxy-groups:
+              - name: select
+                type: select
+                proxies:
+                  - node-a
+            rules:
+              - MATCH,select
+        """.trimIndent()
+        val entries = SubscriptionPayloadParser.split(yaml)
+        assertEquals(1, entries.size)
+        assertTrue(entries.single().value.startsWith("port: 7890"))
+        assertTrue(entries.single().value.contains("proxy-groups:"))
+    }
+
+    @Test
     fun preservesMultilineJsonAsOneEntryAndContinuesWithNextUri() {
         val json = """
             {
