@@ -162,7 +162,7 @@ jobs:
           set -euo pipefail
           APK="app/build/outputs/apk/release/app-release.apk"
           unzip -l "$APK" | grep -F 'lib/arm64-v8a/libhiddifycore.so'
-          if unzip -l "$APK" | grep -E 'lib/arm64-v8a/(libXray|libxray_jni|libbox)\\.so'; then
+          if unzip -l "$APK" | grep -E 'lib/arm64-v8a/(libXray|libxray_jni|libbox)\.so'; then
             echo "Unexpected standalone Xray/libbox native runtime packaged."
             exit 1
           fi
