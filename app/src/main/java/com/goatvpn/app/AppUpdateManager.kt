@@ -6,6 +6,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -133,16 +135,34 @@ internal object AppUpdateManager {
         )
     }
 
-    suspend fun downloadAndInstall(context: Context, update: AvailableAppUpdate) =
-        withContext(Dispatchers.IO) {
+    suspend fun downloadAndInstall(
+        context: Context,
+        update: AvailableAppUpdate,
+        onProgress: (downloadedBytes: Long, totalBytes: Long) -> Unit = { _, _ -> }
+    ) = withContext(Dispatchers.IO) {
             val request = Request.Builder().url(update.downloadUrl).build()
             val apk = File(context.cacheDir, "goatvpn-update.apk")
             downloadHttp.newCall(request).execute().use { response ->
                 check(response.isSuccessful) { "APK download HTTP ${response.code}" }
                 val body = response.body ?: error("Empty APK download")
+                val totalBytes = body.contentLength()
+                var downloadedBytes = 0L
                 body.byteStream().use { input ->
-                    apk.outputStream().use { output -> input.copyTo(output) }
+                    apk.outputStream().use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            downloadedBytes += count
+                            withContext(kotlinx.coroutines.Dispatchers.Main) {
+                                onProgress(downloadedBytes, totalBytes)
+                            }
+                        }
+                        output.flush()
+                    }
                 }
+                check(downloadedBytes > 0L) { "Downloaded APK is empty" }
             }
             val digest = MessageDigest.getInstance("SHA-256")
             val actual = apk.inputStream().use { input ->
