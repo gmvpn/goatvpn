@@ -31,7 +31,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: goatvpn-public-update-release
@@ -140,6 +140,8 @@ jobs:
           HTTP_CODE="$(curl -sS -L --retry 3 --retry-all-errors -o /tmp/current-update.json -w '%{http_code}' "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/update.json")"
           if [ "$HTTP_CODE" = "200" ]; then
             CURRENT_CODE="$(jq -er '.versionCode | select(type == "number" and . > 0)' /tmp/current-update.json)"
+            CURRENT_DOWNLOAD_URL="$(jq -er '.downloadUrl | select(type == "string" and length > 0)' /tmp/current-update.json)"
+            echo "CURRENT_PUBLIC_DOWNLOAD_URL=$CURRENT_DOWNLOAD_URL" >> "$GITHUB_ENV"
             echo "PUBLIC_RELEASE_EXISTS=true" >> "$GITHUB_ENV"
           elif [ "$HTTP_CODE" = "404" ]; then
             APK_HTTP_CODE="$(curl -sS -L --retry 3 --retry-all-errors -o /dev/null -w '%{http_code}' "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/GoatVPN.apk")"
@@ -238,7 +240,7 @@ jobs:
           grep -Eq '(Signer #1 certificate SHA-256 digest|V2 Signer: certificate SHA-256 digest)' /tmp/release-cert.txt
           NEW_CERT="$(grep -Eo '[A-Fa-f0-9]{64}' /tmp/release-cert.txt | head -n 1)"
           if [ "${PUBLIC_RELEASE_EXISTS:-false}" = "true" ]; then
-            curl -fsSL --retry 3 --retry-all-errors "https://raw.githubusercontent.com/gmvpn/-goatvpn-updates/main/GoatVPN.apk" -o /tmp/current-public-goatvpn.apk
+            curl -fsSL --retry 3 --retry-all-errors "$CURRENT_PUBLIC_DOWNLOAD_URL" -o /tmp/current-public-goatvpn.apk
             "$APKSIGNER" verify --print-certs /tmp/current-public-goatvpn.apk | tee /tmp/current-public-cert.txt
             OLD_CERT="$(grep -Eo '[A-Fa-f0-9]{64}' /tmp/current-public-cert.txt | head -n 1)"
             test -n "$OLD_CERT" && test "$NEW_CERT" = "$OLD_CERT" || {
@@ -251,7 +253,18 @@ jobs:
           sha256sum "$APK" | tee /tmp/apk-sha256.txt
           APK_SIZE="$(stat -c%s "$APK")"
           echo "Release APK size: ${APK_SIZE} bytes"
-          test "$APK_SIZE" -lt 100000000
+          test "$APK_SIZE" -lt 2000000000
+
+      - name: Publish signed APK as a GitHub Release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: goatvpn-v${{ env.RELEASE_VERSION_NAME }}
+          target_commitish: update-test
+          name: GoatVPN ${{ env.RELEASE_VERSION_NAME }}
+          body: ${{ env.RELEASE_NOTES }}
+          files: app/build/outputs/apk/release/app-release.apk
+          overwrite_files: true
+          make_latest: true
 
       - name: Upload release APK artifact
         uses: actions/upload-artifact@v4
@@ -278,7 +291,7 @@ jobs:
             const versionCode = Number(process.env.RELEASE_VERSION_CODE);
             const versionName = process.env.RELEASE_VERSION_NAME;
             const mandatory = process.env.RELEASE_MANDATORY === 'true';
-            const downloadUrl = `https://raw.githubusercontent.com/${owner}/${repo}/main/GoatVPN.apk?v=${versionCode}`;
+            const downloadUrl = `https://github.com/gmvpn/goatvpn/releases/download/goatvpn-v${versionName}/app-release.apk?v=${versionCode}`;
             async function putFile(path, content, message) {
               let sha;
               try {
@@ -291,8 +304,6 @@ jobs:
                 owner, repo, path, message, content, ...(sha ? { sha } : {})
               });
             }
-            await putFile('GoatVPN.apk', apk.toString('base64'),
-              `Publish GoatVPN ${versionName} APK`);
             const manifest = {
               versionCode,
               versionName,
