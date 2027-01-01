@@ -71,7 +71,7 @@ class HiddifyActiveHealthTester(
             event = "HIDDIFY_ACTIVE_LIGHTWEIGHT_DOWNLOAD_RESULT",
             level = if (verdict == "PASS") "INFO" else "WARN",
             module = "HiddifyActiveHealthTester",
-            message = result.error,
+            message = result.error.orEmpty(),
             fields = mapOf(
                 "activeId" to request.configId,
                 "requestedBytes" to HiddifyCoreDownloadPolicy.LIGHT_TEST_BYTES,

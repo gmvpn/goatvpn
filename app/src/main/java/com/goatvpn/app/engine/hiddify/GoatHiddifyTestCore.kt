@@ -793,7 +793,7 @@ internal class GoatHiddifyTestCore(
                 event = "HIDDIFY_CORE_DOWNLOAD_TEST_RESULT",
                 level = if (result.status == "PASS") "INFO" else "WARN",
                 module = TAG,
-                message = result.error,
+                message = result.error.orEmpty(),
                 fields = mapOf(
                     "testKind" to session.testKind,
                     "requestedBytes" to result.requestedBytes,
@@ -809,7 +809,8 @@ internal class GoatHiddifyTestCore(
             result
         }
 
-    /** Release the candidate lease but retain Core and physical-network binding for the next HotReload.    fun stop(session: Session): Boolean = synchronized(processLock) {
+    /** Release the candidate lease but retain Core and physical-network binding for the next HotReload. */
+    fun stop(session: Session): Boolean = synchronized(processLock) {
         if (!activeSession) return@synchronized !poisoned
         if (session.profileSha256 != currentProfileSha256) {
             DiagnosticLogger.record(category = "ENGINE", event = "HIDDIFY_TEST_SESSION_RELEASE_REJECTED",

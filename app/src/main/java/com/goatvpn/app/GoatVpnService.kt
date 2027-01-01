@@ -2,6 +2,8 @@ package com.goatvpn.app
 
 import com.goatvpn.app.engine.hiddify.GoatHiddifyPlatformInterface
 import com.goatvpn.app.engine.hiddify.GoatHiddifyEngineSession
+import com.goatvpn.app.engine.hiddify.GoatHiddifyCombinedNetworks
+import com.goatvpn.app.engine.hiddify.GoatHiddifyNetworkSettings
 import com.goatvpn.app.engine.hiddify.GoatHiddifyTrafficMonitor
 import com.gmvpn.engine.PhysicalDnsResolver
 import com.gmvpn.engine.hiddify.HiddifyCoreDownloadTestResult
@@ -128,6 +130,7 @@ class GoatVpnService : VpnService() {
     private val physicalNetworkLock = Any()
     @Volatile private var preferredPhysicalNetwork: Network? = null
     @Volatile private var hiddifyPlatformInterface: GoatHiddifyPlatformInterface? = null
+    @Volatile private var combinedNetworks: GoatHiddifyCombinedNetworks? = null
     @Volatile private var hiddifyEngineSession: GoatHiddifyEngineSession? = null
     @Volatile private var hiddifyCoreStoppedByCallback: Boolean = false
     @Volatile private var physicalNetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -243,6 +246,10 @@ class GoatVpnService : VpnService() {
                 updateVpnUnderlyingNetwork(preferredPhysicalNetwork)
             }
         )
+        combinedNetworks = GoatHiddifyCombinedNetworks(this) {
+            hiddifyPlatformInterface?.publishPhysicalNetworkChanged(preferredPhysicalNetwork)
+        }
+        syncCombinedNetworks()
         DiagnosticLogger.record(
             category = "ENGINE",
             event = "HIDDIFY_PLATFORM_ADAPTER_ATTACHED",
@@ -260,6 +267,17 @@ class GoatVpnService : VpnService() {
         createNotificationChannel()
 
         Log.i("GoatVPN", "VPN service created")
+    }
+
+    private fun syncCombinedNetworks() {
+        val enabled = runCatching { GoatHiddifyNetworkSettings.load(applicationContext).networkBonding }
+            .getOrDefault(false)
+        if (enabled) combinedNetworks?.start() else combinedNetworks?.stop()
+        DiagnosticLogger.record(
+            category = "NETWORK",
+            event = if (enabled) "NETWORK_BONDING_ENABLED" else "NETWORK_BONDING_DISABLED",
+            module = "GoatVpnService"
+        )
     }
 
     // ---------------------------------------------------------
@@ -338,6 +356,8 @@ class GoatVpnService : VpnService() {
     }
 
     private fun stopPhysicalNetworkMonitor() {
+        combinedNetworks?.stop()
+        combinedNetworks = null
         PhysicalNetworkInventoryMonitor.stop()
         val cleanup = synchronized(physicalNetworkLock) {
             preferredPhysicalNetwork = null
@@ -1701,6 +1721,7 @@ class GoatVpnService : VpnService() {
         )
 
         if (intent?.action == ACTION_APPLY_HIDDIFY_SETTINGS) {
+            syncCombinedNetworks()
             val session = hiddifyEngineSession
             val configId = activeConfigId
             if (!connectionStarted || session == null || configId.isNullOrBlank()) {

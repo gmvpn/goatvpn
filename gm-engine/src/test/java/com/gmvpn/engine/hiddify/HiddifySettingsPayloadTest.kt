@@ -11,7 +11,7 @@ class HiddifySettingsPayloadTest {
     fun vpnPayloadMatchesPinnedHiddifyAndroidDefaultsAndVpnMode() {
         val json = JSONObject(HiddifySettingsPayload.vpn(clashApiPort = 16756, debug = false))
         assertEquals("tcp://8.8.8.8", json.getString("remote-dns-address"))
-        assertEquals("udp://1.1.1.1", json.getString("direct-dns-address"))
+        assertEquals("1.1.1.1", json.getString("direct-dns-address"))
         assertFalse("VPN DNS must retain Core fallback instead of depending on one remote resolver", json.getBoolean("remote-dns-only"))
         assertEquals("ipv4_only", json.getString("ipv6-mode"))
         assertTrue(json.getBoolean("block-quic"))
@@ -24,6 +24,8 @@ class HiddifySettingsPayloadTest {
         assertFalse(json.getBoolean("set-system-proxy"))
         assertEquals(16756, json.getInt("clash-api-port"))
         assertEquals("warn", json.getString("log-level"))
+        assertFalse("Empty custom rules must preserve Core built-in region/LAN/ad rules", json.has("route-rule"))
+        assertEquals("off", json.getString("chain-status"))
     }
 
     @Test
@@ -55,9 +57,10 @@ class HiddifySettingsPayloadTest {
             clashApiPort = 16756,
             debug = false,
             region = "ir",
-            defaultProxy = "first",
+            defaultProxy = "speed",
             blockQuic = false,
             defaultOutbound = "direct",
+            unownedTun = "block",
             strictProxyFilter = true,
             networkBonding = true,
             independentDnsCache = false,
@@ -76,12 +79,20 @@ class HiddifySettingsPayloadTest {
             mixedSniCase = true,
             spoofSni = "example.com",
             spoofMethod = "fake-ttl",
-            spoofTtl = 3
+            spoofTtl = 3,
+            routeRuleJson = """{"rules":[{"list_order":1,"enabled":true,"name":"Direct example","outbound":"direct","domain_suffix":["example.com"]}]}""",
+            chainStatus = "unblocker",
+            unblockerMode = "psiphon",
+            unblockerPsiphonRegion = "us",
+            unblockerPsiphonProtocolMode = "cdn",
+            unblockerPsiphonBeastMode = true,
+            psiphonKeepServer = true
         ))
         assertEquals("ir", json.getString("region"))
-        assertEquals("first", json.getString("default-proxy"))
+        assertEquals("speed", json.getString("default-proxy"))
         assertFalse(json.getBoolean("block-quic"))
         assertEquals("direct", json.getString("default-outbound"))
+        assertEquals("block", json.getString("unowned-tun"))
         assertTrue(json.getBoolean("strict-proxy-filter"))
         assertTrue(json.getBoolean("network-bonding"))
         assertFalse(json.getBoolean("independent-dns-cache"))
@@ -103,6 +114,15 @@ class HiddifySettingsPayloadTest {
         assertEquals("fake-ttl", tls.getString("spoof-method"))
         assertEquals(3, tls.getInt("spoof-ttl"))
         assertFalse("Padding is intentionally disabled because the pinned Core does not apply it", tls.getBoolean("enable-padding"))
+        val routeRules = json.getJSONObject("route-rule").getJSONArray("rules")
+        assertEquals("direct", routeRules.getJSONObject(0).getString("outbound"))
+        val unblocker = json.getJSONObject("unblocker")
+        assertEquals("psiphon", unblocker.getString("mode"))
+        val psiphon = unblocker.getJSONObject("psiphon")
+        assertEquals("US", psiphon.getString("region"))
+        assertEquals("cdn", psiphon.getString("protocol-mode"))
+        assertTrue(psiphon.getBoolean("beast-mode"))
+        assertTrue(json.getBoolean("psiphon-keep-server"))
     }
 
 }

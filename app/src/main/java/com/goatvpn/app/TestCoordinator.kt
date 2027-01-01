@@ -27,10 +27,10 @@ class TestCoordinator(
     enum class Priority(val order: Int) {
         ACTIVE_RECOVERY(0),
         ACTIVE_HEALTH(1),
-        RESERVE_HEALTH(2),
         RESERVE_DISCOVERY(2),
-        OPTIMIZATION(3),
-        GENERAL(4),
+        RESERVE_HEALTH(3),
+        OPTIMIZATION(4),
+        GENERAL(5),
     }
 
     private data class Task(
@@ -85,8 +85,7 @@ class TestCoordinator(
             submittedAtMs = System.currentTimeMillis()
         )
 
-        // Only genuine Active recovery may interrupt running work.
-        if (priority == Priority.ACTIVE_RECOVERY && preemptGlobalGate) {
+        if (preemptGlobalGate) {
             ProcessTestGate.preemptBelow(priority.order)
         }
 
@@ -94,14 +93,16 @@ class TestCoordinator(
             if (!scope.isActive) {
                 throw CancellationException("Coordinator is already shut down")
             }
+            // A newly submitted higher-priority task evicts lower-priority pending work.
+            val evicted = queue.filter { it.priority.order > priority.order }
+            queue.removeAll(evicted.toSet())
+            evicted.forEach {
+                it.result.cancel(CancellationException("Evicted by higher-priority task: $name"))
+            }
             queue.add(task)
 
             val current = runningTask
-            if (
-                priority == Priority.ACTIVE_RECOVERY &&
-                current != null &&
-                current.priority != Priority.ACTIVE_RECOVERY
-            ) {
+            if (current != null && priority.order < current.priority.order) {
                 Log.w(
                     TAG,
                     "PREEMPT_REQUEST current=${current.name} incoming=$name"
@@ -113,11 +114,12 @@ class TestCoordinator(
                         "currentTask" to current.name,
                         "currentPriority" to current.priority.name,
                         "incomingTask" to name,
-                        "incomingPriority" to priority.name
+                        "incomingPriority" to priority.name,
+                        "evictedQueuedTasks" to evicted.size
                     )
                 )
                 runningAction?.cancel(
-                    CancellationException("Preempted by Active Recovery")
+                    CancellationException("Preempted by higher-priority task: $name")
                 )
             }
 
@@ -257,14 +259,8 @@ class TestCoordinator(
     }
 
 
-    private fun effectivePriority(task: Task, nowMs: Long = System.currentTimeMillis()): Int {
-        // Low-priority maintenance gradually earns service time. Aging is
-        // capped at OPTIMIZATION so it never outranks Active/Reserve health.
-        if (task.priority.order < Priority.OPTIMIZATION.order) return task.priority.order
-        val ageSteps = ((nowMs - task.submittedAtMs).coerceAtLeast(0L) /
-            LOW_PRIORITY_AGING_INTERVAL_MS).toInt()
-        return (task.priority.order - ageSteps).coerceAtLeast(Priority.OPTIMIZATION.order)
-    }
+    private fun effectivePriority(task: Task, nowMs: Long = System.currentTimeMillis()): Int =
+        task.priority.order
 
     /** Must be called while holding lock. */
     private fun selectNextTaskLocked(): Task? {
@@ -350,15 +346,12 @@ class TestCoordinator(
                         CancellationException("Caller no longer owns task: ${task.name}")
                     )
                 }
-                val waitingEmergency = queue.firstOrNull {
-                    it.priority == Priority.ACTIVE_RECOVERY
+                val waitingHigherPriority = queue.firstOrNull {
+                    it.priority.order < task.priority.order
                 }
-                if (
-                    waitingEmergency != null &&
-                    task.priority != Priority.ACTIVE_RECOVERY
-                ) {
+                if (waitingHigherPriority != null) {
                     actionJob.cancel(
-                        CancellationException("Preempted by ${waitingEmergency.name}")
+                        CancellationException("Preempted by ${waitingHigherPriority.name}")
                     )
                 }
             }

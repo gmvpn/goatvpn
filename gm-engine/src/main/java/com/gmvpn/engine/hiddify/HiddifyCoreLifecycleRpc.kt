@@ -12,6 +12,8 @@ import com.hiddify.core.api.v2.hcore.OutboundGroupList
 import com.hiddify.core.api.v2.hcore.LogLevel
 import com.hiddify.core.api.v2.hcore.LogMessage
 import com.hiddify.core.api.v2.hcore.LogRequest
+import com.hiddify.core.api.v2.hcore.FetchUrlRequest
+import com.hiddify.core.api.v2.hcore.FetchUrlError
 import com.squareup.wire.GrpcClient
 import com.squareup.wire.GrpcStreamingCall
 import kotlinx.coroutines.CoroutineScope
@@ -129,6 +131,31 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
     /** Test the currently selected outbound through the pinned Core's dedicated RPC. */
     fun urlTestActiveBlocking(): Response =
         core.UrlTestActive().executeBlocking(Empty())
+
+    /** Fetch a small public resource using the same Core routing and GitHub/jsDelivr fallback as Hiddify Next. */
+    fun fetchUrlBlocking(
+        url: String,
+        timeoutMs: Int = 15_000,
+        throughVpn: Boolean = true,
+        githubProxy: String = "",
+    ): String {
+        require(url.startsWith("https://"))
+        val response = core.FetchUrl().executeBlocking(
+            FetchUrlRequest(
+                url = url,
+                user_agent = "GoatVPN/Android",
+                timeout_ms = timeoutMs,
+                github_proxy = githubProxy,
+                vpn = throughVpn,
+            )
+        )
+        if (response.error != FetchUrlError.FETCH_URL_ERROR_NONE || response.status_code !in 200..299) {
+            throw IllegalStateException(
+                "HIDDIFY_CORE_FETCH_URL_FAILED status=${response.status_code} error=${response.error} detail=${response.error_detail}"
+            )
+        }
+        return response.body.utf8()
+    }
 
     /** Official Core throughput APIs; completed measurements are published through OutboundsInfo. */
     fun downloadTestBlocking(tag: String = "", size: Long = 0L, parallel: Int = 0): Response =

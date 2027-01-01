@@ -64,10 +64,11 @@ class ConfigTestScheduler(
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    // Independent lanes must not serialize through the process-wide maintenance gate.
-    private val activeCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
-    private val reverseCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
-    private val generalCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
+    // Every full test, recovery and comparison shares one strict-priority queue.
+    private val priorityCoordinator = TestCoordinator(scope, preemptGlobalGate = false, serializeThroughGlobalGate = false)
+    // Lightweight health lanes are independent and are never preempted by the priority queue.
+    private val activeLightQueue = IndependentLightTestQueue("ACTIVE_LIGHT")
+    private val reverseLightQueue = IndependentLightTestQueue("REVERSE_LIGHT")
     private val hiddifyActiveHealthTester = HiddifyActiveHealthTester(service)
     private val activeHealthExecutionMutex = Mutex()
     @Volatile private var activeHealthPausedForTunReapply = false
@@ -83,9 +84,15 @@ class ConfigTestScheduler(
         testClient = testClient,
         testTopology = testTopology,
         onActiveRecoveryRequested = { reason ->
-            generalCoordinator.preemptBelow(
-                TestCoordinator.Priority.ACTIVE_RECOVERY,
-                reason
+            // This callback can run inside the current full-health task itself.
+            // Evict pending lower-priority work here; the shared coordinator preempts a
+            // different running task when Active Recovery is submitted as a queue item.
+            priorityCoordinator.cancelQueuedBelow(TestCoordinator.Priority.ACTIVE_RECOVERY)
+            DiagnosticLogger.record(
+                category = "SCHEDULER",
+                event = "ACTIVE_RECOVERY_EVICTED_PENDING_TASKS",
+                module = "ConfigTestScheduler",
+                message = reason
             )
         }
     )
@@ -455,9 +462,7 @@ class ConfigTestScheduler(
             scheduledKeys.clear()
         }
 
-        activeCoordinator.shutdown()
-        reverseCoordinator.shutdown()
-        generalCoordinator.shutdown()
+        priorityCoordinator.shutdown()
         testClient.disconnect()
         workerShutdownJob = CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             testTopology.shutdownAllWorkers()
@@ -476,9 +481,7 @@ class ConfigTestScheduler(
      * Call stop() first; this is a teardown barrier, not a restart operation.
      */
     suspend fun awaitStopped() {
-        activeCoordinator.awaitTermination()
-        reverseCoordinator.awaitTermination()
-        generalCoordinator.awaitTermination()
+        priorityCoordinator.awaitTermination()
         workerShutdownJob?.join()
         scope.coroutineContext[Job]?.join()
     }
@@ -592,18 +595,9 @@ class ConfigTestScheduler(
                         // Active Recovery owns the only useful work while Active is
                         // absent. Cancel queued maintenance and preempt an in-flight
                         // General/Three-way task; its worker is reconciled before reuse.
-                        generalCoordinator.preemptBelow(
+                        priorityCoordinator.preemptBelow(
                             TestCoordinator.Priority.ACTIVE_RECOVERY,
                             "ACTIVE_ROLE_UNAVAILABLE"
-                        )
-                        generalCoordinator.cancelQueuedBelow(
-                            TestCoordinator.Priority.ACTIVE_RECOVERY
-                        )
-                        reverseCoordinator.cancelQueuedBelow(
-                            TestCoordinator.Priority.ACTIVE_RECOVERY
-                        )
-                        activeCoordinator.cancelQueuedBelow(
-                            TestCoordinator.Priority.ACTIVE_RECOVERY
                         )
                         generalScanPending = false
                         if (now >= nextInitialBootstrapAt) {
@@ -633,7 +627,7 @@ class ConfigTestScheduler(
                     !reserveRolePresent -> {
                         // Active is valid but Reverse is empty. Reverse Recovery
                         // outranks all General scans and Three-way comparisons.
-                        generalCoordinator.cancelQueuedBelow(
+                        priorityCoordinator.cancelQueuedBelow(
                             TestCoordinator.Priority.RESERVE_DISCOVERY
                         )
                         generalScanPending = false
@@ -1027,74 +1021,68 @@ class ConfigTestScheduler(
 
                 if (role == "ACTIVE") {
                     val expectedId = activeId ?: continue
-                    DiagnosticLogger.record(
-                        category = "HEALTH",
-                        event = "ACTIVE_LIGHTWEIGHT_PROBE_STARTED",
-                        module = "ConfigTestScheduler",
-                        fields = mapOf("activeId" to expectedId)
-                    )
-                    val result = activeHealthExecutionMutex.withLock {
-                        if (activeHealthPausedForTunReapply) null
-                        else probeActiveWithTunnelVerification(expectedId)
-                    }
-                    if (result == null) {
-                        delay(250L)
-                        continue
-                    }
-                    if (service.activeConfigId != expectedId) {
-                        Log.w(
-                            TAG,
-                            "ACTIVE_LIGHTWEIGHT_RESULT_IGNORED stale=true tested=$expectedId current=${service.activeConfigId}"
-                        )
-                    } else {
-                        Log.i(
-                            TAG,
-                            "ACTIVE_LIGHTWEIGHT_RESULT id=$expectedId status=${result.status} directHealthy=${result.directHealthy} target=${result.successfulTarget} reason=${result.reason}"
-                        )
-                        val failureStreak = updateActiveProbeFailureStreak(expectedId, result)
+                    val accepted = activeLightQueue.enqueue(scope) {
                         DiagnosticLogger.record(
                             category = "HEALTH",
-                            event = "ACTIVE_LIGHTWEIGHT_FAILURE_STREAK",
-                            level = if (failureStreak >= REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES) "WARN" else "INFO",
+                            event = "ACTIVE_LIGHTWEIGHT_PROBE_STARTED",
                             module = "ConfigTestScheduler",
-                            message = result.reason.orEmpty(),
-                            fields = mapOf(
-                                "activeId" to expectedId,
-                                "status" to result.status,
-                                "directHealthy" to result.directHealthy,
-                                "consecutiveFailures" to failureStreak,
-                                "requiredFailures" to REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES,
-                                "fullHealthQueued" to (failureStreak >= REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES)
-                            )
+                            fields = mapOf("activeId" to expectedId)
                         )
-                        if (result.status != "PASS") {
-                            synchronized(healthStateLock) {
-                                if (activeProbeFailureConfigId == expectedId) {
-                                    activeProbeFailureStreak = 0
+                        val result = activeHealthExecutionMutex.withLock {
+                            if (activeHealthPausedForTunReapply) null
+                            else probeActiveWithTunnelVerification(expectedId)
+                        } ?: return@enqueue
+                        if (service.activeConfigId != expectedId) {
+                            Log.w(TAG, "ACTIVE_LIGHTWEIGHT_RESULT_IGNORED stale=true tested=$expectedId current=${service.activeConfigId}")
+                        } else {
+                            Log.i(TAG, "ACTIVE_LIGHTWEIGHT_RESULT id=$expectedId status=${result.status} directHealthy=${result.directHealthy} target=${result.successfulTarget} reason=${result.reason}")
+                            val failureStreak = updateActiveProbeFailureStreak(expectedId, result)
+                            DiagnosticLogger.record(
+                                category = "HEALTH",
+                                event = "ACTIVE_LIGHTWEIGHT_FAILURE_STREAK",
+                                level = if (failureStreak >= REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES) "WARN" else "INFO",
+                                module = "ConfigTestScheduler",
+                                message = result.reason.orEmpty(),
+                                fields = mapOf(
+                                    "activeId" to expectedId,
+                                    "status" to result.status,
+                                    "directHealthy" to result.directHealthy,
+                                    "consecutiveFailures" to failureStreak,
+                                    "requiredFailures" to REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES,
+                                    "fullHealthQueued" to (failureStreak >= REQUIRED_ACTIVE_LIGHTWEIGHT_FAILURES)
+                                )
+                            )
+                            if (result.status != "PASS") {
+                                synchronized(healthStateLock) {
+                                    if (activeProbeFailureConfigId == expectedId) activeProbeFailureStreak = 0
                                 }
+                                launchActiveFullTest(expectedId)
                             }
-                            launchActiveFullTest(expectedId)
                         }
+                    }
+                    if (!accepted) {
+                        DiagnosticLogger.record(
+                            category = "HEALTH", event = "ACTIVE_LIGHTWEIGHT_ALREADY_QUEUED",
+                            module = "ConfigTestScheduler", fields = mapOf("activeId" to expectedId)
+                        )
                     }
                 } else {
                     val expectedId = reserveId ?: continue
-                    val reserve = dao.getConfigById(expectedId)
-                    if (reserve == null) {
-                        synchronized(healthStateLock) {
-                            reserveBlockedUntilChangeId = expectedId
-                            persistBlockedHealthStateLocked()
+                    val accepted = reverseLightQueue.enqueue(scope) {
+                        val reserve = dao.getConfigById(expectedId)
+                        if (reserve == null) {
+                            synchronized(healthStateLock) {
+                                reserveBlockedUntilChangeId = expectedId
+                                persistBlockedHealthStateLocked()
+                            }
+                            Log.w(TAG, "RESERVE_LIGHTWEIGHT_SKIPPED configMissing=true id=$expectedId")
+                            priorityCoordinator.cancelQueuedBelow(TestCoordinator.Priority.RESERVE_DISCOVERY)
+                            submitTask(
+                                key = "RESERVE_MISSING_$expectedId",
+                                priority = TestCoordinator.Priority.RESERVE_DISCOVERY
+                            ) { bootstrapManager.validateReserve() }
+                            return@enqueue
                         }
-                        Log.w(TAG, "RESERVE_LIGHTWEIGHT_SKIPPED configMissing=true id=$expectedId")
-                        generalCoordinator.cancelQueuedBelow(
-                            TestCoordinator.Priority.RESERVE_DISCOVERY
-                        )
-                        submitTask(
-                            key = "RESERVE_MISSING_$expectedId",
-                            priority = TestCoordinator.Priority.RESERVE_DISCOVERY
-                        ) {
-                            bootstrapManager.validateReserve()
-                        }
-                    } else {
                         DiagnosticLogger.record(
                             category = "HEALTH",
                             event = "RESERVE_LIGHTWEIGHT_PROBE_STARTED",
@@ -1120,15 +1108,9 @@ class ConfigTestScheduler(
                         )
                         val currentReserveId = repository.getBootstrapState().reserveConfigId
                         if (currentReserveId != expectedId) {
-                            Log.w(
-                                TAG,
-                                "RESERVE_LIGHTWEIGHT_RESULT_IGNORED stale=true tested=$expectedId current=$currentReserveId"
-                            )
+                            Log.w(TAG, "RESERVE_LIGHTWEIGHT_RESULT_IGNORED stale=true tested=$expectedId current=$currentReserveId")
                         } else {
-                            Log.i(
-                                TAG,
-                                "RESERVE_LIGHTWEIGHT_RESULT id=$expectedId status=${result.status} directHealthy=${result.directHealthy} target=${result.successfulTarget} reason=${result.reason}"
-                            )
+                            Log.i(TAG, "RESERVE_LIGHTWEIGHT_RESULT id=$expectedId status=${result.status} directHealthy=${result.directHealthy} target=${result.successfulTarget} reason=${result.reason}")
                             if (result.status != "PASS") {
                                 DiagnosticLogger.record(
                                     category = "HEALTH", event = "REVERSE_LIGHTWEIGHT_NON_PASS_ESCALATED",
@@ -1139,6 +1121,12 @@ class ConfigTestScheduler(
                                 launchReserveFullTest(expectedId)
                             }
                         }
+                    }
+                    if (!accepted) {
+                        DiagnosticLogger.record(
+                            category = "HEALTH", event = "REVERSE_LIGHTWEIGHT_ALREADY_QUEUED",
+                            module = "ConfigTestScheduler", fields = mapOf("reserveId" to expectedId)
+                        )
                     }
                 }
 
@@ -1287,10 +1275,10 @@ class ConfigTestScheduler(
         scope.launch {
             var fullResult: XrayTestResult? = null
             try {
-                generalCoordinator.cancelQueuedBelow(
+                priorityCoordinator.cancelQueuedBelow(
                     TestCoordinator.Priority.ACTIVE_HEALTH
                 )
-                fullResult = activeCoordinator.execute(
+                fullResult = priorityCoordinator.execute(
                     name = "ACTIVE_HEALTH_FULL_$activeId",
                     priority = TestCoordinator.Priority.ACTIVE_HEALTH
                 ) {
@@ -1384,10 +1372,10 @@ class ConfigTestScheduler(
             var fullResult: XrayTestResult? = null
             var currentReserveId: String? = reserveId
             try {
-                generalCoordinator.cancelQueuedBelow(
+                priorityCoordinator.cancelQueuedBelow(
                     TestCoordinator.Priority.RESERVE_HEALTH
                 )
-                fullResult = reverseCoordinator.execute(
+                fullResult = priorityCoordinator.execute(
                     name = "RESERVE_HEALTH_FULL_$reserveId",
                     priority = TestCoordinator.Priority.RESERVE_HEALTH
                 ) {
@@ -1579,16 +1567,7 @@ class ConfigTestScheduler(
     private fun coordinatorFor(
         key: String,
         priority: TestCoordinator.Priority
-    ): TestCoordinator = when {
-        // Initial bootstrap is Active-role work. Keep it out of the General
-        // coordinator so it cannot preempt an in-flight General/Three-way task.
-        key == "INITIAL_BOOTSTRAP" -> activeCoordinator
-        priority == TestCoordinator.Priority.RESERVE_HEALTH ||
-            priority == TestCoordinator.Priority.RESERVE_DISCOVERY -> reverseCoordinator
-        priority == TestCoordinator.Priority.GENERAL ||
-            priority == TestCoordinator.Priority.OPTIMIZATION -> generalCoordinator
-        else -> activeCoordinator
-    }
+    ): TestCoordinator = priorityCoordinator
 
     private fun submitTask(
         key: String,

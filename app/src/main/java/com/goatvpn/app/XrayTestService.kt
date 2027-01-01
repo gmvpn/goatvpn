@@ -1684,7 +1684,7 @@ open class XrayTestService : VpnService() {
             event = "HIDDIFY_ACTIVE_FULL_DOWNLOAD_RESULT",
             level = if (finalStatus == "PASS") "INFO" else "WARN",
             module = "XrayTestService",
-            message = reason,
+            message = reason.orEmpty(),
             fields = mapOf(
                 "testName" to testName,
                 "testId" to testId,
@@ -1962,10 +1962,11 @@ open class XrayTestService : VpnService() {
             // General, Active and Reserve config checks now request the Core's
             // official UrlTest and consume its OutboundsInfo result. Keep the
             // existing Cloudflare/CacheFly throughput and direct-control policy.
+            var officialOutboundResult: GoatHiddifyTestCore.OfficialOutboundUrlTestResult? = null
             if (!testType.equals("NETWORK_PATH_DIAGNOSTICS_GENERAL", ignoreCase = true)) {
                 stage("HIDDIFY_CORE_OFFICIAL_OUTBOUND_TEST")
                 stepStart = System.nanoTime()
-                val officialOutboundResult = try {
+                officialOutboundResult = try {
                     hiddifyTestCore.testActiveOutbound(hiddifySession)
                 } catch (cancelled: kotlinx.coroutines.CancellationException) {
                     throw TestCancelledException()
@@ -2051,7 +2052,7 @@ open class XrayTestService : VpnService() {
                 event = "HIDDIFY_CORE_DOWNLOAD_TEST_RESULT",
                 level = if (rawDownloadStatus == "PASS") "INFO" else "WARN",
                 module = "XrayTestService",
-                message = coreDownload.error,
+                message = coreDownload.error.orEmpty(),
                 fields = mapOf(
                     "testId" to testId,
                     "testType" to testType,
@@ -2092,7 +2093,7 @@ open class XrayTestService : VpnService() {
                 DiagnosticLogger.record(
                     category = "TEST", event = "HIDDIFY_CORE_DIRECT_HEALTH_RESULT",
                     level = if (directHealthy == true) "INFO" else "WARN",
-                    module = "XrayTestService", message = directComparison.reason,
+                    module = "XrayTestService", message = directComparison.reason.orEmpty(),
                     fields = mapOf("testId" to testId, "testType" to testType,
                         "directHealthy" to directHealthy, "directSpeedKbps" to measuredDirectSpeed,
                         "directNetworkHandle" to directNetworkInfo.network?.networkHandle)

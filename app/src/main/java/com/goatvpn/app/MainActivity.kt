@@ -3,6 +3,8 @@ package com.goatvpn.app
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.IntentFilter
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -44,6 +46,9 @@ import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Settings as SettingsIcon
+import com.goatvpn.app.engine.hiddify.GoatHiddifyNetworkSettings
+import com.goatvpn.app.engine.hiddify.GoatHiddifyCoreRpcEndpointStore
+import com.gmvpn.engine.hiddify.HiddifyCoreLifecycleRpc
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.*
@@ -68,6 +73,25 @@ import kotlinx.coroutines.withContext
 import com.goatvpn.app.data.ConfigRepository
 import com.goatvpn.app.engine.hiddify.GoatHiddifyNetworkSettings
 import android.util.Log
+
+private fun readAutoSelectionMirror(rawUrl: String, fileName: String): String {
+    val urls = listOf(
+        rawUrl,
+        "https://cdn.jsdelivr.net/gh/hiddify/Android-GFW-Apps@master/" + fileName
+    )
+    var lastError: Throwable? = null
+    for (candidate in urls) {
+        try {
+            val connection = java.net.URL(candidate).openConnection()
+            connection.connectTimeout = 12_000
+            connection.readTimeout = 12_000
+            return connection.getInputStream().bufferedReader().use { it.readText() }
+        } catch (error: Throwable) {
+            lastError = error
+        }
+    }
+    throw lastError ?: IllegalStateException("Auto-selection list unavailable")
+}
 
 private data class AppInfo(
     val name: String,
@@ -682,10 +706,10 @@ fun PerAppScreen(
 
     var installedApps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
     var appsLoading by remember { mutableStateOf(true) }
-    var hideSystemApps by remember { mutableStateOf(true) }
+    var hideSystemApps by remember { mutableStateOf(false) }
     var region by remember {
         mutableStateOf(context.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
-            .getString("per_app_region", "other") ?: "other")
+            .getString(GoatHiddifyNetworkSettings.KEY_REGION, "other") ?: "other")
     }
     var autoPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
     var manualAdded by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -726,12 +750,24 @@ fun PerAppScreen(
         try {
             val fetched = withContext(Dispatchers.IO) {
                 val prefix = if (selectedMode == "INCLUDE") "proxy" else "direct"
-                val url = java.net.URL("https://raw.githubusercontent.com/hiddify/Android-GFW-Apps/refs/heads/master/" + prefix + "_" + selectedRegion)
-                val connection = url.openConnection()
-                connection.connectTimeout = 12_000
-                connection.readTimeout = 12_000
-                val lines = connection.getInputStream().bufferedReader().use { it.readLines() }
-                val patterns = lines.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                val fileName = prefix + "_" + selectedRegion
+                val rawUrl = "https://raw.githubusercontent.com/hiddify/Android-GFW-Apps/refs/heads/master/" + fileName
+                val endpoint = GoatHiddifyCoreRpcEndpointStore.read(context)
+                val body = if (endpoint != null) {
+                    runCatching {
+                        HiddifyCoreLifecycleRpc(endpoint.listenAddress).fetchUrlBlocking(
+                            rawUrl,
+                            timeoutMs = 20_000,
+                            throughVpn = true,
+                            githubProxy = GoatHiddifyNetworkSettings.load(context).githubProxy
+                        )
+                    }.getOrElse {
+                        readAutoSelectionMirror(rawUrl, fileName)
+                    }
+                } else {
+                    readAutoSelectionMirror(rawUrl, fileName)
+                }
+                val patterns = body.split('\n').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
                 patterns.flatMap { pattern ->
                     if (pattern.endsWith(".*")) installed.filter { it.startsWith(pattern.dropLast(1)) }
                     else listOf(pattern).filter { it in installed }
@@ -830,13 +866,21 @@ fun PerAppScreen(
                 Text("AUTO SELECTION REGION", fontWeight = FontWeight.SemiBold, fontSize = 11.sp)
                 Box {
                     TextButton(onClick = { regionMenuExpanded = true }) {
-                        Text(mapOf("other" to "Other", "ir" to "Iran", "cn" to "China", "ru" to "Russia", "af" to "Afghanistan", "id" to "Indonesia")[region] ?: region)
+                        Text(mapOf("other" to "Other", "ir" to "Iran", "cn" to "China", "ru" to "Russia", "af" to "Afghanistan", "id" to "Indonesia", "tr" to "Turkey", "br" to "Brazil")[region] ?: region)
                     }
                     DropdownMenu(expanded = regionMenuExpanded, onDismissRequest = { regionMenuExpanded = false }) {
-                        listOf("other" to "Other", "ir" to "Iran", "cn" to "China", "ru" to "Russia", "af" to "Afghanistan", "id" to "Indonesia").forEach { (key, label) ->
+                        listOf("other" to "Other", "ir" to "Iran", "cn" to "China", "ru" to "Russia", "af" to "Afghanistan", "id" to "Indonesia", "tr" to "Turkey", "br" to "Brazil").forEach { (key, label) ->
                             DropdownMenuItem(text = { Text(label) }, onClick = {
                                 region = key
-                                prefs.edit().putString("per_app_region", key).apply()
+                                runCatching {
+                                    val currentSettings = GoatHiddifyNetworkSettings.load(context)
+                                    val nextDirectDns = when {
+                                        key == "cn" && currentSettings.directDnsAddress == "1.1.1.1" -> "https://223.5.5.5/dns-query"
+                                        key != "cn" && currentSettings.region == "cn" && currentSettings.directDnsAddress == "https://223.5.5.5/dns-query" -> "1.1.1.1"
+                                        else -> currentSettings.directDnsAddress
+                                    }
+                                    currentSettings.copy(region = key, directDnsAddress = nextDirectDns).save(context, prefs)
+                                }
                                 regionMenuExpanded = false
                             })
                         }
@@ -848,6 +892,12 @@ fun PerAppScreen(
                     enabled = !autoLoading && installedApps.isNotEmpty(),
                     onClick = { scope.launch { refreshAutoSelection(region, mode, installedApps.map { it.packageName }.toSet()) } }
                 ) { Text(if (autoLoading) "UPDATING..." else "AUTO SELECT") }
+                if (manualRemoved.isNotEmpty()) {
+                    TextButton(onClick = {
+                        manualRemoved = emptySet()
+                        draftSelectedPackages = draftSelectedPackages + autoPackages
+                    }) { Text("Restore auto picks") }
+                }
                 TextButton(onClick = { hideSystemApps = !hideSystemApps }) {
                     Text(if (hideSystemApps) "Show system apps" else "Hide system apps")
                 }
@@ -855,6 +905,40 @@ fun PerAppScreen(
         }
         autoMessage?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(
+                onClick = {
+                    val payload = JSONObject()
+                        .put("version", 1)
+                        .put("region", region)
+                        .put("mode", mode)
+                        .put("packages", JSONArray(draftSelectedPackages.sorted()))
+                        .toString()
+                    context.getSystemService(ClipboardManager::class.java)
+                        ?.setPrimaryClip(ClipData.newPlainText("GoatVPN Per-App selection", payload))
+                    autoMessage = "Per-App selection copied to clipboard."
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("EXPORT") }
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        val raw = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                            ?: throw IllegalArgumentException("Clipboard is empty")
+                        val packages = JSONObject(raw).getJSONArray("packages")
+                        val imported = (0 until packages.length()).map { packages.getString(it) }.toSet()
+                        draftSelectedPackages = imported
+                        manualAdded = imported - autoPackages
+                        manualRemoved = autoPackages - imported
+                        autoMessage = "Imported " + imported.size + " app selections."
+                    }.onFailure {
+                        autoMessage = "Import failed: " + (it.message ?: "invalid clipboard data")
+                    }
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("IMPORT") }
         }
 
         OutlinedTextField(
@@ -1016,6 +1100,9 @@ fun PerAppScreen(
 
         Button(
             onClick = {
+                runCatching {
+                    GoatHiddifyNetworkSettings.load(context).copy(region = region).save(context, prefs)
+                }
                 prefs.edit()
                     .putString("per_app_region", region)
                     .putStringSet(autoKey("manual_add"), manualAdded)
