@@ -1,7 +1,6 @@
 name: GoatVPN Test Build
 
 on:
-  workflow_call:
   push:
     branches:
       - update-test
@@ -75,6 +74,10 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           python3 tools/hiddify-core/apply-runtime-options.py
           make -C hiddify-core test
+          grep -q 'func SetRuntimeOptions' hiddify-core/platform/ffi/core.go
+          grep -q 'func ParseConfig(configContent string configPath string hwid string password string unlock bool)' hiddify-core/platform/ffi/core.go || grep -q 'func ParseConfig(configContent string, configPath string, hwid string, password string, unlock bool)' hiddify-core/platform/ffi/core.go
+          grep -q 'hcore.Parse(libbox.BaseContext(nil)' hiddify-core/platform/ffi/core.go
+          grep -q 'options.InboundOptions.EnableTun = runtimeEnableTun' hiddify-core/v2/config/hiddify_option.go
           make -C hiddify-core android
           test -s hiddify-core/bin/hiddify-core.aar
           mkdir -p app/libs
@@ -143,6 +146,10 @@ jobs:
           PROBE_APK="probe/build/outputs/apk/release/probe-release.apk"
           unzip -l "$APP_APK" | grep -F 'lib/arm64-v8a/libhiddifycore.so'
           unzip -l "$PROBE_APK" | grep -F 'lib/arm64-v8a/libhiddifycore.so'
+          if unzip -l "$APP_APK" "$PROBE_APK" | grep -E 'lib/arm64-v8a/(libXray|libxray_jni|libbox)\\.so'; then
+            echo "Unexpected standalone Xray/libbox native runtime packaged."
+            exit 1
+          fi
           APKSIGNER="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort | tail -n 1)"
           "$APKSIGNER" verify --print-certs "$APP_APK" | tee /tmp/app-cert.txt
           "$APKSIGNER" verify --print-certs "$PROBE_APK" | tee /tmp/probe-cert.txt
