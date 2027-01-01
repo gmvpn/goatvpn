@@ -218,7 +218,7 @@ class GoatVpnService : VpnService() {
         super.onCreate()
         DiagnosticLogger.initialize(applicationContext)
         listOf(
-            packageName, "$packageName:hiddify_test", "$packageName:hiddify_health"
+            packageName, "$packageName:hiddify_test"
         ).forEach { DiagnosticLogger.recordHistoricalProcessExitInfo(applicationContext, it) }
         DiagnosticLogger.record(
             category = "VPN", event = "VPN_SERVICE_CREATED",

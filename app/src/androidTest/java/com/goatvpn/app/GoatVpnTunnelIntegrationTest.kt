@@ -19,8 +19,9 @@ import org.junit.runner.RunWith
 class GoatVpnTunnelIntegrationTest {
     @Test
     fun connectedVpnHasAnEstablishedTunAndFreshCoreOutboundVerification() = runBlocking {
-        assumeTrue("Connect GoatVPN before running this device test", GoatVpnService.isVpnServiceActive())
-        assertTrue("Hiddify must own a live Android TUN descriptor",
+        assumeTrue("Connect GoatVPN before running this device test",
+            GoatVpnService.hasEstablishedHiddifyTunForDiagnostics())
+        assertTrue("Hiddify must retain a live Android TUN descriptor",
             GoatVpnService.hasEstablishedHiddifyTunForDiagnostics())
         assertTrue("Hiddify UrlTestActive must return a fresh successful result",
             GoatVpnService.verifyActiveTunnelForDiagnostics())

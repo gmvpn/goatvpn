@@ -263,6 +263,7 @@ fun GoatVPNApp() {
                         showPerApp = false
                     },
                     onBack = {
+                        perAppMode = preferences.getString("per_app_mode", "EXCLUDE") ?: "EXCLUDE"
                         showPerApp = false
                     }
                 )
