@@ -644,7 +644,7 @@ internal class GoatHiddifyTestCore(
                 runCatching { clearCoreStoppedListener() }
                 platform = null
                 lifecycleRpc = null
-            grpcListenAddress = null
+                grpcListenAddress = null
                 setupComplete = false
                 currentProfileSha256 = null
                 currentConfigPath = null
