@@ -4,8 +4,6 @@ on:
   push:
     branches:
       - update-test
-    tags:
-      - "goatvpn-v*"
     paths:
       - "release.json"
   workflow_dispatch:

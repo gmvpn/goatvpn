@@ -804,6 +804,17 @@ class GoatVpnService : VpnService() {
         return session.testDownloadSpeed(sizeBytes)
     }
 
+    /** Runs the active profile's official Hiddify Core UrlTestActive. */
+    suspend fun testActiveCoreUrlTest(): Boolean? {
+        val expectedId = activeConfigId ?: return null
+        val session = hiddifyEngineSession ?: return null
+        if (!connectionStarted ||
+            session.currentProfileId() != expectedId ||
+            hiddifyPlatformInterface?.isTunEstablished != true
+        ) return null
+        return session.verifyActiveOutbound()
+    }
+
     suspend fun isMainCoreRunning(): Boolean? = coreStateMutex.withLock {
         if (!connectionStarted) return@withLock false
         isHiddifyEngineActive()

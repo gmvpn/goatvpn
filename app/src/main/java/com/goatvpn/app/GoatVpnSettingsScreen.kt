@@ -162,8 +162,13 @@ internal fun GoatVpnSettingsScreen(
                         }
                     }
                 } else if (settings.chainStatus == "unblocker") {
-                    SettingsDropdown("Unblocker hop", settings.unblockerMode, chainModes) {
-                        update { copy(unblockerMode = it) }
+                    SettingsDropdown("Unblocker hop", settings.unblockerMode, chainModes) { selectedMode ->
+                        update {
+                            copy(
+                                unblockerMode = selectedMode,
+                                unblockerWarpEndpoint = if (selectedMode == "warp_masque" && unblockerWarpEndpoint == "custom") "scan" else unblockerWarpEndpoint
+                            )
+                        }
                     }
                     if (settings.unblockerMode == "psiphon") {
                         SettingsText("Psiphon region", settings.unblockerPsiphonRegion, "auto or a two-letter country code") {
@@ -184,11 +189,17 @@ internal fun GoatVpnSettingsScreen(
                             update { copy(unblockerPsiphonBeastMode = it) }
                         }
                     } else {
-                        SettingsDropdown("WARP endpoint source", settings.unblockerWarpEndpoint, listOf(
-                            "scan" to "Scan for a working endpoint",
-                            "profile" to "Cloudflare assigned endpoint",
-                            "custom" to "Custom endpoint"
-                        )) { update { copy(unblockerWarpEndpoint = it) } }
+                        val warpEndpointOptions = if (settings.unblockerMode == "warp_masque") {
+                            listOf("scan" to "Scan for a working endpoint", "profile" to "Cloudflare assigned endpoint")
+                        } else {
+                            listOf("scan" to "Scan for a working endpoint", "profile" to "Cloudflare assigned endpoint", "custom" to "Custom endpoint")
+                        }
+                        SettingsDropdown("WARP endpoint source", settings.unblockerWarpEndpoint, warpEndpointOptions) {
+                            update { copy(unblockerWarpEndpoint = it) }
+                        }
+                        if (settings.unblockerMode == "warp_auto") {
+                            Text("A custom endpoint is used for WireGuard legs; MASQUE uses its own endpoint.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                         SettingsText("WARP license key", settings.unblockerWarpLicenseKey, "Optional Cloudflare WARP license key") {
                             update { copy(unblockerWarpLicenseKey = it) }
                         }

@@ -183,6 +183,11 @@ internal data class GoatHiddifyNetworkSettings(
                 "A Conduit pairing ID is required for in-proxy mode"
             }
         }
+        if (chainStatus == "unblocker" && unblockerMode == "warp_masque") {
+            require(unblockerWarpEndpoint != "custom") {
+                "Custom WARP endpoints are not applied to MASQUE mode"
+            }
+        }
         if (chainStatus == "unblocker" && unblockerMode != "psiphon" &&
             unblockerWarpEndpoint == "custom") {
             require(unblockerWarpCleanIp.isNotBlank() && unblockerWarpCleanPort in 1..65535) {

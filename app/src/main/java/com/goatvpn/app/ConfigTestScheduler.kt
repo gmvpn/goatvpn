@@ -87,7 +87,12 @@ class ConfigTestScheduler(
             // This callback can run inside the current full-health task itself.
             // Evict pending lower-priority work here; the shared coordinator preempts a
             // different running task when Active Recovery is submitted as a queue item.
-            priorityCoordinator.cancelQueuedBelow(TestCoordinator.Priority.ACTIVE_RECOVERY)
+            val runningTask = priorityCoordinator.currentTaskName
+            if (runningTask != null && !runningTask.startsWith("ACTIVE")) {
+                priorityCoordinator.preemptBelow(TestCoordinator.Priority.ACTIVE_RECOVERY, reason)
+            } else {
+                priorityCoordinator.cancelQueuedBelow(TestCoordinator.Priority.ACTIVE_RECOVERY)
+            }
             DiagnosticLogger.record(
                 category = "SCHEDULER",
                 event = "ACTIVE_RECOVERY_EVICTED_PENDING_TASKS",

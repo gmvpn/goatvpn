@@ -707,7 +707,7 @@ fun PerAppScreen(
 
     var installedApps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
     var appsLoading by remember { mutableStateOf(true) }
-    var hideSystemApps by remember { mutableStateOf(false) }
+    var hideSystemApps by remember { mutableStateOf(prefs.getBoolean("per_app_hide_system_apps", false)) }
     var region by remember {
         mutableStateOf(context.getSharedPreferences("goatvpn_settings", Context.MODE_PRIVATE)
             .getString(GoatHiddifyNetworkSettings.KEY_REGION, "other") ?: "other")
@@ -899,7 +899,11 @@ fun PerAppScreen(
                         draftSelectedPackages = draftSelectedPackages + autoPackages
                     }) { Text("Restore auto picks") }
                 }
-                TextButton(onClick = { hideSystemApps = !hideSystemApps }) {
+                TextButton(onClick = {
+                    val nextHideSystemApps = !hideSystemApps
+                    hideSystemApps = nextHideSystemApps
+                    prefs.edit().putBoolean("per_app_hide_system_apps", nextHideSystemApps).apply()
+                }) {
                     Text(if (hideSystemApps) "Show system apps" else "Hide system apps")
                 }
             }
