@@ -24,6 +24,10 @@ class HiddifyActiveHealthTester(
             request.configId, "FAIL", null, reason,
             request.networkEpoch, "MAIN_VPN", startedAt, System.currentTimeMillis()
         )
+        fun slow(speedKbps: Double, reason: String) = IndependentTestTopology.TestOutcome(
+            request.configId, "SLOW", speedKbps, reason,
+            request.networkEpoch, "MAIN_VPN", startedAt, System.currentTimeMillis()
+        )
         if (service.activeConfigId != request.configId) {
             return@withContext inconclusive("ACTIVE_CONFIG_CHANGED_BEFORE_CORE_DOWNLOAD_TEST")
         }
@@ -46,6 +50,13 @@ class HiddifyActiveHealthTester(
             return@withContext inconclusive("ACTIVE_CONFIG_CHANGED_DURING_CORE_DOWNLOAD_TEST")
         }
         val speedKbps = result.speedBytesPerSecond?.takeIf { it > 0L }?.div(1024.0)
+        val verdict = when {
+            result.status == "PASS" && speedKbps != null &&
+                speedKbps >= TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS -> "PASS"
+            result.status == "PASS" && speedKbps != null -> "SLOW"
+            result.status == "FAIL" -> "FAIL"
+            else -> "INCONCLUSIVE"
+        }
         DiagnosticLogger.record(
             category = "HEALTH",
             event = "HIDDIFY_ACTIVE_LIGHTWEIGHT_DOWNLOAD_RESULT",
@@ -62,15 +73,18 @@ class HiddifyActiveHealthTester(
                 "downloadSpeedBytesPerSecond" to result.speedBytesPerSecond,
                 "downloadSpeedKbps" to speedKbps,
                 "responseCode" to result.responseCode,
-                "status" to result.status,
+                "coreStatus" to result.status,
+                "verdict" to verdict,
+                "minimumSpeedKbps" to TestSpeedPolicy.MINIMUM_ACCEPTABLE_KBPS,
                 "error" to result.error,
             )
         )
-        when (result.status) {
+        when (verdict) {
             "PASS" -> IndependentTestTopology.TestOutcome(
                 request.configId, "PASS", speedKbps, null,
                 request.networkEpoch, "MAIN_VPN", startedAt, System.currentTimeMillis()
             )
+            "SLOW" -> slow(speedKbps ?: 0.0, "HIDDIFY_CORE_DOWNLOAD_BELOW_MINIMUM_SPEED")
             "FAIL" -> failed(result.error ?: "HIDDIFY_ACTIVE_CORE_DOWNLOAD_FAILED")
             else -> inconclusive(result.error ?: "HIDDIFY_ACTIVE_CORE_DOWNLOAD_INCONCLUSIVE")
         }

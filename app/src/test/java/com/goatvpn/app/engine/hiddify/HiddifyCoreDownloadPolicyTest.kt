@@ -18,7 +18,8 @@ class HiddifyCoreDownloadPolicyTest {
     }
 
     @Test
-    fun coreUsesSingleParallelDownload() {
+    fun everyLaneUsesSameCoreDownloadExecutionPolicy() {
         assertEquals(1, HiddifyCoreDownloadPolicy.PARALLEL)
+        assertEquals(15_000L, HiddifyCoreDownloadPolicy.RESULT_TIMEOUT_MS)
     }
 }

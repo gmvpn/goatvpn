@@ -170,7 +170,7 @@ class HiddifyCoreLifecycleRpc(listenAddress: String) {
                 )
             }
             var sawTesting = false
-            val updated = withTimeoutOrNull(HiddifyCoreDownloadPolicy.resultTimeoutMs(sizeBytes)) {
+            val updated = withTimeoutOrNull(HiddifyCoreDownloadPolicy.RESULT_TIMEOUT_MS) {
                 while (true) {
                     val candidate = HiddifyOutboundSelection.selected(stream.responses.receive()) ?: continue
                     if (candidate.tag != initial.tag) continue
