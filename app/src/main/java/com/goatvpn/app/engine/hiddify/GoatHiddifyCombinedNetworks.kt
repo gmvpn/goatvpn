@@ -17,6 +17,7 @@ internal class GoatHiddifyCombinedNetworks(
     private val onNetworksChanged: () -> Unit,
 ) {
     private val manager = context.applicationContext.getSystemService(ConnectivityManager::class.java)
+        ?: error("ConnectivityManager unavailable")
     private val lock = Any()
     private val callbacks = mutableListOf<ConnectivityManager.NetworkCallback>()
 

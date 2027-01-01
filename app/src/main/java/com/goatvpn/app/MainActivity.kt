@@ -71,8 +71,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.goatvpn.app.data.ConfigRepository
-import com.goatvpn.app.engine.hiddify.GoatHiddifyNetworkSettings
 import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
 
 private fun readAutoSelectionMirror(rawUrl: String, fileName: String): String {
     val urls = listOf(
